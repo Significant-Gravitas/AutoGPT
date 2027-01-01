@@ -10,7 +10,7 @@ packages = [
     for m in iter_modules()
     if m.ispkg
     and m.module_finder
-    and ("poetry" in m.module_finder.path)  # type: ignore
+    and ("site-packages" in m.module_finder.path)  # type: ignore
 ]
 
 # set the icon based on the platform
@@ -57,6 +57,7 @@ txt_to_rtf("../LICENSE", license_file)
 
 
 setup(
+    name="AutoGPT",
     executables=[
         Executable(
             "classic/original_autogpt/__main__.py",
@@ -93,7 +94,6 @@ setup(
             "volume_label": "AutoGPT",
         },
         "bdist_msi": {
-            "target_name": "AutoGPT",
             "add_to_path": True,
             "install_icon": "../assets/gpt_dark_RGB.ico",
             "license_file": license_file,

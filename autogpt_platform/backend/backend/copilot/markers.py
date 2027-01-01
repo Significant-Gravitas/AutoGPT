@@ -15,6 +15,7 @@ is made from the typed failure rather than assumed.
 from typing import Any
 
 from backend.copilot.constants import (
+    CANCELLED_MESSAGE,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     COPILOT_SYSTEM_PREFIX,
@@ -26,11 +27,29 @@ from backend.copilot.model import ChatMessage, ChatSession
 
 
 def is_error_marker(message: ChatMessage) -> bool:
-    """True when this row is a marker rather than something the model said."""
-    if message.role != "assistant" or not message.content:
+    """True when this row is a marker rather than something the model said. A
+    row with tool calls is the model's own, even when its text starts like one."""
+    if message.role != "assistant" or not message.content or message.tool_calls:
         return False
     return message.content.startswith(
         (COPILOT_ERROR_PREFIX, COPILOT_RETRYABLE_ERROR_PREFIX)
+    )
+
+
+def is_stopped_marker(message: ChatMessage) -> bool:
+    """True for the marker of a Stop. An error can mention a cancel too, so its
+    text has to match in full."""
+    return is_error_marker(message) and (
+        message.content == f"{COPILOT_ERROR_PREFIX} {CANCELLED_MESSAGE}"
+    )
+
+
+def is_failure_marker(message: ChatMessage) -> bool:
+    """True for every row that says a turn ended without its answer: an error or
+    stop marker, or the notice of a stream that broke off."""
+    return is_error_marker(message) or (
+        message.role == "assistant"
+        and message.content in (STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER)
     )
 
 
@@ -47,11 +66,7 @@ def has_trailing_marker(session: ChatSession | None) -> bool:
         return False
     if last.content in KICKOFF_NOTES:
         return False
-    return (
-        is_error_marker(last)
-        or last.content.startswith(COPILOT_SYSTEM_PREFIX)
-        or last.content in (STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER)
-    )
+    return is_failure_marker(last) or last.content.startswith(COPILOT_SYSTEM_PREFIX)
 
 
 # Key under which the typed failure rides on the marker row's metadata bag.

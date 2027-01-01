@@ -13,7 +13,9 @@ their chapters in place without touching a file another node reads, and a
 node storing the same input meanwhile can't change it under the edit.
 
 The child runs this file as a script, outside the blocks package, so it must
-import nothing from `backend`: importing the package loads every block.
+import nothing from `backend`: importing the package loads every block. The
+blocks import this file too, in processes that may never edit a video, so each
+function imports the parts of moviepy it uses.
 """
 
 import json
@@ -22,14 +24,10 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from moviepy import CompositeAudioClip, concatenate_videoclips
-from moviepy.audio.io.AudioFileClip import AudioFileClip
-from moviepy.video.fx import CrossFadeIn, CrossFadeOut, FadeIn, FadeOut
-from moviepy.video.fx.Loop import Loop
-from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
-from moviepy.video.io.VideoFileClip import VideoFileClip
+if TYPE_CHECKING:
+    from moviepy.video.io.VideoFileClip import VideoFileClip
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +76,9 @@ def concat_videos(
     transition_duration: int,
 ) -> float:
     """Concatenate the videos and return the total duration."""
+    from moviepy import concatenate_videoclips
+    from moviepy.video.fx import CrossFadeIn, CrossFadeOut, FadeIn, FadeOut
+
     video_paths = inputs
     clips = []
     faded_clips = []
@@ -148,6 +149,9 @@ def loop_video(
     n_loops: int | None,
 ) -> None:
     """Loop the video until a duration, or a number of times."""
+    from moviepy.video.fx.Loop import Loop
+    from moviepy.video.io.VideoFileClip import VideoFileClip
+
     (video_path,) = inputs
     strip_chapters_inplace(video_path)
     clip = None
@@ -177,6 +181,8 @@ def loop_video(
 
 def add_audio_to_video(inputs: list[str], output_path: str, volume: float) -> None:
     """Attach the audio file to the video as its audio track."""
+    from moviepy.audio.io.AudioFileClip import AudioFileClip
+
     video_path, audio_path = inputs
     strip_chapters_inplace(video_path)
     strip_chapters_inplace(audio_path)
@@ -211,6 +217,9 @@ def add_narration_to_video(
     original_volume: float,
 ) -> None:
     """Add the narration audio to the video."""
+    from moviepy import CompositeAudioClip
+    from moviepy.audio.io.AudioFileClip import AudioFileClip
+
     video_path, audio_path = inputs
     # Its own copy: the strip `check_input_video` did was on another one
     strip_chapters_inplace(video_path)
@@ -340,6 +349,8 @@ def strip_chapters_inplace(video_path: str) -> None:
 def check_frame_size(video_path: str) -> None:
     """Refuse a video with any stream's frame (width x height, from the
     header) over MAX_VIDEO_FRAME_PIXELS."""
+    from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
+
     infos = ffmpeg_parse_infos(video_path)
     sizes = [
         stream["size"]
@@ -357,9 +368,11 @@ def check_frame_size(video_path: str) -> None:
         )
 
 
-def open_video(video_path: str) -> VideoFileClip:
+def open_video(video_path: str) -> "VideoFileClip":
     """Check the frame size, then open the video. Every video block opens
     videos through this."""
+    from moviepy.video.io.VideoFileClip import VideoFileClip
+
     check_frame_size(video_path)
     return VideoFileClip(video_path)
 

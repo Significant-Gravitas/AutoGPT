@@ -14,6 +14,7 @@ import {
   getTenantRequestInit,
   getTeamScopedQueryKey,
 } from "@/components/contextual/TeamPicker/helpers";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
@@ -23,6 +24,8 @@ import {
   getTimezoneDisplayName,
   getViewerTimezone,
 } from "@/lib/timezone-utils";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { pausedUntil } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { SelectedViewLayout } from "../SelectedViewLayout";
@@ -78,6 +81,7 @@ export function SelectedTriggerAgentView({
 
   const viewerTimezone = getViewerTimezone(useUserTimezone());
   const schedule = schedules?.[0];
+  const { stoppedPlan, orgName } = useOrgWork(organizationId);
 
   if (error || schedulesError) {
     const queryError = error ?? schedulesError;
@@ -111,6 +115,11 @@ export function SelectedTriggerAgentView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
+            <PlanLine
+              organizationID={organizationId}
+              place={schedule ? "schedule" : "page"}
+              className="px-4"
+            />
             <RunDetailCard title={triggerAgent.name}>
               <div className="flex flex-col gap-3">
                 {triggerAgent.description ? (
@@ -162,28 +171,34 @@ export function SelectedTriggerAgentView({
                     <Text variant="large" weight="medium">
                       Next run
                     </Text>
-                    <div className="flex items-center gap-3">
-                      <Text variant="body" as="span">
-                        {formatInTimezone(
-                          schedule.next_run_time,
-                          viewerTimezone,
-                          {
-                            year: "numeric",
-                            month: "long",
-                            day: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            hour12: false,
-                          },
-                        )}
-                      </Text>{" "}
-                      <Text variant="body" as="span" tone="muted">
-                        &middot;
-                      </Text>{" "}
-                      <Text variant="body" as="span" tone="muted">
-                        {getTimezoneDisplayName(viewerTimezone)}
+                    {stoppedPlan ? (
+                      <Text variant="body">
+                        {pausedUntil(stoppedPlan, orgName)}
                       </Text>
-                    </div>
+                    ) : (
+                      <div className="flex items-center gap-3">
+                        <Text variant="body" as="span">
+                          {formatInTimezone(
+                            schedule.next_run_time,
+                            viewerTimezone,
+                            {
+                              year: "numeric",
+                              month: "long",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              hour12: false,
+                            },
+                          )}
+                        </Text>{" "}
+                        <Text variant="body" as="span" tone="muted">
+                          &middot;
+                        </Text>{" "}
+                        <Text variant="body" as="span" tone="muted">
+                          {getTimezoneDisplayName(viewerTimezone)}
+                        </Text>
+                      </div>
+                    )}
                   </div>
                 </div>
               </RunDetailCard>

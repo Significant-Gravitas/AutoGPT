@@ -28,6 +28,7 @@ from backend.copilot.model import (
     ChatSession,
     ChatSessionMetadata,
 )
+from backend.copilot.tree import without_trees
 from backend.copilot.trial_cost_context import TrialCostContext
 
 from . import expert_handoff_proposal, update_soul
@@ -331,7 +332,8 @@ async def test_the_held_confirm_fixture_is_what_an_approved_hold_delivers(gate):
         "input": call.args,
         "output": stub,
     }
-    result = {"content": row.content, "metadata": row.metadata}
+    # The metadata as the page gets it.
+    result = {"content": row.content, "metadata": without_trees(row.metadata)}
     _assert_fixture("heldConfirm.json", {"part": part, "result": result})
 
 

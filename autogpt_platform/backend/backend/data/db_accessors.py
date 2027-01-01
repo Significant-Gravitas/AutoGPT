@@ -408,6 +408,32 @@ def experts_db():
     return experts_db
 
 
+def team_expert_routines_db():
+    if db.is_connected():
+        from backend.api.features.experts import team_expert_routines as _routines_db
+
+        routines_db = _routines_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        routines_db = get_database_manager_async_client()
+
+    return routines_db
+
+
+def team_expert_chats_db():
+    if db.is_connected():
+        from backend.api.features.experts import team_expert_chats as _chats_db
+
+        chats_db = _chats_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        chats_db = get_database_manager_async_client()
+
+    return chats_db
+
+
 def expert_kickoff_db():
     if db.is_connected():
         from backend.api.features.experts import kickoff as _kickoff
@@ -464,6 +490,19 @@ def spend_approval_db():
     return spend_approval_db
 
 
+def expert_limits_db():
+    if db.is_connected():
+        from backend.api.features.experts import scheduling as _expert_limits
+
+        expert_limits_db = _expert_limits
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        expert_limits_db = get_database_manager_async_client()
+
+    return expert_limits_db
+
+
 def graph_db():
     if db.is_connected():
         from backend.data import graph as _graph_db
@@ -514,6 +553,19 @@ def triggers_db():
         triggers_db = get_database_manager_async_client()
 
     return triggers_db
+
+
+def run_sharing_db():
+    if db.is_connected():
+        from backend.api.features.graph_executions import sharing as _sharing
+
+        run_sharing_db = _sharing
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        run_sharing_db = get_database_manager_async_client()
+
+    return run_sharing_db
 
 
 def search():
@@ -592,6 +644,21 @@ def understanding_db():
         understanding_db = get_database_manager_async_client()
 
     return understanding_db
+
+
+def company_profile_db(should_retry: bool = True):
+    if db.is_connected():
+        from backend.data import company_profile as _company_profile_db
+
+        company_profile_db = _company_profile_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        company_profile_db = get_database_manager_async_client(
+            should_retry=should_retry
+        )
+
+    return company_profile_db
 
 
 def workspace_db():
@@ -679,6 +746,19 @@ def shared_credential_access_db():
         shared_access_db = get_database_manager_async_client()
 
     return shared_access_db
+
+
+def team_expert_connections_db(should_retry: bool = True):
+    if db.is_connected():
+        from backend.data import team_expert_connections as _connections_db
+
+        connections_db = _connections_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        connections_db = get_database_manager_async_client(should_retry=should_retry)
+
+    return connections_db
 
 
 def org_plan_db():

@@ -28,7 +28,12 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.data import execution as execution_db
 from backend.data.execution import ExecutionStatus
-from backend.data.graph import SUB_WORKFLOW_RUNS_ITSELF, GraphModel, NodeModel
+from backend.data.graph import (
+    SUB_WORKFLOW_RUNS_ITSELF,
+    GraphModel,
+    GraphSettings,
+    NodeModel,
+)
 from backend.data.onboarding import OnboardingStep
 from backend.util.exceptions import (
     GraphInUseError,
@@ -796,6 +801,51 @@ def test_update_graph_returns_400_and_persists_nothing_on_activation_error(
     update_lib_agent_mock.assert_not_awaited()
 
 
+@pytest.mark.parametrize("field_name", ["name", "description"])
+def test_create_new_graph_rejects_a_nul_in_its_metadata(
+    mocker: pytest_mock.MockFixture, field_name: str
+) -> None:
+    """A NUL cannot be stored in a Postgres text column: creating a
+    workflow whose name or description carries one is a 422 validation
+    error, not a 500 from the database write."""
+    create_graph_mock = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
+    )
+    graph = {"name": "Test Graph", "description": "Test", "nodes": [], "links": []}
+    graph[field_name] = "night\x00shift"
+
+    response = client.post("/graphs", json={"graph": graph})
+
+    assert response.status_code == 422
+    assert f"Workflow {field_name} contains an invisible" in response.text
+    create_graph_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field_name", ["name", "description"])
+def test_update_graph_rejects_a_nul_in_its_metadata(
+    mocker: pytest_mock.MockFixture, field_name: str
+) -> None:
+    """Same on PUT /graphs/{id}: renaming to a NUL-carrying name is a 422,
+    and no new version is written."""
+    create_graph_mock = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
+    )
+    graph = {
+        "id": "graph-123",
+        "name": "Test Graph",
+        "description": "Test",
+        "nodes": [],
+        "links": [],
+    }
+    graph[field_name] = "Renamed\x00 x"
+
+    response = client.put("/graphs/graph-123", json=graph)
+
+    assert response.status_code == 422
+    assert f"Workflow {field_name} contains an invisible" in response.text
+    create_graph_mock.assert_not_awaited()
+
+
 def test_create_new_graph_refuses_a_workflow_that_runs_itself(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -876,21 +926,20 @@ def test_update_graph_settings_scopes_the_write_to_the_caller(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
 ) -> None:
+    entry = Mock(id="lib-1")
     mocker.patch(
         "backend.api.features.graphs.routes.library_db.get_library_agent_by_graph_id",
-        AsyncMock(return_value=Mock(id="lib-1")),
+        AsyncMock(return_value=entry),
     )
-    update = mocker.patch(
-        "backend.api.features.graphs.routes.library_db.update_library_agent",
-        AsyncMock(return_value=Mock(settings={})),
+    save = mocker.patch(
+        "backend.api.features.graphs.routes.library_db.save_graph_settings",
+        AsyncMock(return_value=GraphSettings()),
     )
 
     response = client.patch("/graphs/graph-1/settings", json={})
 
     assert response.status_code == 200
-    kwargs = update.await_args.kwargs
-    assert kwargs["library_agent_id"] == "lib-1"
-    assert kwargs["user_id"] == test_user_id
+    assert save.await_args.args[:2] == ("lib-1", test_user_id)
 
 
 def test_execute_graph_refuses_a_zero_balance(

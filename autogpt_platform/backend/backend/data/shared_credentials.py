@@ -218,8 +218,11 @@ def to_shared_credential(row: IntegrationCredential) -> SharedCredential | None:
         credentials = CREDENTIALS_ADAPTER.validate_python(
             JSONCryptor().decrypt(row.encryptedPayload)
         )
-    except Exception:
-        logger.error(f"Corrupt shared credential row {row.id}; skipping", exc_info=True)
+    except Exception as e:
+        # The error's text can quote what it was given.
+        logger.error(
+            f"Corrupt shared credential row {row.id}; skipping: {type(e).__name__}"
+        )
         return None
     return SharedCredential(
         credentials=credentials,

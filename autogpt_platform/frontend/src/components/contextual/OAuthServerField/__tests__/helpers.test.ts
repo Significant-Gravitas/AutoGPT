@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { getOAuthServerRule, normalizeZendeskServer } from "../helpers";
+import {
+  getOAuthServerRule,
+  normalizeCloverServer,
+  normalizeZendeskServer,
+} from "../helpers";
 
 // The same cases as backend/blocks/zendesk/_account_test.py, whose rule
 // checks the address again.
@@ -78,8 +82,37 @@ describe("normalizeZendeskServer", () => {
 });
 
 describe("getOAuthServerRule", () => {
-  it("asks Zendesk for the account and no other provider for anything", () => {
+  it("asks only the providers with a server per account or region", () => {
     expect(getOAuthServerRule("zendesk")?.label).toBe("Zendesk address");
+    expect(getOAuthServerRule("clover")?.check("")).toEqual({
+      host: "www.clover.com",
+    });
     expect(getOAuthServerRule("github")).toBeNull();
+  });
+});
+
+// The same cases as backend/blocks/clover/_api_test.py, whose rule checks the
+// address again.
+describe("normalizeCloverServer", () => {
+  it.each([
+    ["", "www.clover.com"],
+    ["  clover.com ", "www.clover.com"],
+    ["https://www.clover.com/dashboard/m/ABC", "www.clover.com"],
+    ["www.eu.clover.com", "www.eu.clover.com"],
+    ["https://eu.clover.com/home", "www.eu.clover.com"],
+    ["LA.clover.com", "www.la.clover.com"],
+    ["https://sandbox.dev.clover.com/dashboard", "sandbox.dev.clover.com"],
+  ])("reads %j as %s", (typed, host) => {
+    expect(normalizeCloverServer(typed)).toEqual({ host });
+  });
+
+  it.each([
+    "example.com",
+    "www.clover.com.example.com",
+    "https://www.clover.com@example.com",
+    "evil.clover.com",
+    "http://[",
+  ])("refuses %j", (typed) => {
+    expect(normalizeCloverServer(typed)).toHaveProperty("error");
   });
 });

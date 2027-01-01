@@ -33,11 +33,11 @@ test.each(cards.map((card) => [card.story, card] as const))(
       fields: { key: string; label: string }[];
       preview: { covers: string[] } | null;
     };
+    const { ask, object } = payload.headline;
+    const heading = [ask, object].join(" ").trim();
     expect(
       await screen.findByRole("heading", {
-        name: new RegExp(
-          [payload.headline.ask, payload.headline.object].join(" ").trim(),
-        ),
+        name: (name) => name.includes(heading),
       }),
     ).toBeDefined();
     const card_ = screen.getByRole("region", { name: "Waiting for you" });
@@ -153,4 +153,64 @@ test("a long body opens whole, in a box that scrolls", async () => {
   expect(formatted.textContent).toContain("Three edits that turn a lecture");
   const box = formatted.closest("[data-slot=field-value-long-text-body]")!;
   expect(box.className).toContain("overflow-y-auto");
+});
+
+test("a browser card names the site and says each thing it does there", async () => {
+  const card = cards.find((c) => c.story === "Browser Form")!;
+  server.use(
+    http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
+      HttpResponse.json([card.review]),
+    ),
+  );
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
+    </CopilotChatActionsProvider>,
+  );
+
+  expect(
+    await screen.findByRole("heading", {
+      name: "On www.renfe.com, do 3 things, among them: click Pagar 43,20 €",
+    }),
+  ).toBeDefined();
+  const lines = [
+    "You didn't ask for this, so Otto is asking first.",
+    "Type \u201cDana Ruiz\u201d into \u201cNombre y apellidos\u201d.",
+    "Choose \u201cBásico\u201d in \u201cTarifa\u201d.",
+    "Click \u201cPagar 43,20 €\u201d.",
+  ];
+  for (const line of lines) expect(screen.getByText(line)).toBeDefined();
+  // The numbers that the page has for them say nothing to a person.
+  const shown = screen.getByRole("region", { name: "Waiting for you" });
+  expect(shown.textContent).not.toMatch(/\be12\b|s-41|Ref scope/i);
+});
+
+test("a card the check opens says why, quotes its note and names what runs", async () => {
+  const card = cards.find((c) => c.story === "Checked Command")!;
+  server.use(
+    http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
+      HttpResponse.json([card.review]),
+    ),
+  );
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
+    </CopilotChatActionsProvider>,
+  );
+
+  const lines = [
+    "You didn't ask for this, so Otto is asking first.",
+    "The check's note: \u201cPublishes the site, though only a preview was asked for.\u201d",
+    "It runs code from /home/user/app/deploy.sh, which the check read.",
+  ];
+  for (const line of lines) expect(await screen.findByText(line)).toBeDefined();
+  expect(screen.queryByText(/Not sure this is safe/)).toBeNull();
 });

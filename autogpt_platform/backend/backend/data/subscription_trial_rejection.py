@@ -6,6 +6,7 @@ from enum import StrEnum
 class TrialRejectionReason(StrEnum):
     INTRO_OFFER_ALREADY_USED = "intro_offer_already_used"
     CARD_VERIFICATION_FAILED = "card_verification_failed"
+    PREPAID_CARD = "prepaid_card"
 
     @property
     def stripe_comment(self) -> str:

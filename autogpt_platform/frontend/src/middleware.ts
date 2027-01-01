@@ -1,6 +1,7 @@
 import { authMiddleware } from "@/lib/auth/middleware";
 import { SENTRY_TUNNEL_PATH } from "@/lib/sentry-tunnel";
 import { relaySentryEnvelope } from "@/lib/sentry-tunnel-middleware";
+import { isSharedPage, sharedPagePolicy } from "@/lib/share/page-policy";
 import {
   isPostHogProxyPath,
   proxyPostHogRequest,
@@ -23,7 +24,14 @@ export async function middleware(request: NextRequest) {
   const canonicalURL = getCanonicalURL(request);
   if (canonicalURL) return NextResponse.redirect(canonicalURL, 308);
 
-  return await authMiddleware(request);
+  const response = await authMiddleware(request);
+  if (isSharedPage(request.nextUrl.pathname)) {
+    response.headers.set(
+      "Content-Security-Policy",
+      sharedPagePolicy(request.headers.get("host")),
+    );
+  }
+  return response;
 }
 
 function getCanonicalURL(request: NextRequest) {
@@ -56,6 +64,8 @@ export const config = {
     // never serves one, so the admin gate still sees every admin path.
     "/admin/:path*",
     "/raise/:path*",
+    // Every shared page gets its policy here (next.config.mjs leaves it out).
+    "/share/:path*",
     /*
      * Match all request paths except for the ones starting with:
      * - /_next/static (static files)

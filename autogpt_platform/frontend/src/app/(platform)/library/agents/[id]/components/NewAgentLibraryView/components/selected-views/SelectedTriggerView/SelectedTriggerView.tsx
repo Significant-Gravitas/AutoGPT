@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Input } from "@/components/atoms/Input/Input";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
@@ -18,6 +19,7 @@ import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { WebhookTriggerCard } from "../SelectedTemplateView/components/WebhookTriggerCard";
 import { SelectedViewLayout } from "../SelectedViewLayout";
 import { SelectedTriggerActions } from "./components/SelectedTriggerActions";
+import { StoppedTriggerCard } from "./components/StoppedTriggerCard";
 import { useSelectedTriggerView } from "./useSelectedTriggerView";
 
 interface Props {
@@ -49,6 +51,7 @@ export function SelectedTriggerView({
     setCredentialValue,
     handleSaveChanges,
     isSaving,
+    lostLogin,
   } = useSelectedTriggerView({
     triggerId,
     agent,
@@ -112,6 +115,10 @@ export function SelectedTriggerView({
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
             <RunDetailHeader agent={agent} run={undefined} />
+            <PlanLine
+              organizationID={agent.organization_id ?? null}
+              className="px-4"
+            />
 
             <RunDetailCard title="Trigger Details">
               <div className="flex flex-col gap-2">
@@ -140,6 +147,9 @@ export function SelectedTriggerView({
                 template={trigger}
                 triggerSetupInfo={agent.trigger_setup_info}
               />
+            )}
+            {!trigger.webhook_id && (
+              <StoppedTriggerCard lostLogin={lostLogin} />
             )}
 
             {triggerConfigFields.length > 0 && (
@@ -192,6 +202,9 @@ export function SelectedTriggerView({
                         setCredentialValue(key, value!)
                       }
                       siblingInputs={{ ...inputs, ...triggerConfig }}
+                      // A trigger that is set up takes only a login the person
+                      // picks, not the only one left: a new name would save it.
+                      autoSelect={false}
                     />
                   ))}
                 </div>

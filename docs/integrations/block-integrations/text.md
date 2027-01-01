@@ -207,7 +207,7 @@ Generating personalized email messages by filling a template with customer-speci
 ## Get Current Date
 
 ### What it is
-This block outputs the current date with an optional offset.
+This block outputs the current date, as it is now, with an optional offset.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

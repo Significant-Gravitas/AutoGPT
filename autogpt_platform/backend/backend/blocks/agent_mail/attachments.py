@@ -20,10 +20,16 @@ from backend.sdk import (
     BlockSchemaInput,
     BlockSchemaOutput,
     CredentialsMetaInput,
+    Requests,
     SchemaField,
 )
 
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, _client, agent_mail
+
+
+async def _download(url: str) -> bytes:
+    """AgentMail answers with a signed link to the file, not the file itself."""
+    return (await Requests().get(url)).content
 
 
 class AgentMailGetMessageAttachmentBlock(Block):
@@ -88,13 +94,14 @@ class AgentMailGetMessageAttachmentBlock(Block):
         inbox_id: str,
         message_id: str,
         attachment_id: str,
-    ):
+    ) -> bytes:
         client = _client(credentials)
-        return await client.inboxes.messages.get_attachment(
+        attachment = await client.inboxes.messages.get_attachment(
             inbox_id=inbox_id,
             message_id=message_id,
             attachment_id=attachment_id,
         )
+        return await _download(attachment.download_url)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -106,16 +113,7 @@ class AgentMailGetMessageAttachmentBlock(Block):
                 message_id=input_data.message_id,
                 attachment_id=input_data.attachment_id,
             )
-            if isinstance(data, bytes):
-                encoded = base64.b64encode(data).decode()
-            elif isinstance(data, str):
-                encoded = base64.b64encode(data.encode("utf-8")).decode()
-            else:
-                raise TypeError(
-                    f"Unexpected attachment data type: {type(data).__name__}"
-                )
-
-            yield "content_base64", encoded
+            yield "content_base64", base64.b64encode(data).decode()
             yield "attachment_id", input_data.attachment_id
         except Exception as e:
             yield "error", str(e)
@@ -181,13 +179,14 @@ class AgentMailGetThreadAttachmentBlock(Block):
         inbox_id: str,
         thread_id: str,
         attachment_id: str,
-    ):
+    ) -> bytes:
         client = _client(credentials)
-        return await client.inboxes.threads.get_attachment(
+        attachment = await client.inboxes.threads.get_attachment(
             inbox_id=inbox_id,
             thread_id=thread_id,
             attachment_id=attachment_id,
         )
+        return await _download(attachment.download_url)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -199,16 +198,7 @@ class AgentMailGetThreadAttachmentBlock(Block):
                 thread_id=input_data.thread_id,
                 attachment_id=input_data.attachment_id,
             )
-            if isinstance(data, bytes):
-                encoded = base64.b64encode(data).decode()
-            elif isinstance(data, str):
-                encoded = base64.b64encode(data.encode("utf-8")).decode()
-            else:
-                raise TypeError(
-                    f"Unexpected attachment data type: {type(data).__name__}"
-                )
-
-            yield "content_base64", encoded
+            yield "content_base64", base64.b64encode(data).decode()
             yield "attachment_id", input_data.attachment_id
         except Exception as e:
             yield "error", str(e)

@@ -1,14 +1,30 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { act, cleanup, render } from "@/tests/integrations/test-utils";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { BuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/BuilderChatPanel";
 import { useBuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatPanel";
 import { InterviewChat } from "@/app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat";
 import { MemoryChatPanel } from "@/app/(platform)/settings/memory/components/MemoryChatPanel/MemoryChatPanel";
-import { ExpertChatDrawer } from "@/app/(platform)/team/components/ExpertChatDrawer/ExpertChatDrawer";
-import { useExpertChatDrawer } from "@/app/(platform)/team/components/ExpertChatDrawer/useExpertChatDrawer";
+import { ExpertChatDrawer } from "@/app/(platform)/experts/components/ExpertChatDrawer/ExpertChatDrawer";
+import { useExpertChatDrawer } from "@/app/(platform)/experts/components/ExpertChatDrawer/useExpertChatDrawer";
 import {
   getGetV2GetPendingReviewsForChatSessionMockHandler,
   getGetV2GetPendingReviewsForExecutionMockHandler,
@@ -20,6 +36,8 @@ import {
   MAIN_CHAT_CARD_TYPES,
   transcriptFor,
 } from "./chatSurfaceFixtures";
+
+const voice = vi.hoisted(() => ({ isOn: false }));
 
 vi.mock("@/app/(platform)/copilot/components/ChatInput/ChatInput", () => ({
   ChatInput: () => <textarea aria-label="Chat input" />,
@@ -34,7 +52,7 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
   ...(await importActual<
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
-  useGetFlag: () => false,
+  useGetFlag: () => voice.isOn,
 }));
 
 vi.mock(
@@ -43,7 +61,7 @@ vi.mock(
 );
 
 vi.mock(
-  "@/app/(platform)/team/components/ExpertChatDrawer/useExpertChatDrawer",
+  "@/app/(platform)/experts/components/ExpertChatDrawer/useExpertChatDrawer",
   () => ({ useExpertChatDrawer: vi.fn() }),
 );
 
@@ -57,7 +75,7 @@ interface Surface {
   name: string;
   /** The host that renders ChatMessagesContainer, relative to src/. */
   host: string;
-  mount: (messages: Messages) => void;
+  mount: (messages: Messages, organizationId?: string) => void;
   /** Cards this surface shows its own way on purpose, each with the text it
    *  shows in their place. */
   ownCards?: Record<string, RegExp>;
@@ -74,7 +92,7 @@ interface Surface {
 const MAIN: Surface = {
   name: "main chat",
   host: "app/(platform)/copilot/components/ChatContainer/ChatContainer.tsx",
-  mount: (messages) =>
+  mount: (messages, organizationId) =>
     render(
       <ChatContainer
         {...{
@@ -87,6 +105,7 @@ const MAIN: Surface = {
         status="ready"
         error={undefined}
         sessionId={SESSION_ID}
+        sessionOrganizationId={organizationId}
         isLoadingSession={false}
         isCreatingSession={false}
         onCreateSession={vi.fn()}
@@ -102,7 +121,7 @@ const OTHER_SURFACES: Surface[] = [
   {
     name: "memory settings chat",
     host: "app/(platform)/settings/memory/components/MemoryChatPanel/MemoryChatPanel.tsx",
-    mount: (messages) =>
+    mount: (messages, organizationId) =>
       render(
         <MemoryChatPanel
           scopeName="Otto"
@@ -110,12 +129,14 @@ const OTHER_SURFACES: Surface[] = [
           isStarting={false}
           startError={false}
           sessionId={SESSION_ID}
+          organizationId={organizationId ?? null}
           messages={messages}
           status="ready"
           error={undefined}
           queuedMessages={[]}
           isTurnSettling={false}
           onSend={async () => {}}
+          onBackendTurn={vi.fn()}
           onStop={vi.fn()}
           onRetry={vi.fn()}
           onClose={vi.fn()}
@@ -125,7 +146,7 @@ const OTHER_SURFACES: Surface[] = [
   {
     name: "builder chat",
     host: "app/(platform)/build/components/BuilderChatPanel/BuilderChatPanel.tsx",
-    mount: (messages) => {
+    mount: (messages, organizationId) => {
       vi.mocked(useBuilderChatPanel).mockReturnValue({
         isOpen: true,
         handleToggle: vi.fn(),
@@ -138,23 +159,34 @@ const OTHER_SURFACES: Surface[] = [
         queuedMessages: [],
         isTurnSettling: false,
         isBootstrapping: false,
+        chatPlan: {
+          isOff: false,
+          offReason: null,
+          hint: null,
+          isLoading: false,
+        },
         revertTargetVersion: null,
         handleRevert: vi.fn(),
         bindError: null,
         bootstrapError: null,
         retryBind: vi.fn(),
         retryBootstrap: vi.fn(),
-        tenantScope: { organizationId: null, teamId: null, isReady: true },
+        tenantScope: {
+          organizationId: organizationId ?? null,
+          teamId: null,
+          isReady: true,
+        },
       } as unknown as ReturnType<typeof useBuilderChatPanel>);
       render(<BuilderChatPanel />);
     },
   },
   {
     name: "team expert chat drawer",
-    host: "app/(platform)/team/components/ExpertChatDrawer/ExpertChatDrawer.tsx",
-    mount: (messages) => {
+    host: "app/(platform)/experts/components/ExpertChatDrawer/ExpertChatDrawer.tsx",
+    mount: (messages, organizationId) => {
       vi.mocked(useExpertChatDrawer).mockReturnValue({
         sessionId: SESSION_ID,
+        chatScope: { organizationId: organizationId ?? null, teamId: null },
         startNewThread: vi.fn(),
         messages,
         status: "ready",
@@ -200,6 +232,7 @@ const OTHER_SURFACES: Surface[] = [
         <InterviewChat
           draftKey="test-interview-draft"
           sessionId={SESSION_ID}
+          isSendHeld={false}
           messages={messages}
           status="ready"
           error={undefined}
@@ -215,6 +248,7 @@ const OTHER_SURFACES: Surface[] = [
           canFinishEarly={false}
           isLeaving={false}
           finishFailure={null}
+          isNarrow={false}
           onSend={async () => {}}
           onStop={vi.fn()}
           onAskToFinish={vi.fn()}
@@ -400,6 +434,38 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
         );
         cleanup();
       }
+    },
+  );
+
+  it.each([MAIN, ...OTHER_SURFACES].filter((surface) => !surface.hidesFooters))(
+    "says in the $name why the server reads nothing aloud",
+    async ({ mount }) => {
+      voice.isOn = true;
+      openCompany();
+      onTestFinished(() => {
+        voice.isOn = false;
+        leaveCompany();
+      });
+      servePlan("canceled");
+      mount(
+        [
+          { id: "u-1", role: "user", parts: [{ type: "text", text: "Who?" }] },
+          {
+            id: "a-1",
+            role: "assistant",
+            parts: [{ type: "text", text: "Call Northwind." }],
+          },
+        ],
+        "org-acme",
+      );
+
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("button", { name: "Read aloud" })
+            .closest('[data-testid="read-only-reason"]'),
+        ).not.toBeNull(),
+      );
     },
   );
 });

@@ -71,10 +71,13 @@ from backend.sdk import (
     CredentialsMetaInput,
     SchemaField,
 )
+from backend.blocks._person import PersonUse
 from ._config import my_provider
 
 
 class MyBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = my_provider.credentials_field(
             description="API credentials for My Provider"
@@ -215,7 +218,7 @@ Create an OAuth handler in `_oauth.py`: a subclass of `BaseOAuthHandler` (export
 
 ### Webhook Support
 
-Create a webhook manager in `_webhook.py`: a subclass of `BaseWebhooksManager` (exported by `backend.sdk`) that implements `validate_payload`, `_register_webhook` and `_deregister_webhook`. Override `verify_signature` too if the service signs its deliveries. [`airtable/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/airtable/_webhook.py) is an example. For a webhook the user sets up by hand at the service, subclass `ManualWebhookManagerBase` instead, as [`generic_webhook/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/generic_webhook/_webhook.py) does.
+Create a webhook manager in `_webhook.py`: a subclass of `BaseWebhooksManager` (exported by `backend.sdk`) that implements `validate_payload`, `_register_webhook` and `_deregister_webhook`. Override `verify_signature` too if the service signs its deliveries, and `event_id` if it sends an event again when it gets no answer in time, so that a workflow runs once per event. [`airtable/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/airtable/_webhook.py) is an example. For a webhook the user sets up by hand at the service, subclass `ManualWebhookManagerBase` instead, as [`generic_webhook/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/generic_webhook/_webhook.py) does.
 
 ## File Organization
 
@@ -354,6 +357,7 @@ poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[MyBl
 - [ ] Implement block class with Input/Output schemas
 - [ ] Generate the block ID (a version 4 UUID) once and paste it in as a string
 - [ ] Declare the block's effect with `effect=BlockEffect.…`
+- [ ] Declare what it does with the person it runs for with `person_use = PersonUse.…`; until then, experts that a team owns can't use it ([how to choose](new_blocks.md#what-belongs-to-the-person))
 - [ ] Choose appropriate block categories
 - [ ] Implement `async run()` method
 - [ ] Handle errors with `BlockInputError`/`BlockExecutionError` (don't wrap in try/except)

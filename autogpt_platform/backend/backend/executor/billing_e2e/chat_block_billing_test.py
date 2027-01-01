@@ -13,9 +13,6 @@ count of the calls it served.
 An empty wallet can't start such a block from a chat either.
 """
 
-import asyncio
-import os
-import sys
 import textwrap
 from typing import Any, Self
 from uuid import uuid4
@@ -37,19 +34,19 @@ from backend.copilot.tools.run_block import RunBlockTool
 from backend.data import credit
 from backend.data import graph as graph_model
 from backend.data.credit import UserCredit
-from backend.data.execution import GraphExecutionEntry, get_graph_execution
+from backend.data.execution import (
+    ExecutionStatus,
+    GraphExecutionEntry,
+    get_graph_execution,
+)
 from backend.data.user import get_or_create_user
+from backend.executor.executor_pod_test_support import SHOWN, run_pod
 from backend.integrations import credentials_store
 from backend.util.llm import providers
 from backend.util.settings import Settings
 from backend.util.test import SpinTestServer
 
-from .agent_run_billing_test import (
-    POD_RPC_RETRY_ENV,
-    _free_port,
-    _kill_process_tree,
-    _start_run,
-)
+from .agent_run_billing_test import _start_run
 
 MODEL = LLMModel("cohere/command-a-03-2025")
 COST_PER_CALL_USD = 0.075
@@ -64,7 +61,7 @@ EXECUTOR_POD = textwrap.dedent(
     import os, sys, threading, uuid
 
     from backend.data import redis_client
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import GraphExecutionEntry
     from backend.executor.cluster_lock import ClusterLock
     from backend.executor.manager import execute_graph, init_worker
@@ -72,7 +69,7 @@ EXECUTOR_POD = textwrap.dedent(
 
     providers.OPENROUTER_BASE_URL = os.environ["BILLING_E2E_OPENROUTER_URL"]
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
-    with DatabaseManager():
+    with database_service():
         init_worker()
         lock = ClusterLock(
             redis=redis_client.get_redis(),
@@ -153,7 +150,7 @@ async def test_a_block_priced_on_usage_costs_the_same_from_a_chat_as_in_a_workfl
     async with FakeOpenRouter() as openrouter:
         monkeypatch.setattr(providers, "OPENROUTER_BASE_URL", openrouter.url)
         run_entry = await _start_run(graph, workflow_user, monkeypatch)
-        await _run_on_an_executor_pod(run_entry, openrouter.url)
+        pod_output = await _run_on_an_executor_pod(run_entry, openrouter.url)
         chat_replies = [
             await _run_from_a_chat(
                 chat_user, AITextGeneratorBlock(), {"prompt": f"Say hi to {n}."}
@@ -164,8 +161,24 @@ async def test_a_block_priced_on_usage_costs_the_same_from_a_chat_as_in_a_workfl
     run = await get_graph_execution(
         workflow_user, GraphExecutionEntry.model_validate_json(run_entry).graph_exec_id
     )
+    # How the run went first: the pod exits 0 for a run it skipped, stopped or
+    # failed too, and a node that fails doesn't fail the run, so both checks
+    # below say how it ended and what the pod logged.
+    assert run is not None, pod_output[-6000:]
+    how_it_went = (
+        f"The run ended {run.status.value}, error: "
+        f"{run.stats.error if run.stats else None}, node errors: "
+        f"{run.stats.node_error_count if run.stats else None}. The pod said:\n"
+        f"{pod_output[-6000:]}"
+    )
+    assert run.status == ExecutionStatus.COMPLETED, how_it_went
+    # A node that fails after its model call leaves the run COMPLETED, and the
+    # call count and the bill below would still add up.
+    assert run.stats is not None, how_it_went
+    assert run.stats.error is None, how_it_went
+    assert run.stats.node_error_count == 0, how_it_went
     # Every run reached the model: three nodes and three chat calls.
-    assert openrouter.calls == 2 * RUNS
+    assert openrouter.calls == 2 * RUNS, how_it_went
     assert all(isinstance(reply, BlockOutputResponse) for reply in chat_replies)
     # 3 runs at 12 credits each: both wallets paid 36, and the run page
     # shows what the workflow's wallet paid.
@@ -274,30 +287,16 @@ async def _run_from_a_chat(
 
 async def _run_on_an_executor_pod(
     run_entry: str, openrouter_url: str, script: str = EXECUTOR_POD
-) -> None:
-    pod = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
+) -> str:
+    """Run the pod to its end and return what it printed."""
+    code, printed = await run_pod(
         script,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env={
-            **os.environ,
-            **POD_RPC_RETRY_ENV,
+        run_entry,
+        {
             "ENABLE_CREDIT": "true",
-            "DATABASE_API_PORT": str(_free_port()),
             "OPEN_ROUTER_API_KEY": PLATFORM_OPENROUTER_KEY,
             "BILLING_E2E_OPENROUTER_URL": openrouter_url,
         },
     )
-    try:
-        output, _ = await asyncio.wait_for(pod.communicate(run_entry.encode()), 600)
-    except BaseException:
-        # A run that hangs or is cancelled must not outlive the test, and
-        # neither must the database service the pod started.
-        if pod.returncode is None:
-            _kill_process_tree(pod.pid)
-            await pod.wait()
-        raise
-    assert pod.returncode == 0, output.decode(errors="replace")[-6000:]
+    assert code == 0, printed[-SHOWN:]
+    return printed

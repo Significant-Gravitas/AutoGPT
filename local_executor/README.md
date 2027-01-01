@@ -44,9 +44,10 @@ The platform-side code (WebSocket route, `LocalPCShim`, `ShimConnectionManager`,
 
 Run the command for your operating system, on the computer you want AutoGPT
 to use. Nothing has to be installed first: no Python, no pipx, no Git. Your
-deployment serves the script, and its Local PC setup card (in a new chat's
-folder dialog, while no computer is connected) shows both commands with its
-own address in them.
+deployment serves the script. Its Local PC setup card (in a new chat's
+folder dialog, while no computer is connected) shows the macOS and Linux
+command with its own address in it, and for Windows a link to
+[the app](#the-windows-app) in the command's place.
 
 macOS or Linux:
 
@@ -463,6 +464,22 @@ the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
+
+**Which AutoGPT it connects to.** With no settings file the app connects
+to the hosted AutoGPT. For any other, its settings file
+(`%APPDATA%\autogpt-local-executor\config.toml`) names that AutoGPT's two
+addresses, `platform_url` and `platform_oauth_url`
+([Which platform](#which-platform)). The setup card of an AutoGPT that is
+not the hosted one gives a PowerShell line to run before the app is first
+opened: it puts the two addresses at the top of that file, takes out
+`platform_ws_url` if it is there, and keeps every other line. The app reads
+the file when it starts. The hosted
+AutoGPT's card gives the same line with its own two addresses, under
+"Connected this PC to another AutoGPT before?", which points a PC back at
+the hosted one. Taking those two lines out of the file (and
+`platform_ws_url`, if it is there) does the same. Either way, choose
+**Quit** in the icon's menu afterwards and open the app again from the
+Start menu.
 
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.
@@ -1200,6 +1217,35 @@ reinstalls of the shim for as long as that file is kept. Delete it and the
 platform sees a new computer, and each chat that was bound to the old one
 asks for its computer and folder again. See
 [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#machine-id).
+
+### Limiting how much runs at once
+
+Each computer decides how many commands it runs at the same time, and how
+busy its processor may be before it starts another. Set them in the config
+file or the environment; with none set, the computer behaves as it always
+did.
+
+| Setting | Environment | What it does |
+|---|---|---|
+| `max_concurrent_commands` | `AUTOGPT_SHIM_MAX_CONCURRENT_COMMANDS` | At most this many commands run at once (10 by default). |
+| `max_cpu_percent` | `AUTOGPT_SHIM_MAX_CPU_PERCENT` | New commands wait while the processor's load, smoothed over a few seconds, is above this many percent (1 to 100; off by default). |
+| `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits, in the order it came, before it is turned away (0 to 300; 0 turns it away at once, as before). The wait counts against the command's timeout, and a command is turned away rather than started with less than a second left to run. |
+
+Both limits apply together: a new command needs a free place and a load under
+the ceiling. While the processor has room, commands start as they come. Once
+its load is within the last quarter below the ceiling, those that can wait
+start about a second apart, so that each start shows in the load before the
+next. A command that waits too long is turned away with a message that
+says which limit held it (`SHIM_OVERLOADED`, `details.reason` is
+`command_commands_limit` or `command_load_limit`), so the chat can try again.
+Work that is already running is never stopped when a limit changes or the load
+rises. Several chats on one computer share the same limits.
+
+`autogpt-shim status` shows how many commands are running and waiting, and the
+processor's load next to its ceiling when one is set. Where the load can't be
+read, a ceiling holds nothing back, and the log says so once. On Linux and
+Windows the load is the processor's busy share; on macOS it is the one-minute
+load average as a share of the processors, which moves more slowly.
 
 ### Recording design preview (disabled)
 

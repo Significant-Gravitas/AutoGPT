@@ -19,34 +19,40 @@ export function CustomInterval({ value, onChange }: Props) {
     useCustomIntervalField({ interval: value, onChange });
 
   return (
-    <div className="flex items-end gap-3">
-      <Input
-        id="custom-interval-value"
-        label="Every"
-        type="number"
-        min={1}
-        max={CUSTOM_INTERVAL_MAX[value.unit]}
-        value={value.value}
-        onChange={handleValueChange}
-        onBlur={handleBlur}
-        error={error}
-        aria-invalid={error ? true : undefined}
-        className="max-w-24"
-        size="small"
-      />
-      <Select
-        id="custom-interval-unit"
-        label="Interval"
-        size="small"
-        value={value.unit}
-        onValueChange={handleUnitChange}
-        options={[
-          { label: "Minutes", value: "minutes" },
-          { label: "Hours", value: "hours" },
-          { label: "Days", value: "days" },
-        ]}
-        className="max-w-40"
-      />
+    // Input and Select fill their parent, so each gets a box of its own: a
+    // `max-w-*` on the field alone leaves the wrapper full width and shoves
+    // the unit select off the right edge of the dialog.
+    <div className="flex min-w-0 items-start gap-3">
+      <div className="w-24 shrink-0">
+        <Input
+          id="custom-interval-value"
+          label="Every"
+          type="number"
+          min={1}
+          max={CUSTOM_INTERVAL_MAX[value.unit]}
+          value={value.value}
+          onChange={handleValueChange}
+          onBlur={handleBlur}
+          error={error}
+          aria-invalid={error ? true : undefined}
+          size="small"
+          wrapperClassName="[&_[data-slot=input-error]]:whitespace-nowrap"
+        />
+      </div>
+      <div className="w-40 min-w-0 shrink">
+        <Select
+          id="custom-interval-unit"
+          label="Interval"
+          size="small"
+          value={value.unit}
+          onValueChange={handleUnitChange}
+          options={[
+            { label: "Minutes", value: "minutes" },
+            { label: "Hours", value: "hours" },
+            { label: "Days", value: "days" },
+          ]}
+        />
+      </div>
     </div>
   );
 }

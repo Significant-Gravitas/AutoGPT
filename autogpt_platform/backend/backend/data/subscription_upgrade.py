@@ -8,7 +8,7 @@ from prisma.enums import SubscriptionTier
 
 from backend.data.credit import _get_active_subscription, get_subscription_price_id
 from backend.data.redis_client import get_redis_async
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_upgrade_cache import subscription_upgrade_preview_key
 from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
@@ -72,7 +72,7 @@ async def _owned_subscription(user_id: str) -> UpgradeSubscription:
     raw = await _get_active_subscription(user.stripe_customer_id)
     if raw is None:
         raise UpgradePreviewUnavailable("No active paid subscription was found.")
-    sub = UpgradeSubscription.model_validate(raw)
+    sub = UpgradeSubscription.model_validate(stripe_dict(raw))
     if (
         sub.customer != user.stripe_customer_id
         or sub.status != "active"
@@ -97,24 +97,26 @@ async def _build_preview(
     if not price_id:
         raise UpgradePreviewUnavailable("Max is unavailable for this billing cycle.")
     price = UpgradePrice.model_validate(
-        await stripe_call(stripe.Price.retrieve_async, price_id)
+        stripe_dict(await stripe_call(stripe.Price.retrieve_async, price_id))
     )
     interval = "year" if request.billing_cycle == "yearly" else "month"
     if price.recurring.interval != interval or price.recurring.interval_count != 1:
         raise UpgradePreviewUnavailable("This price needs a billing review.")
     item = sub.items.data[0]
     invoice = UpgradeInvoicePreview.model_validate(
-        await stripe_call(
-            stripe.Invoice.create_preview_async,
-            customer=sub.customer,
-            subscription=sub.id,
-            subscription_details={
-                "items": [
-                    {"id": item.id, "price": price_id, "quantity": item.quantity}
-                ],
-                "proration_behavior": "always_invoice",
-                "proration_date": proration_date,
-            },
+        stripe_dict(
+            await stripe_call(
+                stripe.Invoice.create_preview_async,
+                customer=sub.customer,
+                subscription=sub.id,
+                subscription_details={
+                    "items": [
+                        {"id": item.id, "price": price_id, "quantity": item.quantity}
+                    ],
+                    "proration_behavior": "always_invoice",
+                    "proration_date": proration_date,
+                },
+            )
         )
     )
     if invoice.customer != sub.customer or invoice.currency != price.currency:

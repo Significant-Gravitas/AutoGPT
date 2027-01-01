@@ -239,4 +239,4 @@ Stripe references: [subscription update and payment behavior](https://docs.strip
 [invoice previews](https://docs.stripe.com/api/invoices/create_preview), and
 [invoice payment relationships](https://docs.stripe.com/api/invoice-payment).
 Product restrictions are described by the
-[coupon object](https://docs.stripe.com/api/coupons/object?api-version=2025-02-24.acacia).
+[coupon object](https://docs.stripe.com/api/coupons/object).

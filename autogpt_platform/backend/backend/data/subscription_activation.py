@@ -16,7 +16,7 @@ from backend.copilot.usage_activation import verify_activation_usage
 from backend.data import credit
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.pro_activation import get_usage_activation_state
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.subscription_activation_evidence import (
     INVOICE_REFERENCE,
     first_settled_invoice,
@@ -41,13 +41,13 @@ async def reconcile_paid_activation(
 ) -> PaidActivationResult | None:
     user = await User.prisma().find_unique_or_raise(where={"id": user_id})
     raw = await stripe_call(stripe.Subscription.retrieve_async, subscription_id)
-    verify_subscription_owner(user, dict(raw))
-    await credit.sync_subscription_from_stripe(dict(raw))
+    verify_subscription_owner(user, stripe_dict(raw))
+    await credit.sync_subscription_from_stripe(stripe_dict(raw))
     state = await get_usage_activation_state(user_id)
     if not state.ready or state.tier not in PAID_CONVERSION_TIERS:
         return None
     if raw.status != "active" or not await current_invoice_is_settled(
-        dict(raw), allow_proration=True
+        stripe_dict(raw), allow_proration=True
     ):
         return None
     async with transaction() as tx:
@@ -73,7 +73,7 @@ async def _reconcile_locked_activation(
         if row and row.stripeSubscriptionId == subscription_id
         else None
     )
-    current = dict(
+    current = stripe_dict(
         await stripe_call(stripe.Subscription.retrieve_async, subscription_id)
     )
     price_id = subscription_price_id(current)
@@ -183,13 +183,13 @@ async def _current_settled_invoice(
 
 
 async def _retrieve_invoice(invoice_id: str) -> dict:
-    invoice = dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+    invoice = stripe_dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
     if invoice.get("lines", {}).get("has_more"):
         lines = await stripe_call(
             stripe.Invoice.list_lines_async, invoice_id, limit=100
         )
         invoice["lines"] = {
-            "data": [dict(line) async for line in stripe_list_items(lines)],
+            "data": [stripe_dict(line) async for line in stripe_list_items(lines)],
             "has_more": False,
         }
     return invoice

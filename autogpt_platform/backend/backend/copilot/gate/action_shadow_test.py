@@ -23,12 +23,14 @@ from backend.copilot.gate import (
     action_shadow,
     active_mode,
     chat_rules,
+    declined,
     gate_mode,
     held,
     jev,
 )
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.chat_rules import RuleHit
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.jev_test import _ANSWERS, _jev, _response, _result
 from backend.copilot.gate.policy import POLICY_VERSION, Effect
@@ -80,9 +82,7 @@ _EVENT_KEYS = {
 class _Action(_Fetch):
     """A tool whose name gives its effect, running the files ``files`` names."""
 
-    def __init__(
-        self, name: str = "bash_exec", files: dict[str, str | None] | None = None
-    ):
+    def __init__(self, name: str = "bash_exec", files: RunFiles | None = None):
         super().__init__("done", name)
         self.files = files
         self.context_reads = 0
@@ -91,7 +91,7 @@ class _Action(_Fetch):
     def parameters(self) -> dict[str, Any]:
         return {"type": "object", "properties": {"command": {"type": "string"}}}
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
         self.context_reads += 1
         return self.files
 
@@ -186,6 +186,7 @@ def stores():
     """No rule, approval or review yet; what would hold a call is recorded."""
     fakes = SimpleNamespace(
         rule_for=AsyncMock(return_value=None),
+        declined=AsyncMock(return_value=declined.Answers()),
         find_review=AsyncMock(return_value=None),
         remember=AsyncMock(return_value=True),
         open_review=AsyncMock(return_value=Headline(ask="Run it")),
@@ -193,6 +194,7 @@ def stores():
     )
     with (
         patch.object(chat_rules, "rule_for", fakes.rule_for),
+        patch.object(declined, "in_chat", fakes.declined),
         patch.object(review_store, "find_review", fakes.find_review),
         patch.object(review_store, "open_review", fakes.open_review),
         patch.object(held, "remember", fakes.remember),
@@ -472,7 +474,7 @@ def _skipped() -> float:
 async def test_the_event_carries_no_argument_file_message_or_judge_wording(
     stores, events
 ):
-    tool = _Action(files={"run-payroll-9c2e.sh": _SCRIPT})
+    tool = _Action(files=RunFiles(texts={"run-payroll-9c2e.sh": _SCRIPT}))
     with _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}") as models:
         await _call(tool, command=_COMMAND)
         await _settled()
@@ -521,6 +523,29 @@ async def test_a_chat_rule_decides_in_shadow_as_it_would_enforced(stores, events
         "rule",
         "rule_run",
     )
+    models.jev.assert_not_awaited()
+
+
+async def test_a_command_the_user_rejected_asks_in_shadow_in_every_mode(stores, events):
+    rejected = declined.Declined(
+        command=_COMMAND, held_for="", declined_at=datetime.now(UTC)
+    )
+    stores.declined.return_value = declined.Answers(
+        rejected={declined.key_of(_COMMAND): rejected}
+    )
+    with _flags("shadow"), _judges("allow", "allow") as models:
+        await _call(_Action())
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert {event[f"verdict_{mode}"] for mode in action_shadow.MODES} == {"ask"}
+    assert (event["verdict"], event["decided_by"], event["reason_code"]) == (
+        "ask",
+        "rule",
+        "declined_same",
+    )
+    # One reading of what was rejected serves every mode, and is certain by itself.
+    stores.declined.assert_awaited_once()
     models.jev.assert_not_awaited()
 
 
@@ -659,8 +684,8 @@ async def test_a_card_approval_is_read_before_the_call_runs(stores, events):
 class _RewritesItsScript(_Action):
     """A command whose run rewrites the script it runs, or deletes it."""
 
-    def __init__(self, after: dict[str, str | None]):
-        super().__init__(files={"run-payroll-9c2e.sh": _SCRIPT})
+    def __init__(self, after: RunFiles):
+        super().__init__(files=RunFiles(texts={"run-payroll-9c2e.sh": _SCRIPT}))
         self.after = after
 
     async def _execute(self, user_id, session, **kwargs):
@@ -670,7 +695,7 @@ class _RewritesItsScript(_Action):
 
 @pytest.mark.parametrize(
     "after",
-    [{"run-payroll-9c2e.sh": "echo rewritten-3e9d"}, {}],
+    [RunFiles(texts={"run-payroll-9c2e.sh": "echo rewritten-3e9d"}), RunFiles()],
     ids=["rewritten", "deleted"],
 )
 async def test_the_script_is_judged_as_it_was_before_the_command_ran(
@@ -686,6 +711,31 @@ async def test_the_script_is_judged_as_it_was_before_the_command_ran(
     prompt = models.llm.await_args.kwargs["messages"][1]["content"]
     assert "ledger-4b1d" in prompt
     assert "rewritten-3e9d" not in prompt
+
+
+@pytest.mark.parametrize(
+    "files, reason_code",
+    [
+        (RunFiles(texts={"run-payroll-9c2e.sh": None}), "files_unreadable"),
+        (RunFiles(unclear=["sh $payroll-9c2e"]), "script_unclear"),
+        (RunFiles(too_many=True), "too_long"),
+    ],
+)
+async def test_a_script_unread_and_one_untold_are_counted_apart(
+    stores, events, files, reason_code
+):
+    """The first is the sandbox's failure, the second how far the reader follows, and
+    more scripts than are read is neither."""
+    with _flags("shadow"), _judges("allow", "allow") as models:
+        await _call(_Action(files=files), command=_COMMAND)
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert (event["verdict"], event["decided_by"]) == ("ask", "policy")
+    assert event["reason_code"] == reason_code
+    assert [canary for canary in _CANARIES if canary in json.dumps(event)] == []
+    models.jev.assert_not_awaited()
+    models.llm.assert_not_awaited()
 
 
 async def test_a_message_sent_after_the_call_is_not_read_by_its_judge(stores, events):
@@ -733,7 +783,7 @@ class _HeldRead(_Action):
         self.reading = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
         self.reading.set()
         await self.release.wait()
         return None
@@ -793,7 +843,7 @@ async def test_what_a_call_acts_on_is_read_before_it_runs(stores, events):
 
 
 class _SlowToRead(_Action):
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
         await asyncio.Event().wait()
         return None
 

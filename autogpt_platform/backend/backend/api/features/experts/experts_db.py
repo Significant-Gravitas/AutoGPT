@@ -76,6 +76,7 @@ from backend.api.features.experts.models import (
     HireResult,
     HireSurface,
     HireVia,
+    InstalledExpertWorkflow,
     RaiseAttachment,
     RaiseResult,
     decode_day_one,
@@ -111,8 +112,12 @@ from backend.api.features.experts.workflow_chain import (
     build_workflow_chain,
     integration_providers,
 )
+from backend.api.features.experts.workflow_once import (
+    Attached,
+    attach_library_workflow,
+    attach_marketplace_workflow,
+)
 from backend.api.features.library import db as library_db
-from backend.api.features.library import model as library_model
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.store import skill_db
 from backend.api.features.store.categories import category_match_values
@@ -159,7 +164,6 @@ from backend.data.expert_spend import (
 from backend.data.onboarding import complete_onboarding_step
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.tenancy import (
-    agent_graph_attachment_barrier,
     has_live_resource_access,
 )
 from backend.data.user import get_user_by_id
@@ -186,7 +190,7 @@ _SETUP_ATTEMPTS = 3
 _SETUP_RETRY_DELAY_SECONDS = 5
 
 
-def _raised_identity(name: str) -> str:
+def raised_identity(name: str) -> str:
     # f-string, not str.format on a template: user names may contain { or },
     # which str.format would choke on.
     return f"I'm {name}, an AI Expert created by you. I use your instructions to help with your work."
@@ -195,9 +199,14 @@ def _raised_identity(name: str) -> str:
 # Postgres promises no row order without this, so the profile's workflow grid
 # could reshuffle between loads; createdAt keeps the roster's authored order.
 _WORKFLOW_ORDER = [{"createdAt": "asc"}, {"id": "asc"}]
-# A row whose library agent the owner deleted would link to a page that 404s.
+# A template workflow has no LibraryAgent until hired (template rows always
+# carry storeListingVersionId), whereas a row whose library agent was deleted
+# (or orphaned with both source columns NULL) would link to a page that 404s.
 LIVE_WORKFLOWS: prisma.types.ExpertWorkflowWhereInput = {
-    "OR": [{"libraryAgentId": None}, {"LibraryAgent": {"is": {"isDeleted": False}}}]
+    "OR": [
+        {"libraryAgentId": None, "NOT": [{"storeListingVersionId": None}]},
+        {"LibraryAgent": {"is": {"isDeleted": False}}},
+    ]
 }
 
 _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
@@ -206,7 +215,7 @@ _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     "LibraryAgent": {"include": {"AgentGraph": {"include": {"Nodes": True}}}},
     "StoreListingVersion": True,
 }
-_WORKFLOW_INCLUDE = {
+WORKFLOW_INCLUDE = {
     "Workflows": {
         "where": LIVE_WORKFLOWS,
         "include": _WORKFLOW_ROW_INCLUDE,
@@ -306,7 +315,7 @@ def _library_agent_labels(
     )
 
 
-def _to_model(
+def to_model(
     row: prisma.models.Expert,
     latest_run: prisma.models.AgentGraphExecution | None = None,
     weekly_spend: int = 0,
@@ -462,19 +471,19 @@ async def list_all_templates(
         where=_template_where(search_query, category),
         include=_TEMPLATE_WORKFLOW_INCLUDE,
     )
-    return [_to_model(row) for row in rows]
+    return [to_model(row) for row in rows]
 
 
 async def get_template(template_id: str, user_id: str | None = None) -> Expert | None:
     """One live roster template, read by id rather than found in the roster."""
     row = await _visible_template(template_id, user_id, _TEMPLATE_WORKFLOW_INCLUDE)
-    return _to_model(row) if row else None
+    return to_model(row) if row else None
 
 
 async def _visible_template(
     template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
-    row = await _template_row(template_id, include)
+    row = await template_row(template_id, include)
     if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
         return None
     return row
@@ -493,11 +502,11 @@ async def get_held_template(template_id: str, user_id: str) -> Expert | None:
     )
     if not held:
         return None
-    row = await _template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
-    return _to_model(row) if row else None
+    row = await template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
+    return to_model(row) if row else None
 
 
-async def _template_row(
+async def template_row(
     template_id: str, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
     """One live template, hidden or not: callers filter it."""
@@ -623,6 +632,15 @@ async def _short_window_spends(
     return dict(await asyncio.gather(*(read(row) for row in wanted)))
 
 
+async def expert_team_names(user_id: str, expert_ids: list[str]) -> dict[str, str]:
+    """The name of the team each of these experts of *user_id*'s is in."""
+    rows = await prisma.models.Expert.prisma().find_many(
+        where={**owner_access_where(user_id), "id": {"in": expert_ids}},
+        include={"Team": True},
+    )
+    return {row.id: row.Team.name for row in rows if row.Team}
+
+
 async def list_experts(
     user_id: str,
     *,
@@ -658,14 +676,14 @@ async def list_experts(
         include=_ROSTER_WORKFLOW_INCLUDE,
     )
     if not with_metrics:
-        return [_to_model(row) for row in rows]
+        return [to_model(row) for row in rows]
     latest_runs = await _latest_runs([row.id for row in rows])
     weekly_spends = await _weekly_spends([row.id for row in rows])
     spend_read_at = spend_now()
     short_spends = await _short_window_spends(rows, spend_read_at)
     credential_providers = await _credential_providers(user_id, rows)
     return [
-        _to_model(
+        to_model(
             row,
             latest_runs.get(row.id),
             weekly_spends.get(row.id, 0),
@@ -834,7 +852,7 @@ async def get_expert(
         where["isArchived"] = False
     row = await prisma.models.Expert.prisma().find_first(
         where=where,
-        include=_WORKFLOW_INCLUDE if include_workflows else None,
+        include=WORKFLOW_INCLUDE if include_workflows else None,
     )
     if (
         row is None
@@ -847,7 +865,7 @@ async def get_expert(
     latest_runs = await _latest_runs([row.id])
     spend_read_at = spend_now()
     short_spends = await _short_window_spends([row], spend_read_at)
-    expert = _to_model(
+    expert = to_model(
         row,
         latest_runs.get(row.id),
         await get_weekly_spend(row.id),
@@ -878,7 +896,7 @@ async def list_expert_runs(
             **owner_access_where(user_id),
             "isArchived": False,
         },
-        include=_WORKFLOW_INCLUDE,
+        include=WORKFLOW_INCLUDE,
     )
     if expert is None:
         raise ExpertNotFoundError(expert_id)
@@ -1196,7 +1214,7 @@ async def check_private_expert(user_id: str, expert_id: str) -> CheckedExpert:
     row = await _active_private_expert_row(user_id, expert_id)
     organization_id, team_id = await _private_expert_owner_scope(user_id, row)
     return CheckedExpert(
-        expert=_to_model(row), organization_id=organization_id, team_id=team_id
+        expert=to_model(row), organization_id=organization_id, team_id=team_id
     )
 
 
@@ -1261,7 +1279,7 @@ async def _hire_expert_impl(
     organization_id: str | None = None,
     via: HireVia | None = None,
 ) -> HireResult:
-    template = await _template_row(template_id, _WORKFLOW_INCLUDE)
+    template = await template_row(template_id, WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
     # A template the user may not see takes no new hire, but a hire of it they
@@ -1274,37 +1292,13 @@ async def _hire_expert_impl(
         user_id, organization_id
     )
 
-    # Copy the plain description, never the template's sample envelope: a hire
-    # that skips the voice pick must not leave raw JSON in the prompt, and the
-    # pick (when made) overwrites this via the soul PATCH anyway.
-    presentation = template_presentation(template)
-    template_voice, _ = decode_voice_preferences(template.voicePreferences)
     create_data: prisma.types.ExpertCreateInput = {
+        **template_copy(template, name),
         "ownerUserId": user_id,
-        "name": name or template.name,
-        "avatarUrl": presentation["avatarUrl"],
-        "color": template.color,
-        "role": template.role,
-        "jobTitle": template.jobTitle,
-        "tagline": presentation["tagline"],
-        "bio": presentation["bio"],
-        # The bundled installs below record each name, so the row lists only
-        # skills the hire actually owns.
-        "skills": [],
-        "categories": template.categories or [],
-        # No dayOne: it is the template's pre-hire promise, not the hire's.
-        "identity": presentation["identity"],
-        "voicePreferences": template_voice,
-        "boundaries": template.boundaries,
-        "sourceTemplateId": template.id,
         "organizationId": organization_id,
         "teamId": team_id,
         "visibility": ResourceVisibility.PRIVATE,
     }
-    if template.toolProfile is not None:
-        create_data["toolProfile"] = template.toolProfile
-    create_data["setupStatus"] = prisma.enums.ExpertSetupStatus.INSTALLING
-    create_data["setupStartedAt"] = datetime.now(UTC)
 
     try:
         expert, state = await _reserve_hired_expert(
@@ -1342,7 +1336,7 @@ async def _hire_expert_impl(
         )
     # A hire that runs setup is counted by its job, once its preloads are
     # known; an idempotent re-hire of an already-active expert is not a hire.
-    if state == "created" or await _claim_setup(expert.id):
+    if state == "created" or await claim_setup(expert.id):
         spawn_background_task(
             _run_hire_setup(
                 user_id,
@@ -1358,7 +1352,42 @@ async def _hire_expert_impl(
             expert = await _reload_expert(expert)
     elif state == "revived":
         _emit_expert_hired(user_id, expert, template.id, 0, surface, via)
-    return HireResult.of(_to_model(expert), joined=state != "existing")
+    return HireResult.of(to_model(expert), joined=state != "existing")
+
+
+def template_copy(
+    template: prisma.models.Expert, name: str | None
+) -> prisma.types.ExpertCreateInput:
+    """What a new hire of *template* takes from it, its setup just started.
+    Who owns the hire and where it lives are the caller's to add."""
+    # Copy the plain description, never the template's sample envelope: a hire
+    # that skips the voice pick must not leave raw JSON in the prompt, and the
+    # pick (when made) overwrites this via the soul PATCH anyway.
+    presentation = template_presentation(template)
+    template_voice, _ = decode_voice_preferences(template.voicePreferences)
+    copied: prisma.types.ExpertCreateInput = {
+        "name": name or template.name,
+        "avatarUrl": presentation["avatarUrl"],
+        "color": template.color,
+        "role": template.role,
+        "jobTitle": template.jobTitle,
+        "tagline": presentation["tagline"],
+        "bio": presentation["bio"],
+        # The bundled installs record each name, so the row lists only skills
+        # the hire actually owns.
+        "skills": [],
+        "categories": template.categories or [],
+        # No dayOne: it is the template's pre-hire promise, not the hire's.
+        "identity": presentation["identity"],
+        "voicePreferences": template_voice,
+        "boundaries": template.boundaries,
+        "sourceTemplateId": template.id,
+        "setupStatus": prisma.enums.ExpertSetupStatus.INSTALLING,
+        "setupStartedAt": datetime.now(UTC),
+    }
+    if template.toolProfile is not None:
+        copied["toolProfile"] = template.toolProfile
+    return copied
 
 
 def _schedule_expert_memory(user_id: str, expert_id: str) -> None:
@@ -1398,12 +1427,12 @@ def _emit_expert_hired(
 
 async def _reload_expert(row: prisma.models.Expert) -> prisma.models.Expert:
     refreshed = await prisma.models.Expert.prisma().find_unique(
-        where={"id": row.id}, include=_WORKFLOW_INCLUDE
+        where={"id": row.id}, include=WORKFLOW_INCLUDE
     )
     return refreshed or row
 
 
-async def _claim_setup(expert_id: str) -> bool:
+async def claim_setup(expert_id: str) -> bool:
     """Take the setup lease of a hire whose setup failed or whose job died.
 
     One conditional update, so two concurrent re-hires start one job.
@@ -1464,8 +1493,8 @@ async def _run_hire_setup(
     if failures is None:
         failed_preloads = await _uninstalled_preloads(expert_id, template_id)
         failures = failed_preloads
-    settled = await prisma.models.Expert.prisma().update(
-        where={"id": expert_id},
+    settled = await prisma.models.Expert.prisma().update_many(
+        where={"id": expert_id, **owned_rows_where(user_id)},
         data={
             "setupStatus": (
                 prisma.enums.ExpertSetupStatus.READY
@@ -1475,9 +1504,12 @@ async def _run_hire_setup(
             "setupFailures": failures or [],
         },
     )
-    if count_hire and settled is not None:
+    if not count_hire or not settled:
+        return
+    hire = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
+    if hire is not None:
         _emit_expert_hired(
-            user_id, settled, template_id, len(failed_preloads), surface, via
+            user_id, hire, template_id, len(failed_preloads), surface, via
         )
 
 
@@ -1485,18 +1517,38 @@ async def _uninstalled_preloads(expert_id: str, template_id: str) -> list[str]:
     """The template's preloads the hire still lacks, for a setup that never
     got far enough to name its failures."""
     template = await prisma.models.Expert.prisma().find_unique(
-        where={"id": template_id}, include=_WORKFLOW_INCLUDE
+        where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
-    installed = {
-        w.storeListingVersionId
-        for w in await prisma.models.ExpertWorkflow.prisma().find_many(
-            where={"expertId": expert_id}
-        )
-    }
+    has = await prisma.models.ExpertWorkflow.prisma().find_many(
+        where={"expertId": expert_id}, include={"LibraryAgent": True}
+    )
     return [
         w.StoreListingVersion.name if w.StoreListingVersion else w.storeListingVersionId
-        for w in (template.Workflows if template else None) or []
-        if w.storeListingVersionId and w.storeListingVersionId not in installed
+        for w in _lacking((template.Workflows if template else None) or [], has)
+        if w.storeListingVersionId
+    ]
+
+
+def _lacking(
+    preloads: list[prisma.models.ExpertWorkflow],
+    has: list[prisma.models.ExpertWorkflow],
+) -> list[prisma.models.ExpertWorkflow]:
+    """Which of a template's *preloads* a hire that *has* these lacks. A roster that
+    moved on to a newer version of one brings no second workflow."""
+    versions = {w.storeListingVersionId for w in has}
+    workflows = {
+        w.LibraryAgent.agentGraphId
+        for w in has
+        if w.LibraryAgent and not w.LibraryAgent.isDeleted
+    }
+    return [
+        w
+        for w in preloads
+        if w.storeListingVersionId not in versions
+        and (
+            w.StoreListingVersion is None
+            or w.StoreListingVersion.agentGraphId not in workflows
+        )
     ]
 
 
@@ -1506,24 +1558,22 @@ async def _install_hire_contents(
     """Install what the hire does not have yet; return the preloads, then
     the skills and routines, that still failed."""
     template = await prisma.models.Expert.prisma().find_unique(
-        where={"id": template_id}, include=_WORKFLOW_INCLUDE
+        where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
     expert = await prisma.models.Expert.prisma().find_unique(
         where={"id": expert_id},
-        include={"Workflows": True, "Routines": True},
+        include={
+            "Workflows": {"include": {"LibraryAgent": True}},
+            "Routines": True,
+        },
     )
     if template is None or expert is None:
         raise ExpertNotFoundError(expert_id)
-    installed_listings = {w.storeListingVersionId for w in expert.Workflows or []}
     installed_routines = {r.key for r in expert.Routines or []}
     failed_preloads = await _install_preloads(
         expert_id,
         user_id,
-        [
-            w
-            for w in template.Workflows or []
-            if w.storeListingVersionId not in installed_listings
-        ],
+        _lacking(template.Workflows or [], expert.Workflows or []),
     )
     failed = await _install_bundled_skills(
         user_id, expert_id, template_id, installed=set(expert.skills or [])
@@ -1564,7 +1614,7 @@ async def _reserve_hired_expert(
                 "sourceTemplateId": template_id,
                 "organizationId": organization_id,
             },
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
         if existing is not None:
             # Fail closed on a hire that would resolve to a non-PRIVATE row:
@@ -1588,7 +1638,7 @@ async def _reserve_hired_expert(
                     existing = await tx.expert.update(
                         where={"id": existing_id},
                         data=scope_data,
-                        include=_WORKFLOW_INCLUDE,
+                        include=WORKFLOW_INCLUDE,
                     )
                     if existing is None:
                         raise ExpertNotFoundError(existing_id)
@@ -1599,7 +1649,7 @@ async def _reserve_hired_expert(
             revived = await tx.expert.update(
                 where={"id": existing.id},
                 data={"isArchived": False, **scope_data},
-                include=_WORKFLOW_INCLUDE,
+                include=WORKFLOW_INCLUDE,
             )
             if revived is None:
                 raise ExpertNotFoundError(existing.id)
@@ -1610,7 +1660,7 @@ async def _reserve_hired_expert(
         await _ensure_active_expert_capacity(tx, user_id)
         created = await tx.expert.create(
             data=create_data,
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
         return created, "created"
 
@@ -1641,7 +1691,7 @@ async def _resume_revived_hire(row: prisma.models.Expert) -> prisma.models.Exper
     # Resume/reattach mutated pause state and workflow scheduleIds after `row`
     # was read — reload so the result isn't stale.
     refreshed = await prisma.models.Expert.prisma().find_unique(
-        where={"id": row.id}, include=_WORKFLOW_INCLUDE
+        where={"id": row.id}, include=WORKFLOW_INCLUDE
     )
     return refreshed or row
 
@@ -1656,8 +1706,8 @@ async def _rollback_revive(owner_user_id: str, expert_id: str) -> None:
         await scheduling.pause_expert_schedules(
             owner_user_id, expert_id, reason="Expert re-hire did not complete"
         )
-        await prisma.models.Expert.prisma().update(
-            where={"id": expert_id},
+        await prisma.models.Expert.prisma().update_many(
+            where={"id": expert_id, **owned_rows_where(owner_user_id)},
             data={"isArchived": True},
         )
         await scheduling.detach_expert_triggers(owner_user_id, expert_id)
@@ -1787,7 +1837,7 @@ async def create_raised_expert(
                         s for s in (expert.skills or []) if s not in dropped_skills
                     ]
                 },
-                include=_WORKFLOW_INCLUDE,
+                include=WORKFLOW_INCLUDE,
             )
             or expert
         )
@@ -1808,7 +1858,7 @@ async def create_raised_expert(
         if hydrated is None:
             raise ExpertNotFoundError(expert.id)
     else:
-        hydrated = _to_model(expert)
+        hydrated = to_model(expert)
     return RaiseResult(expert=hydrated, failed_attachments=failed_attachments)
 
 
@@ -1835,7 +1885,7 @@ async def _write_drafted_profile(
             },
         )
         return (
-            await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
+            await client.find_unique(where={"id": expert.id}, include=WORKFLOW_INCLUDE)
             or expert
         )
     except (prisma.errors.PrismaError, httpx.HTTPError):
@@ -1919,14 +1969,14 @@ async def _create_raised_expert_row(
                 "role": role or "",
                 "jobTitle": job_title,
                 "tagline": tagline,
-                "identity": about or _raised_identity(name),
+                "identity": about or raised_identity(name),
                 "voicePreferences": voice_preferences or "",
                 "boundaries": boundaries or "",
                 "weeklyBudget": weekly_budget,
                 "skills": skills or [],
                 "categories": categories or [],
             },
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
 
 
@@ -2013,11 +2063,7 @@ async def update_skills(
         for name in marketplace:
             if name.lower() not in {r.lower() for r in resolved}:
                 resolved.append(name)
-        for dropped in [n for n in current.values() if skill_name_key(n) in removed]:
-            # delete_user_skill drops the row name itself — except for a built-in,
-            # where it raises first and _detach_expert_skill swallows that.
-            await _detach_expert_skill(user_id, expert_id, dropped)
-            await remove_expert_skill_name(user_id, expert_id, dropped)
+        await _take_off(user_id, expert_id, row.skills or [], removed)
         # Per-name writes that each re-read the row, not one set computed up front:
         # the expert can append to its own row with store_skill while the copies
         # above run, and an overwrite from the pre-copy read would silently drop it.
@@ -2032,6 +2078,42 @@ async def update_skills(
     if expert is None:
         raise ExpertNotFoundError(expert_id)
     return expert
+
+
+async def remove_skills(
+    user_id: str, expert_id: str, names: list[str], *, keep: list[str]
+) -> Expert | None:
+    """Remove ``names`` from an expert. It can't add a skill, also when another
+    request changes the expert meanwhile, so it needs no plan.
+
+    Returns None and removes nothing if the expert doesn't carry every name in
+    ``keep``: the caller asks for more than a removal then."""
+    row = await _owned_active_expert(user_id, expert_id)
+    if row is None:
+        raise ExpertNotFoundError(expert_id)
+    carried = {skill_name_key(name) for name in row.skills or []}
+    if any(skill_name_key(name) not in carried for name in keep):
+        return None
+    try:
+        await _take_off(
+            user_id, expert_id, row.skills or [], {skill_name_key(n) for n in names}
+        )
+    finally:
+        await invalidate_skills_index_cache(user_id, expert_id)
+    expert = await get_expert(user_id, expert_id)
+    if expert is None:
+        raise ExpertNotFoundError(expert_id)
+    return expert
+
+
+async def _take_off(
+    user_id: str, expert_id: str, carried: list[str], removed: set[str]
+) -> None:
+    for name in [n for n in carried if skill_name_key(n) in removed]:
+        # delete_user_skill drops the row name itself — except for a built-in,
+        # where it raises first and _detach_expert_skill swallows that.
+        await _detach_expert_skill(user_id, expert_id, name)
+        await remove_expert_skill_name(user_id, expert_id, name)
 
 
 async def _resolve_marketplace_skill_name(store_listing_version_id: str) -> str:
@@ -2584,33 +2666,19 @@ async def _install_preloads(
     # Rows first, schedules second: creating a schedule resolves credentials
     # scoped to the expert, which seeds its allow-list from the workflows
     # installed so far. Interleaving would freeze that list after the first one.
-    installed: list[
-        tuple[
-            prisma.models.ExpertWorkflow,
-            prisma.models.ExpertWorkflow,
-            library_model.LibraryAgent,
-        ]
-    ] = []
+    installed: list[tuple[Attached, prisma.models.ExpertWorkflow]] = []
     for preload in preloads:
         if preload.storeListingVersionId is None:
             continue
         try:
-            library_agent = await library_db.add_store_agent_to_library(
-                preload.storeListingVersionId,
+            attached = await attach_marketplace_workflow(
                 user_id,
-                track_listing_added=False,
+                expert_id,
+                preload.storeListingVersionId,
                 organization_id=organization_id,
                 team_id=team_id,
+                schedule_cron=preload.scheduleCron,
             )
-            async with agent_graph_attachment_barrier(library_agent.graph_id):
-                row = await prisma.models.ExpertWorkflow.prisma().create(
-                    data={
-                        "expertId": expert_id,
-                        "storeListingVersionId": preload.storeListingVersionId,
-                        "libraryAgentId": library_agent.id,
-                        "scheduleCron": preload.scheduleCron,
-                    }
-                )
         except Exception:
             logger.exception(
                 f"Failed to install preload {preload.storeListingVersionId} "
@@ -2622,18 +2690,19 @@ async def _install_preloads(
                 else preload.storeListingVersionId
             )
             continue
-        installed.append((row, preload, library_agent))
-    for row, preload, library_agent in installed:
+        if attached.already_there is None:
+            installed.append((attached, preload))
+    for attached, preload in installed:
         if not preload.scheduleCron:
             continue
         listing = preload.StoreListingVersion
         await scheduling.create_workflow_schedule(
-            workflow_row_id=row.id,
+            workflow_row_id=attached.row.id,
             expert_id=expert_id,
             user_id=user_id,
             cron=preload.scheduleCron,
-            graph_id=library_agent.graph_id,
-            graph_version=library_agent.graph_version,
+            graph_id=attached.graph_id,
+            graph_version=attached.graph_version,
             name=listing.name if listing else "Expert workflow",
             user_timezone=user_timezone or "UTC",
         )
@@ -2688,12 +2757,13 @@ async def install_workflow(
     *,
     store_listing_version_id: str | None = None,
     library_agent_id: str | None = None,
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
     """Attach a workflow to a hired expert.
 
     Exactly one source: a marketplace listing version, or one of the caller's
     own library agents. The library path records no listing version, so an
-    agent that was never published is installable.
+    agent that was never published is installable. One workflow stands once on an
+    expert: another version of one that it has installs nothing, and the answer says so.
     """
     if bool(store_listing_version_id) == bool(library_agent_id):
         raise ValueError(
@@ -2721,7 +2791,7 @@ async def install_workflow(
 
 async def _install_library_workflow(
     user_id: str, expert_id: str, library_agent_id: str
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
     organization_id, team_id = await resolve_private_expert_tenancy(user_id, expert_id)
     library_agent = await prisma.models.LibraryAgent.prisma().find_first(
         where={
@@ -2735,19 +2805,9 @@ async def _install_library_workflow(
     if library_agent is None:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
 
-    # No listing version means the (expertId, storeListingVersionId) unique
-    # index cannot dedupe these rows — Postgres treats each NULL as distinct.
-    existing = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"expertId": expert_id, "libraryAgentId": library_agent_id},
-        include=_WORKFLOW_ROW_INCLUDE,
-    )
-    if existing is not None:
-        return _to_workflow_ref(existing)
-
-    row = await prisma.models.ExpertWorkflow.prisma().create(
-        data={"expertId": expert_id, "libraryAgentId": library_agent_id},
-        include=_WORKFLOW_ROW_INCLUDE,
-    )
+    attached = await attach_library_workflow(expert_id, library_agent)
+    if attached.already_there is not None:
+        return await _installed(attached)
     emit_funnel_event(
         user_id,
         PostHogEvent.WORKFLOW_INSTALLED_ON_EXPERT,
@@ -2757,64 +2817,55 @@ async def _install_library_workflow(
             "library_agent_id": library_agent_id,
         },
     )
-    return _to_workflow_ref(row)
+    return await _installed(attached)
 
 
 async def _install_marketplace_workflow(
     user_id: str, expert_id: str, store_listing_version_id: str
-) -> ExpertWorkflowRef:
-    existing = await prisma.models.ExpertWorkflow.prisma().find_first(
+) -> InstalledExpertWorkflow:
+    stale = await prisma.models.ExpertWorkflow.prisma().find_first(
         where={
             "expertId": expert_id,
             "storeListingVersionId": store_listing_version_id,
         },
-        include=_WORKFLOW_ROW_INCLUDE,
+        include={"LibraryAgent": True},
     )
-    if existing is not None:
-        if existing.LibraryAgent is not None and not existing.LibraryAgent.isDeleted:
-            return _to_workflow_ref(existing)
+    if stale is not None and (
+        stale.LibraryAgent is None or stale.LibraryAgent.isDeleted
+    ):
         # Its library copy was deleted: drop the stale row and its job, install afresh.
-        await remove_workflow(user_id, expert_id, existing.id)
+        await remove_workflow(user_id, expert_id, stale.id)
 
     organization_id, team_id = await resolve_private_expert_tenancy(user_id, expert_id)
-    library_agent = await library_db.add_store_agent_to_library(
-        store_listing_version_id,
+    attached = await attach_marketplace_workflow(
         user_id,
-        track_listing_added=False,
+        expert_id,
+        store_listing_version_id,
         organization_id=organization_id,
         team_id=team_id,
     )
-    async with agent_graph_attachment_barrier(library_agent.graph_id):
-        try:
-            row = await prisma.models.ExpertWorkflow.prisma().create(
-                data={
-                    "expertId": expert_id,
-                    "storeListingVersionId": store_listing_version_id,
-                    "libraryAgentId": library_agent.id,
-                },
-                include=_WORKFLOW_ROW_INCLUDE,
-            )
-        except prisma.errors.UniqueViolationError:
-            raced = await prisma.models.ExpertWorkflow.prisma().find_first(
-                where={
-                    "expertId": expert_id,
-                    "storeListingVersionId": store_listing_version_id,
-                },
-                include=_WORKFLOW_ROW_INCLUDE,
-            )
-            if raced is None:
-                raise
-            return _to_workflow_ref(raced)
-    emit_funnel_event(
-        user_id,
-        PostHogEvent.WORKFLOW_INSTALLED_ON_EXPERT,
-        {
-            "expert_id": expert_id,
-            "workflow_source": "marketplace",
-            "store_listing_version_id": store_listing_version_id,
-        },
+    if attached.already_there is None:
+        emit_funnel_event(
+            user_id,
+            PostHogEvent.WORKFLOW_INSTALLED_ON_EXPERT,
+            {
+                "expert_id": expert_id,
+                "workflow_source": "marketplace",
+                "store_listing_version_id": store_listing_version_id,
+            },
+        )
+    return await _installed(attached)
+
+
+async def _installed(attached: Attached) -> InstalledExpertWorkflow:
+    row = await prisma.models.ExpertWorkflow.prisma().find_unique(
+        where={"id": attached.row.id}, include=_WORKFLOW_ROW_INCLUDE
     )
-    return _to_workflow_ref(row)
+    if row is None:
+        raise NotFoundError("The workflow was removed from the expert meanwhile")
+    return InstalledExpertWorkflow(
+        **dict(_to_workflow_ref(row)), already_there=attached.already_there
+    )
 
 
 async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> list[str]:

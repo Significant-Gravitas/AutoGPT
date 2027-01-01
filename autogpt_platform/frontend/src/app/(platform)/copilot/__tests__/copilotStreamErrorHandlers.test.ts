@@ -266,6 +266,36 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "the backend's own message",
+      "[code:local_pc_executor_unavailable] Your Local PC executor isn't connected. Start it on your computer, then try again.",
+    ],
+    ["the code alone", "[code:local_pc_executor_unavailable]"],
+  ])(
+    "says a Local PC chat's computer isn't connected, given %s",
+    (_given, errorText) => {
+      const onRateLimit = vi.fn();
+      const onReconnect = vi.fn();
+      handleStreamError({
+        error: new Error(errorText),
+        onRateLimit,
+        onReconnect,
+        isUserStoppingRef: makeRef(false),
+      });
+
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your computer isn't connected",
+          description:
+            "Your Local PC executor isn't connected. Start it on your computer, then try again.",
+        }),
+      );
+      expect(onRateLimit).not.toHaveBeenCalled();
+      expect(onReconnect).not.toHaveBeenCalled();
+    },
+  );
+
   it("names a platform provider outage without routing it to a usage limit", () => {
     const onRateLimit = vi.fn();
     handleStreamError({

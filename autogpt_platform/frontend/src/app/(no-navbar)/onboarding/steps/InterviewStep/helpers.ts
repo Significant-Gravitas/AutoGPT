@@ -1,7 +1,24 @@
 import type { FinalizeResponse } from "@/app/api/__generated__/models/finalizeResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { isCallId } from "@/services/onboarding/voice-call-ticket";
-import type { UIMessage } from "ai";
+import type { UIDataTypes, UIMessage, UITools } from "ai";
+
+// Otto's first words, which the server writes into every interview as it
+// opens (ONBOARDING_INTERVIEW_OPENING in the backend's
+// copilot/onboarding_interview.py): shown while the chat loads, so a change
+// there is made here too.
+export const OPENING_MESSAGES: UIMessage<unknown, UIDataTypes, UITools>[] = [
+  {
+    id: "onboarding-interview-opening",
+    role: "assistant",
+    parts: [
+      {
+        type: "text",
+        text: "Hi, I'm Otto, an AI assistant here to help set up your team. What do you do, and what does your business or project look like?",
+      },
+    ],
+  },
+];
 
 // The stages the backend records once the interview takes no more turns.
 const ENDED_STAGES = new Set(["closed", "handed_off"]);

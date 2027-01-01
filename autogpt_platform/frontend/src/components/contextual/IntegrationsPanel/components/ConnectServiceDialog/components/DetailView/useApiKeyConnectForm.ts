@@ -11,12 +11,15 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { clearSignInFailure } from "@/lib/sign-in-failure";
+import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 
 import {
   apiKeyConnectSchema,
   dateInputToEndOfLocalDayUnix,
   type ApiKeyConnectFormValues,
 } from "./schema";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -27,6 +30,8 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers, hold, readyToMake } = useConnectingFor();
 
   const form = useForm<ApiKeyConnectFormValues>({
     resolver: zodResolver(apiKeyConnectSchema),
@@ -35,21 +40,29 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   });
 
   async function handleSubmit(values: ApiKeyConnectFormValues) {
+    const release = hold();
+    const request = pinToOpenOrg();
     setIsPending(true);
+    clearSignInFailure();
     try {
+      await readyToMake();
       // customMutator throws on non-2xx, so reaching this line means success.
       // Trust HTTP semantics rather than pinning to a specific 2xx code —
       // proxies / future backend changes can swap 201 ↔ 200 without this
       // breaking and silently failing in production.
-      const created = await postV1CreateCredentials(provider, {
+      const created = await postV1CreateCredentials(
         provider,
-        type: "api_key",
-        title: values.title,
-        api_key: values.apiKey,
-        expires_at: dateInputToEndOfLocalDayUnix(values.expiresAt),
-      });
+        {
+          provider,
+          type: "api_key",
+          title: values.title,
+          api_key: values.apiKey,
+          expires_at: dateInputToEndOfLocalDayUnix(values.expiresAt),
+        },
+        request,
+      );
 
-      toast({ title: "API key saved", variant: "success" });
+      if (!isForOthers) toast({ title: "API key saved", variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // Invalidation emits no cache event unless something already
       // subscribed to the credentials query.
@@ -58,7 +71,8 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
       // this; only the success payload carries an id.
       onSuccess("id" in created.data ? created.data : undefined);
     } catch (error) {
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(request)))
+        return;
       toast({
         title: "Couldn't save API key",
         description:
@@ -67,6 +81,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
       });
     } finally {
       setIsPending(false);
+      release();
     }
   }
 

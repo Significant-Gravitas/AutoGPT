@@ -18,6 +18,7 @@ from backend.api.external.middleware import (
     require_permission_in_organization,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT, READ_LIMIT
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.search.hybrid_search import bound_search_query
 from backend.api.utils.json_body import json_body_response
 from backend.blocks._base import AnyBlockSchema
@@ -51,9 +52,8 @@ from backend.executor.utils import (
 )
 from backend.integrations.webhooks.graph_lifecycle_hooks import before_graph_activate
 from backend.util.exceptions import InsufficientBalanceError
-from backend.util.models import MAX_PAGE
+from backend.util.models import MAX_PAGE, GraphVersion
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .integrations import integrations_router
 from .tools import tools_router
@@ -206,7 +206,7 @@ async def _run_direct_block(
     # with the caller's identity and timezone.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
+        user_timezone=user_timezone,
         organization_id=auth.organization_id,
         team_id=auth.team_id_restriction,
     )
@@ -282,7 +282,11 @@ async def create_graph(
         async with agent_graph_attachment_barrier(graph_model.id):
             # Validate BEFORE persisting so a credential issue can't leave the graph
             # and library agent half-saved.
-            graph_model = await before_graph_activate(graph_model, user_id=auth.user_id)
+            graph_model = await before_graph_activate(
+                graph_model,
+                user_id=auth.user_id,
+                organization_id=auth.organization_id,
+            )
 
             # Dual-write org/team tenancy to BOTH the graph and the library entry,
             # matching the internal create route. An org- or team-scoped API key must
@@ -312,7 +316,7 @@ async def create_graph(
 )
 async def execute_graph(
     graph_id: str,
-    graph_version: int,
+    graph_version: GraphVersion,
     node_input: Annotated[dict[str, Any], Body(..., embed=True, default_factory=dict)],
     auth: APIAuthorizationInfo = Security(
         require_permission_in_organization(APIKeyPermission.EXECUTE_GRAPH)
@@ -357,7 +361,19 @@ async def execute_graph(
         exact_scope=True,
     )
     execution_team_id = library_agent.team_id if library_agent else None
-    if library_agent is None and team_id is not None:
+    authorized_scope = library_agent is not None
+    if not authorized_scope and org_id is not None:
+        graph = await graph_db.get_graph(
+            graph_id,
+            graph_version,
+            user_id=auth.user_id,
+            organization_id=org_id,
+            team_id=team_id,
+        )
+        if graph and await runs_as_an_owner(graph, auth.user_id, org_id, team_id):
+            execution_team_id = graph.team_id
+            authorized_scope = True
+    if not authorized_scope and team_id is not None:
         grant = await resolve_graph_grant(
             auth.user_id,
             graph_id,
@@ -368,7 +384,8 @@ async def execute_graph(
         )
         if grant is not None:
             execution_team_id = grant.principalId
-    if library_agent is None and execution_team_id is None:
+            authorized_scope = True
+    if not authorized_scope:
         raise HTTPException(
             status_code=404,
             detail=f"Graph #{graph_id} is not available in this API key scope",

@@ -2,6 +2,7 @@
 Exa Agent blocks that manage runs: list, cancel, stop, delete, list events.
 """
 
+from backend.blocks._person import PersonUse
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
     APIKeyCredentials,
@@ -54,6 +55,8 @@ def _cursor_field() -> str | None:
 
 class ExaListAgentRunsBlock(Block):
     """List your team's Exa Agent runs, newest first."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
 
@@ -114,6 +117,8 @@ class ExaListAgentRunsBlock(Block):
 class ExaCancelAgentRunBlock(Block):
     """Cancel a queued or running Exa Agent run, discarding its results."""
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     refuses_platform_credentials = True
 
     class Input(BlockSchemaInput):
@@ -162,6 +167,8 @@ class ExaCancelAgentRunBlock(Block):
 
 class ExaStopAgentRunBlock(Block):
     """Finish an Exa Agent run early and keep what it has found."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
 
@@ -212,6 +219,8 @@ class ExaStopAgentRunBlock(Block):
 class ExaDeleteAgentRunBlock(Block):
     """Permanently delete a stored Exa Agent run."""
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     refuses_platform_credentials = True
 
     class Input(BlockSchemaInput):
@@ -256,6 +265,8 @@ class ExaDeleteAgentRunBlock(Block):
 
 class ExaListAgentRunEventsBlock(Block):
     """List the stored lifecycle events of an Exa Agent run."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
 

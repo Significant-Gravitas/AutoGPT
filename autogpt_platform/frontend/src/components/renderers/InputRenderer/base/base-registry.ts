@@ -5,6 +5,7 @@ import {
 } from "@rjsf/utils";
 import { AnyOfField } from "./anyof/AnyOfField";
 import { NumberField } from "./number/NumberField";
+import { ObjectField } from "./object/ObjectField";
 import { OneOfField } from "./oneof/OneOfField";
 import {
   ArrayFieldItemTemplate,
@@ -35,6 +36,7 @@ export function generateBaseFields(): RegistryFieldsType {
   return {
     AnyOfField,
     NumberField,
+    ObjectField,
     OneOfField,
     ArraySchemaField,
   };

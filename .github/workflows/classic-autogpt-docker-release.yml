@@ -50,7 +50,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: classic/
-          file: Dockerfile.autogpt
+          file: classic/Dockerfile.autogpt
           build-args: BUILD_TYPE=release
           load: true # save to docker images
           # push: true  # TODO: uncomment when this issue is fixed: https://github.com/moby/buildkit/issues/1555

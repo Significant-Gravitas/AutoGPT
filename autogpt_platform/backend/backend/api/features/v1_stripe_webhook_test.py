@@ -924,3 +924,109 @@ def _patch_session_listing(
 
 def _page(sessions: list, has_more: bool = False) -> MagicMock:
     return MagicMock(data=sessions, has_more=has_more)
+
+
+def _acacia_subscription() -> dict:
+    return {
+        "id": "sub_1",
+        "object": "subscription",
+        "customer": "cus_1",
+        "cancel_at_period_end": True,
+        "current_period_start": 1786608000,
+        "current_period_end": 1789200000,
+        "metadata": {"user_id": "user-1"},
+        "items": {"object": "list", "data": [{"id": "si_1", "price": {"id": "p"}}]},
+    }
+
+
+def _basil_subscription() -> dict:
+    subscription = _acacia_subscription()
+    [item] = subscription["items"]["data"]
+    for field in ("current_period_start", "current_period_end"):
+        item[field] = subscription.pop(field)
+    return subscription
+
+
+@pytest.mark.parametrize("payload", [_acacia_subscription(), _basil_subscription()])
+def test_a_signed_subscription_event_reaches_its_handlers_as_plain_dicts(
+    mocker: pytest_mock.MockFixture,
+    stub_lifecycle_emails: dict[str, AsyncMock],
+    payload: dict,
+) -> None:
+    """Through the SDK's own signature check and parsing, in the shape of
+    either API version a webhook endpoint can be pinned to. The handlers read
+    it with dict methods, nested objects included."""
+    sync = mocker.patch(
+        f"{_ROUTES}.sync_subscription_from_stripe", new_callable=AsyncMock
+    )
+    _patch_fresh_claim(mocker)
+
+    response = _post_signed(
+        mocker,
+        {
+            "id": "evt_1",
+            "object": "event",
+            "type": "customer.subscription.updated",
+            "data": {
+                "object": payload,
+                "previous_attributes": {"cancel_at_period_end": False},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    sync.assert_awaited_once_with(payload)
+    stub_lifecycle_emails["updated"].assert_awaited_once_with(
+        payload, {"cancel_at_period_end": False}
+    )
+    handled = sync.await_args.args[0]
+    assert type(handled["items"]["data"][0]["price"]) is dict
+
+
+@pytest.mark.parametrize(
+    "event_type,sdk_type,handler",
+    [
+        ("charge.dispute.created", stripe.Dispute, "handle_dispute"),
+        ("charge.dispute.closed", stripe.Dispute, "deduct_credits"),
+        ("refund.created", stripe.Refund, "deduct_credits"),
+    ],
+)
+def test_a_signed_refund_or_dispute_reaches_the_ledger_as_its_sdk_type(
+    mocker: pytest_mock.MockFixture,
+    event_type: str,
+    sdk_type: type,
+    handler: str,
+) -> None:
+    """The ledger tells a refund from a dispute by its type."""
+    handle = mocker.patch(f"{_ROUTES}.UserCredit.{handler}", new_callable=AsyncMock)
+    _patch_fresh_claim(mocker)
+
+    response = _post_signed(
+        mocker,
+        {
+            "id": "evt_1",
+            "object": "event",
+            "type": event_type,
+            "data": {"object": {"id": "x_1", "object": sdk_type.OBJECT_NAME}},
+        },
+    )
+
+    assert response.status_code == 200
+    [request] = handle.await_args.args
+    assert isinstance(request, sdk_type) and request.id == "x_1"
+
+
+def _post_signed(mocker: pytest_mock.MockFixture, event: dict):
+    mocker.patch(
+        f"{_ROUTES}.settings.secrets.stripe_webhook_secret", new=SIGNING_SECRET
+    )
+    payload = json.dumps(event)
+    return client.post(
+        "/credits/stripe_webhook",
+        content=payload,
+        headers={
+            "stripe-signature": stripe.WebhookSignature.generate_signature_header(
+                payload, SIGNING_SECRET
+            )
+        },
+    )

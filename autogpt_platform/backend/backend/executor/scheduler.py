@@ -123,11 +123,15 @@ from backend.copilot.permissions import (
     routine_disabled_tools,
 )
 from backend.copilot.scheduled_chats.notices import (
+    PLAN_RENEWAL_WAIT_DAYS,
     SkippedRun,
+    plan_organization,
     post_notice,
     schedule_title,
     skip_notice,
 )
+from backend.copilot.session_file_sweep import refusal as session_file_sweep_refusal
+from backend.copilot.session_file_sweep import sweep_session_files
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
@@ -166,6 +170,7 @@ from backend.executor.scheduler_models import (
 from backend.executor.scheduler_models import ScheduleInfo as ScheduleInfo
 from backend.executor.scheduler_models import _next_run_time_iso, _timezone_from_job
 from backend.executor.scheduler_shutdown import StopSafeBackgroundScheduler
+from backend.executor.team_routines import start_due_team_routines
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.monitoring import (
     flush_matured_alerts,
@@ -252,6 +257,11 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+# Less than the five minutes between two rounds.
+RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS = 4 * 60
+# As many as start at once, each at its own limit.
+TEAM_ROUTINES_TIMEOUT_SECONDS = 10 * 60
+SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
@@ -373,7 +383,7 @@ def run_async(
     back. By default the coroutine is left running after a timeout.
     ``cancel_on_timeout`` requests its cancellation (requested, not awaited:
     it stops at its next await, possibly after this returns); only callers
-    whose coroutine is safe to stop anywhere pass it, today the memory
+    whose coroutine is safe to stop anywhere pass it, such as the memory
     registry bridges. Graph dispatch is not: ``_add_graph_execution``
     creates the execution row before its remaining lookups, and cancelled
     there it leaves that row INCOMPLETE, never published or failed. Making
@@ -731,6 +741,48 @@ async def _routine_for_turn(args: "CopilotTurnJobArgs") -> ExpertRoutine | None:
     return routine
 
 
+# Switching a routine on makes its jobs, then writes their ids on its row. A job
+# due in between waits for the row, up to ten seconds, before it is judged; one
+# older than this was named by its row or never will be.
+_NEW_ROUTINE_JOB = timedelta(minutes=2)
+_ROUTINE_ROW_RECHECKS = 5
+_ROUTINE_ROW_RECHECK_SECONDS = 2
+
+
+async def _settled_routine_for_turn(
+    args: "CopilotTurnJobArgs",
+) -> ExpertRoutine | None:
+    """`_routine_for_turn`, read again while a job just made waits for its
+    routine's row to name it."""
+    routine = await _routine_for_turn(args)
+    for _ in range(_ROUTINE_ROW_RECHECKS):
+        if routine is None or _runs_on(routine, args) or not _is_new_routine_job(args):
+            break
+        await asyncio.sleep(_ROUTINE_ROW_RECHECK_SECONDS)
+        routine = await _routine_for_turn(args)
+    return routine
+
+
+def _runs_on(routine: ExpertRoutine, args: "CopilotTurnJobArgs") -> bool:
+    """Whether the routine is on and this job is one it runs on now. A job
+    from before jobs kept their id, or a row read through a server that
+    doesn't send the ids, can't be told apart, so it counts."""
+    if not routine.enabled:
+        return False
+    # A retry runs under a new id; the row holds the first one's.
+    job_id = args.routine_schedule_id or args.schedule_id
+    return (
+        job_id is None or routine.schedule_ids is None or job_id in routine.schedule_ids
+    )
+
+
+def _is_new_routine_job(args: "CopilotTurnJobArgs") -> bool:
+    return (
+        args.created_at is not None
+        and datetime.now(timezone.utc) - args.created_at < _NEW_ROUTINE_JOB
+    )
+
+
 async def _in_personal_default_team(
     args: "CopilotTurnJobArgs",
 ) -> "CopilotTurnJobArgs":
@@ -792,7 +844,7 @@ async def _execute_copilot_turn(**kwargs):
         await _execute_at_reset_turn(args, args.purpose)
         return
     try:
-        routine = await _routine_for_turn(args)
+        routine = await _settled_routine_for_turn(args)
     except _RoutineDeleted:
         # Deleting a routine removes its jobs first, but a job an earlier
         # switch-off could not delete is no longer on the row, so it outlives
@@ -807,6 +859,9 @@ async def _execute_copilot_turn(**kwargs):
         )
         return
     if args.routine_id is not None and routine is None:
+        # The next tick reads it again; a one-shot has none, so it gets one.
+        if args.run_at is not None:
+            await _reschedule_one_shot_after_routine_unreadable(args)
         return
     if routine is not None and routine.expert_id is None:
         if (
@@ -830,14 +885,27 @@ async def _execute_copilot_turn(**kwargs):
         organization_scope_was_persisted = True
         team_scope_was_persisted = True
         expert_scope_was_persisted = True
-    if routine is not None and not routine.enabled:
+    if routine is not None and not _runs_on(routine, args):
+        if _is_new_routine_job(args):
+            # Its row may still be on its way; the next fire settles it. A
+            # one-shot has no next fire, so it gets one.
+            logger.warning(
+                "Copilot turn schedule %s skipped — routine %s does not name it yet",
+                args.schedule_id,
+                routine.id[:12],
+            )
+            if args.run_at is not None:
+                await _reschedule_one_shot_before_its_routine_names_it(args)
+            return
         # Deleting a routine's jobs is best effort — the scheduler can refuse,
         # and a spent one-shot's row outlives its job either way. So "off" has
         # to mean something at fire time too, or a job that survived being
-        # switched off keeps running work its owner stopped. This is the
-        # fire-time lookup ``delete_routine_schedules`` defers to.
+        # switched off keeps running work its owner stopped. Switched on again
+        # since, the routine names its new jobs, and the old one would run its
+        # old prompt beside them. This is the fire-time lookup
+        # ``delete_routine_schedules`` defers to.
         logger.info(
-            "Copilot turn schedule %s skipped — routine %s is switched off; "
+            "Copilot turn schedule %s skipped — routine %s no longer runs on it; "
             "removing the schedule that outlived it",
             args.schedule_id,
             routine.id[:12],
@@ -1222,6 +1290,11 @@ async def _admit_scheduled_turn(
             if waits
             else "the one-shot is retried"
         )
+    elif (
+        refusal.kind == "plan_ended"
+        and job_args.plan_ended_wait_count >= _MAX_PLAN_ENDED_WAITS
+    ):
+        run, outcome = "waited_out", "the one-shot is dropped"
     else:
         run, outcome = "dropped", "the one-shot is dropped"
     # A one-shot moved to the window's reset is held back; any other fire
@@ -1270,6 +1343,7 @@ async def _tell_owner_why_skipped(
             if routine is not None
             else [args.cron] if args.cron else None
         ),
+        organization=await plan_organization(refusal, args.organization_id, run=run),
     )
     if notice is None:
         return
@@ -1336,9 +1410,10 @@ _MAX_USAGE_WAITS = 2
 # firing them all on the stroke of midnight.
 _USAGE_WAIT_SPREAD_SECONDS = 300
 # A one-shot whose organization's plan has ended checks again hourly, so it
-# runs within the hour of the renewal; it gives up after 90 days.
+# runs within the hour of the renewal; it gives up after 90 days, and its chat
+# is told.
 _PLAN_ENDED_RECHECK = timedelta(hours=1)
-_MAX_PLAN_ENDED_WAITS = 24 * 90
+_MAX_PLAN_ENDED_WAITS = 24 * PLAN_RENEWAL_WAIT_DAYS
 # A one-shot Otto turn the organization rollout refused (organizations off for
 # its owner there, `background_start_refusal`) checks again hourly too, so it
 # runs within the hour of organizations coming back on; it gives up after 90
@@ -1422,6 +1497,32 @@ async def _reschedule_one_shot_after_expert_unavailable(
     )
 
 
+async def _reschedule_one_shot_after_routine_unreadable(
+    args: "CopilotTurnJobArgs",
+) -> None:
+    await _reschedule_one_shot(
+        args,
+        reason="unreadable routine",
+        name_suffix="routine-lookup-retry",
+        retry_kind="expert_lookup",
+    )
+
+
+async def _reschedule_one_shot_before_its_routine_names_it(
+    args: "CopilotTurnJobArgs",
+) -> None:
+    """Try again once the job is too old to be waited for (`_NEW_ROUTINE_JOB`):
+    it then runs if its routine names it, and is removed if not. The copy
+    keeps this job's creation time, so it is never new again. That bounds it,
+    so it spends none of the retries kept for other failures."""
+    await _reschedule_one_shot(
+        args,
+        reason="its routine not naming it yet",
+        name_suffix="routine-retry",
+        retry_kind=None,
+    )
+
+
 async def _reschedule_one_shot_after_usage(
     args: "CopilotTurnJobArgs", *, resets_at: datetime | None
 ) -> bool:
@@ -1475,7 +1576,7 @@ async def _reschedule_one_shot(
     *,
     reason: str,
     name_suffix: str,
-    retry_kind: _RetryKind,
+    retry_kind: _RetryKind | None,
     run_at: datetime | None = None,
 ) -> bool:
     """Re-create a one-shot copilot-turn schedule after a transient failure,
@@ -1485,13 +1586,16 @@ async def _reschedule_one_shot(
     retried the limit for this failure kind are dropped to avoid loops. Retry
     depths round-trip independently through APScheduler's persisted kwargs so
     a transient expert lookup does not consume the concurrency-cap budget.
-    The retry fires a few minutes out, or at *run_at* when given.
+    The retry fires a few minutes out, or at *run_at* when given. With no
+    *retry_kind* it is not counted: the caller asks only once per job.
     """
     counts = args.model_dump(include=set(_RETRY_COUNT_FIELDS.values()))
-    field = _RETRY_COUNT_FIELDS[retry_kind]
-    retry_count = counts[field]
-    max_retries = _MAX_RETRIES[retry_kind]
-    counts[field] = retry_count + 1
+    retry_count, max_retries = 0, 1
+    if retry_kind is not None:
+        field = _RETRY_COUNT_FIELDS[retry_kind]
+        retry_count = counts[field]
+        max_retries = _MAX_RETRIES[retry_kind]
+        counts[field] = retry_count + 1
 
     if retry_count >= max_retries:
         logger.log(
@@ -1545,6 +1649,7 @@ async def _reschedule_one_shot(
             # And the filter the scheduling turn ran under.
             permissions=args.permissions,
             plan_hold=retry_kind in _HOURLY_HOLDS,
+            created_at=args.created_at if retry_kind is None else None,
         )
         logger.info(
             f"Rescheduled one-shot copilot turn for session "
@@ -1615,7 +1720,9 @@ async def _drop_job_from_routine(args: "CopilotTurnJobArgs") -> None:
     # Most often this is a PINNED routine whose chat the owner deleted, or a
     # one-shot that fired while its owner could not pay.
     try:
-        await experts_db().mark_routine_unscheduled(args.routine_id, schedule_id)
+        await experts_db().mark_routine_unscheduled(
+            args.routine_id, schedule_id, job_permissions=args.permissions
+        )
     except Exception:
         logger.warning(
             f"Could not switch off routine {args.routine_id[:12]} after removing "
@@ -2927,6 +3034,21 @@ def reconcile_paid_top_ups():
     run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
 
 
+def resume_answered_runs():
+    """Pick up runs whose last review was answered but which weren't queued again."""
+
+    async def _resume():
+        db = get_database_manager_async_client()
+        return await db.resume_answered_runs()
+
+    run_async(_resume(), timeout=RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS)
+
+
+def start_team_routines():
+    """Start the runs of team experts' routines that are due."""
+    run_async(start_due_team_routines(), timeout=TEAM_ROUTINES_TIMEOUT_SECONDS)
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -2966,6 +3088,23 @@ def erase_closed_accounts():
         return await db.start_account_erasure_sweep()
 
     run_async(_start())
+
+
+def sweep_copilot_session_files():
+    """Delete the Otto session files whose chat is gone (SECRT-4257).
+
+    Runs here: the scheduler has the bucket, and asks the database manager
+    which chats exist. The sweep itself refuses while switched off, also for a
+    job persisted while it was on, and in a preview.
+
+    Stopped at its timeout, so it never runs beside the next day's. It can stop
+    anywhere: what is left is found again by the next run.
+    """
+    run_async(
+        sweep_session_files(config),
+        timeout=SESSION_FILE_SWEEP_TIMEOUT_SECONDS,
+        cancel_on_timeout=True,
+    )
 
 
 def execution_accuracy_alerts():
@@ -3695,6 +3834,29 @@ class Scheduler(AppService):
                 jobstore=Jobstores.EXECUTION.value,
             )
 
+            # Runs whose last answer was saved, but which weren't queued again
+            system_jobs.add_job(
+                resume_answered_runs,
+                id="resume_answered_runs",
+                trigger="interval",
+                minutes=5,
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # What a team's expert does on its own: one check for all of them, as a
+            # job of its own would belong to one person.
+            system_jobs.add_job(
+                start_team_routines,
+                id="start_team_routines",
+                trigger="interval",
+                minutes=1,
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
             # Block Error Rate Monitoring
             system_jobs.add_job(
                 report_block_error_rates,
@@ -3728,6 +3890,19 @@ class Scheduler(AppService):
                     replace_existing=True,
                     max_instances=1,
                     seconds=config.account_erasure_sweep_interval_secs,
+                    jobstore=Jobstores.EXECUTION.value,
+                )
+
+            # Otto session files of chats that are gone, daily. Off by default
+            # (copilot_session_file_sweep), and never in a preview.
+            if session_file_sweep_refusal(config) is None:
+                system_jobs.add_job(
+                    sweep_copilot_session_files,
+                    id="sweep_copilot_session_files",
+                    trigger="interval",
+                    hours=24,
+                    replace_existing=True,
+                    max_instances=1,
                     jobstore=Jobstores.EXECUTION.value,
                 )
 
@@ -4382,6 +4557,8 @@ class Scheduler(AppService):
             and _fires_alike(job.trigger, trigger)
         ):
             raise ConflictError(_SCHEDULE_KEY_TAKEN)
+        # A create can persist its job and stop before indexing it; repair without replacing a later create's row.
+        self._upsert_schedule_index_row(job.id, info, replace_existing=False)
         logger.info(f"Create of schedule {job.id} was sent again; answered with it")
         return info
 
@@ -5427,12 +5604,19 @@ class Scheduler(AppService):
         self,
         job_id: str,
         job_args: GraphExecutionJobArgs | CopilotTurnJobArgs,
+        *,
+        replace_existing: bool = True,
     ) -> None:
         """Keep successful mutations visible through full scans after an index failure."""
-        if self._schedule_index is None:
+        index = self._schedule_index
+        if index is None:
             return
         try:
-            self._schedule_index.upsert(_index_entry(job_id, job_args))
+            entry = _index_entry(job_id, job_args)
+            if replace_existing:
+                index.upsert(entry)
+            else:
+                index.insert_if_missing(entry)
         except Exception:
             with self._jobs_cache_lock:
                 self._schedule_index_ready = False

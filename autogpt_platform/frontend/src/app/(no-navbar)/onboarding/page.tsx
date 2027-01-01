@@ -26,6 +26,7 @@ export default function OnboardingPage() {
   const {
     teamPlanWaiting,
     teamPlanOrganizationName,
+    teamPlanAbout,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -49,7 +50,12 @@ export default function OnboardingPage() {
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
   if (teamPlanWaiting)
-    return <TeamPlanStart organizationName={teamPlanOrganizationName} />;
+    return (
+      <TeamPlanStart
+        organizationName={teamPlanOrganizationName}
+        about={teamPlanAbout}
+      />
+    );
   if (isLoading && paidConfirmation.error)
     return (
       <ErrorCard
@@ -104,7 +110,7 @@ export default function OnboardingPage() {
   const showLogout = currentStep <= totalSteps;
 
   return (
-    <div className="flex min-h-screen w-full flex-col items-center">
+    <div className="flex min-h-svh w-full flex-col items-center">
       {progressError && (
         <ProgressError
           message={progressError}
@@ -150,6 +156,8 @@ export default function OnboardingPage() {
           currentStep === steps.subscription
             ? "pt-3 pb-8 lg:pb-2"
             : "pt-16 pb-8",
+          // The first step has no Back or Skip to leave room for.
+          currentStep === steps.team && "max-md:pt-8",
         )}
       >
         {currentStep === steps.access && <AccessStep />}

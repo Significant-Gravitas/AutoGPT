@@ -5,6 +5,9 @@ import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEnt
 import type { DirectoryListRequest } from "@/app/api/__generated__/models/directoryListRequest";
 import type { DirectoryListResponse } from "@/app/api/__generated__/models/directoryListResponse";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
+import { organizationRefusal } from "@/app/(platform)/copilot/organizationRefusal";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useEffect, useRef, useState } from "react";
@@ -20,7 +23,11 @@ interface NavigationTarget {
   history: DirectoryEntry[];
 }
 
+type Scope = ReturnType<typeof useCopilotTenantScope>;
+
 export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
+  // The chat's own, which decides whether its computer may be browsed.
+  const scope = useCopilotTenantScope();
   const [directory, setDirectory] = useState<DirectoryListResponse | null>(
     null,
   );
@@ -39,11 +46,11 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
   const machineID = machine?.machine_id ?? null;
   const connectionID = machine?.connection_id ?? null;
 
-  // A different machine, connection or open state starts the browser over:
-  // reset while rendering, so no frame shows the previous machine's folders.
+  // A different machine, connection, organization, team or open state starts the
+  // browser over: reset while rendering, so no frame shows what was there before.
   const browseKey =
     isOpen && machineID && connectionID
-      ? `${machineID}\n${connectionID}`
+      ? [machineID, connectionID, scope.organizationId, scope.teamId].join("\n")
       : null;
   const [shownBrowseKey, setShownBrowseKey] = useState<string | null>(null);
   if (browseKey !== shownBrowseKey) {
@@ -73,7 +80,10 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
       invalidateDirectory(message);
       return;
     }
-    setError("Could not load folders from this computer. Try again.");
+    setError(
+      organizationRefusal(requestError)?.message ??
+        "Could not load folders from this computer. Try again.",
+    );
   });
 
   useEffect(
@@ -86,7 +96,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
       const requestID = requestIDRef.current + 1;
       requestIDRef.current = requestID;
 
-      void browseLocalExecutorDirectory(machineID, {
+      void browseLocalExecutorDirectory(scope, machineID, {
         expected_connection_id: connectionID,
         browse_id: null,
         directory_ref: null,
@@ -122,6 +132,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
       handleRequestError,
       invalidateDirectory,
       machineID,
+      scope,
     ],
   );
 
@@ -138,7 +149,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     const browseID = target.directoryRef
       ? (directory?.browse_id ?? null)
       : null;
-    void browseLocalExecutorDirectory(machine.machine_id, {
+    void browseLocalExecutorDirectory(scope, machine.machine_id, {
       expected_connection_id: connectionID,
       browse_id: browseID,
       directory_ref: target.directoryRef,
@@ -210,7 +221,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     setIsLoadingMore(true);
     setPageFailed(false);
     setError(null);
-    void browseLocalExecutorDirectory(machine.machine_id, {
+    void browseLocalExecutorDirectory(scope, machine.machine_id, {
       expected_connection_id: connectionID,
       browse_id: currentDirectory.browse_id,
       directory_ref: current.directory_ref,
@@ -272,12 +283,14 @@ function mergeEntries(loaded: DirectoryEntry[], page: DirectoryEntry[]) {
 }
 
 async function browseLocalExecutorDirectory(
+  scope: Scope,
   machineID: string,
   request: DirectoryListRequest,
 ) {
   const response = await postExperimentalListLocalExecutorDirectories(
     machineID,
     request,
+    getTenantRequestInit(scope.organizationId, scope.teamId),
   );
   if (response.status !== 200) {
     throw new Error("The computer returned an unexpected response");

@@ -36,6 +36,7 @@ from backend.data import db, redis_client
 from backend.data.onboarding import record_onboarding_voice_call
 from backend.data.onboarding_interview_takes import end_take, settle_call_take
 from backend.data.user import get_user_by_id
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.inbox_discovery.service import (
     get_detected_tool_display_names,
 )
@@ -231,7 +232,9 @@ async def _account_name(user_id: str) -> str | None:
 
 
 async def _detected_tools(user_id: str) -> list[str]:
-    return await get_detected_tool_display_names(user_id)
+    # A call names no organization, so these are their personal one's.
+    with credential_scope(None):
+        return await get_detected_tool_display_names(user_id)
 
 
 async def _first_name(user_id: str) -> str | None:

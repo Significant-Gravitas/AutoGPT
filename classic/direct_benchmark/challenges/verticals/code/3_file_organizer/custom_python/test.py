@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -23,7 +24,7 @@ class TestOrganizeFiles(unittest.TestCase):
     def test_organize_files(self):
         # Call the organize_files.py script using subprocess
         subprocess.call(
-            ["python", "organize_files.py", "--directory_path=" + self.test_dir]
+            [sys.executable, "organize_files.py", "--directory_path=" + self.test_dir]
         )
 
         # Check if the files have been moved to the correct directories

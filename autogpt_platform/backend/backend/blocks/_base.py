@@ -36,6 +36,7 @@ from backend.data.model import (
     SchemaField,
     is_credentials_field_name,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.providers import ProviderName
 from backend.util import json
 from backend.util.exceptions import (
@@ -50,6 +51,7 @@ from backend.util.settings import Config
 from backend.util.text import split_camelcase
 from backend.util.type import ConversionError, coerce_inputs_to_schema
 
+from ._person import PersonUse, refusal_for_a_teams_expert
 from ._preview import ChangePreview
 
 logger = logging.getLogger(__name__)
@@ -677,6 +679,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # A switched-off block's next step for the person who still has it in a
     # workflow, e.g. which block replaces it. Read by ``disabled_message``.
     disabled_hint: ClassVar[str | None] = None
+    # What the block does with the person it runs for: set it on a new block, or an
+    # expert a team owns is refused it (``_person.py``).
+    person_use: ClassVar[PersonUse | None] = None
 
     def __init__(
         self,
@@ -959,6 +964,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         **kwargs,
     ) -> BlockOutput:
         try:
+            if acting_team_expert() is not None:
+                if refusal := refusal_for_a_teams_expert(self):
+                    raise ValueError(refusal)
             async for output_name, output_data in self._execute(
                 input_data, execution_context=execution_context, **kwargs
             ):

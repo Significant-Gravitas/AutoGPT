@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 
 from backend.data.execution import ExecutionStatus, get_graph_execution_ids
+from backend.util.test import join_test_org
 
 UNFINISHED = [ExecutionStatus.QUEUED, ExecutionStatus.RUNNING]
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -117,6 +118,7 @@ async def _user_with_graph(users: list[str]) -> tuple[str, str]:
         data={"id": user_id, "email": f"execution-ids-{user_id}@example.com"}
     )
     users.append(user_id)
+    await join_test_org(user_id)
     await prisma.models.AgentGraph.prisma().create(
         data={
             "organizationId": "org-test",

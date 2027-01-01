@@ -257,6 +257,7 @@ def _patch_shared_lookup(mocker: MockerFixture, lookup: AsyncMock) -> AsyncMock:
 def _patch_store(mocker: MockerFixture, get_all_creds: AsyncMock) -> MagicMock:
     store = MagicMock()
     store.get_all_creds = get_all_creds
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,
@@ -284,3 +285,132 @@ def _graph(
         }
         nodes.append(node)
     return MagicMock(nodes=nodes)
+
+
+@pytest.mark.asyncio
+async def test_a_run_left_to_the_steps_keeps_an_optional_steps_own_key(
+    mocker: MockerFixture,
+):
+    """A required and an optional step share a field and its saved key, and
+    the run sends no key for it: the optional step runs on its own key
+    instead of being skipped as if it had none."""
+    _patch_store(mocker, AsyncMock(return_value=[STORED]))
+
+    _, _, masks, skipped = await _validate_shared_field_run(mocker, STORED.id)
+
+    assert masks == {"optional": {"credentials": _saved_tavily_key(STORED.id)}}
+    assert skipped == set()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_key_on_an_optional_step_skips_it_in_a_run_left_to_the_steps(
+    mocker: MockerFixture,
+):
+    """An optional step whose own key was deleted is skipped, as on a run that
+    passes no masks, rather than failing the whole run."""
+    _patch_store(mocker, AsyncMock(return_value=[STORED]))
+    warning = mocker.patch("backend.executor.utils.logger.warning")
+
+    _, _, masks, skipped = await _validate_shared_field_run(mocker, "deleted-key")
+
+    assert masks == {}
+    assert skipped == {"optional"}
+    assert "deleted-key" in warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_key_on_a_required_step_still_fails_a_run_left_to_the_steps(
+    mocker: MockerFixture,
+):
+    _patch_store(mocker, AsyncMock(return_value=[STORED]))
+
+    with pytest.raises(GraphValidationError) as raised:
+        await _validate_shared_field_run(mocker, STORED.id, required_key="deleted-key")
+
+    assert raised.value.node_errors == {
+        "required": {"credentials": f"{CRED_ERR_UNKNOWN_PREFIX}deleted-key"}
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_shared_key_still_fills_an_optional_step(mocker: MockerFixture):
+    other = STORED.model_copy(update={"id": "other-tavily-key"})
+    _patch_store(mocker, AsyncMock(return_value=[STORED, other]))
+    shared = {"id": other.id, "provider": "tavily", "type": "api_key"}
+
+    _, _, masks, skipped = await _validate_shared_field_run(
+        mocker, STORED.id, credentials_inputs={"tavily_api_key_credentials": shared}
+    )
+
+    assert masks["optional"]["credentials"]["id"] == other.id
+    assert masks["required"]["credentials"]["id"] == other.id
+    assert skipped == set()
+
+
+def _saved_tavily_key(credentials_id: str) -> dict:
+    return {
+        "id": credentials_id,
+        "provider": "tavily",
+        "type": "api_key",
+        "title": "Tavily",
+    }
+
+
+async def _validate_shared_field_run(
+    mocker: MockerFixture,
+    optional_key: str,
+    credentials_inputs: dict | None = None,
+    required_key: str = STORED.id,
+):
+    """Validate a run of a workflow whose required and optional Tavily steps
+    share one field, each with its own saved key."""
+    from datetime import datetime, timezone
+
+    from backend.data.graph import NodeModel
+    from backend.data.model import CredentialsMetaInput
+
+    def step(node_id: str, credentials_id: str, **metadata) -> NodeModel:
+        return NodeModel(
+            id=node_id,
+            block_id=TavilySearchBlock().id,
+            input_default={
+                "query": "hi",
+                "credentials": _saved_tavily_key(credentials_id),
+            },
+            metadata=metadata,
+            graph_id="shared-field",
+            graph_version=1,
+        )
+
+    graph = GraphModel(
+        id="shared-field",
+        version=1,
+        name="Shared field",
+        description="",
+        user_id="user-a",
+        created_at=datetime.now(timezone.utc),
+        nodes=[
+            step("required", required_key),
+            step("optional", optional_key, credentials_optional=True),
+        ],
+        links=[],
+    )
+    assert graph.credentials_input_schema["required"] == ["tavily_api_key_credentials"]
+    db = MagicMock(
+        get_graph=AsyncMock(return_value=graph),
+        validate_graph_execution_permissions=AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.graph_db", db)
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client", return_value=db
+    )
+    mocker.patch.object(GraphModel, "validate_graph_get_errors", return_value={})
+    return await validate_and_construct_node_execution_input(
+        "shared-field",
+        "user-a",
+        {},
+        graph_credentials_inputs={
+            key: CredentialsMetaInput.model_validate(value)
+            for key, value in (credentials_inputs or {}).items()
+        },
+    )

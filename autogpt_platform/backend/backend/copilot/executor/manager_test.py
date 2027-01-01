@@ -8,19 +8,27 @@ retry/give-up contract, and the order it keeps with a turn's deferred work.
 
 import contextlib
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from pika.exceptions import UnroutableError
+from pika.spec import BasicProperties
 
 from backend.copilot import after_turn
 from backend.copilot.active_turns import SessionNotIdle
+from backend.copilot.config import ChatConfig
+from backend.copilot.constants import STREAM_LOCK_PREFIX
 from backend.copilot.engine_switch import CONTINUATION_MESSAGE, SwitchRequest
+from backend.copilot.executor.lock_wait import LONGEST_WAIT_SECONDS
 from backend.copilot.executor.utils import (
     COPILOT_CANCEL_EXCHANGE,
     LEGACY_COPILOT_CANCEL_QUEUE_NAME,
     CancelCoPilotEvent,
+    CoPilotExecutionEntry,
 )
+from backend.copilot.stream_registry import get_turn_terminal_key
 
 from . import cli_warmup, manager
 from .manager import (
@@ -211,6 +219,165 @@ def test_turn_done_without_switch_or_deferred_work_is_noop():
     mock_thread.assert_not_called()
 
 
+@pytest.mark.parametrize("error", [None, RuntimeError("boom")])
+def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
+    """The trim can take a while, so the chat is free for its next turn first."""
+    order: list[str] = []
+    executor = CoPilotExecutor()
+    turn: Future = Future()
+    executor._executor = MagicMock(submit=MagicMock(return_value=turn))
+    lock = MagicMock()
+    lock.try_acquire.return_value = executor.executor_id
+    lock.release.side_effect = lambda: order.append("lock released")
+    monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
+    no_records = MagicMock(exists=MagicMock(return_value=0))
+    monkeypatch.setattr(manager.redis, "get_redis", lambda: no_records)
+    monkeypatch.setattr(
+        manager,
+        "_dispatch_after_turn",
+        lambda _s, turn_id, _e: (
+            order.append("follow-up started"),
+            after_turn.turn_finished(turn_id),
+        ),
+    )
+    monkeypatch.setattr(
+        manager,
+        "trim_glibc_heap",
+        lambda: order.append(f"trimmed with {len(executor.active_tasks)} active"),
+    )
+    entry = CoPilotExecutionEntry(
+        session_id="sess-1", turn_id="turn-1", user_id="user-1", message="hi"
+    )
+
+    executor._handle_run_message(
+        MagicMock(), MagicMock(), MagicMock(), entry.model_dump_json().encode()
+    )
+    assert order == []
+    assert after_turn.running_here("turn-1")
+    if error:
+        turn.set_exception(error)
+    else:
+        turn.set_result(None)
+
+    assert order == ["lock released", "follow-up started", "trimmed with 0 active"]
+    assert not after_turn.running_here("turn-1")
+
+
+@pytest.mark.parametrize(
+    "latest_turn, signals", [("turn-1", {"turn-1"}), ("turn-2", set())]
+)
+def test_an_entry_whose_turn_ended_is_acked_and_not_run(
+    monkeypatch, latest_turn: str, signals: set[str]
+):
+    """It also tells a message waiting out the turn's Stop that the chat is
+    free, unless a later turn has the chat, whose signal it would replace."""
+    order: list[str] = []
+    executor = CoPilotExecutor()
+    executor._executor = MagicMock()
+    lock = MagicMock()
+    lock.try_acquire.return_value = executor.executor_id
+    lock.release.side_effect = lambda: order.append("lock released")
+    monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
+    client = MagicMock()
+    client.exists.side_effect = lambda key: key == get_turn_terminal_key(
+        "sess-1", "turn-1"
+    )
+    client.hget.return_value = latest_turn
+    client.set.side_effect = lambda *_, **__: order.append("signalled")
+    monkeypatch.setattr(manager.redis, "get_redis", lambda: client)
+    channel = MagicMock()
+    channel.connection.add_callback_threadsafe.side_effect = lambda ack: ack()
+    entry = CoPilotExecutionEntry(
+        session_id="sess-1", turn_id="turn-1", user_id="user-1", message="hi"
+    )
+
+    executor._handle_run_message(
+        channel,
+        MagicMock(delivery_tag=7),
+        MagicMock(),
+        entry.model_dump_json().encode(),
+    )
+
+    channel.basic_ack.assert_called_once_with(7)
+    channel.basic_nack.assert_not_called()
+    executor._executor.submit.assert_not_called()
+    assert executor.active_tasks == {} and executor._task_locks == {}
+    assert {call.args[1] for call in client.set.call_args_list} == signals
+    assert order == ["lock released"] + ["signalled"] * len(signals)
+
+
+@pytest.mark.parametrize(
+    "holder, turn_id, ended, publish_fails, settled",
+    [
+        ("another-pod", "turn-1", False, False, ["published", "acked"]),
+        # Redis is away: the turn waits on the broker all the same.
+        (None, "turn-1", False, False, ["published", "acked"]),
+        ("another-pod", "turn-1", True, False, ["acked"]),
+        ("another-pod", "", False, False, ["acked"]),
+        ("another-pod", "turn-1", False, True, ["requeued"]),
+    ],
+)
+def test_an_entry_that_cannot_lock_its_chat_waits_unless_its_turn_ended(
+    monkeypatch,
+    holder: str | None,
+    turn_id: str,
+    ended: bool,
+    publish_fails: bool,
+    settled: list[str],
+):
+    order: list[str] = []
+    executor = CoPilotExecutor()
+    executor._executor = MagicMock()
+    lock = MagicMock(try_acquire=MagicMock(return_value=holder))
+    monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
+    client = MagicMock(exists=MagicMock(return_value=int(ended)))
+    if holder is None:
+        client.exists.side_effect = ConnectionError
+    monkeypatch.setattr(manager.redis, "get_redis", lambda: client)
+
+    def publish(**_message) -> None:
+        if publish_fails:
+            raise UnroutableError([])
+        order.append("published")
+
+    channel = MagicMock()
+    channel.connection.add_callback_threadsafe.side_effect = lambda ack: ack()
+    channel.basic_publish.side_effect = publish
+    channel.basic_ack.side_effect = lambda _tag: order.append("acked")
+    channel.basic_nack.side_effect = lambda _tag, requeue: order.append(
+        "requeued" if requeue else "dropped"
+    )
+    entry = CoPilotExecutionEntry(
+        session_id="sess-1", turn_id=turn_id, user_id="user-1", message="hi"
+    )
+
+    executor._handle_run_message(
+        channel, MagicMock(), BasicProperties(), entry.model_dump_json().encode()
+    )
+
+    assert order == settled
+    executor._executor.submit.assert_not_called()
+
+
+def test_the_last_turns_ack_is_sent_when_the_turn_ends_between_two_passes():
+    executor = CoPilotExecutor()
+    executor._task_locks = {"sess-1": MagicMock()}
+    queued: list[str] = []
+    sent: list[str] = []
+
+    def process_data_events(time_limit: float) -> None:
+        sent.extend(queued)
+        queued.clear()
+        # The turn's done-callback runs as this pass returns.
+        if executor._task_locks:
+            queued.append("ack")
+            executor._task_locks.clear()
+
+    executor._serve_until_turns_end(MagicMock(process_data_events=process_data_events))
+
+    assert sent == ["ack"]
+
+
 def test_codex_runtime_pool_shutdown_runs_once():
     executor = object.__new__(CoPilotExecutor)
     executor._active_tasks_lock_obj = threading.Lock()
@@ -289,6 +456,55 @@ def test_cancel_consumer_consumes_the_queue_it_just_declared():
     channel.connection.channel.return_value.queue_declare.assert_called_once_with(
         queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME, passive=True
     )
+
+
+def test_a_killed_pods_stream_lock_expires_before_its_chat_lock():
+    """A turn runs again once the chat lock is gone. With the SDK engine's
+    stream lock still there, it would end at once as already active."""
+    chat_lock = manager.settings.config.cluster_lock_timeout
+    refreshed_every = chat_lock / 10
+
+    assert ChatConfig().stream_lock_ttl < chat_lock - refreshed_every
+
+
+def test_a_turn_waits_past_a_killed_pods_lock_but_not_past_its_registration():
+    chat_lock = manager.settings.config.cluster_lock_timeout
+
+    assert chat_lock < LONGEST_WAIT_SECONDS < ChatConfig().stream_ttl
+
+
+@pytest.mark.parametrize("still_ours", [True, False])
+def test_shutdown_frees_a_stream_lock_only_while_it_holds_the_chat(
+    monkeypatch, still_ours: bool
+):
+    """And the chat's lock whatever happens to the stream lock."""
+    executor = CoPilotExecutor()
+    executor._run_client = MagicMock()
+    lock = MagicMock(refresh=MagicMock(return_value=still_ours))
+    executor._task_locks = {"sess-1": lock}
+    client = MagicMock(delete=MagicMock(side_effect=ConnectionError))
+    monkeypatch.setattr(manager.redis, "get_redis", lambda: client)
+    monkeypatch.setattr(executor, "_close_codex_runtime_pool", lambda _prefix: None)
+
+    executor.cleanup()
+
+    freed = [call(f"{STREAM_LOCK_PREFIX}sess-1")] if still_ours else []
+    assert client.delete.call_args_list == freed
+    lock.release.assert_called_once_with()
+
+
+def test_run_consumer_asks_the_broker_to_confirm_what_it_publishes():
+    """Else a turn left to wait is acked before the broker is known to have it."""
+    executor = CoPilotExecutor()
+    channel = MagicMock()
+    executor._run_client = MagicMock(is_ready=True)
+    executor._run_client.get_channel.return_value = channel
+    channel.start_consuming.side_effect = lambda: executor.stop_consuming.set()
+
+    CoPilotExecutor._consume_run.__wrapped__(executor)
+
+    called = [name for name, _args, _kwargs in channel.method_calls]
+    assert called.index("confirm_delivery") < called.index("start_consuming")
 
 
 @pytest.mark.parametrize(

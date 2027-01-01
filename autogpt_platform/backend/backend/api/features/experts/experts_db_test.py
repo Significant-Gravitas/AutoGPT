@@ -3,7 +3,7 @@ import functools
 import itertools
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,7 +27,7 @@ from backend.api.features.experts import experts_db, raise_attachments
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import routine_jobs, routines, scheduling, seed
 from backend.api.features.experts import setup as expert_setup
-from backend.api.features.experts import visibility
+from backend.api.features.experts import visibility, workflow_once
 from backend.api.features.experts.models import (
     EXPERT_DAY_ONE_MAX_ITEMS,
     Expert,
@@ -68,8 +68,9 @@ from backend.copilot.tools.skills import (
     store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
-from backend.data.checked_writes_test_support import row_held
+from backend.data.checked_writes_test_support import SideBySide, row_held
 from backend.data.db import prisma as db_client
+from backend.data.expert_access import owned_rows_where
 from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.data.onboarding import get_user_onboarding
@@ -83,7 +84,8 @@ from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoun
 from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
+from backend.util.testing import cancel_left_running
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -165,10 +167,10 @@ def hire_waits_for_setup(monkeypatch):
         result = await _hire_without_waiting(user_id, template_id, name, surface, via)
         await _finish_hire_setup()
         row = await prisma.models.Expert.prisma().find_unique(
-            where={"id": result.expert.id}, include=experts_db._WORKFLOW_INCLUDE
+            where={"id": result.expert.id}, include=experts_db.WORKFLOW_INCLUDE
         )
         assert row is not None
-        return HireResult(expert=experts_db._to_model(row))
+        return HireResult(expert=experts_db.to_model(row))
 
     monkeypatch.setattr(experts_db, "hire_expert", hire_and_finish_setup)
     monkeypatch.setattr(experts_db, "_SETUP_RETRY_DELAY_SECONDS", 0)
@@ -801,7 +803,7 @@ async def test_templates_resolve_bundled_skills_by_listing_id_in_roster_order(
     )
 
     linked, unlinked = await experts_db.with_bundled_skills(
-        [experts_db._to_model(bundling), experts_db._to_model(naming)], None
+        [experts_db.to_model(bundling), experts_db.to_model(naming)], None
     )
 
     assert [skill.id for skill in linked.bundled_skills] == [first.id, hub_listing.id]
@@ -945,7 +947,9 @@ async def test_hire_setup_installs_everything_once_and_reruns_as_a_no_op(
 
     # Kills: dropping any of the three "already installed" filters.
     with patch.object(
-        experts_db.library_db, "add_store_agent_to_library", new_callable=AsyncMock
+        experts_db.library_db,
+        "add_store_agent_to_library",
+        new_callable=AsyncMock,
     ) as add_agent:
         await experts_db._run_hire_setup(test_user.id, hired.expert.id, template.id)
     install.assert_not_awaited()
@@ -1016,7 +1020,7 @@ async def test_a_setup_whose_lease_ran_out_reads_failed_and_can_be_reclaimed(
             "setupStartedAt": fresh,
         },
     )
-    assert not await experts_db._claim_setup(hired.expert.id)
+    assert not await experts_db.claim_setup(hired.expert.id)
 
     await prisma.models.Expert.prisma().update(
         where={"id": hired.expert.id},
@@ -1026,7 +1030,7 @@ async def test_a_setup_whose_lease_ran_out_reads_failed_and_can_be_reclaimed(
     assert (
         await experts_db.expert_setup_status(test_user.id, hired.expert.id) == "failed"
     )
-    assert await experts_db._claim_setup(hired.expert.id)
+    assert await experts_db.claim_setup(hired.expert.id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1192,7 +1196,7 @@ async def test_raise_expert_falls_back_to_default_identity_without_about(
         role=None,
         voice_preferences=None,
     )
-    assert raised.expert.identity == experts_db._raised_identity("Otto")
+    assert raised.expert.identity == experts_db.raised_identity("Otto")
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1278,13 +1282,11 @@ async def test_raise_expert_restores_existing_first_job_library_agent(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_first_job_install_rolls_back_library_agent_on_link_race(
+async def test_first_job_install_lets_a_link_without_an_entry_stand(
     server: SpinTestServer,
 ):
-    """A concurrent raise already attached this listing, so the link insert
-    loses the unique constraint: the transaction — including the library agent
-    it created — rolls back, and the caller still sees success because the
-    workflow is attached."""
+    """It names no workflow that is there, and holds the listing's unique key. The caller
+    still sees success because the listing is attached."""
     owner = await _create_seed_user()
     slv_id = await _seed_store_listing(server)
     # Raised in its owner's personal workspace, where its workflows install.
@@ -1294,7 +1296,7 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
             "ownerUserId": owner.id,
             "name": "Nova",
             "role": "",
-            "identity": experts_db._raised_identity("Nova"),
+            "identity": experts_db.raised_identity("Nova"),
             "organizationId": organization_id,
             "teamId": team_id,
         }
@@ -1308,20 +1310,11 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
 
     await experts_db._install_first_job(owner.id, expert.id, slv_id)
 
-    listing = await prisma.models.StoreListingVersion.prisma().find_unique(
-        where={"id": slv_id}, include={"AgentGraph": True}
-    )
-    assert listing is not None
-    assert listing.AgentGraph is not None
     assert (
-        await prisma.models.LibraryAgent.prisma().count(
-            where={
-                "userId": owner.id,
-                "agentGraphId": listing.AgentGraph.id,
-                "agentGraphVersion": listing.AgentGraph.version,
-            }
+        await prisma.models.ExpertWorkflow.prisma().count(
+            where={"expertId": expert.id, "storeListingVersionId": slv_id}
         )
-        == 0
+        == 1
     )
 
 
@@ -1331,7 +1324,7 @@ async def test_raise_expert_reports_failed_first_job(server: SpinTestServer):
     slv_id = await _seed_store_listing(server)
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -1353,7 +1346,7 @@ async def test_raise_expert_reports_vanished_graph_as_unavailable(
     slv_id = await _seed_store_listing(server)
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=NotFoundError("Graph #x v1 not found or accessible"),
     ):
@@ -1747,7 +1740,7 @@ async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profil
             category="general",
         )
 
-    assert raised.expert.identity == experts_db._raised_identity("Nova")
+    assert raised.expert.identity == experts_db.raised_identity("Nova")
     assert raised.expert.job_title is None
 
 
@@ -1779,7 +1772,7 @@ async def test_raise_expert_keeps_its_skills_if_the_profile_write_fails(
             owner.id, hub_listing.slug, expert_id=raised.expert.id
         )
 
-    assert raised.expert.identity == experts_db._raised_identity("Red Pen")
+    assert raised.expert.identity == experts_db.raised_identity("Red Pen")
     assert hub_listing.slug in raised.expert.skills
     assert installed is not None
 
@@ -2077,6 +2070,45 @@ async def test_rehire_after_archive_revives_expert(server: SpinTestServer, test_
     assert hired.expert.id in {
         e.id for e in await experts_db.list_experts(test_user.id)
     }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("failing", ["the workspace", "the triggers"])
+async def test_a_rehire_that_fails_leaves_the_expert_archived_and_can_be_retried(
+    server: SpinTestServer, test_user, failing: str
+):
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    await experts_db.archive_expert(test_user.id, hired.expert.id)
+    broken, error, refusal = {
+        "the workspace": (
+            (experts_db, "resolve_private_expert_tenancy"),
+            experts_db.ExpertPrivateTenancyNotFoundError(hired.expert.id),
+            experts_db.ExpertPrivateTenancyNotFoundError,
+        ),
+        "the triggers": (
+            (scheduling, "reattach_expert_triggers"),
+            RuntimeError("scheduler unavailable"),
+            experts_db.ExpertHireUnavailableError,
+        ),
+    }[failing]
+
+    with patch.object(*broken, new=AsyncMock(side_effect=error)):
+        with pytest.raises(refusal):
+            await experts_db.hire_expert(test_user.id, template.id, None)
+
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hired.expert.id}
+    )
+    assert row.isArchived and row.schedulesPausedAt is not None
+    assert await experts_db.list_experts(test_user.id) == []
+
+    again = await experts_db.hire_expert(test_user.id, template.id, None)
+    assert again.expert.id == hired.expert.id
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hired.expert.id}
+    )
+    assert not row.isArchived and row.schedulesPausedAt is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2432,9 +2464,10 @@ async def test_get_expert_only_reads_private_owner_scope():
             "ownerUserId": "owner-1",
             "isTemplate": False,
             "isArchived": False,
+            "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         },
-        include=experts_db._WORKFLOW_INCLUDE,
+        include=experts_db.WORKFLOW_INCLUDE,
     )
 
 
@@ -2444,6 +2477,7 @@ async def test_existing_non_private_hire_is_never_revived():
     no revive, no create."""
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
@@ -2479,6 +2513,7 @@ async def test_existing_non_private_hire_is_never_revived():
 async def test_existing_private_hire_backfills_missing_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2517,7 +2552,7 @@ async def test_existing_private_hire_backfills_missing_scope():
     tx.expert.update.assert_awaited_once_with(
         where={"id": "expert-1"},
         data={"organizationId": "personal-org", "teamId": "personal-team"},
-        include=experts_db._WORKFLOW_INCLUDE,
+        include=experts_db.WORKFLOW_INCLUDE,
     )
 
 
@@ -2525,6 +2560,7 @@ async def test_existing_private_hire_backfills_missing_scope():
 async def test_existing_private_hire_rejects_foreign_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2616,6 +2652,7 @@ async def test_hire_existing_team_expert_fails_closed():
     )
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
@@ -2678,6 +2715,7 @@ async def test_hire_raced_org_expert_fails_closed():
     )
     raced = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.ORG,
@@ -2723,6 +2761,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
     never return a revived expert without a workspace."""
     row = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isArchived=False,
         organizationId=None,
@@ -2730,7 +2769,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
     expert_client = SimpleNamespace(
-        update=AsyncMock(),
+        update_many=AsyncMock(),
         find_unique=AsyncMock(),
         find_first=AsyncMock(return_value=row),
     )
@@ -2762,8 +2801,9 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
     pause.assert_awaited_once_with(
         "owner-1", "expert-1", reason="Expert re-hire did not complete"
     )
-    expert_client.update.assert_awaited_once_with(
-        where={"id": "expert-1"}, data={"isArchived": True}
+    expert_client.update_many.assert_awaited_once_with(
+        where={"id": "expert-1", **owned_rows_where("owner-1")},
+        data={"isArchived": True},
     )
     detach.assert_awaited_once_with("owner-1", "expert-1")
 
@@ -2772,11 +2812,12 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
 async def test_rehire_reattach_failure_restores_archived_state():
     row = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isArchived=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
-    expert_client = SimpleNamespace(update=AsyncMock(), find_unique=AsyncMock())
+    expert_client = SimpleNamespace(update_many=AsyncMock(), find_unique=AsyncMock())
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         # The revived hire still works in the workspace saved on it.
@@ -2807,8 +2848,9 @@ async def test_rehire_reattach_failure_restores_archived_state():
 
     assert exc_info.value.expert_id == "expert-1"
     assert isinstance(exc_info.value.__cause__, RuntimeError)
-    expert_client.update.assert_awaited_once_with(
-        where={"id": "expert-1"}, data={"isArchived": True}
+    expert_client.update_many.assert_awaited_once_with(
+        where={"id": "expert-1", **owned_rows_where("owner-1")},
+        data={"isArchived": True},
     )
     pause.assert_awaited_once_with(
         "owner-1", "expert-1", reason="Expert re-hire did not complete"
@@ -2844,6 +2886,7 @@ async def test_resolve_private_expert_tenancy_uses_saved_scope():
             "ownerUserId": "owner-1",
             "isTemplate": False,
             "isArchived": False,
+            "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
@@ -3002,7 +3045,7 @@ async def test_check_private_expert_skips_the_roster_only_reads():
         ),
         patch.object(experts_db, "_latest_runs", latest_runs),
         patch.object(experts_db, "get_weekly_spend", weekly_spend),
-        patch.object(experts_db, "_to_model", return_value=expert) as to_model,
+        patch.object(experts_db, "to_model", return_value=expert) as to_model,
         patch.object(experts_db, "CheckedExpert", side_effect=SimpleNamespace),
     ):
         check = await experts_db.check_private_expert("owner-1", "expert-1")
@@ -3331,6 +3374,43 @@ async def test_a_workflow_whose_library_agent_was_deleted_is_not_offered(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_an_orphaned_workflow_row_with_null_source_is_not_offered(
+    server: SpinTestServer, test_user
+):
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    # Simulate an orphan row left with both source columns NULL (#17281)
+    orphan = await prisma.models.ExpertWorkflow.prisma().create(
+        data={"expertId": hired.expert.id}
+    )
+    try:
+        expert = await experts_db.get_expert(test_user.id, hired.expert.id)
+        assert expert is not None
+        assert [w.id for w in expert.workflows] == []
+        assert await _setup_links(test_user.id, hired.expert.id) == set()
+    finally:
+        await prisma.models.ExpertWorkflow.prisma().delete_many(where={"id": orphan.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_soft_deleted_preload_listing_is_counted_in_failed_preloads_at_hire(
+    server: SpinTestServer, test_user
+):
+    slv_id = await _seed_store_listing(server)
+    template = await _seed_template(name="Maria", preload_listings=[slv_id])
+    await prisma.models.StoreListingVersion.prisma().update(
+        where={"id": slv_id}, data={"isDeleted": True}
+    )
+    with patch.object(experts_db, "emit_funnel_event") as emit:
+        result = await experts_db.hire_expert(test_user.id, template.id, None)
+    emit.assert_called_once_with(
+        test_user.id,
+        "expert_hired",
+        _expert_hired(result, template.id, failed_preloads_count=1),
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_reinstalling_a_marketplace_workflow_restores_its_deleted_library_copy(
     server: SpinTestServer, test_user
 ):
@@ -3414,65 +3494,6 @@ async def test_install_workflow_duplicate_returns_existing(
     assert a.id == b.id
     assert a.library_agent_id is not None
     assert a.store_listing_version_id == slv_id
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_returns_concurrent_winner(
-    server: SpinTestServer, test_user
-):
-    slv_id = await _seed_store_listing(server)
-    template = await _seed_template(name="Maria", preload_listings=[])
-    hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    library_agent = await experts_db.library_db.add_store_agent_to_library(
-        slv_id, test_user.id
-    )
-    winner = await prisma.models.ExpertWorkflow.prisma().create(
-        data={
-            "expertId": hired.expert.id,
-            "storeListingVersionId": slv_id,
-            "libraryAgentId": library_agent.id,
-        },
-        include={"LibraryAgent": True, "StoreListingVersion": True},
-    )
-    workflow_client = SimpleNamespace(
-        find_first=AsyncMock(side_effect=[None, winner]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
-
-    with patch.object(
-        prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-    ):
-        installed = await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
-
-    assert installed.id == winner.id
-    assert workflow_client.find_first.await_count == 2
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_reraises_race_without_winner(
-    server: SpinTestServer, test_user
-):
-    slv_id = await _seed_store_listing(server)
-    template = await _seed_template(name="Maria", preload_listings=[])
-    hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    workflow_client = SimpleNamespace(
-        find_first=AsyncMock(side_effect=[None, None]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
-
-    with (
-        patch.object(
-            prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-        ),
-        pytest.raises(prisma.errors.UniqueViolationError),
-    ):
-        await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
-
-    assert workflow_client.find_first.await_count == 2
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -4008,6 +4029,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
             where={"id": wf.library_agent_id}
         )
         assert library_agent is not None
+        await join_test_org(test_user.id)
         preset = await prisma.models.AgentPreset.prisma().create(
             data={
                 "organizationId": "org-test",
@@ -6035,6 +6057,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         "ownerUserId": "owner-1",
         "isTemplate": False,
         "isArchived": False,
+        "ownerType": prisma.enums.OwnerType.USER,
         "visibility": prisma.enums.ResourceVisibility.PRIVATE,
     }
     execution_where = execution_client.find_many.await_args.kwargs["where"]
@@ -7507,47 +7530,63 @@ async def test_install_workflow_emits_for_the_library_source_too(
     emit.assert_not_called()
 
 
+@pytest.mark.parametrize("deleted, lacks", [(False, 0), (True, 1)])
+def test_a_roster_that_moved_to_another_version_brings_no_second_workflow(
+    deleted: bool, lacks: int
+):
+    had = prisma.models.ExpertWorkflow.model_construct(
+        storeListingVersionId="version-1",
+        LibraryAgent=prisma.models.LibraryAgent.model_construct(
+            agentGraphId="graph-1", isDeleted=deleted
+        ),
+    )
+    preload = prisma.models.ExpertWorkflow.model_construct(
+        storeListingVersionId="version-2",
+        StoreListingVersion=prisma.models.StoreListingVersion.model_construct(
+            agentGraphId="graph-1"
+        ),
+    )
+
+    assert len(experts_db._lacking([preload], [had])) == lacks
+    assert experts_db._lacking([preload], []) == [preload]
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_race_returns_winner_without_emitting(
+async def test_two_installs_at_once_make_one_row_and_one_event(
     server: SpinTestServer, test_user
 ):
     slv_id = await _seed_store_listing(server)
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    winner = await experts_db.install_workflow(
-        test_user.id, hired.expert.id, store_listing_version_id=slv_id
-    )
-    winner_row = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"id": winner.id}, include=experts_db._WORKFLOW_ROW_INCLUDE
-    )
-    assert winner_row is not None
-    workflow_client = MagicMock(
-        find_first=AsyncMock(side_effect=[None, winner_row]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
+    find, both = workflow_once.find_workflow, SideBySide()
+
+    async def together(client, *asked):
+        """Each has looked before the other installs, if nothing holds one back."""
+        found = await find(client, *asked)
+        if client.is_transaction():
+            await both.meet(client)
+        return found
 
     with (
-        patch.object(
-            prisma.models.ExpertWorkflow,
-            "prisma",
-            return_value=workflow_client,
-        ),
-        patch.object(
-            experts_db.library_db,
-            "add_store_agent_to_library",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(
-                id=winner.library_agent_id, graph_id=winner.graph_id
-            ),
-        ),
+        patch.object(workflow_once, "find_workflow", together),
         patch.object(experts_db, "emit_funnel_event") as emit,
     ):
-        raced = await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
+        installs = [
+            asyncio.create_task(
+                experts_db.install_workflow(
+                    test_user.id, hired.expert.id, store_listing_version_id=slv_id
+                )
+            )
+            for _ in range(2)
+        ]
+        try:
+            one, other = await asyncio.gather(*installs)
+        finally:
+            await cancel_left_running(*installs)
 
-    assert raced.id == winner.id
-    emit.assert_not_called()
+    assert one.id == other.id
+    assert {one.already_there, other.already_there} == {None, "this_version"}
+    emit.assert_called_once()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -8375,6 +8414,39 @@ async def test_an_unknown_schedule_id_leaves_the_routine_alone(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_last_job_of_a_routine_that_stored_no_filter_marks_it_lost(
+    server: SpinTestServer, test_user
+):
+    """The row is matched on its filter being NULL, which only a real database
+    can show."""
+    created = await experts_db.create_routine(
+        test_user.id, None, title="Older", prompt="Read it.", crons=["H 8 * * 1"]
+    )
+    table = prisma.models.ExpertRoutine.prisma()
+    await table.update(where={"id": created.id}, data={"scheduleIds": ["job-1"]})
+
+    await experts_db.mark_routine_unscheduled(created.id, "job-1")
+
+    row = await table.find_unique_or_raise(where={"id": created.id})
+    assert row.scheduleIds == []
+    assert row.permissions == routine_jobs.LOST_FILTER
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_never_switched_on_can_be_deleted(
+    server: SpinTestServer, test_user
+):
+    """Its job list is NULL in the database, not empty."""
+    created = await experts_db.create_routine(
+        test_user.id, None, title="Unused", prompt="Read it.", crons=["H 8 * * 1"]
+    )
+    with patch.object(routines, "get_scheduler_client", return_value=_fake_scheduler()):
+        await routines.delete_routine(test_user.id, None, created.id)
+
+    assert await experts_db.list_routines(test_user.id) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_changing_a_running_routines_cadence_retires_the_old_jobs(
     server: SpinTestServer, test_user
 ):
@@ -8418,15 +8490,22 @@ async def test_a_routine_switched_off_can_be_switched_back_on(
     template = await _template_with_routine()
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
     installed = await experts_db.list_routines(test_user.id, hired.expert.id)
-    with patch.object(
-        routine_jobs, "get_scheduler_client", return_value=_fake_scheduler()
-    ):
+    scheduler = _fake_scheduler()
+    with patch.object(routine_jobs, "get_scheduler_client", return_value=scheduler):
         await experts_db.enable_routine(
             test_user.id,
             hired.expert.id,
             installed[0].id,
             prompt="Read the support queue.",
         )
+        # The switch-off lists the jobs it is about to delete, which ran with
+        # no filter. A listing missing them would read as a filter lost.
+        scheduler.get_execution_schedules.return_value = [
+            SimpleNamespace(
+                id=f"routine-sched-{n}", kind="copilot_turn", permissions=None
+            )
+            for n in range(1, scheduler.add_copilot_turn_schedule.await_count + 1)
+        ]
         await experts_db.disable_routine(test_user.id, hired.expert.id, installed[0].id)
         again = await experts_db.enable_routine(
             test_user.id, hired.expert.id, installed[0].id
@@ -8694,18 +8773,36 @@ async def _hire_with_history(user_id: str) -> tuple[str, prisma.models.Expert, s
 
 @pytest.fixture
 def reset_externals():
-    """The memory graph and the E2B volume live outside the test database;
-    PostHog too."""
+    """The memory graph, its forget record and the E2B volume live outside the
+    test database; PostHog too. ``forgetting`` notes whether each erase ran
+    inside the recorded forget."""
+    forget = SimpleNamespace(running=False, during_erases=[])
+
+    @asynccontextmanager
+    async def forgetting(user_id: str) -> AsyncIterator[None]:
+        forget.running = True
+        try:
+            yield
+        finally:
+            forget.running = False
+
+    async def erase_scope(scope: object, **kwargs: object) -> int:
+        forget.during_erases.append(forget.running)
+        return 12
+
     with (
         patch.object(
-            expert_reset, "erase_scope", new=AsyncMock(return_value=12)
+            expert_reset, "erase_scope", new=AsyncMock(side_effect=erase_scope)
         ) as erase,
+        patch.object(expert_reset, "forgetting", new=forgetting),
         patch.object(
             expert_reset, "_erase_computer", new=AsyncMock(return_value=True)
         ) as computer,
         patch.object(expert_reset, "emit_funnel_event") as track,
     ):
-        yield SimpleNamespace(erase=erase, computer=computer, track=track)
+        yield SimpleNamespace(
+            erase=erase, computer=computer, track=track, forget=forget
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -8725,7 +8822,13 @@ async def test_reset_puts_a_hire_back_to_how_it_arrived(
         "chats_archived": 1,
         "approvals_cleared": 0,
     }
-    assert reset_externals.erase.await_count == 2
+    # Both erases run inside one recorded forget, so a chat started between
+    # them keeps no block recalled before the second.
+    assert reset_externals.forget.during_erases == [True, True]
+    assert [c.kwargs for c in reset_externals.erase.await_args_list] == [
+        {"recorded": True},
+        {"recorded": True},
+    ]
     # One event per reset, with ids and counts only: no name, no chat text.
     reset_externals.track.assert_called_once_with(
         test_user.id,

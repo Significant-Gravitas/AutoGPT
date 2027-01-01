@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -392,6 +400,24 @@ describe("onboarding before payment", () => {
     expect(submitProfile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByTestId("step-braindump")).toBeDefined();
+  });
+
+  it("opens every step at its top, however far down the one before it was left", async () => {
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const scrollY = vi.spyOn(window, "scrollY", "get").mockReturnValue(0);
+    onTestFinished(() => {
+      scrollTo.mockRestore();
+      scrollY.mockRestore();
+    });
+    render(<OnboardingPage />);
+    const team = await screen.findByTestId("step-team");
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    scrollY.mockReturnValue(120);
+    fireEvent.click(team);
+
+    expect(await screen.findByTestId("step-autopilot")).toBeDefined();
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
   });
 
   it("calls the step's own Back, when it has one, in place of going to the previous step", async () => {

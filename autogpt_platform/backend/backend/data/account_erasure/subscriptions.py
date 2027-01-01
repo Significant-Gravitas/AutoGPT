@@ -13,6 +13,7 @@ stay in Stripe: they are the billing records accounting keeps.
 import stripe
 
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.sole_orgs import check_sole_orgs
 from backend.data.credit import (
     _ACCOUNT_DELETION_STATUSES,
     ACCOUNT_DELETION_CANCELLATION_COMMENT,
@@ -39,6 +40,8 @@ async def cancel_subscriptions(subject: Subject, *, dry_run: bool) -> StepReport
     if dry_run:
         counts = [await _count_cancellable(c) for c in customers]
         return _report(sum(counts), dry_run)
+    # The orgs' subscriptions end only while the orgs still go with the account.
+    await check_sole_orgs(subject)
     cancelled = 0
     for customer_id in customers:
         await expire_all_open_checkouts(customer_id)

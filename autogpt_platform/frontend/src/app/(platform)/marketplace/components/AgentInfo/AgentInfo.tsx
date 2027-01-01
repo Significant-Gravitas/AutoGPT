@@ -1,5 +1,7 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { useGetV2GetSpecificAgent } from "@/app/api/__generated__/endpoints/store/store";
 import type { ChangelogEntry } from "@/app/api/__generated__/models/changelogEntry";
 import type { GetV2GetSpecificAgentParams } from "@/app/api/__generated__/models/getV2GetSpecificAgentParams";
@@ -186,7 +188,7 @@ export const AgentInfo = ({
           </div>
 
           {/* Buttons */}
-          <div className="mt-6 flex w-full items-center gap-2 lg:mt-8">
+          <div className="mt-6 flex w-full flex-wrap items-start gap-2 lg:mt-8">
             {user &&
               (libraryAgent || (organizationsKnown && !organizationsOn)) && (
                 <Button
@@ -233,6 +235,7 @@ export const AgentInfo = ({
                   libraryLookupPending={libraryAgentPending}
                   variant="primary"
                   size="large"
+                  hasLine
                   /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
                   className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
                   /* oxlint-enable design-system/no-arbitrary-values */
@@ -242,6 +245,7 @@ export const AgentInfo = ({
               storeListingVersionId={storeListingVersionId}
             />
           </div>
+          {user ? <PlanLine className="mt-3" /> : null}
 
           {/* Download */}
           <div className="mt-3 flex w-full items-center justify-between gap-2">
@@ -271,7 +275,7 @@ export const AgentInfo = ({
             <Text variant="body" className="shrink-0 whitespace-nowrap">
               {runs === 0
                 ? "No runs"
-                : `${runs.toLocaleString()} run${runs > 1 ? "s" : ""}`}
+                : `${formatMarketplaceCount(runs)} run${runs > 1 ? "s" : ""}`}
             </Text>
           </div>
         </div>

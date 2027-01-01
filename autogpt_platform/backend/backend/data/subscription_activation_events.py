@@ -3,7 +3,7 @@
 import stripe
 
 from backend.data import credit
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_activation_evidence import invoice_subscription
 
 
@@ -22,7 +22,9 @@ async def recover_claimed_billing_event(event_type: str, payload: dict) -> None:
         invoice_id = payload.get("invoice")
         if not invoice_id:
             return
-        payload = dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+        payload = stripe_dict(
+            await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
+        )
     elif event_type not in (
         "invoice.paid",
         "invoice.payment_succeeded",
@@ -34,4 +36,4 @@ async def recover_claimed_billing_event(event_type: str, payload: dict) -> None:
         subscription = await stripe_call(
             stripe.Subscription.retrieve_async, subscription_id
         )
-        await credit.sync_subscription_from_stripe(dict(subscription))
+        await credit.sync_subscription_from_stripe(stripe_dict(subscription))

@@ -55,8 +55,11 @@ def picked_credentials():
 
 @pytest.fixture(autouse=True)
 def proxy_off():
-    """No swap proxy unless a test says so: the behaviour before it existed."""
-    with patch("backend.copilot.tools.bash_exec.proxy_address", return_value=None):
+    """No box pinned to the swap proxy unless a test says so: the behaviour
+    before it existed."""
+    with patch(
+        "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=False)
+    ):
         yield
 
 
@@ -1027,7 +1030,7 @@ class TestBashExecOnAnExpertsBox:
     @pytest.mark.asyncio(loop_scope="session")
     async def test_behind_the_proxy_only_the_granted_credential_is_granted(self):
         with patch(
-            "backend.copilot.tools.bash_exec.proxy_address", return_value="proxy:1080"
+            "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=True)
         ):
             envs = await self._envs(SandboxOwner(kind="expert", id="expert-1"))
         assert envs["GH_TOKEN"] == "hsurr:github:cred-granted"
@@ -1056,7 +1059,7 @@ class TestBashExecBehindTheSwapProxy:
     @pytest.fixture(autouse=True)
     def proxy_on(self):
         with patch(
-            "backend.copilot.tools.bash_exec.proxy_address", return_value="proxy:1080"
+            "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=True)
         ):
             yield
 
@@ -1246,7 +1249,10 @@ class TestBashExecUnderAProviderCeiling:
         sandbox = _make_sandbox(stdout="ok")
         session = make_session(user_id=_USER)
         with (
-            patch("backend.copilot.tools.bash_exec.proxy_address", return_value=proxy),
+            patch(
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(return_value=proxy is not None),
+            ),
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
                 side_effect=lambda *_args, **_kwargs: _lease_env({}),
@@ -1277,6 +1283,42 @@ class TestBashExecUnderAProviderCeiling:
         # Nor is the GitHub account read for the commit identity.
         identity.assert_not_awaited()
         assert "GIT_AUTHOR_NAME" not in sandbox.commands.run.call_args[1]["envs"]
+
+
+class TestABoxPinnedWhileTheCommandIsPrepared:
+    """Another turn sharing the box can pin it while this command's real
+    tokens are fetched: the command is refused rather than run with them."""
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_real_tokens_never_reach_a_box_pinned_meanwhile(self):
+        sandbox = _make_sandbox(stdout="ok")
+        session = make_session(user_id=_USER)
+        with (
+            patch(
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(side_effect=[False, True]),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {"GH_TOKEN": "ghp_the_real_value"}
+                ),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_github_user_git_identity",
+                new=AsyncMock(return_value={}),
+            ),
+        ):
+            result = await _make_tool()._execute_on_e2b(
+                sandbox=sandbox,
+                command="gh repo list",
+                timeout=10,
+                session_id=session.session_id,
+                user_id=_USER,
+            )
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "egress_changed"
+        sandbox.commands.run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1332,13 +1374,12 @@ class _FakeHandle:
         proc = self._proc
         while True:
             await asyncio.sleep(_TICK)
-            if self._box.reached_limit():
-                raise self._box.limit_error()
             if proc.killed:
                 raise _sdk_error(Code.UNKNOWN, "process killed")
-            # Runs on the same clock as the deadlines, however late the sleep.
-            now = loop.time()
-            proc.ran += now - last
+            # Runs on the same clock as the deadlines, however late the sleep, and up
+            # to the box's limit.
+            now = min(loop.time(), self._box.end_at)
+            proc.ran += max(0, now - last)
             last = now
             while (
                 proc.printed < len(proc.output)
@@ -1357,6 +1398,8 @@ class _FakeHandle:
                     exit_code=proc.exit_code,
                     error=None,
                 )
+            if self._box.reached_limit():
+                raise self._box.limit_error()
             if self._timeout and loop.time() - opened >= self._timeout:
                 if self._started:
                     proc.killed = proc.ended = True
@@ -1395,6 +1438,7 @@ class _FakeCommands:
         timeout=60,
         request_timeout=None,
     ):
+        self._box.start_clock()
         self._box.answer()
         pid = next(self._pids)
         self._box.processes[pid] = self._box.next_process
@@ -1426,14 +1470,19 @@ class _FakeBox:
     is paused (``on_timeout="pause"``) with its processes frozen, and any open
     command stream breaks with the SDK's ``TimeoutException``.  Like
     ``auto_resume``, the next request resumes it for another *limit*
-    seconds; with *gone_at_limit* it was killed instead and never answers."""
+    seconds; with *gone_at_limit* it was killed instead and never answers.
+
+    A *limit* nobody extended ends that long after the command starts, not after the
+    box is made: on a slow machine the tool can take any time to get there."""
 
     def __init__(
         self, limit: float, process: _FakeProcess, gone_at_limit: bool = False
     ):
         self._loop = asyncio.get_running_loop()
         self._limit = limit
+        self._extended = False
         self.end_at = self._loop.time() + limit
+        self.started_at = self._loop.time()
         self.gone_at_limit = gone_at_limit
         self.paused = False
         self.next_process = process
@@ -1444,7 +1493,13 @@ class _FakeBox:
         self.get_info = AsyncMock(side_effect=self._get_info)
         self.commands = _FakeCommands(self)
 
+    def start_clock(self) -> None:
+        self.started_at = self._loop.time()
+        if not self._extended:
+            self.end_at = self.started_at + self._limit
+
     async def _set_timeout(self, seconds: int) -> None:
+        self._extended = True
         self.end_at = self._loop.time() + seconds
 
     async def _get_info(self) -> SimpleNamespace:
@@ -1632,7 +1687,7 @@ class TestBashExecE2BTimeouts:
         assert result.stdout.startswith("1\n2\n")
         assert "8\n" not in result.stdout
         assert re.match(
-            r"Lost the connection to the sandbox after 0\.\d+s \(timeout 120s\)",
+            r"Lost the connection to the sandbox after \d+\.\d+s \(timeout 120s\)",
             result.stderr,
         )
         assert "may still be running" in result.message
@@ -1676,17 +1731,21 @@ class TestBashExecE2BTimeouts:
     async def test_reattach_failing_past_the_deadline_is_the_timeout(self):
         # The box pauses just before the deadline and the reattach only
         # fails once the deadline has passed.
+        timeout = 2
         proc = _counting(60)
         box = _FakeBox(limit=1.8, process=proc)
         box.set_timeout = AsyncMock(side_effect=RuntimeError("E2B API down"))
 
         async def slow_failing_connect(*args, **kwargs):
-            await asyncio.sleep(0.4)
+            # Fails only after the command's deadline, by the loop's clock.
+            loop = asyncio.get_running_loop()
+            while loop.time() < box.started_at + timeout:
+                await asyncio.sleep(_TICK)
             raise TimeoutException("deadline exceeded while reconnecting")
 
         box.commands.connect = AsyncMock(side_effect=slow_failing_connect)
 
-        result = await _run(box, timeout=2)
+        result = await _run(box, timeout=timeout)
 
         assert isinstance(result, BashExecResponse)
         assert result.timed_out is True

@@ -46,12 +46,15 @@ async def search_agents(
     organization_id: str | None = None,
     team_id: str | None = None,
     tenant: str | None = None,
+    library_agent_ids: list[str] | None = None,
+    graph_ids: list[str] | None = None,
 ) -> ToolResponseBase:
     """Search for agents in marketplace or user library.
 
     Library results are the rows in exactly the ``organization_id`` /
     ``team_id`` scope; ``tenant`` also confines them to one organization (see
-    ``external_scope``).
+    ``external_scope``). ``library_agent_ids`` / ``graph_ids`` narrow them to
+    agents matching either list, before the result limit.
     """
     if source == "marketplace":
         return await _search_marketplace(query, session_id, user_id)
@@ -64,6 +67,8 @@ async def search_agents(
             organization_id=organization_id,
             team_id=team_id,
             tenant=tenant,
+            library_agent_ids=library_agent_ids,
+            graph_ids=graph_ids,
         )
 
 
@@ -145,6 +150,8 @@ async def _search_library(
     organization_id: str | None = None,
     team_id: str | None = None,
     tenant: str | None = None,
+    library_agent_ids: list[str] | None = None,
+    graph_ids: list[str] | None = None,
 ) -> ToolResponseBase:
     """Search user's library agents by name/description.
 
@@ -177,7 +184,9 @@ async def _search_library(
                 organization_id=organization_id,
                 team_id=team_id,
             )
-            if agent:
+            # An agent outside the allow-list must not stand in for the
+            # allowed listing below, or the allowed matches would be skipped.
+            if agent and _in_allow_list(agent, library_agent_ids, graph_ids):
                 agents.append(agent)
 
         if not agents:
@@ -199,6 +208,12 @@ async def _search_library(
                 include_nodes=True,
                 organization_id=organization_id,
                 team_id_restriction=team_id,
+                # Exact place in the query, so the page isn't spent on the teams'
+                # workflows a person sees from their organization's home, which
+                # `_is_visible` drops.
+                exact_place=True,
+                library_agent_ids=library_agent_ids,
+                graph_ids=graph_ids,
             )
             for agent in results.agents:
                 if _is_visible(agent, organization_id, team_id, tenant):
@@ -276,6 +291,20 @@ async def _search_library(
         agents=agents,
         count=len(agents),
         session_id=session_id,
+    )
+
+
+def _in_allow_list(
+    agent: AgentInfo,
+    library_agent_ids: list[str] | None,
+    graph_ids: list[str] | None,
+) -> bool:
+    """Whether *agent* passes the optional id allow-list (no list: all pass),
+    by the rule of `ExpertWorkflowScope.allows_agent`."""
+    if library_agent_ids is None and graph_ids is None:
+        return True
+    return agent.id in (library_agent_ids or []) or (
+        agent.graph_id is not None and agent.graph_id in (graph_ids or [])
     )
 
 

@@ -262,6 +262,26 @@ class TranscriptBuilder:
         return [{"type": e.type, "message": e.message} for e in self._entries]
 
     @property
+    def open_tool_calls(self) -> list[str]:
+        """The calls the context ends on that have no result yet, in order.
+
+        One further back is left out: a result added now would not follow it.
+        """
+        calls: list[str] = []
+        answered: set[str] = set()
+        for entry in reversed(self._entries):
+            content = entry.message.get("content")
+            blocks = content if isinstance(content, list) else []
+            if entry.type == "assistant":
+                calls = _block_ids(blocks, "tool_use", "id") + calls
+                continue
+            results = _block_ids(blocks, "tool_result", "tool_use_id")
+            if calls or not results:
+                break
+            answered.update(results)
+        return [call for call in calls if call not in answered]
+
+    @property
     def is_empty(self) -> bool:
         """Whether this builder has any entries."""
         return len(self._entries) == 0
@@ -270,3 +290,13 @@ class TranscriptBuilder:
     def last_entry_type(self) -> str | None:
         """Type of the last entry, or None if empty."""
         return self._entries[-1].type if self._entries else None
+
+
+def _block_ids(blocks: list[Any], block_type: str, key: str) -> list[str]:
+    return [
+        block[key]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == block_type
+        and block.get(key)
+    ]

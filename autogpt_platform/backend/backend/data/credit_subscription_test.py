@@ -1008,9 +1008,12 @@ async def test_get_proration_credit_cents_with_active_sub():
     period_end = now + 15 * 24 * 3600  # 15 days ahead
     mock_sub = {
         "id": "sub_abc",
+        "items": {
+            "data": [
+                {"current_period_start": period_start, "current_period_end": period_end}
+            ]
+        },
         "status": "active",
-        "current_period_start": period_start,
-        "current_period_end": period_end,
     }
 
     with (
@@ -1035,9 +1038,10 @@ async def test_get_proration_credit_cents_trialing_sub_returns_zero():
     """A trialing sub has no paid time to prorate — returns 0 (active-only)."""
     mock_sub = {
         "id": "sub_trial",
+        "items": {
+            "data": [{"current_period_start": 1, "current_period_end": 10_000_000_000}]
+        },
         "status": "trialing",
-        "current_period_start": 1,
-        "current_period_end": 10_000_000_000,
     }
     with (
         patch(
@@ -1140,10 +1144,15 @@ async def test_create_subscription_checkout_offers_saved_payment_methods(
             success_url="https://app.example.com/success",
             cancel_url="https://app.example.com/cancel",
         )
-    assert mock_create.call_args.kwargs["saved_payment_method_options"] == {
+    created = mock_create.call_args.kwargs
+    assert created["saved_payment_method_options"] == {
         "payment_method_save": "enabled",
         "allow_redisplay_filters": ["always", "limited"],
     }
+    # Without it Stripe bills the plan in flexible mode, where a switch to
+    # yearly keeps the monthly billing date and a cancel in the billing portal
+    # leaves cancel_at_period_end unset.
+    assert created["subscription_data"]["billing_mode"] == {"type": "classic"}
 
 
 @pytest.mark.asyncio
@@ -2267,7 +2276,21 @@ async def test_handle_subscription_payment_success_skips_non_subscription_invoic
 
 
 @pytest.mark.asyncio
-async def test_handle_subscription_payment_success_skips_paid_out_of_band():
+@pytest.mark.parametrize(
+    "paid_outside",
+    [
+        {"paid_out_of_band": True},
+        {
+            "payments": {
+                "data": [{"status": "paid", "payment": {"type": "payment_record"}}]
+            }
+        },
+    ],
+    ids=["acacia", "basil"],
+)
+async def test_handle_subscription_payment_success_skips_paid_out_of_band(
+    paid_outside,
+):
     """When the failure handler covered the invoice from the user's balance and
     marked it ``paid_out_of_band=True``, the success-handler webhook that
     follows must NOT grant credits — doing so would reverse the balance debit
@@ -2279,7 +2302,7 @@ async def test_handle_subscription_payment_success_skips_paid_out_of_band():
         "subscription": "sub_abc123",
         "amount_paid": 5000,
         "billing_reason": "subscription_cycle",
-        "paid_out_of_band": True,
+        **paid_outside,
     }
 
     add_tx_mock = AsyncMock()
@@ -2455,7 +2478,7 @@ async def test_handle_subscription_payment_success_idempotent_on_unique_violatio
 async def test_get_active_subscription_period_end_returns_unix_timestamp():
     """Happy path: returns int(current_period_end) for an active sub."""
     mock_sub = stripe.Subscription.construct_from(
-        {"id": "sub_abc", "current_period_end": 1779340148}, "k"
+        {"id": "sub_abc", "items": {"data": [{"current_period_end": 1779340148}]}}, "k"
     )
     mock_list = MagicMock()
     mock_list.data = [mock_sub]
@@ -2958,9 +2981,16 @@ async def test_modify_stripe_subscription_for_tier_downgrade_creates_schedule():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_biz",
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": period_end,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": period_end,
+                    }
+                ]
+            },
             "schedule": None,
             "cancel_at_period_end": False,
         },
@@ -3424,7 +3454,7 @@ async def test_get_pending_subscription_change_cancel_at_period_end():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": True,
             "schedule": None,
         },
@@ -3480,7 +3510,7 @@ async def test_get_pending_subscription_change_from_schedule():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_biz",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_1",
         },
@@ -3562,7 +3592,7 @@ async def test_get_pending_subscription_change_yearly_next_phase_maps_to_tier():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_biz_yearly",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_yearly",
         },
@@ -3649,7 +3679,7 @@ async def test_get_pending_subscription_change_from_schedule_to_basic():
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_2",
         },
@@ -3731,7 +3761,7 @@ async def test_get_pending_subscription_change_none_when_no_schedule_or_cancel()
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro",
-            "current_period_end": now + 10 * 24 * 3600,
+            "items": {"data": [{"current_period_end": now + 10 * 24 * 3600}]},
             "cancel_at_period_end": False,
             "schedule": None,
         },
@@ -3784,7 +3814,7 @@ async def test_get_pending_subscription_change_same_tier_yearly_to_monthly_repor
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_pro_yearly",
-            "current_period_end": period_end,
+            "items": {"data": [{"current_period_end": period_end}]},
             "cancel_at_period_end": False,
             "schedule": "sub_sched_cycle",
         },
@@ -4054,9 +4084,16 @@ async def test_schedule_downgrade_releases_existing_schedule():
             "id": "sub_biz",
             "schedule": "sub_sched_old",
             "cancel_at_period_end": False,
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": now + 27 * 24 * 3600,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": now + 27 * 24 * 3600,
+                    }
+                ]
+            },
         },
         "k",
     )
@@ -4128,9 +4165,16 @@ async def test_schedule_downgrade_clears_cancel_at_period_end():
             "id": "sub_biz",
             "schedule": None,
             "cancel_at_period_end": True,
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": now + 27 * 24 * 3600,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": now + 27 * 24 * 3600,
+                    }
+                ]
+            },
         },
         "k",
     )
@@ -4199,9 +4243,16 @@ async def test_schedule_downgrade_rolls_back_orphan_on_modify_failure():
             "id": "sub_biz",
             "schedule": None,
             "cancel_at_period_end": False,
-            "items": {"data": [{"id": "si_biz", "price": {"id": "price_biz_monthly"}}]},
-            "current_period_start": now - 3 * 24 * 3600,
-            "current_period_end": now + 27 * 24 * 3600,
+            "items": {
+                "data": [
+                    {
+                        "id": "si_biz",
+                        "price": {"id": "price_biz_monthly"},
+                        "current_period_start": now - 3 * 24 * 3600,
+                        "current_period_end": now + 27 * 24 * 3600,
+                    }
+                ]
+            },
         },
         "k",
     )
@@ -4524,9 +4575,11 @@ async def test_release_pending_subscription_schedule_invalidates_cache_on_partia
     mock_sub = stripe.Subscription.construct_from(
         {
             "id": "sub_mixed",
+            "items": {
+                "data": [{"current_period_end": int(time_mod.time()) + 10 * 24 * 3600}]
+            },
             "schedule": "sub_sched_to_release",
             "cancel_at_period_end": True,
-            "current_period_end": int(time_mod.time()) + 10 * 24 * 3600,
         },
         "k",
     )
@@ -4737,10 +4790,15 @@ async def test_modify_stripe_subscription_same_tier_yearly_to_monthly_schedules_
         {
             "id": "sub_pro_yearly",
             "items": {
-                "data": [{"id": "si_pro_y", "price": {"id": "price_pro_yearly"}}]
+                "data": [
+                    {
+                        "id": "si_pro_y",
+                        "price": {"id": "price_pro_yearly"},
+                        "current_period_start": now - 165 * 24 * 3600,
+                        "current_period_end": period_end,
+                    }
+                ]
             },
-            "current_period_start": now - 165 * 24 * 3600,
-            "current_period_end": period_end,
             "schedule": None,
             "cancel_at_period_end": False,
         },

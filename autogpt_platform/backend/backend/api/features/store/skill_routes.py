@@ -8,7 +8,6 @@ from fastapi import Depends, Path, Query, Security
 from backend.api.features.experts import experts_db
 from backend.copilot.tools.skills import SkillLimitError, SkillOwnedError
 from backend.data.entitlement import enforce_payment_paywall
-from backend.data.skill_capacity import SkillNameTakenError
 from backend.util.models import MAX_PAGE
 
 from . import skill_db, skill_model, skill_submission_db
@@ -258,7 +257,7 @@ async def install_marketplace_skill(
         return await skill_db.install_marketplace_skill(
             user_id, slug, expert_id=expert_id, organization_id=ctx.org_id
         )
-    except (SkillLimitError, SkillOwnedError, SkillNameTakenError) as exc:
+    except (SkillLimitError, SkillOwnedError) as exc:
         raise fastapi.HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise fastapi.HTTPException(status_code=400, detail=str(exc))

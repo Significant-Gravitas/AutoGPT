@@ -1,4 +1,7 @@
-import { getListCopilotSkillsQueryKey } from "@/app/api/__generated__/endpoints/skills/skills";
+import {
+  getListCopilotSharedFilesQueryKey,
+  getListCopilotSkillsQueryKey,
+} from "@/app/api/__generated__/endpoints/skills/skills";
 import {
   useUploadCopilotSkill,
   useUploadCopilotSkillPackage,
@@ -47,6 +50,10 @@ export function useUploadSkillButton({ onUploaded }: Args = {}) {
       }
       queryClient.invalidateQueries({
         queryKey: getListCopilotSkillsQueryKey(),
+      });
+      // Each shared file lists the skills that use it.
+      queryClient.invalidateQueries({
+        queryKey: getListCopilotSharedFilesQueryKey(),
       });
     } catch (error) {
       toast({

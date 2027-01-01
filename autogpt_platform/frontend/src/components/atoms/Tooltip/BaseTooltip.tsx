@@ -5,10 +5,38 @@ import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 
 import { cn } from "@/lib/utils";
 
+// A menu can move focus by script before the pointer ever focuses its trigger.
+// In that case Chromium can still match :focus-visible after a mouse click.
+export const TooltipPointerInputContext =
+  React.createContext<React.RefObject<boolean> | null>(null);
+
 function TooltipProvider(
   props: React.ComponentProps<typeof TooltipPrimitive.Provider>,
 ) {
-  return <TooltipPrimitive.Provider disableHoverableContent {...props} />;
+  const parentInput = React.useContext(TooltipPointerInputContext);
+  const pointerInput = React.useRef(false);
+
+  React.useEffect(() => {
+    if (parentInput) return;
+    function onPointerDown() {
+      pointerInput.current = true;
+    }
+    function onKeyDown() {
+      pointerInput.current = false;
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [parentInput]);
+
+  return (
+    <TooltipPointerInputContext.Provider value={parentInput ?? pointerInput}>
+      <TooltipPrimitive.Provider disableHoverableContent {...props} />
+    </TooltipPointerInputContext.Provider>
+  );
 }
 
 interface Props {
@@ -19,6 +47,9 @@ interface Props {
   inheritDelay?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** The app provider turns this on; pass `false` for a tooltip the pointer
+   *  has to reach, such as one that scrolls. */
+  disableHoverableContent?: boolean;
 }
 
 function Tooltip({
@@ -27,12 +58,14 @@ function Tooltip({
   inheritDelay = false,
   open,
   onOpenChange,
+  disableHoverableContent,
 }: Props) {
   return (
     <TooltipPrimitive.Root
       delayDuration={inheritDelay ? undefined : delayDuration}
       open={open}
       onOpenChange={onOpenChange}
+      disableHoverableContent={disableHoverableContent}
     >
       {children}
     </TooltipPrimitive.Root>

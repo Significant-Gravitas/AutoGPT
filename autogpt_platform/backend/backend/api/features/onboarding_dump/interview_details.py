@@ -29,6 +29,7 @@ from backend.api.features.onboarding_dump.interview import (
     interview_transcript,
 )
 from backend.copilot.expert_kickoff import is_hidden_chat_message
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.model import ChatSession
 from backend.copilot.onboarding_interview_details import (
     DetailsRead,
@@ -66,7 +67,7 @@ def interview_lines(session: ChatSession) -> list[tuple[str, str]]:
     messages whole, in their own words as the hand-off takes them, between
     Otto's replies."""
     lines: list[tuple[str, str]] = []
-    for message in session.messages:
+    for message in visible_to_model(session.messages):
         if is_hidden_chat_message(message.metadata):
             continue
         if message.role == "assistant" and (message.content or "").strip():

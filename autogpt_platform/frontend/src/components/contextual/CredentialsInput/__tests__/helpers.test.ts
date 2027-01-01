@@ -355,7 +355,9 @@ describe("processCredentialDeletion", () => {
   });
 
   it("sets shouldUnselectCurrent when deleting the selected credential", async () => {
-    const deleteFn = vi.fn().mockResolvedValue({ deleted: true });
+    const deleteFn = vi
+      .fn()
+      .mockResolvedValue({ deleted: true, webhooks_left: true });
     const state = await processCredentialDeletion(
       cred,
       "cred-1",
@@ -364,6 +366,7 @@ describe("processCredentialDeletion", () => {
     );
 
     expect(state.shouldUnselectCurrent).toBe(true);
+    expect(state.webhooksLeft).toBe(true);
     expect(state.credentialToDelete).toBeNull();
   });
 

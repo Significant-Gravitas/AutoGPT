@@ -1,3 +1,8 @@
+import { ChatConnectionProvider } from "@/app/(platform)/copilot/ChatConnectionContext";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +23,8 @@ import {
 
 import { useCopilotUIStore } from "../../../store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { deploymentOffer } from "../../ChatInput/components/__tests__/maxUpgradeFixtures";
+import { useChatConnections } from "../../ChatInput/components/ConnectionPicker/useChatConnections";
 import { CurrentPauseContext } from "../CurrentPauseContext";
 import { TurnPausedCard } from "../TurnPausedCard";
 
@@ -205,6 +212,16 @@ function cardTree(
       </CurrentPauseContext.Provider>
     </CopilotChatActionsProvider>
   );
+}
+
+/** The tier the card's Keep going would send, once the offers are in. */
+function TierInUse() {
+  return <p>Runs at {useChatConnections().tier}</p>;
+}
+
+/** Known once the plan is read. */
+function PlanState() {
+  return <p>Plan: {useOrgWork().stoppedPlan?.state}</p>;
 }
 
 function renderCard(data: Record<string, unknown>, options: CardOptions = {}) {
@@ -397,6 +414,28 @@ describe("TurnPausedCard — Keep going", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("picks the task up on Balanced where the chat's plan locks Advanced", async () => {
+    const calls = backend({ offers: [deploymentOffer()] });
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    render(
+      <>
+        <TierInUse />
+        {cardTree(
+          pause({ reason: "steps", resets_at: null, steps: 450 }),
+          {},
+          vi.fn(),
+        )}
+      </>,
+    );
+    await screen.findByText("Runs at standard");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
+
+    await waitFor(() =>
+      expect(calls.continued).toEqual([{ model: "standard" }]),
+    );
+  });
+
   it("follows the turn that is already running instead of failing", async () => {
     backend();
     server.use(
@@ -471,10 +510,7 @@ describe("TurnPausedCard — Keep going", () => {
     backend();
     server.use(
       http.post("*/api/chat/sessions/:id/continue", () =>
-        HttpResponse.json(
-          { detail: "Choose a plan to keep using AutoPilot" },
-          { status: 402 },
-        ),
+        HttpResponse.json({}, { status: 402 }),
       ),
     );
     renderCard(pause({ reason: "task", resets_at: null }));
@@ -488,6 +524,107 @@ describe("TurnPausedCard — Keep going", () => {
         variant: "destructive",
       }),
     );
+  });
+
+  describe("in an organization", () => {
+    beforeEach(() => openCompany());
+    afterEach(leaveCompany);
+
+    it("is off once the plan has ended, and the task can still be stopped", async () => {
+      backend();
+      servePlan("ended");
+      renderCard(pause({ reason: "task", resets_at: null }));
+
+      await waitFor(() => expect(whatIsOff()).toEqual(["Keep going"]));
+      expect(screen.getByRole("button", { name: "Stop here" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+
+    it.each([
+      ["none", "picks a task up", []],
+      ["canceled", "picks a task up", []],
+      ["ended", "picks nothing up", ["Keep going"]],
+    ] as const)(
+      "with the plan %s, a chat on the person's own AI connection %s",
+      async (state, _, off) => {
+        backend();
+        servePlan(state);
+        render(
+          <ChatConnectionProvider authProvider="codex" credentialId="cred-1">
+            {cardTree(pause({ reason: "task", resets_at: null }), {}, vi.fn())}
+            <PlanState />
+          </ChatConnectionProvider>,
+        );
+        await screen.findByText(`Plan: ${state}`);
+        expect(whatIsOff()).toEqual(off);
+      },
+    );
+
+    it("waits for no reset without a plan, whatever the chat runs on", async () => {
+      backend();
+      servePlan("none");
+      render(
+        <ChatConnectionProvider authProvider="codex" credentialId="cred-1">
+          {cardTree(pause(), {}, vi.fn())}
+        </ChatConnectionProvider>,
+      );
+      await waitFor(() =>
+        expect(whatIsOff()).toEqual([expect.stringMatching(/^Resume at/)]),
+      );
+    });
+
+    it.each(["none", "canceled"] as const)(
+      "is off on our own models with the plan %s",
+      async (state) => {
+        backend();
+        servePlan(state);
+        renderCard(pause({ reason: "task", resets_at: null }));
+        await waitFor(() => expect(whatIsOff()).toEqual(["Keep going"]));
+      },
+    );
+
+    it.each([
+      ["ended", [/^Resume at/, /^Continue on ChatGPT/]],
+      ["canceled", [/^Resume at/]],
+    ] as const)(
+      "with the plan %s, moving on to ChatGPT is off only where that needs the plan too",
+      async (state, off) => {
+        servePlan(state);
+        backend({ offers: [PLATFORM, CHATGPT] });
+        renderCard(pause());
+        await screen.findByRole("button", { name: "Continue on ChatGPT" });
+        await waitFor(() =>
+          expect(whatIsOff()).toEqual(
+            off.map((name) => expect.stringMatching(name)),
+          ),
+        );
+      },
+    );
+
+    it.each([
+      "This organization needs an active plan to send messages. Ask its owner to contact AutoGPT about a team plan.",
+      "This is in your personal organization, where a subscription is required to send messages. Upgrade to continue.",
+    ])("passes on the server's words: %s", async (words) => {
+      backend();
+      servePlan("active");
+      server.use(
+        http.post("*/api/chat/sessions/:id/continue", () =>
+          HttpResponse.json({ detail: words }, { status: 402 }),
+        ),
+      );
+      renderCard(pause({ reason: "task", resets_at: null }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
+
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+          title: "Couldn't pick this back up",
+          description: words,
+          variant: "destructive",
+        }),
+      );
+    });
   });
 
   it("turns into the budget pause when the account ran out meanwhile", async () => {

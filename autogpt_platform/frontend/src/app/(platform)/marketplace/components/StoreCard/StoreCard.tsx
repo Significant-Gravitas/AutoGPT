@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { StarFilledGlyph, StarGlyph } from "@/components/atoms/Icon/drawnIcons";
 import Avatar, {
@@ -12,6 +13,7 @@ import { useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
 import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import { isKey } from "@/lib/keyboard";
+import { pluralize } from "@/lib/pluralize";
 
 interface Props {
   agentName: string;
@@ -115,7 +117,9 @@ export function StoreCard({
 
       <div className="mt-auto flex w-full items-center pt-3">
         <span className="flex items-center gap-2 text-caption text-foreground-tertiary">
-          {runs === 0 ? "No runs" : `${runs.toLocaleString()} runs`}
+          {runs === 0
+            ? "No runs"
+            : `${formatMarketplaceCount(runs)} ${pluralize(runs, "run")}`}
           {rating >= 1 && (
             <span
               className="inline-flex items-center gap-1 text-foreground-base"

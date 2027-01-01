@@ -2,8 +2,6 @@
 
 from typing import Literal
 
-from moviepy import CompositeVideoClip, TextClip
-
 from backend.blocks._base import (
     DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
@@ -102,6 +100,8 @@ class VideoTextOverlayBlock(VideoMediaStorage, Block):
         bg_color: str | None,
     ) -> None:
         """Add text overlay to video. Extracted for testability."""
+        from moviepy import CompositeVideoClip, TextClip
+
         video = None
         final = None
         txt_clip = None

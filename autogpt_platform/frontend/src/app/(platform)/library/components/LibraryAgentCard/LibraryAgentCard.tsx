@@ -7,6 +7,8 @@ import NextLink from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { cn } from "@/lib/utils";
 import { AgentCardMenu } from "./components/AgentCardMenu";
@@ -45,12 +47,15 @@ interface Props {
   agent: LibraryAgent;
   statusInfo: AgentStatusInfo;
   draggable?: boolean;
+  /** On a team's own page, that team: a copy starts there. */
+  pageTeamId?: string;
 }
 
 export function LibraryAgentCard({
   agent,
   statusInfo,
   draggable = true,
+  pageTeamId,
 }: Props) {
   const { id, name, image_url } = agent;
   const agentHref = getLibraryAgentHref(
@@ -71,6 +76,10 @@ export function LibraryAgentCard({
     agent,
     onFavoriteAdd: triggerFavoriteAnimation,
   });
+
+  const { offReason: chatOffReason } = useChatWork(
+    agent.organization_id ?? null,
+  );
 
   const hasError = statusInfo.status === "error";
   // A card is dragged into a folder, so one that can't go in any stays put.
@@ -119,7 +128,7 @@ export function LibraryAgentCard({
           onClick={handleToggleFavorite}
           className="absolute top-0 right-10"
         />
-        <AgentCardMenu agent={agent} />
+        <AgentCardMenu agent={agent} pageTeamId={pageTeamId} />
 
         <div className="flex w-full flex-1 flex-col px-4 pb-2">
           <NextLink
@@ -170,25 +179,28 @@ export function LibraryAgentCard({
               organizationID={agent.organization_id ?? null}
               teamID={agent.team_id ?? null}
             />
-            <button
-              type="button"
-              onClick={() => {
-                stashCopilotPrompt({
-                  prompt: `Tell me about my workflow with library workflow ID ${id}. Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
-                  autosubmit: true,
-                });
-                router.push(
-                  getCopilotStartHref(
-                    agent.organization_id ?? null,
-                    agent.team_id ?? null,
-                  ),
-                );
-              }}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium whitespace-nowrap text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
-            >
-              <Icon icon={Chatting01Icon} size={14} className="shrink-0" />
-              Chat
-            </button>
+            <ReadOnlyReasonTooltip reason={chatOffReason}>
+              <button
+                type="button"
+                disabled={chatOffReason !== null}
+                onClick={() => {
+                  stashCopilotPrompt({
+                    prompt: `Tell me about my workflow with library workflow ID ${id}. Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
+                    autosubmit: true,
+                  });
+                  router.push(
+                    getCopilotStartHref(
+                      agent.organization_id ?? null,
+                      agent.team_id ?? null,
+                    ),
+                  );
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium whitespace-nowrap text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis disabled:pointer-events-none disabled:opacity-50"
+              >
+                <Icon icon={Chatting01Icon} size={14} className="shrink-0" />
+                Chat
+              </button>
+            </ReadOnlyReasonTooltip>
           </div>
         </div>
       </motion.div>

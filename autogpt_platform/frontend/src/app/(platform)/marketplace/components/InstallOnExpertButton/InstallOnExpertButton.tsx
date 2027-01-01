@@ -1,5 +1,7 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Button } from "@/components/atoms/Button/Button";
 import { InstallWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallWorkflowPicker";
 import { useInstallOnExpertButton } from "./useInstallOnExpertButton";
@@ -11,14 +13,21 @@ interface Props {
 export function InstallOnExpertButton({ storeListingVersionId }: Props) {
   const { canInstall, pickerOpen, openPicker, closePicker } =
     useInstallOnExpertButton();
+  const { offReason } = useOrgWork();
 
   if (!canInstall) return null;
 
   return (
     <>
-      <Button variant="secondary" onClick={openPicker}>
-        Install on Expert…
-      </Button>
+      <ReadOnlyReasonTooltip reason={offReason}>
+        <Button
+          variant="secondary"
+          disabled={offReason !== null}
+          onClick={openPicker}
+        >
+          Install on Expert…
+        </Button>
+      </ReadOnlyReasonTooltip>
       <InstallWorkflowPicker
         mode="pick-expert"
         storeListingVersionId={storeListingVersionId}

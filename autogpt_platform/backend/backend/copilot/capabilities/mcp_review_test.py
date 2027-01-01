@@ -88,3 +88,15 @@ def test_a_catalog_server_with_an_empty_effect_map_never_asks():
     linear = "https://mcp.linear.app/mcp"
 
     assert not needs_review("create_issue", catalog_server=True, server_url=linear)
+
+
+def test_monid_asks_before_each_run_but_not_before_finding_an_endpoint():
+    # monid_run can reach endpoints that send texts and email, mail letters,
+    # buy phone numbers or pay, so every run asks first, free ones included.
+    monid = "https://mcp.monid.ai/v1"
+
+    assert needs_review("monid_run", catalog_server=True, server_url=monid)
+    assert needs_review("monid_release_resource", catalog_server=True, server_url=monid)
+    assert not needs_review("monid_discover", catalog_server=True, server_url=monid)
+    assert not needs_review("monid_inspect", catalog_server=True, server_url=monid)
+    assert not needs_review("monid_topup", catalog_server=True, server_url=monid)

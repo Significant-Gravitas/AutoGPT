@@ -8,6 +8,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockWebhookConfig,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
 from backend.integrations.providers import ProviderName
 from backend.util.settings import AppEnvironment, BehaveAs, Settings
@@ -46,6 +47,8 @@ class Slant3DTriggerBase:
 
 class Slant3DOrderWebhookBlock(Slant3DTriggerBase, Block):
     """Block for handling Slant3D order webhooks"""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(Slant3DTriggerBase.Input):
         platform_id: str = SchemaField(

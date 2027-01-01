@@ -57,6 +57,7 @@ def _build_catalog() -> CatalogPayload:
             CatalogProvider(name="open_router", display_name="OpenRouter"),
             CatalogProvider(name="openai", display_name="OpenAI"),
             CatalogProvider(name="v0", display_name="v0 by Vercel"),
+            CatalogProvider(name="xai", display_name="xAI"),
         ],
         creators=[
             CatalogCreator(name="amazon", display_name="Amazon"),
@@ -1660,15 +1661,15 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default (mandatory on OpenRouter); a small call
                 # asks for low effort (``small_call_reasoning``).
                 supports_reasoning=True,
-                # Live OpenRouter rate as of 2026-12-17: $0.105/$0.30 per 1M, cache read $0.0125.
-                # OpenRouter applies a 50% launch discount on the Mistral
-                # route, so the list rate may double when it ends; 150 credits
-                # per USD.
+                # Live OpenRouter rate as of 2027-01-01: $0.21/$0.60 per 1M, cache read $0.025.
+                # This is Mistral's list price (OpenRouter's ``mistral/zdr``
+                # route), not the cheaper data-sharing ``contributor`` route;
+                # 150 credits per USD.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=15.75,
-                    output_credits_per_1m=45.0,
-                    cache_read_credits_per_1m=1.875,
+                    input_credits_per_1m=31.5,
+                    output_credits_per_1m=90.0,
+                    cache_read_credits_per_1m=3.75,
                 ),
             ),
             CatalogModel(
@@ -1683,15 +1684,15 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default (mandatory on OpenRouter); a small call
                 # asks for low effort (``small_call_reasoning``).
                 supports_reasoning=True,
-                # Live OpenRouter rate as of 2026-12-17: $0.0525/$0.15 per 1M, cache read $0.00625.
-                # OpenRouter applies a 50% launch discount on the Mistral
-                # route, so the list rate may double when it ends; 150 credits
-                # per USD.
+                # Live OpenRouter rate as of 2027-01-01: $0.105/$0.30 per 1M, cache read $0.0125.
+                # This is Mistral's list price (OpenRouter's ``mistral/zdr``
+                # route), not the cheaper data-sharing ``contributor`` route;
+                # 150 credits per USD.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=7.875,
-                    output_credits_per_1m=22.5,
-                    cache_read_credits_per_1m=0.9375,
+                    input_credits_per_1m=15.75,
+                    output_credits_per_1m=45.0,
+                    cache_read_credits_per_1m=1.875,
                 ),
             ),
             CatalogModel(
@@ -1901,6 +1902,29 @@ def _build_catalog() -> CatalogPayload:
                     provider_input_usd_per_1m=2.00,
                     provider_output_usd_per_1m=10.00,
                     provider_cache_read_usd_per_1m=0.20,
+                ),
+            ),
+            CatalogModel(
+                slug="moonshotai/kimi-k3.2-flash",
+                display_name="Kimi K3.2 Flash",
+                provider="open_router",
+                creator="moonshot-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # Moonshot AI's own OpenRouter route: $0.30/$1.20 per Mtok,
+                # cache read $0.006/1M -- live listing 2026-12-25.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=180.0,
+                    cache_read_credits_per_1m=0.9,
+                    provider_input_usd_per_1m=0.30,
+                    provider_output_usd_per_1m=1.20,
+                    provider_cache_read_usd_per_1m=0.006,
                 ),
             ),
             CatalogModel(
@@ -2223,6 +2247,36 @@ def _build_catalog() -> CatalogPayload:
                     output_credits_per_1m=900.0,
                     cache_read_credits_per_1m=60.0,
                 ),
+            ),
+            # Direct xAI models run only on the user's own key, so they cost no
+            # platform credits. xAI charges double from 200k prompt tokens, so
+            # prompts stop at 180k in case its tokenizer counts more than our
+            # estimate.
+            CatalogModel(
+                slug="grok-4.7",
+                display_name="Grok 4.7 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=500000,
+                max_input_tokens=180000,
+                price_tier=3,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
+            ),
+            CatalogModel(
+                slug="grok-4.3",
+                display_name="Grok 4.3 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=1000000,
+                max_input_tokens=180000,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
             ),
             CatalogModel(
                 slug="x-ai/grok-4.20-multi-agent",
@@ -3377,6 +3431,30 @@ def _build_catalog() -> CatalogPayload:
                     cache_read_credits_per_1m=3.15,
                     provider_input_usd_per_1m=0.417,
                     provider_output_usd_per_1m=1.2505,
+                ),
+            ),
+            CatalogModel(
+                slug="tencent/hy4.1-flash",
+                display_name="Hy4.1 Flash",
+                provider="open_router",
+                creator="tencent",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=65536,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # OpenRouter list price: $0.07/$0.281 per Mtok, $0.003/Mtok
+                # cached input, credit rates at the standard 1.5x margin
+                # (verified live 2026-12-24). Tencent's own endpoint runs a
+                # 50% launch discount, which this leaves out.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=10.5,
+                    output_credits_per_1m=42.15,
+                    cache_read_credits_per_1m=0.45,
+                    provider_input_usd_per_1m=0.07,
+                    provider_output_usd_per_1m=0.281,
                 ),
             ),
             # ----- Unbiased -----

@@ -17,10 +17,10 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useEffect, useRef, useState } from "react";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
+import { useChatPlan } from "@/app/(platform)/copilot/useChatPlan";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
@@ -28,6 +28,8 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
+import { getNewWorkflowParams } from "@/services/org-team/builder";
 import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
 import {
@@ -40,8 +42,6 @@ import { useBuilderChatSend } from "./useBuilderChatSend";
 interface UseBuilderChatPanelArgs {
   panelRef?: React.RefObject<HTMLElement | null>;
 }
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 /**
  * Normalize a tool part's `output` to a plain object.
@@ -96,10 +96,20 @@ export function useBuilderChatPanel({
     flowID: parseAsString,
     flowExecutionID: parseAsString,
     flowVersion: parseAsInteger,
+    organizationId: parseAsString,
+    teamId: parseAsString,
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const tenantScope = useBuilderTenantScope();
+  const newWork = useNewWorkScope(tenantScope.organizationId);
+  // The builder chat only runs on the platform's own models, so it always
+  // needs the plan. Without it the server refuses to open one as well.
+  const chatPlan = useChatPlan({
+    organizationID: tenantScope.organizationId,
+    isBlockedWithoutPlan: true,
+  });
+  const isPlanStopped = chatPlan.isOff;
 
   // Checked before anything is created: with no model the chat can never
   // answer, so neither the blank agent nor the session below is worth making.
@@ -167,13 +177,7 @@ export function useBuilderChatPanel({
     ),
   });
   const { mutateAsync: createNewGraph, isPending: isBootstrappingGraph } =
-    usePostV1CreateNewGraph({
-      request: getTenantRequestInit(
-        tenantScope.organizationId,
-        tenantScope.teamId,
-        tenantScope.isReady,
-      ),
-    });
+    usePostV1CreateNewGraph({ request: newWork.request });
   const { mutateAsync: setActiveVersion } = usePutV1SetActiveGraphVersion({
     request: getTenantRequestInit(
       tenantScope.organizationId,
@@ -201,22 +205,8 @@ export function useBuilderChatPanel({
     ),
   });
 
-  const hasActiveStream =
-    sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
-
-  // Memoize so the hydration effect in useCopilotStream doesn't infinite-loop
-  // on a new array reference every render. Re-derives only when query data,
-  // session id, or stream-active state changes.
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+  const { hydration } = useHydratedChatSession(sessionQuery.data, sessionId);
+  const { hasActiveStream } = hydration;
 
   const {
     messages,
@@ -227,10 +217,10 @@ export function useBuilderChatPanel({
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionId,
-    hydratedMessages,
-    hasActiveStream,
+    ...hydration,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
     sessionTenantScope: {
@@ -239,7 +229,7 @@ export function useBuilderChatPanel({
     },
   });
 
-  const { onSend, queuedMessages } = useBuilderChatSend({
+  const { onSend, pendingSend, queuedMessages } = useBuilderChatSend({
     tenantScope: tenantScope,
     sessionId,
     status,
@@ -310,6 +300,7 @@ export function useBuilderChatPanel({
   useEffect(() => {
     if (!isOpen || !tenantScope.isReady) return;
     if (!flowID) return;
+    if (isPlanStopped) return;
     if (isWaitingForModel) return;
     // A failed bind waits for Retry (which clears it) or a new graph, not for
     // the next transports refetch to re-run this effect.
@@ -366,6 +357,7 @@ export function useBuilderChatPanel({
     flowID,
     sessionId,
     bindRetryToken,
+    isPlanStopped,
     isWaitingForModel,
     bindError,
     createBuilderSession,
@@ -378,8 +370,9 @@ export function useBuilderChatPanel({
   // return value) so the user can recover without closing the panel.
   const isBootstrappingRef = useRef(false);
   useEffect(() => {
-    if (!isOpen || !tenantScope.isReady || flowID || isBootstrappingRef.current)
+    if (!isOpen || !newWork.isReady || flowID || isBootstrappingRef.current)
       return;
+    if (isPlanStopped) return;
     if (!canCreateAgent) return;
     // Likewise, a failed attempt waits for Retry.
     if (bootstrapError) return;
@@ -404,10 +397,7 @@ export function useBuilderChatPanel({
         if (response.status !== 200 || !response.data?.id) {
           throw new Error("failed_to_bootstrap_agent");
         }
-        setQueryStates({
-          flowID: response.data.id,
-          flowVersion: response.data.version,
-        });
+        setQueryStates(getNewWorkflowParams(response.data));
       } catch (err) {
         Sentry.captureException(err);
         setBootstrapError("failed_to_bootstrap_agent");
@@ -424,6 +414,8 @@ export function useBuilderChatPanel({
     isOpen,
     flowID,
     bootstrapRetryToken,
+    newWork.isReady,
+    isPlanStopped,
     canCreateAgent,
     bootstrapError,
     createNewGraph,
@@ -555,7 +547,7 @@ export function useBuilderChatPanel({
   }
 
   async function handleRevert() {
-    if (!flowID || revertTargetVersion == null) return;
+    if (!flowID || revertTargetVersion == null || isPlanStopped) return;
     try {
       const response = (await setActiveVersion({
         graphId: flowID,
@@ -594,11 +586,13 @@ export function useBuilderChatPanel({
   // false in that case.  Without this, a bind / create-graph failure would
   // still render "Preparing builder chat…" forever.
   const hasNoModel = modelStatus === "missing";
+  const isMissingTeams = isOpen && !flowID && newWork.teamsFailed;
   const isBootstrapping =
     !hasNoModel &&
     !transportCheckError &&
     !bindError &&
     !bootstrapError &&
+    !isMissingTeams &&
     (isBootstrappingGraph ||
       (!flowID && isOpen) ||
       (isOpen && !!flowID && !sessionId));
@@ -609,6 +603,7 @@ export function useBuilderChatPanel({
   }
 
   function retryBootstrap() {
+    if (isMissingTeams) newWork.retryTeams();
     setBootstrapError(null);
     setBootstrapRetryToken((t) => t + 1);
   }
@@ -629,14 +624,18 @@ export function useBuilderChatPanel({
     error,
     stop,
     onSend,
+    pendingSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
     isBootstrapping,
     hasNoModel,
+    chatPlan,
     revertTargetVersion,
     handleRevert,
     bindError,
-    bootstrapError,
+    bootstrapError:
+      bootstrapError ?? (isMissingTeams ? "failed_to_load_teams" : null),
     retryBind,
     retryBootstrap,
     tenantScope,

@@ -335,13 +335,17 @@ class TestInvitationResend:
         where = self.prisma.orginvitation.find_many.call_args[1]["where"]
         assert "expiresAt" in where
 
-    def test_list_include_expired_surfaces_resendable_invitations(self):
+    def test_list_include_expired_surfaces_resendable_invitations(self, mocker):
         """Without this the resend endpoint is unreachable: an admin can only
         resend an expired invite if some endpoint hands them its id."""
         expired = self._make_invitation(
             expiresAt=datetime.now(timezone.utc) - timedelta(days=1)
         )
         self.prisma.orginvitation.find_many = AsyncMock(return_value=[expired])
+        mocker.patch(
+            "backend.api.features.orgs.invitation_list.person_names",
+            AsyncMock(return_value={USER_ID: "Olive"}),
+        )
 
         resp = self._client(_owner_ctx()).get(
             f"/orgs/{ORG_ID}/invitations?include_expired=true"

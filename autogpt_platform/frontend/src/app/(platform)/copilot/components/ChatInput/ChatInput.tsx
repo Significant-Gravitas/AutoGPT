@@ -5,6 +5,7 @@ import {
   PromptInputSubmit,
 } from "@/components/organisms/PromptInput/PromptInput";
 import { isGuidedPrompt } from "@/components/contextual/guidedPrompts";
+import { ReportedSendError } from "../../helpers/reportedSendError";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import {
   InputGroup,
@@ -128,8 +129,15 @@ interface Props {
   /** Card composer: the text always keeps its own row above the controls,
    *  instead of sharing a single pill row until it wraps. Empty state only. */
   stacked?: boolean;
+  /** A strip on top of the card composer's box, inside its border. */
+  topStrip?: ReactNode;
   /** Starts voice mode from the + menu. Absent when the flag is off. */
-  voiceMode?: { onStart: () => void; disabled?: boolean };
+  voiceMode?: {
+    onStart: () => void;
+    disabled?: boolean;
+    /** Why it can't start, said in the menu. */
+    offReason?: string | null;
+  };
   /** The chat's approval-mode selector. Absent when the flag is off. */
   modeSelector?: ReactNode;
   /**
@@ -155,9 +163,15 @@ interface Props {
   /** Out of AutoPilot budget with a reset ahead: the text stays editable and
    *  submitting sets it to send at the reset. Text only. */
   atReset?: { onSchedule: (message: string) => Promise<void> };
+  /** Why no file can be uploaded into this chat, by the menu, a paste or a
+   *  drop. Files of the workspace can still be used. */
+  uploadOffReason?: string | null;
   /** For a host whose `onSend` takes text alone: no + menu, and neither a
    *  paste nor `@` adds a file. */
   textOnly?: boolean;
+  /** For a host whose messages are short answers: the on-screen keyboard's
+   *  Return sends, where it otherwise adds a line. */
+  submitOnTouchEnter?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -186,6 +200,7 @@ export const ChatInput = memo(function ChatInput({
   describedBy,
   recipientPicker,
   stacked = false,
+  topStrip,
   voiceMode,
   modeSelector,
   voiceBar,
@@ -195,7 +210,9 @@ export const ChatInput = memo(function ChatInput({
   assistantName = null,
   canAttachWhileStreaming = false,
   atReset,
+  uploadOffReason = null,
   textOnly = false,
+  submitOnTouchEnter = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -242,6 +259,10 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handleFilesSelected(newFiles: File[]) {
+    if (uploadOffReason) {
+      toast({ title: uploadOffReason });
+      return;
+    }
     addAttachments(newFiles.map(toLocalAttachment));
   }
 
@@ -252,7 +273,7 @@ export const ChatInput = memo(function ChatInput({
   // Merge files dropped onto the chat window into internal state.
   useEffect(() => {
     if (droppedFiles && droppedFiles.length > 0) {
-      addAttachments(droppedFiles.map(toLocalAttachment));
+      handleFilesSelected(droppedFiles);
       onDroppedFilesConsumed?.();
     }
   }, [droppedFiles, onDroppedFilesConsumed]);
@@ -270,6 +291,11 @@ export const ChatInput = memo(function ChatInput({
   async function sendWithAttachments(message: string) {
     const { localFiles, workspaceAttachments } =
       partitionAttachments(attachments);
+    // Attached before the plan stopped, or before that was known.
+    if (localFiles.length > 0 && uploadOffReason) {
+      toast({ title: uploadOffReason });
+      throw new ReportedSendError(uploadOffReason);
+    }
     // Chips clear eagerly for the same reason the text does (see
     // useChatInput.handleSend); a failed send restores them unless the
     // user already attached new ones in the meantime.
@@ -341,8 +367,10 @@ export const ChatInput = memo(function ChatInput({
     inputId,
     isStreaming,
   });
-  // The mic button is also the Stop control, so Record again follows it.
-  const isMicDisabled = disabled || isTranscribing || isStreaming;
+  // The mic button is also the Stop control, so it stays on while it records,
+  // even once the box is off. Record again follows it.
+  const isMicDisabled =
+    isTranscribing || (!isRecording && (disabled || isStreaming));
 
   const { isGlowing: isMicGlowing, dismissGlow } = useOnboardingMicGlow({
     isTranscribing,
@@ -448,6 +476,7 @@ export const ChatInput = memo(function ChatInput({
             label: "Voice mode",
             icon: VoiceIcon,
             disabled: voiceMode.disabled,
+            offReason: voiceMode.offReason,
             onSelect: voiceMode.onStart,
           },
         ]
@@ -522,6 +551,11 @@ export const ChatInput = memo(function ChatInput({
             "border-error ring-1 ring-error has-[[data-slot=input-group-control]:focus-visible]:border-error has-[[data-slot=input-group-control]:focus-visible]:ring-error",
         )}
       >
+        {topStrip && (
+          <div className="-mx-3.5 -mt-3 self-stretch border-b border-separator bg-surface-muted px-3.5 py-3 empty:hidden">
+            {topStrip}
+          </div>
+        )}
         {voiceBar}
         {!voiceBar && transcriptionError && hasFailedRecording && (
           <TranscriptionErrorBar
@@ -586,6 +620,7 @@ export const ChatInput = memo(function ChatInput({
                   onClearGuidedPrompt={handleClearGuidedPrompt}
                   disabled={isBusy || !!atReset}
                   isAtCap={isAtCap}
+                  uploadOffReason={uploadOffReason}
                   extraItems={plusMenuItems}
                   className={
                     stacked
@@ -623,6 +658,7 @@ export const ChatInput = memo(function ChatInput({
               disabled={isInputDisabled}
               placeholder={resolvedPlaceholder}
               onMultilineChange={setIsMultiline}
+              submitOnTouchEnter={submitOnTouchEnter}
               className={cn(
                 "max-md:max-h-32",
                 stacked && "px-0.5 py-1",

@@ -70,11 +70,15 @@ def test_the_setting_the_refusal_names_turns_the_relay_off(
     reason="no local Redis to store tokens in",
 )
 async def test_a_token_stands_for_its_grant_until_it_is_revoked():
-    token = await mint_relay_token("user-a", "cred-1", ttl_seconds=60)
-    other = await mint_relay_token("user-b", "cred-2", ttl_seconds=60)
+    token = await mint_relay_token(
+        "user-a", "cred-1", ttl_seconds=60, organization_id="org-1"
+    )
+    other = await mint_relay_token(
+        "user-b", "cred-2", ttl_seconds=60, organization_id=None
+    )
     try:
         assert await relay_grant(token) == RelayGrant(
-            user_id="user-a", credentials_id="cred-1"
+            user_id="user-a", credentials_id="cred-1", organization_id="org-1"
         )
         assert await relay_grant("not-a-token") is None
 

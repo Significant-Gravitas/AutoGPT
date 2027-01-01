@@ -50,7 +50,7 @@ class SeenCapabilities(BaseModel):
         return bool(self.described or self.skills)
 
 
-def _call_name_and_args(tool_call: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def call_name_and_args(tool_call: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """Name and argument dict of one persisted tool call.
 
     The SDK engine stores ``{"function": {"name", "arguments": <json str>}}``;
@@ -134,7 +134,7 @@ def seen_capabilities(session: ChatSession) -> SeenCapabilities:
                 continue
             if str(tool_call.get("id") or "") not in answered:
                 continue
-            name, args = _call_name_and_args(tool_call)
+            name, args = call_name_and_args(tool_call)
             if name == READ_SKILL_TOOL:
                 skill = str(args.get("name") or "").strip().lower()
                 if skill:
@@ -171,8 +171,9 @@ def render_seen_capabilities(seen: SeenCapabilities) -> str:
         lines.append(
             "Already described or run this session (do not call "
             "describe_capability on these again, except with expand=true when "
-            "the summarised schema lacks what you need; call run_capability "
-            "directly — an input error returns the schema): "
+            "the summarised schema lacks what you need, or with query or tool "
+            "on an MCP server to search its tools or read one tool's schema; "
+            "call run_capability directly — an input error returns the schema): "
             + ", ".join(seen.described)
         )
     if seen.skills:

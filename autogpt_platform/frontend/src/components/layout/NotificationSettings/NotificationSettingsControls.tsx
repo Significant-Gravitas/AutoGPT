@@ -4,9 +4,9 @@ import { useId } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { SettingRow } from "@/components/molecules/SettingRow/SettingRow";
 import { Alert01Icon } from "@hugeicons/core-free-icons";
 
-import { SettingRow } from "./components/SettingRow/SettingRow";
 import { useNotificationSettings } from "./useNotificationSettings";
 
 export function NotificationSettingsControls() {

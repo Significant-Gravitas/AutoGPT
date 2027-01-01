@@ -40,7 +40,7 @@ pass ``True``, so no leaf is created in production).
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -158,6 +158,26 @@ class TreeRefusal(Exception):
         self.message = message
 
 
+# On a saved message: the tree of the turn it starts or tells of. All that a task
+# opens runs in the task's tree, and a message the user types starts a new one, so
+# this says whose turn it was in a chat two of them share.
+TREE_KEY = "envelope_tree_id"
+# The same on the rows an answered card writes, which can be about several calls:
+# the tree of each turn that held one, None when it is not known.
+HELD_IN_TREES_KEY = "held_in_trees"
+# The envelope of a turn that waits in the queue, tree included.
+ENVELOPE_KEY = "envelope"
+
+
+def without_trees(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A message's metadata as the page gets it: whose turn it was, and the limits
+    it was queued under, are only for the server to read."""
+    if metadata is None:
+        return None
+    hidden = (TREE_KEY, HELD_IN_TREES_KEY, ENVELOPE_KEY)
+    return {key: value for key, value in metadata.items() if key not in hidden}
+
+
 class TurnEnvelope(BaseModel):
     tree_id: str
     depth: int = 0
@@ -167,6 +187,9 @@ class TurnEnvelope(BaseModel):
     deadline_at: datetime | None = None
     # The chat whose spend ceiling this tree's paid calls count against.
     spend_session_id: str | None = None
+    # It works for a chat that others read, so only with the experts of its own
+    # team (``copilot.expert_reach``). A child's is never lifted.
+    own_team_only: bool = False
     # Not limits: where a spawned turn sits in PostHog (``copilot.ai_spans``).
     # The trace of the turn that spawned it and the span of the tool call that
     # did, recorded when the child is derived. A queued child and an approval
@@ -286,6 +309,7 @@ def derive_child_envelope(
         tools=tools,
         deadline_at=deadline_at,
         spend_session_id=spawner.spend_session_id,
+        own_team_only=spawner.own_team_only,
     )
 
 

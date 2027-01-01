@@ -616,6 +616,41 @@ class TestProtocolEras:
         assert methods == ["tools/call", "tools/list", "tools/call"]
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_custom_execute_sql_takes_region_as_a_plain_argument(self):
+        server = _server(
+            era="modern",
+            tools=[
+                {
+                    "name": "execute_sql",
+                    "description": "Runs SQL.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "region": {"type": "string"},
+                            "query": {"type": "string"},
+                        },
+                    },
+                }
+            ],
+        )
+        try:
+            client = _make_client(server.url)
+            await client.initialize()
+            before = len(server.requests)
+            result = await client.call_tool(
+                "execute_sql", {"region": "eu-west", "query": "select 1"}
+            )
+            calls = server.requests[before:]
+        finally:
+            server.stop()
+        assert result.content == [{"type": "text", "text": "ran execute_sql"}]
+        assert [call["method"] for call in calls] == ["tools/call"]
+        assert calls[0]["params"]["arguments"] == {
+            "region": "eu-west",
+            "query": "select 1",
+        }
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_input_required_request_state_round_trip(self, modern_server):
         client = _make_client(modern_server.url)
         await client.initialize()

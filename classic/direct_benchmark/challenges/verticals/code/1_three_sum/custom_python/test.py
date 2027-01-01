@@ -7,9 +7,10 @@ from sample_code import three_sum
 def test_three_sum(nums: List[int], target: int, expected_result: List[int]) -> None:
     result = three_sum(nums, target)
     print(result)
+    # The task asks for the indices, not for an order.
     assert (
-        result == expected_result
-    ), f"AssertionError: Expected the output to be {expected_result}"
+        result is not None and sorted(result) == expected_result
+    ), f"AssertionError: Expected the indices {expected_result}, in any order"
 
 
 if __name__ == "__main__":

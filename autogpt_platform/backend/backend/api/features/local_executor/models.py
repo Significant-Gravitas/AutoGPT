@@ -32,8 +32,25 @@ class ExecutorMachine(BaseModel):
     capabilities: list[str]
 
 
+class OrganizationRefusal(BaseModel):
+    """What an organization doesn't allow of its members' own computers."""
+
+    organization: str = Field(description="Its name, as the page shows it.")
+    refuses: Literal["computers", "screens"] = Field(
+        description="The computer altogether, or only its screen."
+    )
+    message: str = Field(description="What the page tells the person.")
+
+
 class ExecutorsResponse(BaseModel):
     executors: list[ExecutorMachine]
+    organization_refusal: OrganizationRefusal | None = Field(
+        default=None,
+        description=(
+            "Set, and no computer listed, where the organization the request "
+            "names doesn't allow members' own computers."
+        ),
+    )
 
 
 class DirectoryListRequest(BaseModel):
@@ -80,7 +97,12 @@ class SessionBindingPayload(BaseModel):
 
 class ExecutorStatus(BaseModel):
     kind: Literal["shim", "none"]
+    # The answer to the consent dialog, which opens until there is one. Reads
+    # "approved" where the approval system asks instead, so that it stays shut.
     computer_use_consent: ComputerUseConsent
+    # Otto asks for computer use on the approval system's card in this chat, so
+    # ``computer_use_consent`` is nobody's answer.
+    computer_use_asks_on_a_card: bool = False
     platform: str | None = None
     arch: str | None = None
     allowed_root: str | None = None
@@ -95,6 +117,13 @@ class ExecutorStatus(BaseModel):
     computer_use_tools: list[str] | None = None
     recording_channels: list[str] | None = None
     recording_routes: list[str] | None = None
+    organization_refusal: OrganizationRefusal | None = Field(
+        default=None,
+        description=(
+            "What the chat's organization doesn't allow: the computer, which "
+            "then reads as none, or only its screen."
+        ),
+    )
 
 
 class ComputerUseConsentRequest(BaseModel):

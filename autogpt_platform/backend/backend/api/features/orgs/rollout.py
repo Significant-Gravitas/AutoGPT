@@ -8,7 +8,11 @@ from backend.data.org_access import (
     has_org_access_now,
     has_own_org_access,
 )
-from backend.util.feature_flag import Flag, _env_flag_override, evaluate_feature_flag
+from backend.util.feature_flag import (
+    Flag,
+    _env_flag_override,
+    evaluate_feature_flag,
+)
 
 # The one refusal both the route checks and the request boundary give.
 COLLABORATION_REFUSED = "Organization collaboration is not enabled for this account"
@@ -48,6 +52,19 @@ async def org_collaboration_enabled(
     if await _flag_on(user_id):
         return True
     return recheck_refusal and await org_access_granted_now(user_id)
+
+
+async def team_expert_chats_enabled(user_id: str) -> bool:
+    """Whether *user_id* may chat with the experts their teams own. Asked where a
+    chat starts, for each message and before each of its turns. Only this decides it.
+
+    Only where approvals are enforced for them (`copilot/gate`), which "shadow"
+    isn't: how much such an expert may do without asking is its managers' to say,
+    and without approvals it would ask nothing. A flag read PostHog couldn't
+    answer, or answered without the account's details, is a no."""
+    return await org_collaboration_enabled(user_id) and await _is_on_for(
+        Flag.COPILOT_AUTO_MODE, user_id
+    )
 
 
 async def org_collaboration_answer(user_id: str) -> tuple[bool, bool]:
@@ -111,9 +128,12 @@ def organizations_forced_off() -> bool:
 
 
 async def _flag_on(user_id: str) -> bool:
-    """The rollout flag, on only when PostHog answered for this account (or an
-    env override decided)."""
-    enabled, authoritative = await evaluate_feature_flag(
-        Flag.SHOW_ORG_SETTINGS, user_id
-    )
+    """The rollout flag (`_is_on_for`)."""
+    return await _is_on_for(Flag.SHOW_ORG_SETTINGS, user_id)
+
+
+async def _is_on_for(flag: Flag, user_id: str) -> bool:
+    """On only when PostHog answered for this account, or an env override
+    decided."""
+    enabled, authoritative = await evaluate_feature_flag(flag, user_id)
     return enabled and authoritative

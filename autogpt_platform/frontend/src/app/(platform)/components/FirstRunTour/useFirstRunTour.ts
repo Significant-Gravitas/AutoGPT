@@ -41,7 +41,10 @@ export function useFirstRunTour() {
   const safeIndex = findStepIndex(steps, stepID);
   const step = isOpen ? steps[safeIndex] : null;
   const isLastStep = safeIndex === steps.length - 1;
-  const context = { isTrial: experience.isActiveTrial, expertsLabels };
+  const context = {
+    isTrial: experience.isActiveTrial,
+    expertsLabels,
+  };
 
   // A collapsed sidebar is borrowed: opened without saving the preference,
   // and collapsed again when the walkthrough ends.

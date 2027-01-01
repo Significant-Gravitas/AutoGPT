@@ -8,9 +8,8 @@ to complete, with progress tracking and timeout management.
 import time
 from asyncio import sleep
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from exa_py import AsyncExa
 from pydantic import BaseModel
 
 from backend.blocks._platform_credentials import refuse_platform_credentials
@@ -28,13 +27,16 @@ from backend.sdk import (
 
 from ._config import exa
 from ._timeouts import MAX_WEBSETS_WAIT_SECONDS, execution_timeout_for
-from .helpers import merge_exa_cost
+from .helpers import merge_exa_cost, sdk_client
 from .websets_api import ExaWebsetsBlockBase, segment
 
 # Import WebsetItemModel for use in enrichment samples
 # This is safe as websets_items doesn't import from websets_polling
 from .websets_items import WebsetItemModel
 from .websets_types import ApiSearchProgress, ApiWebset, ApiWebsetSearch, recall_summary
+
+if TYPE_CHECKING:
+    from exa_py import AsyncExa
 
 
 # Model for sample enrichment data
@@ -400,13 +402,14 @@ class ExaWaitForEnrichmentBlock(Block):
         interval = input_data.check_interval
         max_interval = 30
         # Use AsyncExa SDK
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         try:
             while time.time() - start_time < input_data.timeout:
                 # Get current enrichment status using SDK
                 enrichment = await aexa.websets.enrichments.get(
-                    webset_id=input_data.webset_id, id=input_data.enrichment_id
+                    webset_id=segment(input_data.webset_id),
+                    id=segment(input_data.enrichment_id),
                 )
                 merge_exa_cost(self, enrichment)
 
@@ -456,7 +459,8 @@ class ExaWaitForEnrichmentBlock(Block):
 
             # Get last known status
             enrichment = await aexa.websets.enrichments.get(
-                webset_id=input_data.webset_id, id=input_data.enrichment_id
+                webset_id=segment(input_data.webset_id),
+                id=segment(input_data.enrichment_id),
             )
             merge_exa_cost(self, enrichment)
             final_status = (
@@ -479,11 +483,11 @@ class ExaWaitForEnrichmentBlock(Block):
             ) from None
 
     async def _get_sample_enrichments(
-        self, webset_id: str, enrichment_id: str, aexa: AsyncExa
+        self, webset_id: str, enrichment_id: str, aexa: "AsyncExa"
     ) -> tuple[list[SampleEnrichmentModel], int]:
         """Get sample enriched data and count."""
         # Get a few items to see enrichment results using SDK
-        response = await aexa.websets.items.list(webset_id=webset_id, limit=5)
+        response = await aexa.websets.items.list(webset_id=segment(webset_id), limit=5)
         merge_exa_cost(self, response)
 
         sample_data: list[SampleEnrichmentModel] = []

@@ -103,20 +103,17 @@ it.each([401, 403, 429, 500, 502, 503, 504])(
     expect(reads["/api/credits/trial"]).toBe(2);
     expect(reads["/api/credits/subscription"]).toBe(2);
     expect(reads["/api/chat/usage"]).toBe(1);
-    expect(
-      screen.getByText(
-        "We had the following error when retrieving trial information:",
-      ),
-    ).toBeDefined();
+    expect(screen.getByText("Couldn't load trial information.")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Pro" })).toBeDefined();
     expect(screen.getByRole("region", { name: "Usage" })).toBeDefined();
   },
 );
 
-it("keeps the plan to pick when the trial status of an account with no plan fails", async () => {
+it("keeps the plan card but sells nothing when the trial status of an account with no plan fails", async () => {
   server.use(
     failing("credits/trial", 500),
     plan("NO_TIER"),
+    answer("chat/usage", 200, { tier: "NO_TIER" }),
     answer("credits/invoices", 200, []),
   );
   await openBillingFor(WINDOW_MS);
@@ -126,6 +123,8 @@ it("keeps the plan to pick when the trial status of an account with no plan fail
   expect(
     screen.getByText("Pick a plan to continue using AutoGPT."),
   ).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^Start Pro/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Try Again" })).toBeDefined();
 });
 
 it("reads a failing plan once more when a checkout return shows the trial's plan choices, not in a loop", async () => {

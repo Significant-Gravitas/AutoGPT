@@ -9,8 +9,9 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.api.middleware.body_limit import request_body_limit
-from backend.data.model import APIKeyCredentials
-from backend.integrations.claude_code_relay import relay_grant
+from backend.data.model import APIKeyCredentials, Credentials
+from backend.executor.run_credentials import read_run_credentials
+from backend.integrations.claude_code_relay import RelayGrant, relay_grant
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.providers import ProviderName
@@ -92,12 +93,13 @@ async def _relay(request: Request, path: str) -> Response:
 
 async def _granted_key(request: Request) -> str | None:
     """The key of the credential the request's token was minted for, while the
-    token is live and the credential is still the user's own Anthropic key."""
+    token is live and the credential is still an Anthropic key of the user's
+    own, or a team's or the organization's they may use, where the run is."""
     for sent in sent_credentials(request.headers):
         grant = await relay_grant(sent)
         if grant is None:
             continue
-        credentials = await creds_manager.get(grant.user_id, grant.credentials_id)
+        credentials = await _run_credential(grant)
         if (
             isinstance(credentials, APIKeyCredentials)
             and credentials.provider == ProviderName.ANTHROPIC
@@ -107,3 +109,23 @@ async def _granted_key(request: Request) -> str | None:
             return credentials.api_key.get_secret_value()
         return None
     return None
+
+
+async def _run_credential(grant: RelayGrant) -> Credentials | None:
+    async def read(manager: IntegrationCredentialsManager, key: str) -> Credentials:
+        credentials = await manager.get(key, grant.credentials_id)
+        if credentials is None:
+            raise ValueError("No such credential")
+        return credentials
+
+    try:
+        credentials, _ = await read_run_credentials(
+            read,
+            creds_manager.scoped(grant.organization_id),
+            user_id=grant.user_id,
+            organization_id=grant.organization_id,
+            credentials_id=grant.credentials_id,
+        )
+    except ValueError:
+        return None
+    return credentials

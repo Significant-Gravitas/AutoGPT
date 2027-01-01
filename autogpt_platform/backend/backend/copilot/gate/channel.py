@@ -13,11 +13,13 @@ from prisma.enums import ReviewStatus
 from pydantic import BaseModel
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.copilot.constants import AUTOPILOT_NAME
+from backend.copilot.constants import AUTOPILOT_NAME, CARD_MARK
 from backend.data.db_accessors import review_db
 from backend.util.clients import get_scheduler_client
 
 from . import chat_rules, held
+from .code_summary import PlainWords
+from .decision_events import record_answer
 from .review import payload_headline
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,7 @@ _RECEIPTS: dict[Choice, str] = {
     "reject": "Rejected",
 }
 _PASSAGE_CHARS = 500
+_ENDS_A_SENTENCE = (".", "!", "?", "…")
 _CONTINUE_AFTER_SECONDS = 3
 
 
@@ -56,14 +59,16 @@ class CardView(BaseModel):
 
 def card_for(row: PendingHumanReviewModel) -> CardView:
     payload = row.payload if isinstance(row.payload, dict) else {}
-    headline = payload_headline(payload)
-    lines = [f"⏸️ **{headline}**"]
+    # A workflow's name can have more than one line.
+    headline = " ".join(payload_headline(payload).split())
+    lines = [f"{CARD_MARK} **{headline}**"]
     reason = _reason_line(payload)
     if reason:
         lines.append(reason)
     passage = str(payload.get("passage") or "")[:_PASSAGE_CHARS]
     if _is_held_read(payload) and passage:
         lines.append("\n".join(f"> {line}" for line in passage.splitlines()))
+    lines += _what_it_does(payload)
     return CardView(
         text="\n".join(lines),
         options=[
@@ -104,6 +109,8 @@ async def answer(
     except Exception:
         logger.warning(f"Channel answer to {review_id} failed", exc_info=True)
         return "failed"
+    for card in answered.values():
+        record_answer(user_id, card, rule)
     if keys:
         try:
             await chat_rules.set_answer_rules(
@@ -176,11 +183,31 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
     if kind == "supervisor":
         return f"Not sure this is safe: {reason}"
     if kind in ("subject", "rule"):
-        return reason
+        return "\n".join([reason, *(payload.get("details") or [])])
     if kind == "spend":
         # The web card draws these numbers as a block; here they are the sentence.
         return f"{reason[:1].upper()}{reason[1:]}."
     return None
+
+
+def _what_it_does(payload: dict[str, Any]) -> list[str]:
+    """A channel shows no command, so this is all that a person there reads of one: also
+    the lines that the web card has with the command."""
+    if words := payload.get("plain_words"):
+        said = PlainWords.model_validate(words)
+        folded = payload.get("folded") or {}
+        stop = "" if said.title.endswith(_ENDS_A_SENTENCE) else "."
+        return [
+            f"What it does (automatic summary, can be wrong): {said.title}{stop} "
+            f"{said.does} {said.undo}",
+            *(folded.get("lines") or []),
+        ]
+    if payload.get("plain_words_missing"):
+        return [
+            "No plain-words summary for this one. Open the chat on the web to read the "
+            "code before you answer."
+        ]
+    return []
 
 
 def _is_held_read(payload: dict[str, Any]) -> bool:

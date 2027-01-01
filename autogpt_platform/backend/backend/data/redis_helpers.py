@@ -23,6 +23,7 @@ this module can cover.
 """
 
 import time
+from collections.abc import Sequence
 from enum import IntEnum
 from typing import Any, cast
 
@@ -117,10 +118,11 @@ return items
 """
 
 # Push to a capped list only when a hash field currently matches the expected
-# value, the list is not closed to the hash's current owner, and no hold
-# deadline has yet to pass. Returns the list length, -1 on a failed guard, or
-# -2 at capacity. A queued ID with an expired receipt restores that receipt
-# from the list's PTTL.
+# value, the hash is the sender's, the list is not closed to the hash's current
+# owner, and no hold deadline has yet to pass. Returns the list length, -1 on a
+# failed guard, -2 at capacity, or -3 when the hash is someone else's, which is
+# checked before the closed list and the hold deadline. A queued
+# ID with an expired receipt restores that receipt from the list's PTTL.
 #
 #   KEYS[1]  hash key
 #   KEYS[2]  list key
@@ -135,6 +137,8 @@ return items
 #   ARGV[8]  owner field the closed-by field must match to refuse
 #   ARGV[9]  hash field holding a hold deadline (unix seconds), "" for none
 #   ARGV[10] the caller's current unix time; the push is refused before the deadline
+#   ARGV[11] sender the hash must belong to, "" for no check
+#   ARGV[12...] hash fields naming whose it is; the first one set decides
 _GATED_CAPPED_RPUSH_LUA = """
 if #KEYS == 3 and redis.call('EXISTS', KEYS[3]) == 1 then
     return redis.call('LLEN', KEYS[2])
@@ -154,6 +158,17 @@ end
 local current = redis.call('HGET', KEYS[1], ARGV[1])
 if current ~= ARGV[2] then
     return -1
+end
+if ARGV[11] ~= '' then
+    for i = 12, #ARGV do
+        local whose = redis.call('HGET', KEYS[1], ARGV[i])
+        if whose and whose ~= '' then
+            if whose ~= ARGV[11] then
+                return -3
+            end
+            break
+        end
+    end
 end
 if ARGV[7] and ARGV[7] ~= '' then
     local closed_by = redis.call('HGET', KEYS[1], ARGV[7])
@@ -219,6 +234,10 @@ return length
 
 class RedisListCapacityExceeded(Exception):
     """The list is at capacity; the new item was not admitted."""
+
+
+class RedisHashNotTheSenders(Exception):
+    """The hash belongs to someone other than the sender; nothing was pushed."""
 
 
 # Exactly-once batch-dispatch claim. Used by the BatchExecutor's walk
@@ -434,6 +453,8 @@ async def capped_rpush_if_hash_field(
     closed_by_field: str | None = None,
     owner_field: str | None = None,
     hold_field: str = "",
+    sender: str | None = None,
+    sender_fields: Sequence[str] = (),
 ) -> int | None:
     """Atomically RPUSH to a bounded list iff a hash field matches.
 
@@ -441,7 +462,9 @@ async def capped_rpush_if_hash_field(
     hash field does not currently match ``expected``, when
     ``closed_by_field`` holds the hash's current ``owner_field`` value (the
     owner closed the list with :func:`pop_or_close_list`), or when
-    ``hold_field`` holds a deadline still to come. With a receipt
+    ``hold_field`` holds a deadline still to come. ``sender`` must be who the
+    first set one of ``sender_fields`` names, or ``RedisHashNotTheSenders`` is
+    raised. With a receipt
     key, retries return the current length without pushing. A matching JSON
     ``id`` in the list restores an expired receipt. Full lists raise
     ``RedisListCapacityExceeded`` without evicting an accepted item.
@@ -468,9 +491,13 @@ async def capped_rpush_if_hash_field(
             owner_field or "",
             hold_field,
             repr(time.time()),
+            sender or "",
+            *sender_fields,
         ),
     )
     length = int(result)
+    if length == -3:
+        raise RedisHashNotTheSenders()
     if length == -2:
         raise RedisListCapacityExceeded("Pending buffer is at capacity")
     return None if length < 0 else length

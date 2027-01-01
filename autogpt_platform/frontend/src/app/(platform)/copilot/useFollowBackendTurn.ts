@@ -2,6 +2,7 @@ import { useEffect, useInsertionEffect, useRef } from "react";
 import { hasActiveBackendStream } from "./helpers";
 
 interface Args {
+  sessionId: string | null;
   status: string;
   refetchSession: () => Promise<{ data?: unknown }>;
   hasResumedRef: React.MutableRefObject<boolean>;
@@ -16,6 +17,7 @@ const FOLLOW_INTERVAL_MS = 500;
 // resumes a server-started stream once per mount, after hydration; re-arming
 // that resume lets the refetched rows land first, so the replay follows them.
 export function useFollowBackendTurn({
+  sessionId,
   status,
   refetchSession,
   hasResumedRef,
@@ -73,6 +75,13 @@ export function useFollowBackendTurn({
       }
     };
   }, []);
+
+  // A surface that stays mounted from one chat to the next must not go on
+  // looking for the last one's turn in the new one.
+  useEffect(() => {
+    pendingRef.current = false;
+    attemptsLeftRef.current = 0;
+  }, [sessionId]);
 
   useEffect(() => {
     if (!isBusy && pendingRef.current) followRef.current();

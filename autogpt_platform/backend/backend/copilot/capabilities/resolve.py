@@ -10,6 +10,7 @@ from backend.copilot.capabilities.ranking import ConnectionState, normalize_serv
 from backend.copilot.capabilities.text import normalize_name
 from backend.data.model import Credentials, HostScopedCredentials, OAuth2Credentials
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.providers import ProviderName, canonical_provider
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,8 @@ async def load_connection_state(
     usable, matching the run-time gate rather than overstating what it can do.
     """
     try:
-        credentials = await IntegrationCredentialsManager().store.get_all_creds(user_id)
+        manager = turn_connections(IntegrationCredentialsManager())
+        credentials = await manager.store.get_all_creds(user_id)
     except Exception:
         logger.warning("Could not load credentials for ranking", exc_info=True)
         return ConnectionState()

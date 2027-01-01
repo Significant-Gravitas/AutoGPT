@@ -13,7 +13,12 @@ from backend.copilot.tool_display import emit_tool_display_name
 from backend.data.db_accessors import review_db
 
 from .base import BaseTool
-from .helpers import block_run_refusal, execute_block, resolve_block_credentials
+from .helpers import (
+    block_run_refusal,
+    execute_block,
+    past_the_teams_limits,
+    resolve_block_credentials,
+)
 from .models import ErrorResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -139,6 +144,14 @@ class ContinueRunBlockTool(BaseTool):
                 message=f"Block '{block.name}' requires credentials that are not configured.",
                 session_id=session_id,
             ).from_outside()
+
+        # The approval was for what it does, and can be older than what was spent.
+        if session.metadata.team_expert and (
+            refused := await past_the_teams_limits(
+                block, input_data, matched_creds, user_id, session
+            )
+        ):
+            return refused
 
         # dry_run=False is safe here: run_capability's dry-run fast-path skips
         # HITL entirely, so resume_capability is never called during a

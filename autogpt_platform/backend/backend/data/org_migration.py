@@ -27,6 +27,7 @@ from prisma.models import Organization
 
 from backend.data.db import prisma, transaction
 from backend.data.team_names import PERSONAL_DEFAULT_TEAM_NAME
+from backend.util.exceptions import UnreadableIntegrationsError
 from backend.util.json import SafeJson
 
 if TYPE_CHECKING:
@@ -1075,7 +1076,7 @@ async def migrate_credentials_to_table(
 
     Returns the number of credential rows created.
     """
-    from backend.data.model import UserIntegrations
+    from backend.data.user import read_integrations_record
     from backend.util.encryption import JSONCryptor
 
     cryptor = JSONCryptor()
@@ -1088,14 +1089,11 @@ async def migrate_credentials_to_table(
         if renew_lock is not None and processed % _LOCK_RENEW_EVERY == 0:
             await renew_lock()
         try:
-            integrations = UserIntegrations.model_validate(
-                cryptor.decrypt(user.integrations)
-            )
-        except Exception:
+            integrations = read_integrations_record(user.id, user.integrations)
+        except UnreadableIntegrationsError:
             logger.error(
                 f"Credential migration: cannot decrypt blob for user {user.id}; "
-                "skipping (blob left untouched)",
-                exc_info=True,
+                "skipping (blob left untouched)"
             )
             continue
 

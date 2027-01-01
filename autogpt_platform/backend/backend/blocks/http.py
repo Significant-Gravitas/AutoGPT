@@ -15,6 +15,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     CredentialsField,
@@ -22,7 +23,9 @@ from backend.data.model import (
     HostScopedCredentials,
     SchemaField,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.providers import ProviderName
+from backend.util.exceptions import BlockInputError
 from backend.util.file import (
     MediaFileType,
     check_total_file_size,
@@ -30,7 +33,7 @@ from backend.util.file import (
     get_mime_type,
     store_media_file,
 )
-from backend.util.request import Requests, Response
+from backend.util.request import Requests, Response, parse_url
 from backend.util.type import check_json_value_count
 
 logger = logging.getLogger(name=__name__)
@@ -249,6 +252,8 @@ def _parse_response_body(response: Response, method: HttpMethod):
 
 
 class SendAuthenticatedWebRequestBlock(SendWebRequestBlock):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(SendWebRequestBlock.Input):
         credentials: HttpCredentials = CredentialsField(
             description="HTTP host-scoped credentials for automatic header injection",
@@ -289,6 +294,16 @@ class SendAuthenticatedWebRequestBlock(SendWebRequestBlock):
         # Apply host-scoped credentials to headers
         extra_headers = {}
         if credentials.matches_url(input_data.url):
+            if (
+                acting_team_expert() is not None
+                and parse_url(input_data.url).scheme != "https"
+            ):
+                raise BlockInputError(
+                    message="A team's expert sends the team's connections only over "
+                    "https. Use an https:// address.",
+                    block_name=self.name,
+                    block_id=self.id,
+                )
             logger.debug(
                 f"Applying host-scoped credentials {credentials.id} for URL {input_data.url}"
             )

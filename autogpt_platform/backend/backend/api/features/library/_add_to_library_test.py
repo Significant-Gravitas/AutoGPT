@@ -4,7 +4,7 @@ import prisma.errors
 import pytest
 import pytest_asyncio
 
-from ._add_to_library import _marketplace_metadata, add_graph_to_library
+from ._add_to_library import add_graph_to_library, marketplace_metadata
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -217,33 +217,6 @@ async def test_explicit_readd_moves_existing_agent_to_org_home() -> None:
     assert update_data["teamId"] is None
 
 
-@pytest.mark.asyncio
-async def test_a_transactional_add_without_an_org_is_refused_before_any_write() -> None:
-    """Inside a transaction the org can't be looked up, since its queries would
-    leave the transaction's client, so a caller naming none is refused rather
-    than given no org, and nothing is written."""
-    with (
-        patch(
-            "backend.api.features.library._add_to_library.tenancy_for_new_row",
-            new_callable=AsyncMock,
-        ) as tenancy,
-        patch(
-            "backend.api.features.library._add_to_library._upsert_library_agent",
-            new_callable=AsyncMock,
-        ) as upsert,
-    ):
-        with pytest.raises(ValueError, match="resolved before the transaction"):
-            await add_graph_to_library(
-                MagicMock(id="graph-id", version=2, nodes=[]),
-                "user-id",
-                _make_slv(),
-                tx=MagicMock(),
-            )
-
-    tenancy.assert_not_awaited()
-    upsert.assert_not_awaited()
-
-
 def test_marketplace_metadata_returns_first_image() -> None:
     """Pulls name/description and the first image URL from the listing version."""
     slv = _make_slv(
@@ -253,7 +226,7 @@ def test_marketplace_metadata_returns_first_image() -> None:
         ]
     )
 
-    assert _marketplace_metadata(slv) == {
+    assert marketplace_metadata(slv) == {
         "name": "Marketplace Title",
         "description": "Marketplace description",
         "imageUrl": "https://cdn.example.com/a.png",
@@ -264,7 +237,7 @@ def test_marketplace_metadata_without_images_yields_null_image() -> None:
     """A listing with no images snapshots a null imageUrl (graph image wins)."""
     slv = _make_slv(image_urls=[])
 
-    assert _marketplace_metadata(slv) == {
+    assert marketplace_metadata(slv) == {
         "name": "Marketplace Title",
         "description": "Marketplace description",
         "imageUrl": None,

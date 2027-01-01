@@ -65,11 +65,14 @@ def subscription(
     """The active subscription a paid checkout starts: one item per recurring
     price, charged to the card the checkout took."""
     subscription_id = new_id("sub")
+    data = session["_subscription_data"]
     items = [
         {
             "id": new_id("si"),
             "object": "subscription_item",
             "created": start,
+            "current_period_end": end,
+            "current_period_start": start,
             "discounts": [],
             "metadata": {},
             "price": price,
@@ -83,6 +86,8 @@ def subscription(
         "object": "subscription",
         "automatic_tax": {"enabled": False},
         "billing_cycle_anchor": start,
+        "billing_mode": {"flexible": None, "type": data["billing_mode"]["type"]},
+        "billing_schedules": [],
         "cancel_at": None,
         "cancel_at_period_end": False,
         "canceled_at": None,
@@ -90,8 +95,6 @@ def subscription(
         "collection_method": "charge_automatically",
         "created": start,
         "currency": prices[0][0]["currency"],
-        "current_period_end": end,
-        "current_period_start": start,
         "customer": session["customer"],
         "default_payment_method": payment_method_id,
         "discounts": [],
@@ -105,7 +108,7 @@ def subscription(
         },
         "latest_invoice": None,
         "livemode": False,
-        "metadata": dict(session["_subscription_data"].get("metadata") or {}),
+        "metadata": dict(data.get("metadata") or {}),
         "schedule": None,
         "start_date": start,
         "status": "active",
@@ -114,13 +117,24 @@ def subscription(
     }
 
 
+def period(subscription: StripeObject) -> tuple[int, int]:
+    """When the current period starts and ends. Stripe keeps it on each item;
+    the fake's items all bill together."""
+    item = subscription["items"]["data"][0]
+    return item["current_period_start"], item["current_period_end"]
+
+
+def set_period(subscription: StripeObject, start: int, end: int) -> None:
+    for item in subscription["items"]["data"]:
+        item.update(current_period_start=start, current_period_end=end)
+
+
 def not_cancelled() -> dict[str, Any]:
     return {"comment": None, "feedback": None, "reason": None}
 
 
-def invoice_payment(
+def subscription_payment(
     subscription: StripeObject,
-    invoice_id: str,
     amount: int,
     billing_reason: str,
     created: int,
@@ -142,7 +156,6 @@ def invoice_payment(
         "currency": subscription["currency"],
         "customer": subscription["customer"],
         "description": description,
-        "invoice": invoice_id,
         "latest_charge": new_id("ch"),
         "livemode": False,
         "metadata": {},
@@ -150,6 +163,24 @@ def invoice_payment(
         "payment_method_types": ["card"],
         "setup_future_usage": "off_session",
         "status": "succeeded",
+    }
+
+
+def invoice_payment(invoice_id: str, payment: StripeObject) -> StripeObject:
+    """What ties an invoice to the payment intent that paid it."""
+    return {
+        "id": new_id("inpay"),
+        "object": "invoice_payment",
+        "amount_paid": payment["amount"],
+        "amount_requested": payment["amount"],
+        "created": payment["created"],
+        "currency": payment["currency"],
+        "invoice": invoice_id,
+        "is_default": True,
+        "livemode": False,
+        "payment": {"type": "payment_intent", "payment_intent": payment["id"]},
+        "status": "paid",
+        "status_transitions": {"canceled_at": None, "paid_at": payment["created"]},
     }
 
 
@@ -169,6 +200,7 @@ def checkout_session(
     return {
         "id": session_id,
         "object": "checkout.session",
+        "allowed_payment_method_types": params.get("allowed_payment_method_types"),
         "amount_subtotal": total,
         "amount_total": total,
         "automatic_tax": {"enabled": False},
@@ -193,7 +225,7 @@ def checkout_session(
         "status": "open",
         "subscription": None,
         "success_url": params.get("success_url"),
-        "ui_mode": params.get("ui_mode") or "hosted",
+        "ui_mode": params.get("ui_mode") or "hosted_page",
         "url": f"{public_url}{CHECKOUT_PAGE}/{session_id}",
         "_line_items": items,
         "_payment_intent_data": params.get("payment_intent_data") or {},

@@ -6,12 +6,11 @@ import {
   AvatarImage,
 } from "@/components/atoms/Avatar/Avatar";
 import { Button } from "@/components/atoms/Button/Button";
-import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { WorkflowTile } from "./components/WorkflowTile";
-import { INSTALL_WORKFLOW_SOURCES, workflowSubtitle } from "./helpers";
+import { PickOwnWorkflow } from "./components/PickOwnWorkflow";
 import { useInstallWorkflowPicker } from "./useInstallWorkflowPicker";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 interface Props {
   mode: "pick-expert" | "pick-workflow";
@@ -31,16 +30,8 @@ export function InstallWorkflowPicker({
   const {
     title,
     hiredExperts,
-    source,
-    setSource,
-    searchQuery,
-    setSearchQuery,
-    libraryResults,
-    hasMoreLibraryResults,
-    loadMoreLibraryResults,
-    isLoadingMore,
-    marketplaceResults,
-    isSearching,
+    targetExpert,
+    isLoadingExperts,
     pendingKey,
     installOnExpert,
     installLibraryAgent,
@@ -52,11 +43,6 @@ export function InstallWorkflowPicker({
     open,
     onClose,
   });
-
-  const isEmpty =
-    source === "library"
-      ? libraryResults.length === 0
-      : marketplaceResults.length === 0;
 
   return (
     <Dialog
@@ -98,7 +84,7 @@ export function InstallWorkflowPicker({
                     {expert.avatar_url ? (
                       <AvatarImage
                         data-slot="install-workflow-picker-option-avatar-image"
-                        src={expert.avatar_url}
+                        src={resolveExpertAvatarUrl(expert.avatar_url)}
                         alt={expert.name}
                       />
                     ) : null}
@@ -140,169 +126,13 @@ export function InstallWorkflowPicker({
             </div>
           )
         ) : (
-          <div
-            data-slot="install-workflow-picker"
-            className="flex flex-col gap-3"
-          >
-            <div
-              data-slot="install-workflow-picker-sources"
-              className="flex gap-2"
-              role="group"
-              aria-label="Workflow source"
-            >
-              {INSTALL_WORKFLOW_SOURCES.map((option) => (
-                <Button
-                  key={option.id}
-                  type="button"
-                  variant="toggle"
-                  size="xs"
-                  shape="sharp"
-                  data-slot="install-workflow-picker-source"
-                  aria-pressed={source === option.id}
-                  onClick={() => setSource(option.id)}
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </div>
-            <Input
-              id="install-workflow-search"
-              size="small"
-              label="Search workflows"
-              hideLabel
-              placeholder={
-                source === "library"
-                  ? "Search your workflows"
-                  : "Search the marketplace"
-              }
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              wrapperClassName="!mb-0"
-              data-slot="install-workflow-picker-search"
-            />
-            {isSearching ? (
-              <div className="py-2">
-                <Text
-                  variant="small"
-                  data-slot="install-workflow-picker-status"
-                  tone="muted"
-                  align="center"
-                >
-                  Searching…
-                </Text>
-              </div>
-            ) : isEmpty ? (
-              <div className="py-2">
-                <Text
-                  variant="small"
-                  data-slot="install-workflow-picker-empty"
-                  tone="muted"
-                  align="center"
-                >
-                  {source === "library"
-                    ? "No workflows in your library."
-                    : "No workflows found."}
-                </Text>
-              </div>
-            ) : (
-              <div
-                data-slot="install-workflow-picker-list"
-                className="divide-y divide-separator overflow-hidden rounded-lg border border-border-base/80"
-              >
-                {source === "library"
-                  ? libraryResults.map((agent) => (
-                      <div
-                        key={agent.id}
-                        data-testid="install-workflow-option"
-                        data-slot="install-workflow-picker-option"
-                        className="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-muted"
-                      >
-                        <WorkflowTile imageUrl={agent.image_url} />
-                        <div
-                          data-slot="install-workflow-picker-option-text"
-                          className="min-w-0 flex-1"
-                        >
-                          <Text
-                            variant="body"
-                            weight="medium"
-                            data-slot="install-workflow-picker-option-title"
-                            className="truncate"
-                          >
-                            {agent.name}
-                          </Text>
-                          <Text
-                            variant="small"
-                            data-slot="install-workflow-picker-option-subtitle"
-                            tone="muted"
-                            className="truncate"
-                          >
-                            {workflowSubtitle(agent.description)}
-                          </Text>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          size="small"
-                          data-slot="install-workflow-picker-option-install"
-                          loading={pendingKey === agent.id}
-                          onClick={() => installLibraryAgent(agent)}
-                        >
-                          Install
-                        </Button>
-                      </div>
-                    ))
-                  : marketplaceResults.map((agent) => (
-                      <div
-                        key={agent.agent_graph_id}
-                        data-testid="install-workflow-option"
-                        data-slot="install-workflow-picker-option"
-                        className="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-muted"
-                      >
-                        <WorkflowTile imageUrl={agent.agent_image} />
-                        <div
-                          data-slot="install-workflow-picker-option-text"
-                          className="min-w-0 flex-1"
-                        >
-                          <Text
-                            variant="body"
-                            weight="medium"
-                            data-slot="install-workflow-picker-option-title"
-                            className="truncate"
-                          >
-                            {agent.agent_name}
-                          </Text>
-                          <Text
-                            variant="small"
-                            data-slot="install-workflow-picker-option-subtitle"
-                            tone="muted"
-                          >
-                            by {agent.creator}
-                          </Text>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          size="small"
-                          data-slot="install-workflow-picker-option-install"
-                          loading={pendingKey === agent.agent_graph_id}
-                          onClick={() => installFromListing(agent)}
-                        >
-                          Install
-                        </Button>
-                      </div>
-                    ))}
-              </div>
-            )}
-            {source === "library" && hasMoreLibraryResults ? (
-              <Button
-                variant="secondary"
-                size="small"
-                loading={isLoadingMore}
-                data-slot="install-workflow-picker-load-more"
-                onClick={() => loadMoreLibraryResults()}
-              >
-                Load more workflows
-              </Button>
-            ) : null}
-          </div>
+          <PickOwnWorkflow
+            expert={targetExpert}
+            isLoadingExpert={isLoadingExperts}
+            pendingKey={pendingKey}
+            onInstallOwn={installLibraryAgent}
+            onInstallListing={installFromListing}
+          />
         )}
       </Dialog.Content>
     </Dialog>

@@ -11,11 +11,14 @@ import { DiagnosticsContent } from "../components/DiagnosticsContent";
 const mockExecQuery = vi.fn();
 const mockAgentQuery = vi.fn();
 const mockScheduleQuery = vi.fn();
+const mockMemoryQuery = vi.fn();
 
 vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   useGetV2GetExecutionDiagnostics: () => mockExecQuery(),
   useGetV2GetAgentDiagnostics: () => mockAgentQuery(),
   useGetV2GetScheduleDiagnostics: () => mockScheduleQuery(),
+  useGetV2GetMemoryHealth: () => mockMemoryQuery(),
+  getGetV2GetMemoryHealthQueryKey: () => ["/api/admin/memory/health"],
   useGetV2ListRunningExecutions: () => ({
     data: undefined,
     isLoading: false,
@@ -107,6 +110,7 @@ afterEach(() => {
   mockExecQuery.mockReset();
   mockAgentQuery.mockReset();
   mockScheduleQuery.mockReset();
+  mockMemoryQuery.mockReset();
 });
 
 const executionData = {
@@ -151,6 +155,28 @@ const scheduleData = {
   total_runs_next_hour: 12,
   total_runs_next_24h: 48,
   timestamp: "2026-04-17T00:00:00Z",
+};
+
+const healthyMemory = {
+  healthy: true,
+  checks: [
+    { name: "Memory database", ok: true },
+    { name: "Embeddings (search and saving)", ok: true },
+    { name: "Fact extraction", ok: true },
+  ],
+};
+
+const brokenMemory = {
+  healthy: false,
+  checks: [
+    { name: "Memory database", ok: true },
+    {
+      name: "Embeddings (search and saving)",
+      ok: false,
+      message: "Memory is not set up: there is no API key for embeddings.",
+    },
+    { name: "Fact extraction", ok: true },
+  ],
 };
 
 describe("DiagnosticsContent", () => {
@@ -350,6 +376,36 @@ describe("DiagnosticsContent", () => {
     expect(screen.getByText("Try Again")).toBeDefined();
   });
 
+  it("shows memory as healthy when every check passes", () => {
+    renderContent();
+    expect(screen.getByText("Memory: healthy")).toBeDefined();
+    expect(screen.getByText(/fact extraction all answered/)).toBeDefined();
+  });
+
+  it("names what is wrong when memory is not working", () => {
+    renderContent({ memory: loaded(brokenMemory) });
+    expect(screen.getByText("Memory: not working")).toBeDefined();
+    expect(screen.getByText("Memory: not working").className).toContain(
+      "text-error-foreground",
+    );
+    expect(screen.getByText(/no API key for embeddings/)).toBeDefined();
+    expect(screen.queryByText(/Memory database:/)).toBeNull();
+  });
+
+  it("says so when the memory check itself fails, and keeps the page", () => {
+    renderContent({ memory: queryResult({ isError: true }) });
+    expect(screen.getByText("Memory: could not be checked")).toBeDefined();
+    expect(
+      screen.getByText("Memory: could not be checked").className,
+    ).toContain("text-warning-foreground");
+    expect(screen.getByText("System Diagnostics")).toBeDefined();
+  });
+
+  it("shows a checking state while memory is being checked", () => {
+    renderContent({ memory: queryResult({ isLoading: true }) });
+    expect(screen.getByText("Checking memory...")).toBeDefined();
+  });
+
   it("clicking Refresh button calls all refetch functions", () => {
     const refetchExec = vi.fn();
     const refetchAgent = vi.fn();
@@ -370,10 +426,12 @@ function renderContent({
   exec = loaded(executionData),
   agent = loaded(agentData),
   schedule = loaded(scheduleData),
+  memory = loaded(healthyMemory),
 } = {}) {
   mockExecQuery.mockReturnValue(exec);
   mockAgentQuery.mockReturnValue(agent);
   mockScheduleQuery.mockReturnValue(schedule);
+  mockMemoryQuery.mockReturnValue(memory);
   return render(<DiagnosticsContent />);
 }
 

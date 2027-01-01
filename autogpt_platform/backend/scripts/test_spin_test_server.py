@@ -1,18 +1,72 @@
 """SpinTestServer's service lifecycle: which service processes it starts,
-and how start-up and the session's end fail when one of them dies."""
+that tests get it only once the services they call answer, and how start-up
+and the session's end fail when one of them dies."""
 
+import asyncio
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from multiprocessing import Process
 from unittest.mock import AsyncMock
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 
 from backend.api import rest_api
+from backend.data import api_activity
+from backend.data.db_manager import DatabaseManager
 from backend.executor import Scheduler
 from backend.util.process import AppProcess
+from backend.util.service_e2e_test_support import HANG_SECONDS
 from backend.util.test import SpinTestServer
+from backend.util.testing import DroppedCancel, cancel_left_running
+
+
+class _HealthCheck:
+    """A stand-in service's health check, which passes while `up` is set.
+    `asked_again` is set once it has been answered twice: whoever asked didn't
+    take the first answer for a yes. `while_asked` runs while the caller waits
+    for its answer."""
+
+    def __init__(self) -> None:
+        self.up = asyncio.Event()
+        self.up.set()
+        self.asked_again = asyncio.Event()
+        self.while_asked: Callable[[], None] = lambda: None
+        self._answered = False
+
+    async def answer(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        self.while_asked()
+        status = "200 OK" if self.up.is_set() else "503 Service Unavailable"
+        writer.write(
+            f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n"
+            "Connection: close\r\n\r\n".encode()
+        )
+        await writer.drain()
+        writer.close()
+        if self._answered:
+            self.asked_again.set()
+        self._answered = True
+
+
+@pytest.fixture(autouse=True)
+async def health_checks(mocker) -> AsyncIterator[dict[str, _HealthCheck]]:
+    """The health checks of the services tests call, by service name, each on
+    a port of its own."""
+    checks = {"DatabaseManager": _HealthCheck(), "Scheduler": _HealthCheck()}
+    listening = []
+    for service in (DatabaseManager, Scheduler):
+        check = checks[service.__name__]
+        listener = await asyncio.start_server(check.answer, "localhost", 0)
+        port = listener.sockets[0].getsockname()[1]
+        mocker.patch.object(service, "get_port", return_value=port)
+        listening.append(listener)
+    yield checks
+    for listener in listening:
+        listener.close()
 
 
 @pytest.fixture
@@ -64,6 +118,61 @@ async def test_the_server_starts_every_service_but_the_rest_api(stand_in_service
         ]
 
     assert not any(process.is_alive() for process in stand_ins.values())
+
+
+@pytest.mark.parametrize("late", ["DatabaseManager", "Scheduler"])
+async def test_the_server_is_ready_only_once_the_services_tests_call_answer(
+    stand_in_services, health_checks, late
+):
+    """A process that runs may not answer yet, and a test's first call to it
+    would fail."""
+    health_checks[late].up.clear()
+    server = SpinTestServer()
+
+    entering = asyncio.create_task(server.__aenter__())
+    asked = asyncio.create_task(health_checks[late].asked_again.wait())
+    await asyncio.wait({entering, asked}, return_when=asyncio.FIRST_COMPLETED)
+    assert not entering.done()
+
+    health_checks[late].up.set()
+    assert await entering is server
+    await server.__aexit__(None, None, None)
+
+
+async def test_a_service_that_dies_before_it_answers_is_named(
+    stand_in_services, health_checks
+):
+    _, stand_ins = stand_in_services
+    health_checks["Scheduler"].up.clear()
+
+    entering = asyncio.create_task(SpinTestServer().__aenter__())
+    asked = asyncio.create_task(health_checks["Scheduler"].asked_again.wait())
+    await asyncio.wait({entering, asked}, return_when=asyncio.FIRST_COMPLETED)
+    stand_ins["Scheduler"].kill()
+    stand_ins["Scheduler"].join()
+
+    with pytest.raises(RuntimeError, match=r"Scheduler \(exit code -9\)"):
+        await entering
+    assert not any(process.is_alive() for process in stand_ins.values())
+
+
+async def test_a_service_that_dies_while_the_others_answer_is_named(
+    stand_in_services, health_checks
+):
+    """No health check says that the execution manager has gone."""
+    _, stand_ins = stand_in_services
+
+    def execution_manager_dies() -> None:
+        stand_ins["ExecutionManager"].kill()
+        stand_ins["ExecutionManager"].join()
+
+    health_checks["Scheduler"].while_asked = execution_manager_dies
+
+    with pytest.raises(RuntimeError, match="during start-up") as refused:
+        async with SpinTestServer():
+            pass
+
+    assert "ExecutionManager (exit code -9)" in str(refused.value)
 
 
 async def test_the_server_refuses_a_service_that_exited_during_start_up(
@@ -170,9 +279,8 @@ async def test_a_dead_service_is_still_named_when_cleanup_fails(
 async def test_the_server_names_a_service_that_died_during_the_session(
     stand_in_services,
 ):
-    """Without a preload (CI) the services take seconds to start, so one can
-    still be starting when start-up finishes and die after it. The session's
-    end names it, instead of the run passing with a dead service."""
+    """A service can die after start-up has finished. The session's end names
+    it, instead of the run passing with a dead service."""
     _, stand_ins = stand_in_services
 
     with pytest.raises(RuntimeError) as reported:
@@ -207,6 +315,100 @@ async def test_a_service_that_dies_while_the_session_disconnects_is_named(
             pass
 
     assert not any(process.is_alive() for process in stand_ins.values())
+
+
+async def test_no_request_counts_are_written_once_the_session_disconnects(
+    stand_in_services, mocker
+):
+    """Writing them opens a Redis client again, just before the loop ends."""
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
+    connected = True
+    written_connected: list[bool] = []
+    stopped_at_disconnect: list[bool] = []
+    first_write = asyncio.Event()
+
+    async def write(counts: dict) -> None:
+        written_connected.append(connected)
+        first_write.set()
+
+    def disconnect() -> None:
+        nonlocal connected
+        connected = False
+        flusher = api_activity._tally._flusher
+        stopped_at_disconnect.append(flusher is None or flusher.done())
+        # A request the disconnect waited for is counted too.
+        api_activity._tally._counts["api_requests:internal:day", "user"] += 1
+
+    mocker.patch.object(api_activity, "_write", write)
+    mocker.patch(
+        "backend.data.redis_client.disconnect_async",
+        AsyncMock(side_effect=disconnect),
+    )
+
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            await asyncio.wait_for(first_write.wait(), HANG_SECONDS)
+            api_activity._tally.add("api_requests:internal:day", "user")
+            flusher = api_activity._tally._flusher
+
+        assert stopped_at_disconnect == [True]
+        # One still running may write yet, whatever it has written so far.
+        assert flusher is not None and flusher.done()
+        assert all(written_connected)
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
+
+
+async def test_a_counter_task_that_drops_its_cancel_is_still_stopped(
+    stand_in_services, mocker
+):
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
+    mocker.patch("backend.util.test._STOP_WRITING_SECONDS", 0.05)
+    dropped = DroppedCancel()
+    # The call the task awaits itself: inside it, wait_for passes a cancel on
+    # that the write drops. Left alone, the task then goes on for ever.
+    mocker.patch.object(api_activity._tally, "flush", dropped.call)
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with asyncio.timeout(HANG_SECONDS), SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            await dropped.in_flight.wait()
+            flusher = api_activity._tally._flusher
+
+        assert dropped.dropped
+        assert flusher is not None and flusher.done()
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
+
+
+async def test_a_counter_task_another_loop_replaced_is_stopped_too(
+    stand_in_services, mocker
+):
+    """A ``TestClient`` serves requests on a loop of its own, and the task that
+    starts there takes the session's place in the tally."""
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_write", AsyncMock())
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            flusher = api_activity._tally._flusher
+            with start_blocking_portal() as portal:
+                portal.call(
+                    api_activity._tally.add, "api_requests:internal:day", "user"
+                )
+            assert api_activity._tally._flusher is not flusher
+
+        assert flusher is not None and flusher.done()
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
 
 
 async def test_an_error_in_the_session_is_not_replaced_by_a_dead_service(

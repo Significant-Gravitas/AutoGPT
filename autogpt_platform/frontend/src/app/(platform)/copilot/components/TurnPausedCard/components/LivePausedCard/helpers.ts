@@ -19,10 +19,10 @@ export const PLATFORM_BUDGET: ProviderFailure = {
   reconnectFixesIt: false,
 };
 
-/** A task can only be picked back up where tools run: ChatGPT runs them,
- *  Microsoft 365 Copilot returns text only. */
+/** A task can only be picked back up where tools run: ChatGPT and Grok run
+ *  them, Microsoft 365 Copilot returns text only. */
 export function canContinueTask(offer: AIConnectionOffer): boolean {
-  return offer.auth_provider === "codex";
+  return offer.auth_provider === "codex" || offer.auth_provider === "xai";
 }
 
 interface PrimaryArgs {
@@ -92,7 +92,14 @@ export function continueOutcome(error: unknown): ContinueOutcome {
     };
   }
   if (failure?.status === 402) {
-    return { kind: "failed", description: "Choose a plan to keep going." };
+    // The server's words say whose plan it is and who can change it.
+    return {
+      kind: "failed",
+      description:
+        typeof failure.detail === "string"
+          ? failure.detail
+          : "Choose a plan to keep going.",
+    };
   }
   // The running-turn cap explains itself.
   if (failure?.status === 429 && typeof failure.detail === "string") {

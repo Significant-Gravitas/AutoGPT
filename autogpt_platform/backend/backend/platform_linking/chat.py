@@ -526,7 +526,7 @@ async def _new_session(
     if not await _has_live_access(owner_user_id, org_id, team_id, "create"):
         raise NotFoundError("The selected workspace is no longer available.")
     llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
-        owner_user_id
+        owner_user_id, organization_id=org_id
     )
     session = await create_chat_session(
         owner_user_id,
@@ -950,6 +950,8 @@ async def list_user_chats(
             session
             for session in sessions
             if (session.organization_id, session.team_id) == (org_id, team_id)
+            # A chat app can't go on with one.
+            and not session.metadata.team_expert
         ]
         if len(visible_sessions) != len(sessions):
             total = len(visible_sessions)

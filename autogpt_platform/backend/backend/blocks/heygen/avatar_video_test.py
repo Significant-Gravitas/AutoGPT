@@ -117,7 +117,7 @@ class FakeHeyGen:
         if len(self.gets) <= self.unreachable_gets:
             raise ClientConnectionError("connection reset")
         if len(self.gets) <= self.unreachable_gets + self.unresolvable_gets:
-            raise UnresolvableHostError("Unable to resolve IP address for hostname")
+            raise UnresolvableHostError()
         return self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
 
 

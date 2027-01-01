@@ -11,6 +11,7 @@ from backend.blocks._base import (
     BlockOutput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.twitter._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -50,6 +51,8 @@ class TwitterGetUserBlock(Block):
     """
     Gets information about a single Twitter user specified by ID or username
     """
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(UserExpansionInputs):
         credentials: TwitterCredentialsInput = TwitterCredentialsField(
@@ -221,6 +224,8 @@ class TwitterGetUsersBlock(Block):
     """
     Gets information about multiple Twitter users specified by IDs or usernames
     """
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(UserExpansionInputs):
         credentials: TwitterCredentialsInput = TwitterCredentialsField(

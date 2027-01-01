@@ -15,7 +15,7 @@ from typing import Any
 import stripe
 from pydantic import BaseModel
 
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +47,8 @@ class PaymentFailure(BaseModel):
 
 
 async def paid_by_stripe_collection(invoice: dict) -> bool | None:
-    """Whether Stripe collected the paid invoice itself (card, bank debit)
-    rather than it being marked paid out of band.
+    """Whether the paid invoice was settled within Stripe (a card, a bank debit,
+    or a credit note that left nothing to pay) rather than marked paid out of band.
 
     None when the invoice does not say, which callers must treat as unknown.
     """
@@ -61,11 +61,16 @@ async def paid_by_stripe_collection(invoice: dict) -> bool | None:
     payments = _payments(invoice)
     if payments is None:
         return None
-    return any(
-        payment.get("status") == "paid"
-        and _payment_source(payment).get("type") in _COLLECTED_PAYMENT_TYPES
-        for payment in payments
-    )
+    return not _recorded_outside_stripe(payments)
+
+
+def paid_outside_stripe(invoice: dict) -> bool:
+    """Whether the paid invoice, as given, says it was marked paid out of band.
+    One that does not say (from basil on, without its payments) is not."""
+    if "paid_out_of_band" in invoice:
+        return bool(invoice["paid_out_of_band"])
+    payments = _payments(invoice)
+    return payments is not None and _recorded_outside_stripe(payments)
 
 
 async def payment_in_progress(invoice: dict) -> bool:
@@ -85,7 +90,7 @@ async def payment_in_progress(invoice: dict) -> bool:
         payment_intent = await stripe_call(
             stripe.PaymentIntent.retrieve_async, payment_intent_id
         )
-        if payment_intent.get("status") == "processing":
+        if stripe_dict(payment_intent).get("status") == "processing":
             return True
     return False
 
@@ -100,7 +105,7 @@ async def payment_failure(invoice: dict) -> PaymentFailure | None:
             payment_intent_id,
             expand=["latest_charge", "payment_method"],
         )
-        if failure := _failure_of(payment_intent):
+        if failure := _failure_of(stripe_dict(payment_intent)):
             return failure
     return None
 
@@ -172,8 +177,8 @@ def _failure_of(payment_intent: dict) -> PaymentFailure | None:
 async def _retrieve_with_payments(invoice_id: str) -> dict:
     """The invoice at the SDK's version, with its payments where that has them."""
     if stripe.api_version < _BASIL:
-        return dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
-    return dict(
+        return stripe_dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+    return stripe_dict(
         await stripe_call(
             stripe.Invoice.retrieve_async, invoice_id, expand=["payments"]
         )
@@ -184,6 +189,17 @@ def _payments(invoice: dict) -> list[dict] | None:
     """``invoice.payments`` when the invoice carries it (basil or later, expanded)."""
     payments = invoice.get("payments")
     return payments.get("data") if payments else None
+
+
+def _recorded_outside_stripe(payments: list[dict]) -> bool:
+    """An invoice nobody paid, because a credit note or a discount covered it,
+    has no paid payment: that is not a payment outside Stripe."""
+    paid = [
+        _payment_source(payment).get("type")
+        for payment in payments
+        if payment.get("status") == "paid"
+    ]
+    return bool(paid) and not any(kind in _COLLECTED_PAYMENT_TYPES for kind in paid)
 
 
 def _payment_source(payment: dict) -> dict:

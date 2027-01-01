@@ -20,6 +20,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.copilot.active_turns import (
     MAX_TURN_LIFETIME_SECONDS,
     ConcurrentTurnLimitError,
@@ -155,6 +156,8 @@ class AutoPilotBlock(Block):
     run blocks, and more. This block enables sub-agent patterns (autopilot calling
     autopilot) and scheduled autopilot execution via the agent executor.
     """
+
+    person_use = PersonUse.THEIR_ACCOUNT
 
     # Coordination block: an autopilot run is a multi-step agentic loop that
     # can dispatch sub-agents (recursively) and orchestrate platform tools.
@@ -465,6 +468,7 @@ class AutoPilotBlock(Block):
             # tools that restaff the user's team.
             origin="automation",
             text_only_result=True,
+            for_workflow=True,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
         )

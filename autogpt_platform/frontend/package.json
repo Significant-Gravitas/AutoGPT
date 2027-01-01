@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "0.12.9",
+  "version": "0.12.31",
   "private": true,
   "engines": {
     "node": "24.x"
@@ -14,7 +14,7 @@
     "lint:shadcn": "cross-env NODE_OPTIONS=--disable-warning=MODULE_TYPELESS_PACKAGE_JSON oxlint",
     "lint:ds-baseline": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/eslint-rules/update-design-system-baseline.mts",
     "format": "next lint --fix; prettier --write .",
-    "types": "tsc --noEmit",
+    "types": "cross-env NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit",
     "knip": "knip",
     "knip:check": "node scripts/knip-check.mjs",
     "knip:baseline": "node scripts/knip-check.mjs --update",
@@ -218,7 +218,8 @@
       "eslint-plugin-react-hooks": "7.0.1"
     },
     "patchedDependencies": {
-      "next@~15.5.28": "patches/next@15.5.28.patch"
+      "next@~15.5.28": "patches/next@15.5.28.patch",
+      "happy-dom@20.8.9": "patches/happy-dom@20.8.9.patch"
     }
   },
   "packageManager": "pnpm@10.34.9+sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32"

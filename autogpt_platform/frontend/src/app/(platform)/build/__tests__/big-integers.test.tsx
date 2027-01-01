@@ -65,6 +65,13 @@ vi.mock("@/lib/dexie/db", () => ({
     },
   },
   cleanupExpiredDrafts: async () => 0,
+  deleteDraftIf: async (
+    id: string,
+    condition: (draft: { id: string }) => boolean,
+  ) => {
+    const draft = drafts.get(id);
+    return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+  },
 }));
 
 // The Agent Number Input block, as backend/blocks/io.py describes it.
@@ -283,7 +290,7 @@ test.each([
     await user.clear(name);
     await user.type(name, "Order lookup renamed");
     await user.click(
-      await screen.findByRole("button", { name: "Save Workflow" }),
+      await screen.findByRole("button", { name: "Save workflow" }),
     );
 
     await waitFor(() => expect(saves).toHaveLength(1), NETWORK_WAIT);

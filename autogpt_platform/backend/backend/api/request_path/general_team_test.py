@@ -42,10 +42,9 @@ from backend.util.testing import cancel_left_running, moved_migration_sql
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# The migration that brings existing companies' teams in line, which now
-# ends data step 4.
+# The migration that brings existing companies' teams in line.
 MIGRATION = moved_migration_sql(
-    "20261214130000_general_team_name", "20261219160000_data_step_4"
+    "20261214130000_general_team_name", "20261222120201_general_team"
 )
 
 # Names that are General's, compared as `general_team.is_reserved_name` does:
@@ -608,24 +607,72 @@ async def test_a_rename_to_general_waits_for_one_that_frees_the_name(
     assert [await _name(default), await _name(clash.id)] == ["General", "Ops crew"]
 
 
-async def test_a_team_renamed_to_another_teams_name_is_refused(
-    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
+@pytest.mark.parametrize("how", ["renamed", "made"])
+async def test_another_teams_name_is_refused(
+    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None, how: str
 ) -> None:
     """Team names are unique in an organization: taking another team's name
-    is a 400 that names it, not an error."""
+    is a 400 that names it, with a code of its own, not an error."""
     owner, _, org_id, _, other = await _company(accounts)
     await prisma.team.create(data={"name": "Ops", "orgId": org_id})
+    before = await prisma.team.count(where={"orgId": org_id})
 
-    renamed = await api.patch(
-        f"/api/orgs/{org_id}/workspaces/{other}",
+    refused = await api.request(
+        "PATCH" if how == "renamed" else "POST",
+        f"/api/orgs/{org_id}/workspaces" + (f"/{other}" if how == "renamed" else ""),
         json={"name": "Ops"},
         headers=_in(owner, org_id),
     )
 
-    assert renamed.status_code == 400
-    assert renamed.json()["detail"] == (
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == (
         "Another team in this organization is already called Ops."
     )
+    assert refused.json()["code"] == "team_name_taken"
+    assert await prisma.team.count(where={"orgId": org_id}) == before
+
+
+async def test_of_two_teams_made_at_once_with_one_name_the_second_is_refused(
+    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
+) -> None:
+    owner, _, org_id, _, _ = await _company(accounts)
+
+    answers = await asyncio.gather(
+        *(
+            api.post(
+                f"/api/orgs/{org_id}/workspaces",
+                json={"name": "Ops"},
+                headers=_in(owner, org_id),
+            )
+            for _ in range(2)
+        )
+    )
+
+    assert sorted(answer.status_code for answer in answers) == [200, 400]
+    assert [answer.json().get("code") for answer in answers if answer.is_error] == [
+        "team_name_taken"
+    ]
+    assert await prisma.team.count(where={"orgId": org_id, "name": "Ops"}) == 1
+
+
+async def test_past_the_most_teams_there_is_no_code_for_a_taken_name(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    organizations_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _, org_id, _, _ = await _company(accounts)
+    monkeypatch.setattr(team_db, "MAX_TEAMS_PER_ORG", 1)
+
+    refused = await api.post(
+        f"/api/orgs/{org_id}/workspaces",
+        json={"name": "Ops"},
+        headers=_in(owner, org_id),
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert "at most 1" in refused.json()["detail"]
+    assert refused.json().get("code") is None
 
 
 async def test_a_personal_orgs_one_team_says_neither_its_name_nor_to_leave(
@@ -756,6 +803,34 @@ async def test_the_migration_puts_back_anyone_missing_from_general(
         None,
         None,
         None,
+    ]
+
+
+async def test_the_migration_leaves_the_team_role_of_anyone_not_active(
+    accounts: Accounts,
+) -> None:
+    """An organization admin who is suspended, or whose removal didn't
+    finish, keeps the role they hold in General: only the roles of people
+    active in the company follow the organization's."""
+    _, _, org_id, general, _ = await _company(accounts)
+    people = [await _in_org(accounts, org_id, is_admin=True) for _ in range(2)]
+    for person, status in zip(
+        people, (OrgMemberStatus.SUSPENDED, OrgMemberStatus.REMOVED)
+    ):
+        await prisma.teammember.create(
+            data={"teamId": general, "userId": person.user_id, "status": "ACTIVE"}
+        )
+        await prisma.orgmember.update_many(
+            where={"orgId": org_id, "userId": person.user_id},
+            data={"status": status},
+        )
+
+    async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
+        return [await _roles(general, person.user_id, tx) for person in people]
+
+    assert await _after_the_migration(roles) == [
+        ("ACTIVE", False, False),
+        ("ACTIVE", False, False),
     ]
 
 

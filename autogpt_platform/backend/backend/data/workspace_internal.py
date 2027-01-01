@@ -43,6 +43,7 @@ _SESSION_TOOL_OUTPUT_PATH = re.compile(
 )
 
 _USER_UPLOAD_ORIGIN = "user-upload"
+USER_UPLOAD_METADATA = {"origin": _USER_UPLOAD_ORIGIN}
 
 
 def is_internal_workspace_file(

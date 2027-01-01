@@ -80,7 +80,9 @@ async def _start(
         return False
     # The thread runs on the connection the user chose for chats nobody
     # routed, the way a browser kickoff starts on the user's own choice.
-    llm_auth_provider, llm_credential_id = await resolve_default_chat_route(user_id)
+    llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
+        user_id, organization_id=organization_id
+    )
     session = await get_or_create_expert_kickoff_session(
         user_id,
         expert_id,

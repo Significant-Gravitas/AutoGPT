@@ -4,7 +4,7 @@ import re
 import socket
 from inspect import signature
 from typing import Callable, ParamSpec, TypeVar
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urldefrag, urlparse
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -71,9 +71,9 @@ def sanitize_url(url: str) -> str:
     Returns:
         str: The sanitized URL
     """
-    parsed_url = urlparse(url)
-    reconstructed_url = f"{parsed_url.path}{parsed_url.params}?{parsed_url.query}"
-    return urljoin(url, reconstructed_url)
+    # Leave the rest as it was checked. Joining its parts again can change the host:
+    # the path of `https://example.com//page` looks like an address by itself.
+    return urldefrag(url).url
 
 
 def check_local_file_access(url: str) -> bool:
@@ -115,8 +115,10 @@ def check_public_address(url: str) -> bool:
     Returns:
         bool: True if every resolved address is public, False otherwise
     """
-    hostname = urlparse(url).hostname
-    if not hostname:
+    parsed_url = urlparse(url)
+    hostname = parsed_url.hostname
+    # For a browser, the hostname ends at a backslash. For urlparse, it doesn't.
+    if not hostname or "\\" in parsed_url.netloc:
         return False
 
     try:

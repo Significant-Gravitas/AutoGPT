@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.llm import (
     DEFAULT_LLM_MODEL,
     TEST_CREDENTIALS,
@@ -66,6 +67,8 @@ class AIConditionBlock(AIBlockBase):
     "the input is a city in the USA") and uses AI to determine if the input satisfies the condition.
     It provides the same yes/no data pass-through functionality as the standard ConditionBlock.
     """
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         input_value: Any = SchemaField(

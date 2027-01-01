@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_EXPERT_AVATAR_URL,
   getExpertVisualCategory,
@@ -10,6 +10,10 @@ import {
 
 const MARIA = "/autogpt-characters/v1.1/expert-maria/neutral/128.webp";
 const JULES = "/autogpt-characters/v2.1/expert-jules/neutral/128.webp";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("managed expert identities", () => {
   it("maps stored roster and retired clay defaults to the identity they stood for", () => {
@@ -37,6 +41,48 @@ describe("managed expert identities", () => {
       DEFAULT_EXPERT_AVATAR_URL,
     ]) {
       expect(resolveExpertAvatarUrl(url)).toBe(url);
+    }
+  });
+
+  it.each([
+    "/anything.png",
+    "/api/store/media/user/videos/clip.mp4",
+    "/experts/maria.svg?size=2",
+    "/experts/../api/users.png",
+    "/experts/maria",
+    "https://app.example.com/anything.png",
+    "https://APP.example.com./anything.png",
+    "https://app.example.com/experts",
+    "https://app.example.com/experts/maria.svg?size=2",
+    "https://api.example.com/anything.png",
+    "https:anything.png",
+    "//cdn.example/upload.png",
+    "http://cdn.example/upload.png",
+    "https://name:word@cdn.example/upload.png",
+    "data:image/png;base64,AAAA",
+    "not an address",
+  ])("shows the General fallback for %s", (url) => {
+    vi.stubEnv("NEXT_PUBLIC_FRONTEND_BASE_URL", "https://app.example.com");
+    vi.stubEnv("NEXT_PUBLIC_AGPT_SERVER_URL", "https://api.example.com/api");
+    expect(resolveExpertAvatarUrl(url)).toBe(DEFAULT_EXPERT_AVATAR_URL);
+  });
+
+  it("reads a full address here as its path", () => {
+    vi.stubEnv("NEXT_PUBLIC_FRONTEND_BASE_URL", "https://app.example.com");
+    for (const path of [JULES, "/experts/clay/v5/jules-marketing.png"]) {
+      expect(resolveExpertAvatarUrl(`https://app.example.com${path}`)).toBe(
+        JULES,
+      );
+    }
+  });
+
+  it("shows only pictures kept here when none may come from another site", () => {
+    const known = { allowOutside: false };
+    expect(
+      resolveExpertAvatarUrl("https://cdn.example/upload.png", known),
+    ).toBe(DEFAULT_EXPERT_AVATAR_URL);
+    for (const url of ["/api/store/media/user/images/custom.png", MARIA]) {
+      expect(resolveExpertAvatarUrl(url, known)).toBe(url);
     }
   });
 

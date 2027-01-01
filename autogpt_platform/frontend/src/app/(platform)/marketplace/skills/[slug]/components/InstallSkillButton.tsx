@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import {
   Avatar,
@@ -15,12 +16,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 export const MENU_LABEL = "Install for an expert";
 
 interface Props {
   experts: Expert[];
   isAdding: boolean;
+  /** Why nothing can be installed, if so. */
+  offReason: string | null;
   onAddToLibrary: () => void;
   onAddToExpert: (expert: Expert) => void;
 }
@@ -30,54 +34,61 @@ interface Props {
 export function InstallSkillButton({
   experts,
   isAdding,
+  offReason,
   onAddToLibrary,
   onAddToExpert,
 }: Props) {
   if (experts.length === 0) {
     return (
-      <Button
-        variant="primary"
-        size="small"
-        onClick={onAddToLibrary}
-        loading={isAdding}
-        className="w-full sm:w-auto"
-        data-testid="skill-install-button"
-      >
-        Install skill
-      </Button>
+      <ReadOnlyReasonTooltip reason={offReason}>
+        <Button
+          variant="primary"
+          size="small"
+          onClick={onAddToLibrary}
+          loading={isAdding}
+          disabled={offReason !== null}
+          className="w-full sm:w-auto"
+          data-testid="skill-install-button"
+        >
+          Install skill
+        </Button>
+      </ReadOnlyReasonTooltip>
     );
   }
 
   return (
-    <div className="inline-flex w-full sm:w-auto">
-      <Button
-        variant="primary"
-        size="small"
-        onClick={onAddToLibrary}
-        loading={isAdding}
-        // oxlint-disable-next-line design-system/no-restyle -- the left half of a split button; Button has no split variant
-        className="!rounded-r-none border-r-0 sm:w-auto"
-        data-testid="skill-install-button"
-      >
-        Install skill
-      </Button>
-      <ExpertInstallMenu
-        experts={experts}
-        isAdding={isAdding}
-        onAddToExpert={onAddToExpert}
-      >
+    <ReadOnlyReasonTooltip reason={offReason}>
+      <div className="inline-flex w-full sm:w-auto">
         <Button
           variant="primary"
           size="small"
-          aria-label={MENU_LABEL}
-          disabled={isAdding}
-          // oxlint-disable-next-line design-system/no-restyle -- the right half of a split button; Button has no split variant
-          className="!min-w-0 !rounded-l-none border-l border-l-action-foreground/25"
+          onClick={onAddToLibrary}
+          loading={isAdding}
+          disabled={offReason !== null}
+          // oxlint-disable-next-line design-system/no-restyle -- the left half of a split button; Button has no split variant
+          className="!rounded-r-none border-r-0 sm:w-auto"
+          data-testid="skill-install-button"
         >
-          <Icon icon={ArrowDown01Icon} size={16} aria-hidden />
+          Install skill
         </Button>
-      </ExpertInstallMenu>
-    </div>
+        <ExpertInstallMenu
+          experts={experts}
+          isAdding={isAdding}
+          onAddToExpert={onAddToExpert}
+        >
+          <Button
+            variant="primary"
+            size="small"
+            aria-label={MENU_LABEL}
+            disabled={isAdding || offReason !== null}
+            // oxlint-disable-next-line design-system/no-restyle -- the right half of a split button; Button has no split variant
+            className="!min-w-0 !rounded-l-none border-l border-l-action-foreground/25"
+          >
+            <Icon icon={ArrowDown01Icon} size={16} aria-hidden />
+          </Button>
+        </ExpertInstallMenu>
+      </div>
+    </ReadOnlyReasonTooltip>
   );
 }
 
@@ -113,7 +124,10 @@ export function ExpertInstallMenu({
           >
             <Avatar className="h-6 w-6">
               {expert.avatar_url ? (
-                <AvatarImage src={expert.avatar_url} alt="" />
+                <AvatarImage
+                  src={resolveExpertAvatarUrl(expert.avatar_url)}
+                  alt=""
+                />
               ) : null}
               <AvatarFallback>{expert.name}</AvatarFallback>
             </Avatar>

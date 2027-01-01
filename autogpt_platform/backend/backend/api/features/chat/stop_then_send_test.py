@@ -24,6 +24,9 @@ from backend.copilot import pending_message_helpers
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import SessionNotIdle
+from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import send as chat_send
 from backend.copilot.executor.utils import get_session_released_key
 from backend.copilot.pending_message_helpers import queue_user_message, stop_follow_ups
 from backend.copilot.pending_messages import (
@@ -118,6 +121,51 @@ async def test_a_message_sent_while_a_stop_settles_runs_as_the_next_turn(
     assert "data-follow-up-queued" not in send.text
     world.schedule.assert_awaited_once()
     assert world.schedule.await_args.kwargs["message"] == "do this instead"
+    assert await peek_pending_messages(session_id) == []
+
+
+async def test_a_message_held_by_a_stop_never_joins_someone_elses_turn(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+) -> None:
+    """In a multiplayer chat, another person's turn takes the chat while the
+    message waits out the stopped one, which was the sender's own."""
+    stopped_turn = f"stopped-{uuid.uuid4().hex}"
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
+    )
+    world = _stub_boundaries(mocker, test_user_id)
+    chat_send.get_writable_chat.return_value.is_multiplayer = True
+    # Past the hold the message would just join the sender's own turn.
+    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
+    await stop_follow_ups(session_id)
+
+    async def someone_else_takes_the_chat(sid: str) -> bool:
+        await stream_registry.mark_session_completed(
+            sid,
+            error_message=stream_registry.CANCELLED_MESSAGE,
+            skip_error_publish=True,
+            turn_id=stopped_turn,
+        )
+        await stream_registry.create_session(
+            sid,
+            test_user_id,
+            "chat_stream",
+            "chat",
+            turn_id=f"theirs-{uuid.uuid4().hex}",
+            actor_user_id="someone-else",
+        )
+        return True
+
+    mocker.patch.object(
+        chat_send, "wait_for_stopped_turn", new=someone_else_takes_the_chat
+    )
+
+    async with _client() as client:
+        sent = await asyncio.wait_for(_send(client, session_id), timeout=30)
+
+    assert sent.status_code == 409
+    assert "someone else" in sent.json()["detail"]
+    assert world.started == []
     assert await peek_pending_messages(session_id) == []
 
 
@@ -234,7 +282,7 @@ async def test_a_send_that_loses_the_slot_with_no_stop_gets_its_409_at_once(
     # Another send's turn holds the slot and has not written its stream yet.
     world.chat_status = "running"
     next_turn = mocker.patch.object(
-        chat_routes, "wait_for_next_turn", new=AsyncMock(return_value=False)
+        chat_dispatch, "wait_for_next_turn", new=AsyncMock(return_value=False)
     )
 
     async with _client() as client:
@@ -277,15 +325,21 @@ async def test_a_stop_holds_a_send_no_longer_than_its_own_deadline(
     assert time.monotonic() - started >= 0.3
 
 
+@pytest.mark.parametrize("rival_sender", [None, "someone-else"])
 async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_turn(
-    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    rival_sender: str | None,
 ) -> None:
+    """Only the sender's own: one running as someone else refuses it."""
     stopped_turn = f"stopped-{uuid.uuid4().hex}"
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
     world = _stub_boundaries(mocker, test_user_id)
     world.rival = "from the other tab"
+    world.rival_sender = rival_sender
 
     async def executor_confirms_the_stop() -> None:
         await world.send_reached_gate.wait()
@@ -312,9 +366,14 @@ async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_t
     assert world.rival_turn is not None
     await asyncio.wait_for(world.rival_turn, timeout=10)
 
+    assert world.started == ["from the other tab"]
+    if rival_sender is not None:
+        assert send.status_code == 409
+        assert "someone else" in send.json()["detail"]
+        assert await peek_pending_messages(session_id) == []
+        return
     assert send.status_code == 200
     assert "data-follow-up-queued" in send.text
-    assert world.started == ["from the other tab"]
     assert [m.content for m in await peek_pending_messages(session_id)] == [
         "from this tab"
     ]
@@ -576,6 +635,7 @@ class _World:
         self.started: list[str] = []
         # Another tab's send, admitted just before this one asks for the slot.
         self.rival: str | None = None
+        self.rival_sender: str | None = None
         self.rival_turn: asyncio.Task[None] | None = None
         self.schedule = AsyncMock(side_effect=self._admit)
 
@@ -603,6 +663,7 @@ class _World:
             "chat_stream",
             "chat",
             turn_id=f"rival-{uuid.uuid4().hex}",
+            actor_user_id=self.rival_sender,
         )
 
 
@@ -621,22 +682,25 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
 
-    for name in ("_validate_and_get_session", "_validate_and_get_writable_session"):
-        mocker.patch.object(chat_routes, name, new=AsyncMock(return_value=session))
-    for name in (
-        "enforce_model_entitlement",
-        "enforce_platform_allowance",
-        "record_card_decisions",
-        "cancel_background_subtasks",
+    for module, name in (
+        (chat_routes, "get_owned_chat"),
+        (chat_send, "get_writable_chat"),
     ):
-        mocker.patch.object(chat_routes, name, new=AsyncMock())
-    mocker.patch.object(chat_routes, "spawn_background_task")
+        mocker.patch.object(module, name, new=AsyncMock(return_value=session))
+    for module, name in (
+        (chat_admission, "enforce_model_entitlement"),
+        (chat_admission, "enforce_platform_allowance"),
+        (chat_send, "record_card_decisions"),
+        (chat_routes, "cancel_background_subtasks"),
+    ):
+        mocker.patch.object(module, name, new=AsyncMock())
+    mocker.patch.object(chat_send, "spawn_background_task")
     mocker.patch(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         new=MagicMock(),
     )
-    mocker.patch.object(chat_routes, "cancel_resume_at_reset_in_background")
-    mocker.patch.object(chat_routes, "resolve_session_permissions")
+    mocker.patch.object(chat_dispatch, "cancel_resume_at_reset_in_background")
+    mocker.patch.object(chat_send, "resolve_session_permissions")
     mocker.patch.object(
         chat_routes,
         "background_task_db",
@@ -648,7 +712,7 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
         chat_routes.turn_queue, "cancel_queued_turn", new=AsyncMock(return_value=False)
     )
     mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
-    mocker.patch.object(chat_routes, "schedule_chat_turn", new=world.schedule)
+    mocker.patch.object(chat_dispatch, "schedule_chat_turn", new=world.schedule)
     mocker.patch.object(
         chat_routes,
         "enqueue_cancel_task",

@@ -2,6 +2,8 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { useChatExtras } from "@/app/(platform)/copilot/useChatExtras";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -13,6 +15,7 @@ interface Props {
   isStarting: boolean;
   startError: boolean;
   sessionId: string | null;
+  organizationId: string | null;
   messages: React.ComponentProps<typeof ChatMessagesContainer>["messages"];
   status: React.ComponentProps<typeof ChatMessagesContainer>["status"];
   error: React.ComponentProps<typeof ChatMessagesContainer>["error"];
@@ -20,7 +23,11 @@ interface Props {
     typeof ChatMessagesContainer
   >["queuedMessages"];
   isTurnSettling: boolean;
-  onSend: (message: string) => Promise<void>;
+  onSend: React.ComponentProps<typeof ChatInput>["onSend"];
+  pendingSend?: React.ComponentProps<
+    typeof ChatMessagesContainer
+  >["pendingSend"];
+  onBackendTurn: () => void;
   onStop: () => void;
   onRetry: () => void;
   onClose: () => void;
@@ -32,23 +39,27 @@ export function MemoryChatPanel({
   isStarting,
   startError,
   sessionId,
+  organizationId,
   messages,
   status,
   error,
   queuedMessages,
   isTurnSettling,
   onSend,
+  pendingSend,
+  onBackendTurn,
   onStop,
   onRetry,
   onClose,
 }: Props) {
+  const { uploadOffReason } = useChatExtras(organizationId);
   if (!isOpen) return null;
 
   const isStreaming = status === "streaming" || status === "submitted";
 
   return (
     <div className="pointer-events-none fixed right-4 bottom-4 z-overlay flex flex-col items-end">
-      <CopilotChatActionsProvider onSend={onSend}>
+      <CopilotChatActionsProvider onSend={onSend} onBackendTurn={onBackendTurn}>
         <div
           role="complementary"
           aria-label="Memory chat panel"
@@ -89,7 +100,10 @@ export function MemoryChatPanel({
                 Starting memory chat…
               </div>
             ) : (
-              <>
+              <CopilotTenantScopeProvider
+                organizationId={organizationId}
+                teamId={null}
+              >
                 <div className="flex min-h-0 flex-1 flex-col">
                   <ChatMessagesContainer
                     messages={messages}
@@ -97,7 +111,10 @@ export function MemoryChatPanel({
                     error={error}
                     isLoading={false}
                     sessionID={sessionId}
+                    organizationId={organizationId}
+                    teamId={null}
                     queuedMessages={queuedMessages}
+                    pendingSend={pendingSend}
                     isTurnSettling={isTurnSettling}
                   />
                 </div>
@@ -106,6 +123,8 @@ export function MemoryChatPanel({
                     inputId="memory-chat-input"
                     onSend={onSend}
                     disabled={false}
+                    isUploadingFiles={!!pendingSend}
+                    uploadOffReason={uploadOffReason}
                     isStreaming={isStreaming}
                     isTurnStarting={status === "submitted"}
                     onStop={onStop}
@@ -114,7 +133,7 @@ export function MemoryChatPanel({
                     hasSession={true}
                   />
                 </div>
-              </>
+              </CopilotTenantScopeProvider>
             )}
           </div>
         </div>

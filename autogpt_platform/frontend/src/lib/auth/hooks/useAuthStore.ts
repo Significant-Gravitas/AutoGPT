@@ -52,12 +52,15 @@ const MAX_RETRY_ATTEMPTS = 6;
 const SIGN_OUT_ATTEMPTS = 3;
 const SIGN_OUT_RETRY_DELAY_MS = 1_000;
 
+// A reset, not an invalidation, which would keep the admin's own data on screen
+// until the new answer is in, and let a first request that is still running
+// finish without the target. It calls cache listeners and query options such as
+// refetchInterval directly: one that throws must not stop the sign-in.
 async function refetchEverything(): Promise<void> {
   try {
-    const { getQueryClient } = await import("@/lib/react-query/queryClient");
-    await getQueryClient().invalidateQueries();
+    await getQueryClient().resetQueries();
   } catch (error) {
-    console.debug("Couldn't refetch after impersonation resumed:", error);
+    console.error("Couldn't refetch after impersonation resumed:", error);
   }
 }
 

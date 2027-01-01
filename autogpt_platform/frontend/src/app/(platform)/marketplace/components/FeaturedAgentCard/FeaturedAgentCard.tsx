@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import Avatar, {
   AvatarFallback,
@@ -13,6 +14,7 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { cn } from "@/lib/utils";
+import { pluralize } from "@/lib/pluralize";
 import Image from "next/image";
 import { useRef, useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
@@ -129,7 +131,7 @@ export function FeaturedAgentCard({ agent, backgroundColor }: Props) {
         <span className="text-caption text-foreground-tertiary">
           {agent.runs === 0
             ? "No runs"
-            : `${(agent.runs ?? 0).toLocaleString()} runs`}
+            : `${formatMarketplaceCount(agent.runs ?? 0)} ${pluralize(agent.runs ?? 0, "run")}`}
         </span>
       </div>
       {agent.creator && agent.slug && agent.agent_graph_id && (

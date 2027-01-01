@@ -27,6 +27,7 @@ export function useOnboardingPage() {
   const {
     teamPlanWaiting,
     teamPlanOrganizationName,
+    teamPlanAbout,
     steps,
     preparingStep,
     totalSteps,
@@ -115,6 +116,12 @@ export function useOnboardingPage() {
     router,
   ]);
 
+  // Every step opens at its top, where Back and Skip are, however far down
+  // the one before it was left.
+  useEffect(() => {
+    if (window.scrollY > 0) window.scrollTo(0, 0);
+  }, [currentStep]);
+
   const trackingKey = onboardingStepKey(steps, currentStep);
   useEffect(() => {
     if (progress.isReady && trackingKey) trackOnboardingStep(trackingKey);
@@ -173,6 +180,9 @@ export function useOnboardingPage() {
     teamPlanOrganizationName: teamPlanWaiting
       ? teamPlanOrganizationName
       : (laterTeamPlan?.organizationName ?? null),
+    teamPlanAbout: teamPlanWaiting
+      ? teamPlanAbout
+      : (laterTeamPlan?.about ?? null),
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

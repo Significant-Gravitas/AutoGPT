@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
+import { act, waitFor } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // A follow-up sent while this tab is still drawing the previous answer, but
@@ -71,6 +71,12 @@ const SESSION_SCOPE = vi.hoisted(() => ({
   teamId: null,
 }));
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: sessionState.sessionId,
@@ -156,7 +162,7 @@ vi.mock("../useExpertKickoff", () => ({
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
 import { useCopilotUIStore } from "../store";
-import { useCopilotPage } from "../useCopilotPage";
+import { renderPageHook } from "./render-page-hook";
 import * as copilotHelpers from "../helpers";
 
 // A send that starts a turn carries the moment it was sent, for the reply
@@ -199,7 +205,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
   it.each(["ready", "error"] as const)(
     "starts a new turn directly after the stream settles with status %s",
     async (status) => {
-      const { result, rerender } = renderHook(() => useCopilotPage());
+      const { result, rerender } = renderPageHook();
 
       streamState.status = status;
       rerender();
@@ -233,7 +239,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
           { status: 409 },
         ),
       );
-      const { result, rerender } = renderHook(() => useCopilotPage());
+      const { result, rerender } = renderPageHook();
 
       const send = result.current.onSend("Retry the failed request");
       await flush();
@@ -262,7 +268,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
   );
 
   it("holds the follow-up until this tab's stream has settled", async () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
 
     let settled = false;
     const send = result.current.onSend("After the essay, say PINEAPPLE");
@@ -293,7 +299,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
   });
 
   it("waits out the post-finish probe and a reconnect as well", async () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const send = result.current.onSend("and then?");
     await flush();
 
@@ -325,7 +331,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
           rejectQueue = reject;
         }),
     );
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
 
     const send = result.current.onSend("After the answer, continue");
     await flush();
@@ -354,7 +360,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
 
   it("resolves once the follow-up is dispatched, not when its answer ends", async () => {
     sendNewMessage.mockReturnValue(new Promise(() => {}));
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const send = result.current.onSend("and then?");
     await flush();
 
@@ -365,7 +371,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
   });
 
   it("queues a second held follow-up behind the first instead of starting two turns", async () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const first = result.current.onSend("first");
     const second = result.current.onSend("second");
     await flush();
@@ -402,7 +408,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
       max_buffer_length: 10,
       turn_in_flight: true,
     });
-    const { result } = renderHook(() => useCopilotPage());
+    const { result } = renderPageHook();
     await result.current.onSend("and then?");
 
     expect(queueMessage).toHaveBeenCalledWith("and then?");
@@ -410,7 +416,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
   });
 
   it("shows the held follow-up as a queued chip until it goes out", async () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const send = result.current.onSend("and then?");
     await flush();
     expect(result.current.queuedMessages).toEqual(["and then?"]);
@@ -426,7 +432,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
   });
 
   it("gives up the send, but not the copy, when the chat host unmounts mid-hold", async () => {
-    const { result, unmount } = renderHook(() => useCopilotPage());
+    const { result, unmount } = renderPageHook();
     const send = result.current.onSend("and then?");
     await flush();
 
@@ -440,7 +446,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
 
   it("lets a queue failure reach the composer once, without a toast of its own", async () => {
     queueFollowUpMessage.mockRejectedValue(new Error("Expected 200; got 500"));
-    const { result } = renderHook(() => useCopilotPage());
+    const { result } = renderPageHook();
 
     await expect(result.current.onSend("and then?")).rejects.toThrow(
       "Expected 200; got 500",
@@ -455,7 +461,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
       "copilot-held-follow-ups:session-1",
       JSON.stringify(["and then?"]),
     );
-    renderHook(() => useCopilotPage());
+    renderPageHook();
 
     await waitFor(() =>
       expect(useCopilotUIStore.getState().initialPrompt).toBe("and then?"),

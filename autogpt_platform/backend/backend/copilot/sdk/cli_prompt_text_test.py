@@ -4,7 +4,8 @@ Runs the real Claude Code CLI against a stub Anthropic server, so a
 ``claude-agent-sdk`` bump whose CLI ignores ``verbatim_prompts`` or
 ``--disable-slash-commands``, or rewrites the text it is given, fails here.
 The first two tests check one of the two on its own; the third checks a
-session restored through ``process_cli_restore``. The SDK finds its bundled CLI,
+session restored through ``process_cli_restore``, and the fourth one whose
+compacted history was left out. The SDK finds its bundled CLI,
 which the Linux wheel ships; ``CHAT_CLAUDE_AGENT_CLI_PATH`` (or
 ``CLAUDE_AGENT_CLI_PATH``) points it at another. Only off Linux, with no CLI
 to be found, do the tests skip.
@@ -35,7 +36,9 @@ from claude_agent_sdk import (
 from backend.copilot.transcript import (
     MENTION_ATTACHMENT_TYPES,
     TranscriptDownload,
+    cli_session_cost_usd,
     cli_session_path,
+    strip_for_upload,
 )
 
 from .cli_version import require_verbatim_prompts_cli
@@ -218,6 +221,47 @@ async def test_restored_session_resumes_without_attachments_from_earlier_text(
     assert "unnamed.txt" not in later
 
 
+@pytest.mark.asyncio
+async def test_a_session_without_its_compacted_history_resumes_the_same(
+    cli_path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """After an automatic compaction the CLI sends the same request, and counts
+    on from the same cost, from the session file ``strip_for_upload`` leaves."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    sdk_cwd = _session_dir(tmp_path)
+    session_id = str(uuid.uuid4())
+    session_file = Path(cli_session_path(str(sdk_cwd), session_id))
+    long_turns = [f"question {n}" + " lorem ipsum" * 17_000 for n in range(4)]
+
+    def options(**session: str) -> ClaudeAgentOptions:
+        built = _options(
+            cli_path, base_url, tmp_path, sdk_cwd, verbatim_prompts=True, **session
+        )
+        built.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "100000"
+        built.env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "50"
+        return built
+
+    async with _stub_server() as (base_url, requests):
+        turns = [_query(text, session_id) for text in [*long_turns, "recent"]]
+        await _run(options(session_id=session_id), turns)
+        full = session_file.read_text()
+        trimmed = strip_for_upload(full)
+        resumed, costs = [], []
+        for content in (full, trimmed):
+            session_file.write_text(content)
+            costs.append(cli_session_cost_usd(content, session_id))
+            await _run(options(resume=session_id), [_query("and now?", session_id)])
+            resumed.append(requests[-1])
+
+    assert '"compact_boundary"' in full
+    assert "question 0" in full
+    assert "question 0" not in trimmed
+    assert _user_texts(resumed[1])[-1] == "and now?"
+    for part in ("system", "messages", "tools"):
+        assert resumed[0].get(part) == resumed[1].get(part), part
+    assert costs[0] == costs[1] > 0
+
+
 def _session_dir(tmp_path: Path) -> Path:
     sdk_cwd = tmp_path / "copilot-session"
     sdk_cwd.mkdir()
@@ -317,7 +361,9 @@ def _stub_app(requests: list[dict[str, Any]]) -> web.Application:
         requests.append(payload)
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
-        for event in _reply_events(payload.get("model", _MODEL)):
+        # About what a real model would count, so long sessions compact.
+        input_tokens = len(raw) // 4
+        for event in _reply_events(payload.get("model", _MODEL), input_tokens):
             await response.write(
                 f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
             )
@@ -333,8 +379,8 @@ def _stub_app(requests: list[dict[str, Any]]) -> web.Application:
     return app
 
 
-def _reply_events(model: str) -> list[dict[str, Any]]:
-    usage = {"input_tokens": 10, "output_tokens": 1}
+def _reply_events(model: str, input_tokens: int) -> list[dict[str, Any]]:
+    usage = {"input_tokens": input_tokens, "output_tokens": 1}
     return [
         {
             "type": "message_start",

@@ -17,6 +17,12 @@ interface Props {
   browserAvailable: boolean;
   /** What a first sign-in asks for. Omit for the basics. */
   scopes?: string[];
+  /** What the account must allow before `onDone` can be used. */
+  requiredScopes?: string[];
+  /** The account to start on. */
+  credentialID?: string;
+  /** Start by signing in to another account. */
+  addingNew?: boolean;
   doneLabel?: string;
   onDone: (credential?: CredentialsMetaResponse) => void;
   /** Offers "Not now" until an account is connected. */
@@ -26,11 +32,19 @@ interface Props {
 export function MicrosoftConnectionPanel({
   browserAvailable,
   scopes,
+  requiredScopes,
+  credentialID,
+  addingNew,
   doneLabel = "Done",
   onDone,
   onSkip,
 }: Props) {
-  const connection = useMicrosoftConnection({ scopes });
+  const connection = useMicrosoftConnection({
+    scopes,
+    requiredScopes,
+    credentialID,
+    addingNew,
+  });
   const { credential, check } = connection;
   const workIQ = workIQToAllow(check);
 
@@ -140,8 +154,16 @@ export function MicrosoftConnectionPanel({
         <MicrosoftAdminSetup
           reason={connection.checkFailure}
           retryLabel="Sign in again"
-          onRetry={browserAvailable ? connection.signIn : connection.addAccount}
+          onRetry={
+            browserAvailable ? connection.reconnect : connection.addAccount
+          }
         />
+      )}
+      {connection.isMissingScopes && (
+        <Text variant="small" role="status">
+          This account doesn&apos;t allow everything needed here yet. Allow the
+          missing permissions above, or connect another account.
+        </Text>
       )}
       <div className="flex flex-wrap gap-2">
         <Button
@@ -162,6 +184,10 @@ export function MicrosoftConnectionPanel({
         <Button
           variant="primary"
           size="small"
+          disabled={
+            connection.isMissingScopes ||
+            Boolean(requiredScopes && !connection.isChecked)
+          }
           onClick={() => onDone(credential)}
         >
           {doneLabel}

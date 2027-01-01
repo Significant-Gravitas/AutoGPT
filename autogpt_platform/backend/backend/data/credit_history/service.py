@@ -4,6 +4,7 @@ from typing import Literal
 from prisma.enums import CreditTransactionType
 from pydantic import Json, TypeAdapter, field_validator
 
+from backend.data.credit_history.charge_filter import EVERY_CHARGE, ChargeFilter
 from backend.data.credit_history.cursor import (
     CreditHistoryCursor,
     as_utc,
@@ -33,6 +34,7 @@ async def get_credit_history(
     organization_id: str | None = None,
     viewer_organization_id: str | None = None,
     spend_view: SpendView | None = None,
+    charges: ChargeFilter = EVERY_CHARGE,
 ) -> TransactionHistory:
     """Read wallet history with separately scoped viewer enrichment.
 
@@ -44,6 +46,9 @@ async def get_credit_history(
     their role shows them, each with what it was for only where the view
     gives them that (`backend.data.spend_view`), in the view's organization.
     A personal wallet is its owner's alone.
+
+    *charges* leaves some of those out. A personal wallet's are all one
+    person's, in no team, so it takes no team or person.
     """
     limit = transaction_count_limit if transaction_count_limit is not None else 100
     if not 1 <= limit <= 1000:
@@ -51,7 +56,9 @@ async def get_credit_history(
     if transaction_type is not None:
         CreditTransactionType(transaction_type)
     view = _view_of(organization_id, viewer_organization_id, spend_view)
-    scope = cursor_scope(user_id, organization_id, transaction_type)
+    if view is None and charges.by_team_or_person:
+        raise ValueError("Only an organization's charges have a team and a person")
+    scope = cursor_scope(user_id, organization_id, transaction_type, charges.key)
     version = cursor_version(organization_id)
     position = decode_cursor(cursor, scope, version) if cursor is not None else None
     snapshot = position.snapshot_at if position else datetime.now(timezone.utc)
@@ -64,6 +71,7 @@ async def get_credit_history(
         transaction_type=transaction_type,
         after=(position.transaction_time, position.group_id) if position else None,
         before=ceiling,
+        charges=charges,
     )
     rows = await query_raw_with_schema(query, *arguments, model=_HistoryRow)
     page = rows[:limit]
@@ -74,9 +82,7 @@ async def get_credit_history(
         names_everywhere=view is not None and view.details_everywhere,
     )
     if view is not None:
-        transactions = await name_people_and_teams(
-            transactions, view.user_id, view.organization_id
-        )
+        transactions = await name_people_and_teams(transactions, view)
     has_more = len(rows) > limit
     last = rows[limit - 1] if has_more else None
     return TransactionHistory(

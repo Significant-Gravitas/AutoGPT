@@ -89,6 +89,8 @@ WAYS: dict[str, Way] = {
     "view_agent_output.execution_id": Way(
         args=lambda a, o: {"execution_id": o.rows.run}
     ),
+    "share_run.run_id": Way(args=lambda a, o: {"run_id": o.rows.run}),
+    "unshare_run.run_id": Way(args=lambda a, o: {"run_id": o.rows.run}),
     "list_schedules.library_agent_id": Way(
         args=lambda a, o: {"library_agent_id": o.rows.entry}
     ),

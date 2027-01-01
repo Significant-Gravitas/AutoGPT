@@ -18,6 +18,7 @@ from prisma.types import AgentGraphExecutionCreateInput
 
 from backend.data import db
 from backend.data import diagnostics as diag
+from backend.util.test import join_test_org
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -30,6 +31,7 @@ async def graph() -> AsyncIterator[tuple[str, str]]:
     await User.prisma().create(
         data={"id": user_id, "email": f"diag-ended-at-{user_id}@example.com"}
     )
+    await join_test_org(user_id, "org-diag")
     await AgentGraph.prisma().create(
         data={
             "id": graph_id,

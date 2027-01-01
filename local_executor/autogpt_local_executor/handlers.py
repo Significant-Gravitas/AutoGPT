@@ -161,6 +161,7 @@ from .recording import (
 from .recording.consent import CONSENT_TOKEN_TTL_SECONDS
 from .recording.crypto import RecordingCipher
 from .task_ends import cancel_and_wait
+from .work_limits import WorkLimits
 
 logger = logging.getLogger(__name__)
 
@@ -302,6 +303,9 @@ def _jailed_link_target_mode(link: Path, allowed_root: str | os.PathLike[str]) -
     except OSError:
         return None
 
+
+# The least a command that waited out most of its time is still given to run.
+MIN_COMMAND_RUN_SECONDS = 1.0
 
 # How long a command's process group has to exit after SIGTERM before SIGKILL.
 _TERMINATE_GRACE_SECONDS = 2.0
@@ -732,21 +736,6 @@ async def _start_with_command_line(
     return asyncio.subprocess.Process(transport, protocol, loop)
 
 
-class _CommandConcurrency:
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.active = 0
-
-    def acquire(self) -> bool:
-        if self.active >= self.limit:
-            return False
-        self.active += 1
-        return True
-
-    def release(self) -> None:
-        self.active = max(self.active - 1, 0)
-
-
 class CommandHandler:
     def __init__(
         self,
@@ -756,7 +745,11 @@ class CommandHandler:
         self.config = config
         self.audit = audit
         self._command_rate = _SlidingWindowRateLimiter(config.max_commands_per_minute)
-        self._concurrency = _CommandConcurrency(config.max_concurrent_commands)
+        self._concurrency = WorkLimits(
+            config.max_concurrent_commands,
+            wait_seconds=config.command_wait_seconds,
+            max_cpu_percent=config.max_cpu_percent,
+        )
         # The reads of what commands left running write (_keep_draining),
         # each held with its command's process until its pipes close, at
         # most _MAX_OUTPUT_DRAINS of them.
@@ -813,7 +806,17 @@ class CommandHandler:
         reads[read] = proc
         read.add_done_callback(lambda done: reads.pop(done, None))
 
-    async def handle(self, msg: ExecuteCommandMessage) -> CommandResultMessage | ErrorMessage:
+    async def handle(
+        self,
+        msg: ExecuteCommandMessage,
+        *,
+        received_at: float | None = None,
+        in_slot: Callable[[Callable[[bool], Awaitable[Any]]], Awaitable[Any]] | None = None,
+    ) -> CommandResultMessage | ErrorMessage:
+        """Run a command. `received_at` is when the daemon got it (loop time),
+        where the command's time starts. `in_slot`, if given, runs the work
+        in one of the machine's request slots, taking it only once the command
+        has its place: it calls the work with whether the slot was waited for."""
         if not self.config.enable_shell:
             return make_error(
                 msg.id,
@@ -832,7 +835,20 @@ class CommandHandler:
                 ErrorCode.SHIM_OVERLOADED,
                 f"Command rate limit exceeded ({self.config.max_commands_per_minute}/minute).",
             )
-        if not self._concurrency.acquire():
+        # A command's timeout runs from when it arrived, so the wait for a
+        # place counts against it: the caller, which waits that long and a
+        # short grace more, is always answered, with the result or the reason.
+        budget = min(
+            msg.payload.timeout_seconds or self.config.command_timeout_seconds,
+            self.config.command_timeout_seconds,
+        )
+        loop = asyncio.get_running_loop()
+        arrived = loop.time() if received_at is None else received_at
+        wait_budget = float(budget)
+        if self._concurrency.wait_seconds > 0:
+            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS - (loop.time() - arrived), 0.0)
+        turned, queued = await self._concurrency.admit(max_wait=wait_budget)
+        if turned is not None:
             await self._audit(
                 msg.id,
                 msg.payload,
@@ -842,10 +858,39 @@ class CommandHandler:
             return make_error(
                 msg.id,
                 ErrorCode.SHIM_OVERLOADED,
-                "Concurrent command limit exceeded.",
+                turned.message,
+                details={"reason": f"command_{turned.reason}_limit"},
             )
+
+        async def run(slot_waited: bool) -> CommandResultMessage | ErrorMessage:
+            command = msg
+            # Only a command that waited (for its turn or a slot) has had its
+            # time cut: one that started at once runs for all of it.
+            if self._concurrency.wait_seconds > 0 and (queued or slot_waited):
+                left = budget - (loop.time() - arrived)
+                if left < MIN_COMMAND_RUN_SECONDS:
+                    await self._audit(
+                        command.id,
+                        command.payload,
+                        cwd=command.payload.cwd or str(self.config.allowed_root),
+                        result=_err_result(0, ErrorCode.SHIM_OVERLOADED.value),
+                    )
+                    return make_error(
+                        command.id,
+                        ErrorCode.SHIM_OVERLOADED,
+                        "This computer held the command until too little of its "
+                        "time limit remained to run it. Try again shortly.",
+                        details={"reason": "command_wait_limit"},
+                    )
+                command = command.model_copy(
+                    update={"payload": command.payload.model_copy(update={"timeout_seconds": left})}
+                )
+            return await self._execute(command)
+
         try:
-            return await self._execute(msg)
+            if in_slot is None:
+                return await run(False)
+            return await in_slot(run)
         finally:
             self._concurrency.release()
 

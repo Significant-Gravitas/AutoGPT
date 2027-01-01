@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import fastapi
 import fastapi.testclient
+import httpx
 import pytest
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
@@ -20,6 +21,7 @@ from backend.copilot.tools.skills import ParsedSkill, render_skill_markdown
 from backend.data.skill_learning import owner_key_for
 from backend.data.skill_publication import VersionDraft
 from backend.data.skill_version_files import SkillVersionFile
+from backend.util.exceptions import UserPaywalledError
 
 from . import routes, views
 from .routes import router
@@ -674,6 +676,54 @@ def test_detail_of_a_deleted_skill_stays_deleted_under_a_later_proposal(
     body = resp.json()
     assert (body["state"], body["state_label"]) == ("deleted", "Deleted")
     assert body["open_decision"]["id"] == proposal.id
+
+
+@pytest.mark.parametrize("reason", ["no_plan", "org_plan_ended"])
+@pytest.mark.asyncio
+async def test_without_a_plan_a_proposal_can_be_declined_but_not_applied(
+    store, test_user_id, monkeypatch, reason
+):
+    _, version = await _publish(store, test_user_id)
+    head = await store.get_head(test_user_id, OWNER, "csv-import-checks")
+    proposal = await store.create_version(
+        test_user_id,
+        head=head,
+        content=version.content + "\n3. Log it\n",
+        description="Import CSV",
+        triggers=[],
+        origin="saved_overnight",
+        state="needs_decision",
+        base_version_id=head.current_version_id,
+    )
+    monkeypatch.setattr(
+        "backend.data.entitlement.paywall_reason", AsyncMock(return_value=reason)
+    )
+
+    def decide(**body: str) -> httpx.Response:
+        return client.post(
+            f"/skill-learning/skills/csv-import-checks/decisions/{proposal.id}",
+            params={"expert_id": EXPERT},
+            json=body,
+        )
+
+    def still_open() -> list[str]:
+        decisions = client.get("/skill-learning/decisions").json()
+        return [d["id"] for d in decisions["items"]]
+
+    # The app's handler, which this small one has not, answers it with a 402.
+    for refused in (
+        {"action": "apply"},
+        {"action": "apply_edited", "edited_body": "x"},
+    ):
+        with pytest.raises(UserPaywalledError):
+            decide(**refused)
+    assert still_open() == [proposal.id]
+
+    kept = decide(action="keep_current")
+    assert (kept.status_code, kept.json()["status"]) == (200, "applied")
+    assert still_open() == []
+    now = await store.get_head(test_user_id, OWNER, "csv-import-checks")
+    assert now.current_version_id == head.current_version_id
 
 
 @pytest.mark.parametrize("payload", [{}, {"edited_body": ""}, {"edited_body": "  "}])

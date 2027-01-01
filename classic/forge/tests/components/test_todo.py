@@ -148,27 +148,19 @@ class TestConfiguration:
 class TestTodoDecompose:
     """Tests for the todo_decompose command."""
 
-    def test_decompose_without_llm_provider(self, todo_component):
+    async def test_decompose_without_llm_provider(self, todo_component):
         """Decompose should fail gracefully without LLM provider."""
         todo_component.todo_add(
             content="Complex task", active_form="Complex task", status="pending"
         )
 
-        import asyncio
-
-        result = asyncio.get_event_loop().run_until_complete(
-            todo_component.todo_decompose(item_index=0)
-        )
+        result = await todo_component.todo_decompose(item_index=0)
         assert result["status"] == "error"
         assert "LLM provider not configured" in result["message"]
 
-    def test_decompose_empty_list(self, todo_component):
+    async def test_decompose_empty_list(self, todo_component):
         """Decompose on empty list should fail."""
-        import asyncio
-
-        result = asyncio.get_event_loop().run_until_complete(
-            todo_component.todo_decompose(item_index=0)
-        )
+        result = await todo_component.todo_decompose(item_index=0)
         assert result["status"] == "error"
 
     def test_get_commands_includes_decompose(self, todo_component):

@@ -7,7 +7,7 @@ import {
 import type { TransactionHistory } from "@/app/api/__generated__/models/transactionHistory";
 import { getOrgWalletQueryOptions } from "@/services/org-team/org-wallet";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
-import { usageHeading } from "./helpers";
+import { subDays } from "date-fns";
 
 export interface DailyUsageRow {
   day: string;
@@ -16,7 +16,6 @@ export interface DailyUsageRow {
   runs: number;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 30;
 
 // Build a YYYY-MM-DD key from local date components so we don't shift dates
@@ -55,7 +54,7 @@ export function useUsageCard() {
   >();
 
   for (let i = WINDOW_DAYS - 1; i >= 0; i--) {
-    const d = new Date(today.getTime() - i * DAY_MS);
+    const d = subDays(today, i);
     buckets.set(toLocalDateKey(d), {
       day: d.toLocaleDateString(undefined, { weekday: "short" }),
       date: d.toLocaleDateString(undefined, {
@@ -88,5 +87,5 @@ export function useUsageCard() {
 
   const hasUsage = usage.some((u) => u.amount > 0 || u.runs > 0);
 
-  return { usage, hasUsage, isLoading, heading: usageHeading(data?.view) };
+  return { usage, hasUsage, isLoading };
 }

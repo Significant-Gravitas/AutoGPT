@@ -10,6 +10,9 @@ interface Props {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   hasComputers: boolean;
+  /** What the organization says when it doesn't allow its members' own
+   *  computers. */
+  refusal: string | null;
   isRefreshing: boolean;
   onRefresh: () => void;
   anotherComputer: ReturnType<typeof useAnotherComputer>;
@@ -20,6 +23,7 @@ export function ConnectComputerDialog({
   isOpen,
   onOpenChange,
   hasComputers,
+  refusal,
   isRefreshing,
   onRefresh,
   anotherComputer,
@@ -48,10 +52,16 @@ export function ConnectComputerDialog({
           >
             {connectedNotice}
           </Text>
-          <LocalExecutorSetup
-            isRefreshing={isRefreshing}
-            onRefresh={onRefresh}
-          />
+          {refusal ? (
+            <Text role="status" variant="body" tone="secondary">
+              {refusal}
+            </Text>
+          ) : (
+            <LocalExecutorSetup
+              isRefreshing={isRefreshing}
+              onRefresh={onRefresh}
+            />
+          )}
         </div>
         <Dialog.Footer className="flex-wrap justify-end">
           <Button

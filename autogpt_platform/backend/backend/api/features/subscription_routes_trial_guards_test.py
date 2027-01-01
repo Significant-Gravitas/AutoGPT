@@ -25,8 +25,8 @@ from backend.api.features.subscription_routes_trial_test import (
 )
 from backend.data import subscription_trial_conversion as conversion
 from backend.data.credit import TRIAL_ENDED_FOR_CHECKOUT_CANCELLATION_COMMENT
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_trial import TrialState
-from backend.data.subscription_trial_conversion import PENDING_UPDATE_API_VERSION
 
 pytest_plugins = ("backend.data.subscription_trial_fixtures",)
 
@@ -114,7 +114,6 @@ def test_update_subscription_tier_cancel_pending_trial_sca_waits_on_stripes_invo
         "trial_end": "now",
         "payment_behavior": "pending_if_incomplete",
         "expand": ["latest_invoice"],
-        "stripe_version": PENDING_UPDATE_API_VERSION,
     }
     trial_conversion.sync.assert_not_awaited()
     trial_conversion.checkout.assert_not_awaited()
@@ -203,7 +202,9 @@ def test_update_subscription_tier_cancel_pending_trial_repriced_plan_converts_in
     assert response.status_code == 200
     assert response.json()["url"] == ""
     trial_conversion.modify.assert_awaited_once()
-    trial_conversion.sync.assert_awaited_once_with(dict(trial_conversion.converted))
+    trial_conversion.sync.assert_awaited_once_with(
+        stripe_dict(trial_conversion.converted)
+    )
     trial_conversion.checkout.assert_not_awaited()
 
 
@@ -235,7 +236,9 @@ def test_update_subscription_tier_cancel_pending_trial_other_plan_converts_its_s
         },
         payment_behavior="error_if_incomplete",
     )
-    trial_conversion.sync.assert_awaited_once_with(dict(trial_conversion.converted))
+    trial_conversion.sync.assert_awaited_once_with(
+        stripe_dict(trial_conversion.converted)
+    )
     trial_conversion.modify_for_tier.assert_not_awaited()
     trial_conversion.checkout.assert_not_awaited()
 
@@ -387,7 +390,9 @@ def test_update_subscription_tier_no_tier_trial_without_a_card_opens_checkout(
         prorate=False,
         cancellation_details={"comment": TRIAL_ENDED_FOR_CHECKOUT_CANCELLATION_COMMENT},
     )
-    trial_without_card.sync.assert_awaited_once_with(dict(trial_without_card.ended))
+    trial_without_card.sync.assert_awaited_once_with(
+        stripe_dict(trial_without_card.ended)
+    )
     trial_without_card.invalidate.assert_awaited_once_with("cus_1")
     trial_without_card.modify.assert_not_awaited()
     trial_without_card.modify_for_tier.assert_not_awaited()

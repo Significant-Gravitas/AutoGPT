@@ -72,6 +72,7 @@ def stores(mocker):
     keys = {"owner": [_credential("owner-key")], "runner": [_credential("runner-key")]}
     store = MagicMock()
     store.get_all_creds = AsyncMock(side_effect=lambda user_id: keys[user_id])
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,

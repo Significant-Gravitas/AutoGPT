@@ -26,6 +26,7 @@ import contextlib
 import logging
 import shlex
 from contextlib import AsyncExitStack
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from e2b import AsyncSandbox, CommandExitException
@@ -34,6 +35,7 @@ from pydantic import BaseModel
 
 from backend.copilot.constants import HUNG_TOOL_CAP_SECONDS
 from backend.copilot.context import (
+    E2B_PATH,
     E2B_WORKDIR,
     get_bash_command_as_written,
     get_current_permissions,
@@ -44,11 +46,13 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import run_targets
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
+from backend.copilot.gate.run_files import all_that_fit, read_run_files
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
 from backend.copilot.integration_creds import (
+    connections_kept_from_the_shell,
     expert_allowed_ids,
     get_github_user_git_identity,
     grant_to_box,
@@ -59,17 +63,13 @@ from backend.copilot.integration_creds import (
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
 from backend.copilot.sdk.env import config as chat_config
+from backend.copilot.tools.team_expert_answers import shell_note
 from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
 )
-from backend.util.e2b_network import proxy_address, reattach_command
-from backend.util.sandbox_login import (
-    changed_login_files,
-    judged_text,
-    read_capped,
-    run_internal,
-)
+from backend.util.e2b_network import box_pinned, reattach_command
+from backend.util.sandbox_login import changed_login_files, read_capped, run_internal
 
 from .base import BaseTool
 from .connect_integration import requested_scopes
@@ -213,9 +213,9 @@ class BashExecTool(BaseTool):
             return None
         return Subject(key="write_workspace_file", name=target, effect=Effect.WORKSPACE)
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """What the scripts this command runs contain, and the login files changed
-        since the sandbox was made; None where one could not be read or told."""
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
+        """The scripts this command runs, and the login files changed since the
+        sandbox was made."""
         command = args.get("command")
         sandbox = get_current_sandbox()
         # The probes below run commands on the box; on a Local PC that box is
@@ -226,19 +226,15 @@ class BashExecTool(BaseTool):
             or is_local_pc_executor(sandbox)
         ):
             return None
-        targets = run_targets(command)
-        reads = await asyncio.gather(
-            *(read_capped(sandbox, path) for path in targets.paths),
-            return_exceptions=True,
-        )
-        scripts: dict[str, str | None] = {run: None for run in targets.unclear}
-        for path, raw in zip(targets.paths, reads):
-            if isinstance(raw, BaseException):
-                scripts[path] = None
-            elif raw is not None:  # Absent: made by this command, or it fails.
-                scripts[path] = judged_text(raw)
-        # `bash -l` runs these before the command itself.
-        return {**await changed_login_files(sandbox), **scripts}
+        async with asyncio.TaskGroup() as group:
+            # `bash -l` runs these before the command itself.
+            login_files = group.create_task(changed_login_files(sandbox))
+            reading = group.create_task(
+                read_run_files(command, partial(read_capped, sandbox))
+            )
+        files = reading.result()
+        texts = login_files.result() | files.texts
+        return all_that_fit(command, files.model_copy(update={"texts": texts}))
 
     @property
     def is_available(self) -> bool:
@@ -319,11 +315,7 @@ class BashExecTool(BaseTool):
                 session_id,
                 user_id,
                 required_scopes=requested_scopes(session),
-                owner=(
-                    SandboxOwner.for_session(session.session_id, session.expert_id)
-                    if session
-                    else None
-                ),
+                owner=(SandboxOwner.for_chat(session) if session else None),
             )
 
         # Bubblewrap fallback: local isolated execution.
@@ -424,14 +416,16 @@ class BashExecTool(BaseTool):
         # The turn stops following a tool after the hung-tool cap and pauses
         # the box, so a longer timeout only keeps an unwatched box billing.
         timeout = min(max(timeout, 1), HUNG_TOOL_CAP_SECONDS - _HUNG_CAP_MARGIN_SECONDS)
-        envs: dict[str, str] = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        }
+        envs: dict[str, str] = {"PATH": E2B_PATH}
         credential_leases: list[CredentialLease] = []
         async with AsyncExitStack() as stack:
             # Injected token values, redacted from the output (see
             # _build_completion_response).  Placeholders are not secret.
             secret_values: list[str] = []
+            kept: list[str] = []
+            # Whether the accounts below were prepared for a pinned box; None
+            # when none were.
+            prepared_pinned: bool | None = None
             if user_id is not None:
                 selected = await selected_credentials(session_id)
                 # An expert's box gets only what the expert was granted.
@@ -447,7 +441,12 @@ class BashExecTool(BaseTool):
                 # holds.
                 providers = allowed_providers(get_current_permissions())
                 github_token: str | None = None
-                if proxy_address() is not None:
+                # What this box was pinned to at its create or reconnect,
+                # never the setting or the user's flag read again: a
+                # placeholder in a box that egresses directly fails at the
+                # provider.
+                prepared_pinned = await box_pinned(sandbox.sandbox_id)
+                if prepared_pinned:
                     grants = await placeholder_grants(
                         user_id,
                         required_scopes,
@@ -493,7 +492,10 @@ class BashExecTool(BaseTool):
                 # profile so commits made in the sandbox are attributed
                 # correctly; not for a run whose ceiling leaves GitHub out,
                 # which may not use it.
-                if providers is None or "github" in providers:
+                # Nor for a team's expert whose shell gets no key, for GitHub or
+                # any other: the name would be on commits it can't push.
+                kept = await connections_kept_from_the_shell(prepared_pinned)
+                if (providers is None or "github" in providers) and not kept:
                     git_identity = await get_github_user_git_identity(
                         user_id,
                         selected.get("github"),
@@ -513,6 +515,23 @@ class BashExecTool(BaseTool):
                 ),
                 owner,
             )
+            # A reconnect from another turn sharing the box can pin or un-pin
+            # it while this command's accounts were being prepared: checked
+            # again just before it runs, so a pinned box never gets real
+            # tokens and a direct one never placeholders.
+            if (
+                prepared_pinned is not None
+                and await box_pinned(sandbox.sandbox_id) != prepared_pinned
+            ):
+                return ErrorResponse(
+                    message=(
+                        "The sandbox's connection to the credential proxy "
+                        "changed while this command was being prepared, so it "
+                        "did not run. Run it again."
+                    ),
+                    error="egress_changed",
+                    session_id=session_id,
+                )
             try:
                 run = await run_with_credential_lease_guard(
                     _follow_command(sandbox, command, timeout, envs), credential_leases
@@ -536,7 +555,10 @@ class BashExecTool(BaseTool):
                     error="e2b_execution_error",
                     session_id=session_id,
                 ).from_outside(str(exc))
-            return _run_response(run, timeout, secret_values, session_id)
+            response = _run_response(run, timeout, secret_values, session_id)
+            if response.exit_code and kept:
+                response.message = f"{response.message.rstrip('.')}. {shell_note(kept)} If the command needed it, say so plainly."
+            return response
 
 
 class _E2BRun(BaseModel):

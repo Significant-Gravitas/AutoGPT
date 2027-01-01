@@ -31,19 +31,26 @@ from backend.copilot.expert_context import (
     EXPERT_SESSION_TEMPORARY_MESSAGE,
     OWNED_BLOCK_TAGS,
     ExpertSessionUnavailableError,
+    _listed_workflows,
     build_expert_identity_suffix,
+    build_team_workflows_update,
+    render_team_expert_workflows_block,
 )
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 
 _EC = "backend.copilot.expert_context"
+_TEAM_ACTOR = TeamExpertActor(
+    expert_id="exp-1", organization_id="org-1", team_id="team-1", user_id="user-1"
+)
 
 
 # SHA-256 of _CACHEABLE_SYSTEM_PROMPT. The prompt cache contract requires this
 # constant to stay byte-identical; re-pin it only for a deliberate prompt edit.
-# Last re-pinned for the seen-capabilities rule allowing an expand=true
-# describe of a listed id (SECRT-2682).
+# Last re-pinned for the seen-capabilities rule allowing query or tool on a
+# listed MCP server (SECRT-4271).
 _PRE_CHANGE_PROMPT_SHA256 = (
-    "c1d92ddf6c428f1557a927d23eb2f17fca3a00dc5dd25b84fb07269e657d213e"
+    "90b394c7b0ec61728ff8f55b4db59271345bbd5464f527d23fe555721d95222d"
 )
 
 
@@ -499,6 +506,7 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -522,7 +530,9 @@ class TestBuildExpertContextExpertSession:
         mock_db.list_experts = AsyncMock(return_value=[])
         with patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)):
             result = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         block = result.split("</expert_workflows>")[0]
@@ -549,6 +559,7 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -569,7 +580,11 @@ class TestBuildExpertContextExpertSession:
         with patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)):
             result = render_context_blocks(
                 await build_expert_context(
-                    "user-1", "exp-1", include_teammates=False, **_PERSONAL
+                    "user-1",
+                    "exp-1",
+                    include_teammates=False,
+                    **_PERSONAL,
+                    others_read=False,
                 )
             )
 
@@ -591,6 +606,7 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -609,7 +625,9 @@ class TestBuildExpertContextExpertSession:
         mock_db.list_templates = AsyncMock(return_value=[_template()])
         with (patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)),):
             result = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         assert "<team_context>" not in result
@@ -630,6 +648,7 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -652,6 +671,7 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -673,6 +693,7 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -694,10 +715,82 @@ class TestBuildExpertContextExpertSession:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
         assert result == ""
+
+
+class TestBuildTeamWorkflowsUpdate:
+    async def _update(self, workflows: list, first_message: str) -> str:
+        with (
+            acting_as(_TEAM_ACTOR),
+            patch(f"{_EC}.team_expert_chats_db") as team_db,
+        ):
+            team_db.return_value.team_expert_with_workflows = AsyncMock(
+                return_value=_expert(workflows=workflows)
+            )
+            return await build_team_workflows_update("user-1", "exp-1", first_message)
+
+    @staticmethod
+    def _first_message(workflows: list) -> str:
+        block = render_team_expert_workflows_block(_expert(workflows=workflows))
+        return f"{block.text}Hi"
+
+    @pytest.mark.asyncio
+    async def test_nothing_in_a_name_or_description_hides_a_change(self):
+        audit = _workflow()
+        looks_like_audit = (
+            "Brief\n- SEO Audit (library_agent_id: la-1, graph_id: graph-1)"
+        )
+        brief = _workflow(
+            wf_id="wf-2",
+            name=looks_like_audit,
+            description=looks_like_audit,
+            library_agent_id="la-2",
+            graph_id="graph-2",
+        )
+        none, one, both = [], [brief], [audit, brief]
+
+        assert _listed_workflows(self._first_message(none)) == set()
+        assert _listed_workflows(self._first_message(one)) == {"la-2"}
+        assert _listed_workflows(self._first_message(both)) == {"la-1", "la-2"}
+
+        assert "la-2" in await self._update(one, self._first_message(none))
+        emptied = await self._update(none, self._first_message(one))
+        assert "No workflows yet" in emptied and "la-2" not in emptied
+        assert await self._update(one, self._first_message(both))
+        assert await self._update(both, self._first_message(one))
+        for same in (none, one, both):
+            assert await self._update(same, self._first_message(same)) == ""
+
+    @pytest.mark.asyncio
+    async def test_a_chat_loaded_without_its_start_gets_the_list(self):
+        """Also an empty one: what the chat was told first isn't known."""
+        assert "No workflows yet" in await self._update([], "And now?")
+        assert "la-1" in await self._update([_workflow()], "And now?")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_leaves_the_turn_as_it_is(self):
+        read = AsyncMock(side_effect=RuntimeError("database hiccup"))
+        with (
+            acting_as(_TEAM_ACTOR),
+            patch(f"{_EC}.team_expert_chats_db") as team_db,
+        ):
+            team_db.return_value.team_expert_with_workflows = read
+            update = await build_team_workflows_update("user-1", "exp-1", "Hi")
+
+        assert update == ""
+        read.assert_awaited_once_with("user-1", "exp-1")
+
+    @pytest.mark.asyncio
+    async def test_a_persons_own_expert_reads_its_list_with_a_tool(self):
+        with patch(f"{_EC}.team_expert_chats_db") as team_db:
+            update = await build_team_workflows_update("user-1", "exp-1", "Hi")
+
+        assert update == ""
+        team_db.assert_not_called()
 
 
 class TestBuildExpertContextPlainSession:
@@ -723,6 +816,7 @@ class TestBuildExpertContextPlainSession:
                     None,
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -781,6 +875,7 @@ class TestBuildExpertContextPlainSession:
                             None,
                             organization_id="personal-org",
                             team_id="personal-team",
+                            others_read=False,
                         )
                     )
                 )
@@ -802,6 +897,7 @@ class TestBuildExpertContextPlainSession:
                     None,
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
         assert "<team_context>" in result
@@ -830,7 +926,9 @@ class TestBuildExpertContextPlainSession:
         mock_db.list_templates = AsyncMock(return_value=templates)
         with (patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)),):
             result = render_context_blocks(
-                await build_expert_context("user-1", None, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", None, **_PERSONAL, others_read=False
+                )
             )
 
         assert "<team_context>" in result
@@ -858,7 +956,9 @@ class TestBuildExpertContextPlainSession:
         mock_db.list_templates = AsyncMock(return_value=[])
         with (patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)),):
             result = render_context_blocks(
-                await build_expert_context("user-1", None, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", None, **_PERSONAL, others_read=False
+                )
             )
 
         assert "<team_context>" in result
@@ -873,7 +973,9 @@ class TestBuildExpertContextPlainSession:
         mock_db.list_templates = AsyncMock(side_effect=RuntimeError("db down"))
         with (patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)),):
             result = render_context_blocks(
-                await build_expert_context("user-1", None, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", None, **_PERSONAL, others_read=False
+                )
             )
 
         assert result == ""
@@ -891,6 +993,7 @@ class TestBuildExpertContextPlainSession:
                     None,
                     organization_id="shared-org",
                     team_id="shared-team",
+                    others_read=False,
                 )
             )
 
@@ -913,6 +1016,7 @@ class TestBuildExpertContextPlainSession:
                     None,
                     organization_id="shared-org",
                     team_id="shared-team",
+                    others_read=False,
                 )
             )
 
@@ -936,6 +1040,7 @@ class TestBuildExpertContextPlainSession:
                     None,
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -958,6 +1063,7 @@ class TestBuildExpertContextPlainSession:
                     None,
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -972,6 +1078,18 @@ class TestInjectUserContextExpertWiring:
 
         digest = hashlib.sha256(_CACHEABLE_SYSTEM_PROMPT.encode()).hexdigest()
         assert digest == _PRE_CHANGE_PROMPT_SHA256
+        assert (
+            "without running `tool:list_schedules` first"
+            not in _CACHEABLE_SYSTEM_PROMPT
+        )
+        assert (
+            "Its follow-up count and list are a snapshot from when the block was built"
+            in _CACHEABLE_SYSTEM_PROMPT
+        )
+        assert (
+            "pass the row's `schedule_id` to `tool:delete_schedule`"
+            in _CACHEABLE_SYSTEM_PROMPT
+        )
 
     @pytest.mark.asyncio
     async def test_expert_block_injected_for_expert_session(self):
@@ -991,6 +1109,7 @@ class TestInjectUserContextExpertWiring:
                 expert_id="exp-1",
                 organization_id="personal-org",
                 team_id="personal-team",
+                others_read=False,
             )
 
         assert result is not None
@@ -1036,6 +1155,7 @@ class TestInjectUserContextExpertWiring:
                 user_id="user-1",
                 expert_id="exp-1",
                 **_PERSONAL,
+                others_read=False,
             )
 
         assert result is not None
@@ -1082,6 +1202,7 @@ class TestInjectUserContextExpertWiring:
                 user_id="user-1",
                 expert_id="exp-1",
                 **_PERSONAL,
+                others_read=False,
             )
 
         assert result is not None
@@ -1109,6 +1230,7 @@ class TestInjectUserContextExpertWiring:
                 user_id="user-1",
                 organization_id="personal-org",
                 team_id="personal-team",
+                others_read=False,
             )
 
         assert result.endswith("hello")
@@ -1193,7 +1315,9 @@ class TestStripInjectedContextForDisplay:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             prefix = render_context_blocks(
-                await build_expert_context("user-1", expert_id, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", expert_id, **_PERSONAL, others_read=False
+                )
             )
 
         # Without this the assertion below passes on an empty prefix.
@@ -1330,6 +1454,7 @@ class TestUntrustedContentEscaped:
                     "exp-1",
                     organization_id="personal-org",
                     team_id="personal-team",
+                    others_read=False,
                 )
             )
 
@@ -1381,7 +1506,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             result = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         assert "<expert_computer>" in result
@@ -1404,7 +1531,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             result = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         assert f"DISPLAY={DISPLAY}" in result
@@ -1438,7 +1567,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             context = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
             assert context == render_context_blocks([render_expert_computer_block()])
         turn = get_sdk_supplement(use_e2b=True, expert_session=True) + context
@@ -1460,7 +1591,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             context = render_context_blocks(
-                await build_expert_context("user-1", expert_id, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", expert_id, **_PERSONAL, others_read=False
+                )
             )
         supplement = get_sdk_supplement(use_e2b=True, expert_session=bool(expert_id))
         turn = supplement + context
@@ -1480,7 +1613,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             context = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         assert "<expert_computer>" in context
@@ -1499,7 +1634,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             result = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         assert "<expert_computer>" not in result
@@ -1516,7 +1653,9 @@ class TestExpertComputerBlock:
             patch(f"{_EC}.ChatConfig", return_value=config),
         ):
             result = render_context_blocks(
-                await build_expert_context("user-1", None, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", None, **_PERSONAL, others_read=False
+                )
             )
 
         assert "<expert_computer>" not in result
@@ -1533,7 +1672,9 @@ class TestExpertComputerBlock:
             ),
         ):
             result = render_context_blocks(
-                await build_expert_context("user-1", "exp-1", **_PERSONAL)
+                await build_expert_context(
+                    "user-1", "exp-1", **_PERSONAL, others_read=False
+                )
             )
 
         assert "<expert_computer>" not in result
@@ -1577,7 +1718,9 @@ class TestRoutinesBlock:
 
         with patch(f"{_EC}.experts_db", MagicMock(return_value=self._db(routines))):
             return render_context_blocks(
-                await build_expert_context("user-1", None, **_PERSONAL)
+                await build_expert_context(
+                    "user-1", None, **_PERSONAL, others_read=False
+                )
             )
 
     @pytest.mark.asyncio

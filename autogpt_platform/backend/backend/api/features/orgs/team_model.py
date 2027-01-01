@@ -1,6 +1,7 @@
 """Pydantic request/response models for workspace management."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -9,6 +10,22 @@ from backend.util.text_limits import (
     MAX_ID_LENGTH,
     MAX_NAME_LENGTH,
 )
+
+# Who may hire, change, pause and archive the experts a team owns.
+ExpertManagers = Literal["ADMINS", "MEMBERS"]
+
+
+TeamNameTaken = Literal["team_name_taken"]
+
+
+class TeamRefusal(BaseModel):
+    """Why a team can't be made or changed as asked."""
+
+    detail: str
+    code: TeamNameTaken | None = Field(
+        default=None,
+        description="Set when another team has the name; absent for any other reason.",
+    )
 
 
 class CreateTeamRequest(BaseModel):
@@ -23,6 +40,11 @@ class UpdateTeamRequest(BaseModel):
     join_policy: str | None = Field(
         default=None, max_length=MAX_NAME_LENGTH
     )  # OPEN or PRIVATE
+    expert_managers: ExpertManagers | None = Field(
+        default=None,
+        description="Who may manage the team's experts: its admins, or all members. "
+        "The organization's owner and admins who are in the team always may.",
+    )
 
 
 class TeamAdminResponse(BaseModel):
@@ -45,6 +67,11 @@ class TeamResponse(BaseModel):
     is_team_admin: bool = Field(
         default=False, description="Whether the caller is one of the team's admins."
     )
+    expert_managers: ExpertManagers = Field(
+        default="ADMINS",
+        description="Who may manage the team's experts: its admins, or all members. "
+        "The organization's owner and admins who are in the team always may.",
+    )
     last_used_at: datetime | None = Field(
         default=None,
         description=(
@@ -55,8 +82,8 @@ class TeamResponse(BaseModel):
     workflow_count: int | None = Field(
         default=None,
         description=(
-            "With detail=full: how many workflows the team has; null for a team "
-            "whose workflows the caller may not view."
+            "How many workflows the team has: for a single team, and in the list with "
+            "detail=full; null for a team whose workflows the caller may not view."
         ),
     )
     admins: list[TeamAdminResponse] | None = Field(
@@ -88,6 +115,7 @@ class TeamResponse(BaseModel):
             is_member=is_member,
             created_at=ws.createdAt,
             is_team_admin=is_team_admin,
+            expert_managers=ws.expertManagers,
             last_used_at=last_used_at,
         )
 

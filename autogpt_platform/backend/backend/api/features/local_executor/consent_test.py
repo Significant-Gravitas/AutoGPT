@@ -5,7 +5,6 @@ import pytest
 
 from backend.api.features.local_executor.consent import (
     get_computer_use_consent,
-    is_computer_use_approved,
     set_computer_use_consent,
 )
 
@@ -52,13 +51,13 @@ async def test_consent_is_scoped_to_owner_and_session() -> None:
 
 @pytest.mark.asyncio
 async def test_missing_user_and_redis_errors_fail_closed() -> None:
-    assert await is_computer_use_approved("session-1", None) is False
+    assert await get_computer_use_consent("session-1", None) == "pending"
 
     with patch(
         "backend.api.features.local_executor.consent.get_redis_async",
         side_effect=ConnectionError("redis unavailable"),
     ):
-        assert await is_computer_use_approved("session-1", "user-1") is False
+        assert await get_computer_use_consent("session-1", "user-1") == "pending"
 
 
 @pytest.mark.asyncio
@@ -124,14 +123,14 @@ async def test_approval_is_invalidated_by_a_scope_change(current: dict) -> None:
         "backend.api.features.local_executor.consent.get_redis_async",
         return_value=redis,
     ):
-        assert await is_computer_use_approved(
-            "session-1",
-            "user-1",
-            machine_id="machine-a",
-            driver=_DRIVER,
-            tools=_TOOLS,
+        unchanged = {"machine_id": "machine-a", "driver": _DRIVER, "tools": _TOOLS}
+        assert (
+            await get_computer_use_consent("session-1", "user-1", **unchanged)
+            == "approved"
         )
-        assert not await is_computer_use_approved("session-1", "user-1", **scope)
+        assert (
+            await get_computer_use_consent("session-1", "user-1", **scope) == "pending"
+        )
 
 
 @pytest.mark.asyncio

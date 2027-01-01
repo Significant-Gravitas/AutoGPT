@@ -402,7 +402,7 @@ async def test_a_call_refused_before_its_gate_spends_nothing_and_is_not_approved
     scene = await new_scene(test_user_id, post_tool)
     await scene.approve()
 
-    with patch("backend.copilot.tools.base.gate_denied", return_value=True):
+    with patch("backend.copilot.tools.base.call_denied", return_value=True):
         [delivered] = await resolved(test_user_id, scene.session)
 
     assert post_tool.runs == []

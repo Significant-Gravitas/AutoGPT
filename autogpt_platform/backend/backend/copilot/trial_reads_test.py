@@ -177,7 +177,7 @@ async def test_the_stream_route_runs_its_checks_in_one_block():
 
     with (
         patch(
-            "backend.api.features.chat.routes._validate_and_get_writable_session",
+            "backend.copilot.chats.send.get_writable_chat",
             new=first_checks,
         ),
         pytest.raises(_StopTheTurn),
@@ -186,7 +186,7 @@ async def test_the_stream_route_runs_its_checks_in_one_block():
             "session-1",
             StreamChatRequest(message="hi"),
             "u1",
-            MagicMock(),
+            MagicMock(org_id="org-1", team_id=None),
             http_request=MagicMock(),
         )
 

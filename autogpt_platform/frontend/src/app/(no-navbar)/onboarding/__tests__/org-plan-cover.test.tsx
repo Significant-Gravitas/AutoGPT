@@ -25,6 +25,7 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { expectTypingKept } from "@/tests/integrations/typing";
 import { render as renderTheApp } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -189,10 +190,12 @@ function serveAccount({
   covered,
   teamPlanWaiting = false,
   teamPlanName = null,
+  teamPlanAbout = null,
 }: {
   covered: boolean;
   teamPlanWaiting?: boolean | null;
   teamPlanName?: string | null;
+  teamPlanAbout?: string | null;
 }) {
   server.use(
     getGetSubscriptionStatusMockHandler200(
@@ -212,6 +215,7 @@ function serveAccount({
           covering_org_id: covered ? COMPANY_ORG : null,
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanName,
+          team_plan_about: teamPlanAbout,
         }),
       );
     }),
@@ -374,6 +378,99 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(await screen.findByTestId("step-team")).toBeDefined();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
     expect(shownPlanSteps).toEqual([]);
+  });
+
+  it.each([
+    ["changes", " And cakes.", "We bake bread. And cakes."],
+    ["empties", null, ""],
+  ])(
+    "starts from what AutoGPT wrote about the company, which the buyer %s",
+    async (_, typed, sent) => {
+      serveAccount({
+        covered: false,
+        teamPlanWaiting: true,
+        teamPlanName: "Acme",
+        teamPlanAbout: "We bake bread.",
+      });
+      let created: unknown = null;
+      server.use(
+        http.post("*/api/orgs", async ({ request }) => {
+          created = await request.json();
+          return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+        }),
+      );
+      render(<OnboardingPage />);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Create your organization" }),
+      );
+      const box = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+        name: "About Acme (optional)",
+        description: /AutoGPT wrote this when it set up your plan/,
+      });
+      expect(box.value).toBe("We bake bread.");
+
+      if (typed) await expectTypingKept(box, typed);
+      else fireEvent.change(box, { target: { value: "" } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+
+      await waitFor(() =>
+        expect(created).toMatchObject({ name: "Acme", description: sent }),
+      );
+    },
+  );
+
+  it("leaves a text written after the form opened to the server, and shows it the next time", async () => {
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    const sent: unknown[] = [];
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        sent.push(await request.json());
+        serveAccount({
+          covered: false,
+          teamPlanWaiting: true,
+          teamPlanName: "Acme",
+          teamPlanAbout: "We bake bread.",
+        });
+        return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+      }),
+    );
+    render(<OnboardingPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create your organization" }),
+    );
+    const create = await screen.findByRole("button", {
+      name: "Create organization",
+    });
+    const looks = readsOfTheAccount;
+    fireEvent.click(create);
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+
+    fireEvent.click(create);
+
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ description: null });
+    expect(screen.queryByText(/AutoGPT wrote this/)).toBeNull();
+
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create your organization" }),
+    );
+    expect(
+      await screen.findByLabelText("About Acme (optional)"),
+    ).toHaveProperty("value", "We bake bread.");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).toMatchObject({ description: "We bake bread." });
   });
 
   it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {

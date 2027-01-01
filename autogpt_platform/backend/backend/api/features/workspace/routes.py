@@ -21,14 +21,21 @@ from pydantic import BaseModel, Field, field_validator
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
 from backend.api.org_rollout import require_personal_scope_without_collaboration
+from backend.api.utils.address_text import AddressText
 from backend.copilot.db import ChatSessionSource, get_chat_session_sources
-from backend.copilot.tools.skills import invalidate_skills_index_for_path
+from backend.copilot.tools.skills import (
+    invalidate_skills_index_for_path,
+    is_shared_file_path,
+)
 from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_payment_paywall,
+    enforce_payment_paywall_to_read,
+)
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.scoped_writes import checked_writes
-from backend.data.skill_capacity import SkillLimitError, SkillNameTakenError
+from backend.data.skill_capacity import SkillLimitError
 from backend.data.tenancy import get_user_team_ids
 from backend.data.workspace import (
     WorkspaceFile,
@@ -43,6 +50,7 @@ from backend.data.workspace_scope import (
     session_path_prefix,
 )
 from backend.util.exceptions import NotAuthorizedError
+from backend.util.text_limits import UNSAVEABLE_CHARACTER
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import (
     WorkspaceStorageBackend,
@@ -78,6 +86,12 @@ def _sanitize_filename_for_header(
 
 
 logger = logging.getLogger(__name__)
+
+# The shared library is changed only through ``/api/skills/_shared``: that is
+# where a file a skill still lists is refused, so a skill never loses it.
+_SHARED_FILE_DETAIL = (
+    "This is a shared skill file; change it through /api/skills/_shared/{path}"
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -251,6 +265,8 @@ class RenameFileRequest(BaseModel):
     @classmethod
     def _plain_file_name(cls, value: str) -> str:
         name = value.strip()
+        if "\x00" in name:
+            raise ValueError(f"File name {UNSAVEABLE_CHARACTER}")
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("File name must be a plain name without slashes")
         return name
@@ -303,7 +319,7 @@ def _derive_origin(metadata: dict | None) -> Literal["uploaded", "generated"]:
 )
 async def download_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
 ) -> Response:
     """
     Download a file by its ID.
@@ -358,13 +374,13 @@ async def _own_file_elsewhere(
 
 @router.get(
     "/files/{file_id}/preview",
-    dependencies=[Depends(enforce_payment_paywall)],
+    dependencies=[Depends(enforce_payment_paywall_to_read)],
     summary="Preview file by ID",
     operation_id="getWorkspaceFilePreview",
 )
 async def preview_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
     w: int = Query(default=400, ge=16, le=1024),
     bytes_: int = Query(default=4096, ge=256, le=131072, alias="bytes"),
 ) -> Response:
@@ -397,7 +413,7 @@ async def preview_file(
 )
 async def delete_workspace_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
 ) -> DeleteFileResponse:
     """
     Soft-delete a workspace file and attempt to remove it from storage.
@@ -412,6 +428,8 @@ async def delete_workspace_file(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         if not await manager.delete_file(file_id):
             raise fastapi.HTTPException(status_code=404, detail="File not found")
@@ -436,7 +454,7 @@ async def delete_workspace_file(
 )
 async def rename_workspace_file_route(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
     payload: RenameFileRequest,
 ) -> WorkspaceFileItem:
     """Rename a file; it stays in its folder and conversation."""
@@ -447,6 +465,8 @@ async def rename_workspace_file_route(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         await _require_live_workspace(ctx, "create")
         # The rename itself under the scope's barrier, which checks again: a
@@ -466,7 +486,7 @@ async def rename_workspace_file_route(
         raise fastapi.HTTPException(
             status_code=409, detail="A file with this name already exists here"
         )
-    except (SkillLimitError, SkillNameTakenError) as exc:
+    except SkillLimitError as exc:
         raise fastapi.HTTPException(status_code=409, detail=str(exc))
     finally:
         # A rename stays in its folder, including after a lost acknowledgement.
@@ -652,7 +672,7 @@ def _to_file_item(
 )
 async def list_workspace_files(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    session_id: str | None = Query(default=None),
+    session_id: AddressText | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     q: str | None = Query(
@@ -673,7 +693,7 @@ async def list_workspace_files(
             "Ignored when ``session_id`` is set."
         ),
     ),
-    folder_id: str | None = Query(
+    folder_id: AddressText | None = Query(
         default=None,
         min_length=1,
         description="Only return files in this folder.",
@@ -682,7 +702,7 @@ async def list_workspace_files(
         default=False,
         description="Only return root-level files (not in any folder).",
     ),
-    expert_id: str | None = Query(
+    expert_id: AddressText | None = Query(
         default=None,
         min_length=1,
         description=(

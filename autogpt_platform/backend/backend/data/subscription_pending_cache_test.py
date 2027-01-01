@@ -23,6 +23,7 @@ from backend.data import subscription_payment_failure as payment_failure
 from backend.data import subscription_wallet_payment as wallet_payment
 from backend.data import versioned_cache
 from backend.data.redis_client import get_redis_async
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_pending_cache import PENDING_CHANGES
 from backend.util.exceptions import InsufficientBalanceError
 
@@ -193,7 +194,7 @@ async def test_a_cancellation_made_in_stripe_shows_on_every_worker(
     assert await worker_b.get_pending_subscription_change(user_id) is None
 
     cancelled = await fake_stripe.modify_async("sub_pro", cancel_at_period_end=True)
-    await worker_a.sync_subscription_from_stripe(dict(cancelled))
+    await worker_a.sync_subscription_from_stripe(stripe_dict(cancelled))
 
     pending = await worker_b.get_pending_subscription_change(user_id)
     assert pending is not None and pending[0] == SubscriptionTier.NO_TIER

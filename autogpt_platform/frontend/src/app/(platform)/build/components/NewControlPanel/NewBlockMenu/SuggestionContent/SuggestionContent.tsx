@@ -3,8 +3,10 @@ import { IntegrationChip } from "../IntegrationChip";
 import { Block } from "../Block";
 import { useSuggestionContent } from "./useSuggestionContent";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { blockMenuContainerStyle } from "../style";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
+import { useBlockSearchPlan } from "../hooks/useBlockSearchPlan";
 import { useShallow } from "zustand/react/shallow";
 import { DefaultStateType } from "../types";
 import { SearchHistoryChip } from "../SearchHistoryChip";
@@ -23,7 +25,9 @@ export const SuggestionContent = () => {
     );
   const { data, isLoading, isError, error, refetch } = useSuggestionContent();
   const suggestions = data?.suggestions;
-  const hasRecentSearches = (suggestions?.recent_searches?.length ?? 0) > 0;
+  const isSearchOff = useBlockSearchPlan().isOff;
+  const hasRecentSearches =
+    !isSearchOff && (suggestions?.recent_searches?.length ?? 0) > 0;
 
   if (isError) {
     return (
@@ -92,7 +96,7 @@ export const SuggestionContent = () => {
               ? suggestions.providers.map((provider, index) => (
                   <IntegrationChip
                     key={`integration-${index}`}
-                    icon_url={`/integrations/${provider}.png`}
+                    icon_url={integrationIconSrc(provider) ?? undefined}
                     name={provider}
                     onClick={() => {
                       setDefaultState(DefaultStateType.INTEGRATIONS);

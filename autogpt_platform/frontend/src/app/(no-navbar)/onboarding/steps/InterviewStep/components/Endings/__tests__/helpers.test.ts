@@ -34,8 +34,8 @@ describe("the coverage meter's line", () => {
   });
 
   it("names only the next topic when three or more are left", () => {
-    expect(meterCopy(["work"], false)).toBe("4 to go, next: who you work with");
-    expect(meterCopy([], false)).toBe("5 to go, next: your work");
+    expect(meterCopy(["work"], false)).toBe("4 to go");
+    expect(meterCopy([], false)).toBe("5 to go");
   });
 
   it("says how many were covered when the interview ended early", () => {

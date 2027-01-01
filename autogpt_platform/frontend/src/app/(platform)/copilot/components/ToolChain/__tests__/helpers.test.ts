@@ -5,13 +5,12 @@ import {
 } from "../../ChatMessagesContainer/helpers";
 import {
   buildChainSegments,
-  getChainHeading,
   isLiftedSetupRow,
   isToolCallPending,
   markSupersededSubSessionRows,
-  toChainRow,
   type ChainRow,
 } from "../helpers";
+import { getChainHeading, toChainRow } from "./withTeamLabels";
 
 function toolCallPart(
   state:
@@ -283,6 +282,30 @@ describe("toChainRow", () => {
     });
   });
 
+  it("keeps the whole bash_exec command for the hover, running and done", () => {
+    const command =
+      "docker compose -f docker-compose.platform.yml up -d --build --force-recreate backend rest_server";
+    const running = toChainRow(
+      {
+        type: "tool-bash_exec",
+        state: "input-available",
+        toolCallId: "call-bash-running",
+        input: { command },
+      } as MessagePart,
+      0,
+    );
+    const done = toChainRow(
+      toolPart("bash_exec", { command }, { stdout: "ok" }),
+      1,
+    );
+
+    expect(running?.text).toContain("…");
+    expect(running?.text).not.toContain("rest_server");
+    expect(running?.fullText).toContain(command);
+    expect(done?.text).toContain("…");
+    expect(done?.fullText).toContain(command);
+  });
+
   it("marks a gated tool call as requiring action, not as a result", () => {
     const row = toChainRow(
       toolPart(
@@ -292,14 +315,14 @@ describe("toChainRow", () => {
           type: "approval_required",
           tool_name: "bash_exec",
           reason: "why",
-          ask: "Run a command in the sandbox",
+          ask: "Run a command on a cloud computer",
         },
       ),
       0,
     );
 
     expect(row?.requiresAction).toBe(true);
-    expect(row?.text).toBe("Run a command in the sandbox");
+    expect(row?.text).toBe("Run a command on a cloud computer");
   });
 
   it.each([

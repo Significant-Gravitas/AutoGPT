@@ -83,7 +83,7 @@ class StripeApi:
             (
                 "GET",
                 "/v1/invoices",
-                self._lister("invoice", "customer", "subscription", "status"),
+                self._list_invoices,
             ),
             ("GET", f"/v1/invoices/{id_}", self._retriever("invoice")),
             ("POST", "/v1/billing_portal/sessions", self._create_portal_session),
@@ -166,6 +166,12 @@ class StripeApi:
         if not parts or not isinstance(node, dict):
             return
         head, rest = parts[0], parts[1:]
+        if (
+            head == "payments"
+            and node.get("object") == "invoice"
+            and "payments" not in node
+        ):
+            node["payments"] = self._invoice_payments(node["id"])
         if head == "data" and isinstance(node.get("data"), list):
             for item in node["data"]:
                 self._expand(item, rest)
@@ -174,6 +180,18 @@ class StripeApi:
         if isinstance(value, str) and (found := self._store.get(value)):
             node[head] = value = public(found)
         self._expand(value, rest)
+
+    def _invoice_payments(self, invoice_id: str) -> StripeObject:
+        """Stripe leaves these out of an invoice that doesn't ask for them."""
+        found = self._store.find(
+            "invoice_payment", lambda payment: payment["invoice"] == invoice_id
+        )
+        return {
+            "object": "list",
+            "data": [public(payment) for payment in found],
+            "has_more": False,
+            "url": "/v1/invoice_payments",
+        }
 
     def _require(self, object_id: str, kind: str, param: str = "id") -> StripeObject:
         obj = self._store.get(object_id, kind)
@@ -218,6 +236,16 @@ class StripeApi:
         )
         return self._page("subscription", match.string, found, params)
 
+    def _list_invoices(self, match: re.Match[str], params: Params) -> StripeObject:
+        found = self._store.find(
+            "invoice",
+            lambda invoice: params.get("subscription")
+            in (None, invoice["parent"]["subscription_details"]["subscription"])
+            and params.get("customer") in (None, invoice["customer"])
+            and params.get("status") in (None, invoice["status"]),
+        )
+        return self._page("invoice", match.string, found, params)
+
     def _create_customer(self, match: re.Match[str], params: Params) -> StripeObject:
         return public(self._store.add(resources.customer(params)))
 
@@ -247,17 +275,9 @@ class StripeApi:
             raise ApiError(400, "Invalid mode: must be payment, subscription or setup.")
         if mode == "subscription" and not params.get("customer"):
             raise NotModelled("a subscription checkout without a customer")
-        # Only the subscription's metadata is modelled: a trial or anything
-        # else there would start a plan the fake bills differently.
-        subscription_data = params.get("subscription_data")
-        unmodelled = (
-            sorted(set(subscription_data) - {"metadata"})
-            if isinstance(subscription_data, dict)
-            else []
-        )
-        if unmodelled:
-            fields = ", ".join(f"subscription_data[{name}]" for name in unmodelled)
-            raise NotModelled(f"a checkout with {fields}")
+        _require_current_params(params)
+        if mode == "subscription":
+            _require_modelled_plan(params.get("subscription_data"))
         if not params.get("success_url"):
             raise ApiError(400, "Missing required param: success_url.")
         items = [
@@ -355,10 +375,36 @@ class StripeApi:
         return public(self._store.add(session))
 
 
+def _require_current_params(params: Params) -> None:
+    """What earlier API versions took and this one refuses."""
+    if "payment_method_types" in params:
+        raise ApiError(
+            400,
+            "`payment_method_types` is no longer supported. Use"
+            " `allowed_payment_method_types` instead.",
+            param="payment_method_types",
+        )
+    ui_mode = params.get("ui_mode")
+    if ui_mode not in (None, "hosted_page", "embedded_page", "elements", "form"):
+        raise ApiError(400, f"Invalid ui_mode: {ui_mode}.", param="ui_mode")
+
+
+def _require_modelled_plan(subscription_data: Any) -> None:
+    """Only the subscription's metadata and classic billing are modelled: a
+    trial or anything else there would start a plan the fake bills differently.
+    So would leaving the billing mode out, which Stripe takes as flexible."""
+    data = subscription_data if isinstance(subscription_data, dict) else {}
+    if unmodelled := sorted(set(data) - {"metadata", "billing_mode"}):
+        fields = ", ".join(f"subscription_data[{name}]" for name in unmodelled)
+        raise NotModelled(f"a checkout with {fields}")
+    if (data.get("billing_mode") or {}).get("type") != "classic":
+        raise NotModelled("a subscription in flexible billing mode")
+
+
 def _require_one_interval(items: list[dict[str, Any]]) -> None:
     """Stripe bills a subscription's prices on one cycle, so they must recur
-    alike. Mixing intervals takes flexible billing, which the API version the
-    fake models doesn't have. (The catalogue's prices all recur every one
+    alike. Mixing intervals takes flexible billing, which the fake doesn't
+    model. (The catalogue's prices all recur every one
     month or year.)"""
     intervals = sorted({str(item["interval"]) for item in items})
     if len(intervals) > 1:

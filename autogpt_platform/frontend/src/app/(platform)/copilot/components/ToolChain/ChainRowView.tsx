@@ -13,9 +13,11 @@ import { useSubSessionEffectiveStatus } from "./SubSessionLive";
 import { StepClock } from "./StepClock";
 import { SwapText } from "./SwapText";
 import { HeldTag } from "./HeldCallRowParts";
+import { HoverFullText } from "./HoverFullText";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
 import { getCatalogLabel } from "./toolCatalog";
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import { ToolResult } from "./ToolResult";
 import { ToolStatusBadge } from "./ToolStatusBadge";
 
@@ -103,6 +105,7 @@ export function ChainRowView({
   userOpened = false,
   onToggle,
 }: Props) {
+  const labels = useChatExpertsLabels();
   const [open, setOpen] = useState(row.requiresAction === true || userOpened);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
@@ -153,25 +156,38 @@ export function ChainRowView({
     isReasoning && row.state === "running" && !!row.reasoningText;
   const hasContent = rowHasContent(row);
   const showContent = liveReasoning || (open && hasContent);
+  const runningLabel =
+    stillWorking && row.tool
+      ? getCatalogLabel(row.tool, row.input, "running", { labels })
+      : null;
+  const label = stillWorking ? (runningLabel?.text ?? row.text) : row.text;
+  const hoverText = stillWorking
+    ? (runningLabel?.fullText ?? label)
+    : (row.fullText ?? label);
   const rowText = (
-    <SwapText
-      text={
-        stillWorking && row.tool
-          ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
-          : row.text
+    <HoverFullText
+      text={hoverText}
+      alwaysCut={
+        stillWorking
+          ? runningLabel?.fullText !== undefined
+          : row.fullText !== undefined
       }
-      shimmer={row.state === "running" || stillWorking}
-      className={cn(
-        "max-w-full text-body transition-colors duration-300",
-        row.state === "error"
-          ? "text-error"
-          : row.held &&
-              row.held.state !== "approved" &&
-              row.held.state !== "waiting"
-            ? "text-foreground-subtle"
-            : "text-foreground-secondary",
-      )}
-    />
+    >
+      <SwapText
+        text={label}
+        shimmer={row.state === "running" || stillWorking}
+        className={cn(
+          "max-w-full text-body transition-colors duration-300",
+          row.state === "error"
+            ? "text-error"
+            : row.held &&
+                row.held.state !== "approved" &&
+                row.held.state !== "waiting"
+              ? "text-foreground-subtle"
+              : "text-foreground-secondary",
+        )}
+      />
+    </HoverFullText>
   );
   const heldTag = row.held ? (
     <HeldTag state={row.held.state} read={row.held.read} />

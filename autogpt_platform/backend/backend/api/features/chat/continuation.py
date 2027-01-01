@@ -15,17 +15,17 @@ from fastapi import APIRouter, HTTPException, Security
 from pydantic import BaseModel, Field
 
 from backend.api.features.chat.admission import admit_chat_turn
-from backend.api.features.chat.routes import (
-    _validate_and_get_writable_session,
-    enforce_model_entitlement,
-    enforce_platform_allowance,
-)
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
 )
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
+from backend.copilot.chats.admission import (
+    enforce_model_entitlement,
+    enforce_platform_allowance,
+)
+from backend.copilot.chats.sessions import get_writable_chat
 from backend.copilot.config import CopilotLLMModel
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.executor.utils import schedule_chat_turn
@@ -78,7 +78,7 @@ async def continue_session(
     ctx: auth.RequestContext = Security(auth.get_request_context),
 ) -> ContinueSessionResponse:
     """Continue the chat's task from the checkpoint it paused at."""
-    session = await _validate_and_get_writable_session(session_id, user_id)
+    session = await get_writable_chat(session_id, user_id)
     model = request.model if request is not None else None
     await enforce_model_entitlement(model, session, user_id)
     org_id = session.organization_id or ctx.org_id

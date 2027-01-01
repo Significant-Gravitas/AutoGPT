@@ -14,6 +14,7 @@ import {
   PlusSignCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { formatCount } from "@/lib/pluralize";
 
 const STEP_STAGGER_MS = 200;
 
@@ -24,13 +25,13 @@ export function TourPlanCard({ plan }: { plan: TourPlan }) {
   return (
     <ToolAccordion
       icon={<Icon icon={PlusSignCircleIcon} size={32} />}
-      title={`Build Plan — ${plan.steps.length} steps`}
+      title={`Build Plan — ${formatCount(plan.steps.length, "step")}`}
       description={plan.goal}
       defaultExpanded
     >
       <ContentGrid>
         <ContentMessage>
-          {`Here's the plan (${plan.steps.length} steps):`}
+          {`Here's the plan (${formatCount(plan.steps.length, "step")}):`}
         </ContentMessage>
 
         <div className="mb-6 rounded-lg bg-surface p-3">

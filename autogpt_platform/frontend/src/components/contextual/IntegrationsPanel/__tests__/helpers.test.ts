@@ -7,6 +7,8 @@ import {
   filterProviders,
   formatMaskedValue,
   formatProviderName,
+  getAccessLeftNotice,
+  getWebhooksLeftNotice,
   groupCredentialsByProvider,
   type CredentialView,
   type ProviderGroupView,
@@ -51,6 +53,10 @@ describe("formatProviderName", () => {
     expect(formatProviderName("aiml_api")).toBe("AI/ML API");
     expect(formatProviderName("anysearch")).toBe("AnySearch");
     expect(formatProviderName("quickbooks")).toBe("QuickBooks");
+    expect(formatProviderName("sam_gov")).toBe("SAM.gov");
+    expect(formatProviderName("callrail")).toBe("CallRail");
+    expect(formatProviderName("shipstation")).toBe("ShipStation");
+    expect(formatProviderName("xai")).toBe("xAI");
   });
 
   test("title-cases unknown snake_case slugs", () => {
@@ -65,6 +71,33 @@ describe("formatProviderName", () => {
     expect(formatProviderName("mcp_hubspot")).toBe("HubSpot");
     expect(formatProviderName("mcp")).toBe("Mcp");
     expect(formatProviderName("mcp_")).toBe("Mcp");
+  });
+
+  test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
+    expect(formatProviderName("mcp_avalara_avatax")).toBe("Avalara AvaTax");
+    expect(formatProviderName("mcp_bigcommerce")).toBe("BigCommerce");
+    expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_7shifts")).toBe("7shifts");
+    expect(formatProviderName("mcp_efax")).toBe("eFax");
+    expect(formatProviderName("mcp_ergo_next")).toBe("ERGO NEXT Insurance");
+    expect(formatProviderName("mcp_highergov")).toBe("HigherGov");
+    expect(formatProviderName("mcp_limble")).toBe("Limble CMMS");
+    expect(formatProviderName("mcp_wordpress")).toBe("WordPress");
+    expect(formatProviderName("wordpress")).toBe("WordPress");
+    expect(formatProviderName("mcp_dsers")).toBe("DSers");
+    expect(formatProviderName("mcp_bsport")).toBe("bsport");
+    expect(formatProviderName("mcp_doorloop")).toBe("DoorLoop");
+    expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
+    expect(formatProviderName("mcp_teamviewer")).toBe("TeamViewer");
+    expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
+    expect(formatProviderName("mcp_msg91")).toBe("MSG91");
+    expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
+    expect(formatProviderName("mcp_salarybox")).toBe("SalaryBox");
+    expect(formatProviderName("mcp_stack")).toBe("STACK IQ");
+    expect(formatProviderName("mcp_tiktok_ads")).toBe("TikTok for Business");
+    expect(formatProviderName("mcp_wisk")).toBe("WISK");
+    expect(formatProviderName("mcp_meta_ads")).toBe("Meta Ads");
+    expect(formatProviderName("mcp_planning_center")).toBe("Planning Center");
   });
 
   test("reads no name off Object.prototype", () => {
@@ -249,6 +282,16 @@ describe("filterProviders", () => {
     expect(filterProviders(providers, "   ")).toEqual(providers);
   });
 
+  test("keeps a connected xAI key when searching for Grok", () => {
+    const xai = {
+      id: "xai",
+      name: "xAI",
+      credentials: [makeView({ id: "x1", title: "Work" })],
+    };
+
+    expect(filterProviders([...providers, xai], "grok")).toEqual([xai]);
+  });
+
   test("matches by provider name case-insensitively", () => {
     const result = filterProviders(providers, "github");
     expect(result.map((p) => p.id)).toEqual(["github"]);
@@ -279,5 +322,83 @@ describe("filterProviders", () => {
 
   test("returns empty list when nothing matches", () => {
     expect(filterProviders(providers, "no-such-thing")).toEqual([]);
+  });
+
+  test("matches common search aliases and punctuation-free service names", () => {
+    const live: ProviderGroupView[] = [
+      {
+        id: "microsoft",
+        name: "Microsoft",
+        credentials: [
+          makeView({ id: "m1", provider: "microsoft", title: "Work" }),
+        ],
+      },
+      {
+        id: "highlevel",
+        name: "HighLevel",
+        credentials: [makeView({ id: "h1", provider: "mcp", title: "Agency" })],
+      },
+      {
+        id: "quickbooks",
+        name: "QuickBooks",
+        credentials: [
+          makeView({ id: "q1", provider: "quickbooks", title: "Acme" }),
+        ],
+      },
+      {
+        id: "sam_gov",
+        name: "SAM.gov",
+        credentials: [
+          makeView({ id: "s1", provider: "sam_gov", title: "Gov" }),
+        ],
+      },
+    ];
+
+    expect(filterProviders(live, "outlook").map((p) => p.id)).toEqual([
+      "microsoft",
+    ]);
+    expect(filterProviders(live, "gohighlevel").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "go high level").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "leadconnector").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "qbo").map((p) => p.id)).toEqual([
+      "quickbooks",
+    ]);
+    expect(filterProviders(live, "intuit").map((p) => p.id)).toEqual([
+      "quickbooks",
+    ]);
+    expect(filterProviders(live, "quickbooks online").map((p) => p.id)).toEqual(
+      ["quickbooks"],
+    );
+    expect(filterProviders(live, "samgov").map((p) => p.id)).toEqual([
+      "sam_gov",
+    ]);
+  });
+});
+
+describe("getAccessLeftNotice", () => {
+  test("is only for logins that a business ends at Meta", () => {
+    expect(getAccessLeftNotice(["github", "facebook"])).toContain(
+      "remove it in Meta Business settings",
+    );
+    expect(getAccessLeftNotice(["instagram"])).toBeDefined();
+    expect(getAccessLeftNotice(["github"])).toBeUndefined();
+    expect(getAccessLeftNotice([])).toBeUndefined();
+  });
+});
+
+describe("getWebhooksLeftNotice", () => {
+  test("names one provider, or each of several once", () => {
+    expect(getWebhooksLeftNotice(["github", "github"])).toBe(
+      "We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
+    );
+    expect(getWebhooksLeftNotice(["github", "airtable"])).toBe(
+      "We couldn't remove the webhooks at GitHub and Airtable, so they may still be listed there; they no longer start anything.",
+    );
   });
 });

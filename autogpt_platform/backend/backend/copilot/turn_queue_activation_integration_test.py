@@ -64,7 +64,7 @@ async def test_persisted_trial_turn_keeps_trial_costs_after_activation_and_retry
             team_id=chat.team_id,
             message="Queued during trial",
         )
-        pending = await chat_db.get_latest_user_message_in_session(session_id)
+        pending = await chat_db.get_queued_chat_message(session_id)
         assert pending is not None and pending.metadata is not None
         expected = TrialCostContext(user_id=user_id, trial_id=enrollment.id)
         assert pending.metadata["cost_context"] == expected.model_dump(mode="json")

@@ -1,6 +1,6 @@
 import stripe
 
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import TrialOffer
@@ -50,7 +50,9 @@ async def _unfinished_subscriptions(
         stripe.checkout.Session.list_async, customer=trial.customer_id, limit=100
     )
     async for session in stripe_list_items(sessions):
-        if session.status != "expired" or not _owned_checkout(
+        # A completed Checkout of a trial still unused is one whose prepaid card
+        # was refused: any other uses the trial up.
+        if session.status == "open" or not _owned_checkout(
             trial, session, previous=True
         ):
             continue
@@ -62,7 +64,7 @@ async def _unfinished_subscriptions(
 def _owned_checkout(
     trial: TrialState, session: stripe.checkout.Session, *, previous: bool = False
 ) -> bool:
-    metadata = session.metadata or {}
+    metadata = stripe_dict(session.metadata)
     attempt = metadata.get("trial_checkout_attempt", "")
     try:
         attempt_number = int(attempt)

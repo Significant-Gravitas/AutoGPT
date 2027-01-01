@@ -9,7 +9,7 @@ export default async function OnboardingLayout({
 }) {
   const user = await getFirstRenderUser();
   return (
-    <div className="relative flex min-h-screen w-full flex-col bg-surface-hover">
+    <div className="relative flex min-h-dvh w-full flex-col bg-surface-hover">
       <ServerUserSeed user={user} />
       <main className="flex w-full flex-1 flex-col items-center justify-center">
         {children}

@@ -1,7 +1,9 @@
 import re
-from datetime import datetime
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from enum import Enum
 
+from prisma import Prisma
 from prisma.enums import AccountDeletionSource
 from pydantic import BaseModel
 
@@ -11,6 +13,13 @@ from backend.copilot.graphiti.scope import MemoryScope
 # (`preflight.invalid_id`) and never turned into a storage prefix
 # (`storage.py`), so a malformed ID can never widen a sweep.
 SAFE_ID = re.compile(r"[0-9A-Za-z-]{8,64}")
+# How long a step's transaction may take: deleting an organization's rows,
+# or a member's part of one, in one go.
+ERASURE_TRANSACTION_TIMEOUT = timedelta(minutes=5)
+# What a step runs first in a transaction of its own, so that it changes
+# nothing unless the organizations going with the account are still its
+# alone (`sole_orgs.hold_sole_orgs`).
+SoleOrgsHold = Callable[[Prisma], Awaitable[None]]
 
 
 class StepStatus(str, Enum):
@@ -30,6 +39,13 @@ class StepReport(BaseModel):
     status: StepStatus
     counts: dict[str, int] = {}
     note: str = ""
+
+
+class ReportableStepError(Exception):
+    """A step's failure whose message holds counts and IDs only, never an
+    email, a name or a storage path, so its step's note quotes it, and so
+    does the page about an erasure that stopped (`stops.py`). Any other
+    exception is reported by its type only."""
 
 
 class Blocker(BaseModel):

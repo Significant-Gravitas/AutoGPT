@@ -1,6 +1,7 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { getPostV2ProcessReviewActionMockHandler200 } from "@/app/api/__generated__/endpoints/executions/executions.msw";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ReviewRequest } from "@/app/api/__generated__/models/reviewRequest";
@@ -237,29 +238,33 @@ test.each([
 );
 
 test.each([
-  ["two experts", "Maria"],
-  ["an expert and Otto", null],
-])("reviews raised by %s wait on the team, not on Otto", (_, otherExpert) => {
-  render(
-    <PendingReviewsList
-      reviews={[
-        chatBlockReview({ expert_name: "Issa" }),
-        chatBlockReview({
-          node_exec_id: "copilot-node-slack:cd34",
-          node_id: "copilot-node-slack",
-          action: "Slack Post",
-          expert_name: otherExpert,
-        }),
-      ]}
-    />,
-  );
+  ["two experts", "Maria", false, "Your team is waiting"],
+  ["an expert and Otto", null, false, "Your team is waiting"],
+  ["two experts in a company", "Maria", true, "Your experts are waiting"],
+])(
+  "reviews raised by %s wait on them all, not on Otto",
+  (_, otherExpert, isInCompany, waiting) => {
+    if (isInCompany) openCompany();
+    onTestFinished(leaveCompany);
+    render(
+      <PendingReviewsList
+        reviews={[
+          chatBlockReview({ expert_name: "Issa" }),
+          chatBlockReview({
+            node_exec_id: "copilot-node-slack:cd34",
+            node_id: "copilot-node-slack",
+            action: "Slack Post",
+            expert_name: otherExpert,
+          }),
+        ]}
+      />,
+    );
 
-  expect(
-    screen.getByText(
-      "Your team is waiting for your approval before the action below.",
-    ),
-  ).toBeDefined();
-});
+    expect(
+      screen.getByText(`${waiting} for your approval before the action below.`),
+    ).toBeDefined();
+  },
+);
 
 test("a workflow run's review still says the workflow is paused", () => {
   render(

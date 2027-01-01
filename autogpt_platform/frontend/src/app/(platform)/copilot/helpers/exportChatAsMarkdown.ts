@@ -1,7 +1,10 @@
+import { isKickoffText } from "../expertKickoff";
+
 interface SessionChatMessage {
   role: string;
   content: string | null;
   tool_calls: unknown[] | null;
+  metadata?: { [key: string]: unknown } | null;
 }
 
 interface ToolCall {
@@ -33,6 +36,13 @@ function formatToolCalls(toolCalls: unknown[]): string {
     .join("\n");
 }
 
+/** What the app sent in the person's name and the chat never shows. The first
+ *  ones carry their mark in the text. */
+function isHidden(message: SessionChatMessage): boolean {
+  if (message.metadata?.hidden === true) return true;
+  return message.role === "user" && isKickoffText(message.content ?? "");
+}
+
 function sanitizeFilename(name: string): string {
   return name
     .replace(/\.\./g, "_")
@@ -52,7 +62,7 @@ export function exportChatAsMarkdown(
   const lines: string[] = [`# ${displayTitle}`, `_Exported: ${date}_`, ""];
 
   for (const msg of messages) {
-    if (msg.role === "tool") continue;
+    if (msg.role === "tool" || isHidden(msg)) continue;
 
     if (msg.role === "user") {
       lines.push("## User", "");

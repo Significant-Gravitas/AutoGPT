@@ -1,4 +1,4 @@
-""" Text to speech module """
+"""Text to speech module"""
 
 from __future__ import annotations
 

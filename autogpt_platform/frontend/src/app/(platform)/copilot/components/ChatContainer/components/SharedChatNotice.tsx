@@ -1,8 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { useGetV2GetChatShareState } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getGetV2GetChatShareStateQueryKey,
+  useGetV2GetChatShareState,
+} from "@/app/api/__generated__/endpoints/chat/chat";
 import { Button } from "@/components/atoms/Button/Button";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { chatShareUrl } from "@/lib/share/routes";
 import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
@@ -11,16 +18,25 @@ import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCar
 
 interface Props {
   sessionId: string;
+  /** The chat's own, whichever organization is open. */
+  organizationId: string | null;
+  teamId: string | null;
 }
 
-export function SharedChatNotice({ sessionId }: Props) {
+export function SharedChatNotice({ sessionId, organizationId, teamId }: Props) {
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const { data: shareState } = useGetV2GetChatShareState(sessionId, {
     query: {
-      enabled: !!sessionId,
+      // The same entry the share dialog reads and refreshes.
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetChatShareStateQueryKey(sessionId),
+        organizationId,
+        teamId,
+      ),
       select: (res) => (res.status === 200 ? res.data : undefined),
     },
+    request: getTenantRequestInit(organizationId, teamId),
   });
 
   if (!shareState?.is_shared || !shareState.share_token) return null;

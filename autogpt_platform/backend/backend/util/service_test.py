@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import cached_property
 from typing import Annotated, Any, Protocol, cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import orjson
@@ -20,19 +20,27 @@ from fastapi.testclient import TestClient
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from backend.data.model import User
+from backend.data.model import OAuth2Credentials, User
+from backend.data.setup_refusals import (
+    LastDayPassedError,
+    PrivateSetupConflictError,
+    SetupConflictError,
+    SetupGoneError,
+)
 from backend.util import exceptions as shared_errors
 from backend.util import retry as retry_module
 from backend.util import service as service_module
 from backend.util import service_rpc_models_test_support as rpc_models
 from backend.util import tracing
 from backend.util.exceptions import (
+    CodedError,
     ConflictError,
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotFoundError,
     OrganizationBusyError,
+    PrivateConflictError,
     ScopeLocksBusyError,
 )
 from backend.util.process import AppProcess
@@ -270,6 +278,44 @@ def test_expert_lookup_errors_preserve_rpc_status_and_type():
             response=missing_tenancy_response,
             method_name="resolve_private_expert_tenancy",
         )
+
+
+@pytest.mark.parametrize(
+    "error, status",
+    [
+        (CodedError("No", "a_code"), 500),
+        (SetupConflictError("Taken", "invoice_used"), 409),
+        (PrivateSetupConflictError("Acme has it", "owns_that_name"), 409),
+        (SetupGoneError(), 404),
+        (LastDayPassedError(), 400),
+    ],
+    ids=lambda case: type(case).__name__,
+)
+def test_a_coded_refusal_keeps_its_kind_sentence_and_code(
+    error: CodedError, status: int, caplog: pytest.LogCaptureFixture
+):
+    """Raised behind a service, it is to the caller what it was there. One that names
+    a customer isn't logged."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/refuses")
+    def refuses():
+        raise error
+
+    response = TestClient(app, raise_server_exceptions=False).post("/refuses")
+
+    assert response.status_code == status
+    client = cast(
+        _SupportsHandleCallMethodResponse,
+        get_service_client(ServiceTestClient, request_retry=False),
+    )
+    with pytest.raises(CodedError) as raised:
+        client._handle_call_method_response(response=response, method_name="refuses")
+    assert type(raised.value) is type(error)
+    assert (str(raised.value), raised.value.code) == (str(error), error.code)
+    is_private = isinstance(error, PrivateConflictError)
+    assert (error.message in caplog.text) is not is_private
 
 
 def test_a_conflict_is_answered_as_a_409_not_a_server_error():
@@ -1234,6 +1280,19 @@ class TestGetReturn:
 
         result = client._get_return(adapter, invalid_dict)
         assert result == invalid_dict
+
+    def test_an_answer_that_fails_validation_is_not_quoted(self, caplog):
+        """A list of a person's logins comes back this way."""
+        answer = [{"type": "api_key", "provider": "github", "api_key": "sk-SECRET"}]
+        with patch("backend.util.service._sentry_capture_exception") as captured:
+            self._make_client()._get_return(
+                TypeAdapter(list[OAuth2Credentials]), answer
+            )
+
+        assert "RPC return type validation failed for ValidationError" in caplog.text
+        assert "access_token" in caplog.text
+        assert "SECRET" not in caplog.text
+        assert "SECRET" not in str(captured.call_args.args[0])
 
 
 class TestForwardRefReturnAnnotation:

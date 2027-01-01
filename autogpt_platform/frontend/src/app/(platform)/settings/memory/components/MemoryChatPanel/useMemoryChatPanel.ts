@@ -1,5 +1,5 @@
 import { useBuilderChatSend } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatSend";
-import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import {
   useGetV2GetSession,
@@ -11,15 +11,12 @@ import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
 import * as Sentry from "@sentry/nextjs";
-import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MEMORY_CHAT_PROMPTS,
   memoryChatHeldKey,
   type MemoryChatSeed,
 } from "../../helpers";
-
-type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 interface Args {
   scopeExpertID: string | null;
@@ -65,19 +62,8 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
       refetchOnMount: true,
     },
   });
-  const hasActiveStream =
-    sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
-
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
-    if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
-    return convertChatSessionMessagesToUiMessages(
-      sessionId,
-      sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+  const { hydration } = useHydratedChatSession(sessionQuery.data, sessionId);
+  const { hasActiveStream } = hydration;
 
   const {
     messages,
@@ -88,11 +74,11 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionId,
     sessionTenantScope: { organizationId: organizationID, teamId: null },
-    hydratedMessages,
-    hasActiveStream,
+    ...hydration,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
   });
@@ -102,7 +88,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // another chat, or the page unmounts, comes back with the next chat of the
   // same memory, which says why when it does. A closed panel shows no chat,
   // and opening it again starts a new one, so it sends into none.
-  const { onSend, queuedMessages } = useBuilderChatSend({
+  const { onSend, pendingSend, queuedMessages } = useBuilderChatSend({
     tenantScope: { organizationId: organizationID, teamId: null },
     sessionId: isOpen ? sessionId : null,
     status,
@@ -206,11 +192,14 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     startError,
     isStarting: isOpen && !sessionId && !startError,
     sessionId,
+    organizationId: organizationID,
     messages,
     status,
     error,
     stop,
     onSend,
+    pendingSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
   };

@@ -18,7 +18,9 @@ owner must be an active member of its org and team: to the org's owner at the
 org's home; in a team, to someone in that team so it stays there (the org's
 owner if they are in it, else its longest-standing admin, else its
 longest-standing member). In a team nobody else is left in, the org's owner
-takes it and joins the team, so nobody new can open it; an archived team's
+takes it and joins the team, so nobody new can open it; when they are the one who
+leaves it, the removal is refused before it stops anything
+(`assert_somebody_takes_over`). An archived team's
 agent goes to the org's home instead. The account's own library entries for
 it go to the same person, so it stays in the org's library. Every other
 shared agent goes to the "deleted user" account (`deleted_user.py`).
@@ -35,9 +37,9 @@ renamed to a free slug if the slug is taken among their listings or in the
 org the listing ends up in (slugs are unique per creator and per org), and stay
 taken down: closing the account took every listing of its own down
 (`close_account`), and nothing here puts one back up. Agents nobody else uses
-are deleted with the account. Listings other, departed members published in an
-org that goes with the account go to each one's personal org, renamed the same
-way.
+are deleted with the account. What other members who aren't active there still
+have in an org that goes with the account goes before this step, as their
+removal would take it (`other_members.py`), their listings with it.
 
 Removing a member from an org, or from one of its teams, hands over the same
 way, there only (`hand_over_in_org`): what others there use goes to someone
@@ -50,14 +52,7 @@ import logging
 from datetime import timedelta
 
 from prisma import Prisma
-from prisma.models import (
-    OrgMember,
-    Profile,
-    StoreListing,
-    StoreListingVersion,
-    Team,
-    TeamMember,
-)
+from prisma.models import OrgMember, Profile, StoreListing, Team, TeamMember
 from pydantic import BaseModel
 
 from backend.api.features.store.cache import clear_all_caches as clear_store_caches
@@ -66,7 +61,13 @@ from backend.data.account_erasure.deleted_user import (
     DELETED_USER_ID,
     ensure_deleted_user,
 )
-from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.models import (
+    SoleOrgsHold,
+    StepReport,
+    StepStatus,
+    Subject,
+)
+from backend.data.account_erasure.sole_orgs import hold_sole_orgs
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.graph import (
     hand_over_graphs,
@@ -75,39 +76,54 @@ from backend.data.graph import (
 )
 from backend.data.org_migration import personal_org_tenancy
 from backend.data.profile import ensure_user_profile
+from backend.util.exceptions import ConflictError
 
 logger = logging.getLogger(__name__)
+
+# Whether anyone but the account ($1) is active in the org a team's row of the
+# table aliased %s is in. What a team keeps in an org only the account belongs
+# to goes with it.
+TEAM_OF_OTHERS = """EXISTS (
+    SELECT 1 FROM {schema_prefix}"OrgMember" o
+     WHERE o."orgId" = %s."organizationId"
+       AND o."userId" <> $1 AND o."status" = 'ACTIVE')"""
 
 # $1 = the account, $2 = the sub-agent block's ID, $3 = the one org to look
 # in, or NULL for all of the account's agents, $4 = the one team in it, or
 # NULL for all of the org's.
-_SHARED_GRAPHS = """
+_SHARED_GRAPHS = f"""
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
-          FROM {schema_prefix}"AgentGraph" g
+          FROM {{schema_prefix}}"AgentGraph" g
          WHERE g."userId" = $1
            AND ($3::text IS NULL OR g."organizationId" = $3)
            AND ($4::text IS NULL OR g."teamId" = $4)
            AND (
-             EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
-                      WHERE la."agentGraphId" = g."id" AND la."userId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
+             EXISTS (SELECT 1 FROM {{schema_prefix}}"LibraryAgent" la
+                      WHERE la."agentGraphId" = g."id"
+                        AND (la."userId" <> $1
+                             -- One a team keeps names nobody.
+                             OR (la."userId" IS NULL
+                                 AND {TEAM_OF_OTHERS % "la"})))
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentPreset" p
                          WHERE p."agentGraphId" = g."id" AND p."userId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentGraphExecution" e
                          WHERE e."agentGraphId" = g."id" AND e."userId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
-                          JOIN {schema_prefix}"StoreListing" l
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"StoreListingVersion" v
+                          JOIN {{schema_prefix}}"StoreListing" l
                             ON l."id" = v."storeListingId"
                          WHERE v."agentGraphId" = g."id"
                            AND l."owningUserId" <> $1)
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
-                          JOIN {schema_prefix}"ExpertWorkflow" w
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"StoreListingVersion" v
+                          JOIN {{schema_prefix}}"ExpertWorkflow" w
                             ON w."storeListingVersionId" = v."id"
-                          JOIN {schema_prefix}"Expert" x ON x."id" = w."expertId"
+                          JOIN {{schema_prefix}}"Expert" x ON x."id" = w."expertId"
                          WHERE v."agentGraphId" = g."id"
-                           AND x."ownerUserId" IS DISTINCT FROM $1)
+                           AND x."ownerUserId" IS DISTINCT FROM $1
+                           AND (x."ownerType" <> 'TEAM'
+                                OR {TEAM_OF_OTHERS % "x"}))
              -- Granted to another team, or to someone else.
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" gr
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentGraphGrant" gr
                          WHERE gr."agentGraphId" = g."id"
                            AND NOT (gr."principalType" = 'USER'
                                     AND gr."principalId" = $1))
@@ -118,12 +134,12 @@ _SHARED_GRAPHS = """
              -- A team agent only by its team's members
              -- (`tenancy.visibility_filter`).
              OR (g."teamId" IS NULL AND EXISTS (
-                  SELECT 1 FROM {schema_prefix}"OrgMember" m
+                  SELECT 1 FROM {{schema_prefix}}"OrgMember" m
                    WHERE m."orgId" = g."organizationId"
                      AND m."userId" <> $1 AND m."status" = 'ACTIVE'))
-             OR EXISTS (SELECT 1 FROM {schema_prefix}"TeamMember" tm
-                          JOIN {schema_prefix}"Team" t ON t."id" = tm."teamId"
-                          JOIN {schema_prefix}"OrgMember" m
+             OR EXISTS (SELECT 1 FROM {{schema_prefix}}"TeamMember" tm
+                          JOIN {{schema_prefix}}"Team" t ON t."id" = tm."teamId"
+                          JOIN {{schema_prefix}}"OrgMember" m
                             ON m."orgId" = t."orgId" AND m."userId" = tm."userId"
                          WHERE tm."teamId" = g."teamId"
                            AND tm."userId" <> $1 AND tm."status" = 'ACTIVE'
@@ -132,9 +148,9 @@ _SHARED_GRAPHS = """
         UNION
         SELECT sub."id"
           FROM shared s
-          JOIN {schema_prefix}"AgentNode" n
+          JOIN {{schema_prefix}}"AgentNode" n
             ON n."agentGraphId" = s."id" AND n."agentBlockId" = $2
-          JOIN {schema_prefix}"AgentGraph" sub
+          JOIN {{schema_prefix}}"AgentGraph" sub
             ON sub."id" = n."constantInput"->>'graph_id' AND sub."userId" = $1
            AND ($3::text IS NULL OR sub."organizationId" = $3)
            AND ($4::text IS NULL OR sub."teamId" = $4)
@@ -147,7 +163,10 @@ _SHARED_GRAPHS = """
 # the account or the orgs' own teams. They leave with the account's own
 # (`graph.move_graphs_out_of_orgs`) rather than go with the orgs, with every
 # workflow of the orgs' they run. $2 = the block that runs a sub-workflow,
-# $3 = the account.
+# $3 = the account. Unlike a leaving member's rule below, a workflow outside
+# that runs one of these as a sub-workflow doesn't count, so a sub-workflow
+# link between one of these and a member's workflow is kept in neither
+# direction: one is deleted from under the other that runs it.
 _SOLE_ORG_GRAPHS_OTHERS_USE = """
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
@@ -194,6 +213,88 @@ _SOLE_ORG_GRAPHS_OTHERS_USE = """
     )
     SELECT DISTINCT "id" FROM shared ORDER BY "id"
 """
+# The workflows a member ($1) has in an organization that goes with another
+# account ($2), that something outside it uses: a library entry, preset or run
+# in another organization, a listing or an expert of someone else's, a grant
+# to someone outside it (neither the member, one of its members nor one of its
+# teams), or a workflow outside it that runs it as a sub-workflow (another
+# member's that was handed over before, say); with every workflow of theirs
+# there they run. What is inside that organization goes with it, so nothing
+# there counts. $3 = the block that runs a sub-workflow.
+#
+# The same rule has two more copies, each broader where its comment says: the
+# clean-up migration's (20261222120000_fill_rows_the_rollout_left,
+# gone_workflow_in_use) and the read-only check's (sections A2 and D of
+# scripts/check_before_tenancy_keys.sql). `outside_use_rule_test` checks that
+# all three read the same kinds of use.
+_LEAVING_MEMBER_GRAPHS_OTHERS_USE = """
+    WITH RECURSIVE shared("id") AS (
+        SELECT g."id"
+          FROM {schema_prefix}"AgentGraph" g
+         WHERE g."userId" = $1 AND g."organizationId" = $2
+           AND (
+             EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
+                      WHERE la."agentGraphId" = g."id"
+                        AND la."organizationId" <> $2)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
+                         WHERE p."agentGraphId" = g."id"
+                           AND p."organizationId" <> $2)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
+                         WHERE e."agentGraphId" = g."id"
+                           AND e."organizationId" <> $2)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
+                          JOIN {schema_prefix}"StoreListing" l
+                            ON l."id" = v."storeListingId"
+                         WHERE v."agentGraphId" = g."id"
+                           AND l."owningUserId" IS DISTINCT FROM $1)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
+                          JOIN {schema_prefix}"ExpertWorkflow" w
+                            ON w."storeListingVersionId" = v."id"
+                          JOIN {schema_prefix}"Expert" x ON x."id" = w."expertId"
+                         WHERE v."agentGraphId" = g."id"
+                           AND x."organizationId" IS DISTINCT FROM $2)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" gr
+                         WHERE gr."agentGraphId" = g."id"
+                           AND NOT (gr."principalType" = 'USER'
+                                    AND (gr."principalId" = $1
+                                         OR EXISTS (
+                                           SELECT 1 FROM {schema_prefix}"OrgMember" m
+                                            WHERE m."orgId" = $2
+                                              AND m."userId" = gr."principalId")))
+                           AND NOT (gr."principalType" = 'TEAM'
+                                    AND gr."principalId" IN (
+                                      SELECT t."id" FROM {schema_prefix}"Team" t
+                                       WHERE t."orgId" = $2)))
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentNode" n
+                          JOIN {schema_prefix}"AgentGraph" parent
+                            ON parent."id" = n."agentGraphId"
+                           AND parent."version" = n."agentGraphVersion"
+                         WHERE n."agentBlockId" = $3
+                           AND n."constantInput"->>'graph_id' = g."id"
+                           AND parent."organizationId" IS DISTINCT FROM $2)
+           )
+        UNION
+        SELECT sub."id"
+          FROM shared s
+          JOIN {schema_prefix}"AgentNode" n
+            ON n."agentGraphId" = s."id" AND n."agentBlockId" = $3
+          JOIN {schema_prefix}"AgentGraph" sub
+            ON sub."id" = n."constantInput"->>'graph_id' AND sub."userId" = $1
+           AND sub."organizationId" = $2
+    )
+    SELECT DISTINCT "id" FROM shared ORDER BY "id"
+"""
+# A grant to someone outside the organization a workflow leaves ($3) goes
+# with the workflow, to the organization it moves to ($1): one to the
+# organization's teams or members goes with the organization.
+# $2 = the workflows.
+_GRANTS_FOLLOW = """
+    UPDATE {schema_prefix}"AgentGraphGrant" gr SET "organizationId" = $1
+     WHERE gr."agentGraphId" = ANY($2::text[]) AND gr."organizationId" = $3
+       AND gr."principalType" = 'USER'
+       AND NOT EXISTS (SELECT 1 FROM {schema_prefix}"OrgMember" m
+                        WHERE m."orgId" = $3 AND m."userId" = gr."principalId")
+"""
 _KEPT_LISTINGS = """
     SELECT l."id" FROM {schema_prefix}"StoreListing" l
      WHERE l."owningUserId" = $1 AND l."agentGraphId" = ANY($2::text[])
@@ -221,9 +322,15 @@ _LOCK_KEPT_LISTINGS = """
      WHERE "id" = ANY($1::text[]) AND "owningUserId" = $2
      ORDER BY "id" FOR UPDATE
 """
+# A listing's versions go with it, each to the team of the workflow version it
+# lists, which moved first: a version is in its workflow's place.
 _REHOME_VERSIONS = """
-    UPDATE {schema_prefix}"StoreListingVersion" SET "organizationId" = $1
-     WHERE "storeListingId" = ANY($2::text[])
+    UPDATE {schema_prefix}"StoreListingVersion" v
+       SET "organizationId" = $1,
+           "teamId" = (SELECT g."teamId" FROM {schema_prefix}"AgentGraph" g
+                        WHERE g."id" = v."agentGraphId"
+                          AND g."version" = v."agentGraphVersion")
+     WHERE v."storeListingId" = ANY($2::text[])
 """
 # The shared agents that stay in an org, by org and team. $1 = the account,
 # $2 = the graphs that go over, $3 = the orgs that go with the account, whose
@@ -262,9 +369,13 @@ _WITHDRAW_PENDING = """
     UPDATE {schema_prefix}"StoreListingVersion" SET "submissionStatus" = 'REJECTED'
      WHERE "storeListingId" = ANY($1::text[]) AND "submissionStatus" = 'PENDING'
 """
+# Other accounts' entries, taken in the order of `graph.lock_library_entries`.
 _RELABEL_LIBRARY = """
     UPDATE {schema_prefix}"LibraryAgent" SET "creatorId" = $1
-     WHERE "creatorId" = $2 AND "userId" <> $3
+     WHERE "id" = ANY(ARRAY(
+           SELECT "id" FROM {schema_prefix}"LibraryAgent"
+            WHERE "creatorId" = $2 AND "userId" <> $3
+            ORDER BY "id" FOR UPDATE))
 """
 _COUNT_RELABEL = """
     SELECT COUNT(*)::int AS n FROM {schema_prefix}"LibraryAgent" la
@@ -272,6 +383,12 @@ _COUNT_RELABEL = """
      WHERE p."userId" = $1 AND la."userId" <> $1
 """
 _TRANSACTION_TIMEOUT = timedelta(minutes=2)
+# The second is for whoever takes over once the one chosen first can't any more.
+HAND_OVER_TRIES = 2
+PEOPLE_CHANGED = (
+    "Somebody else's place here changed at the same moment, so this didn't finish. Try "
+    "again in a moment."
+)
 
 
 class TransferPlan(BaseModel):
@@ -307,69 +424,21 @@ async def plan_transfer(
 
 
 async def transfer_shared_agents(subject: Subject, *, dry_run: bool) -> StepReport:
-    members_listings = await _other_members_listings(subject)
     counts = {
         "agents": len(subject.shared_graph_ids),
         "listings": len(subject.kept_listing_ids),
-        "other_members_listings": len(members_listings),
     }
     if subject.shared_graph_ids:
         counts["library_entries_relabelled"] = await _count_relabel(subject.user_id)
     if dry_run:
         return _report(counts, dry_run)
-    if members_listings:
-        await _rehome_other_members_listings(members_listings)
     if subject.shared_graph_ids:
         await _transfer(subject)
-    if members_listings or subject.shared_graph_ids:
-        _clear_store_caches()
+        clear_store_caches_quietly()
     return _report(counts, dry_run)
 
 
-async def _other_members_listings(subject: Subject) -> list[StoreListing]:
-    """Listings other members published in the orgs deleted with the account."""
-    if not subject.sole_org_ids:
-        return []
-    return await StoreListing.prisma().find_many(
-        where={
-            "owningOrgId": {"in": subject.sole_org_ids},
-            "owningUserId": {"not": subject.user_id},
-        },
-        # The hand-over locks in id order too, so two erasures can't deadlock.
-        order={"id": "asc"},
-    )
-
-
-async def _rehome_other_members_listings(listings: list[StoreListing]) -> None:
-    """Each to its owner's personal org, with its versions, under a slug that is
-    free there: a listing transferred into that org may already use its slug."""
-    orgs = {
-        owner: (await personal_org_tenancy(owner))[0]
-        for owner in {listing.owningUserId for listing in listings}
-    }
-    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
-        for listing in listings:
-            org_id = orgs[listing.owningUserId]
-            slug = await _free_slug(
-                tx, listing.slug, listing.id, listing.owningUserId, org_id
-            )
-            # Only from where it was read: a transfer executed since then stands.
-            moved = await StoreListing.prisma(tx).update_many(
-                where={
-                    "id": listing.id,
-                    "owningOrgId": listing.owningOrgId,
-                    "owningUserId": listing.owningUserId,
-                },
-                data={"owningOrgId": org_id, "slug": slug},
-            )
-            if moved:
-                await StoreListingVersion.prisma(tx).update_many(
-                    where={"storeListingId": listing.id},
-                    data={"organizationId": org_id},
-                )
-
-
-def _clear_store_caches() -> None:
+def clear_store_caches_quietly() -> None:
     """So the marketplace shows the new creator now rather than within the
     caches' five minutes. Best effort: the transfer is already committed, and
     a rerun has nothing left to transfer, so failing the step would help
@@ -383,7 +452,15 @@ def _clear_store_caches() -> None:
 async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
     placeholder_profile, placeholder_org_id, placeholder_team_id = await _placeholder()
+    await _give_heirs_profiles(
+        uid,
+        subject.shared_graph_ids,
+        subject.kept_listing_ids,
+        leaving=subject.sole_org_ids,
+    )
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        # Only while the orgs it takes agents out of still go with it.
+        await hold_sole_orgs(tx, subject)
         heirs = await _hand_over_in_orgs(
             tx, uid, subject.shared_graph_ids, leaving=subject.sole_org_ids
         )
@@ -423,12 +500,61 @@ async def _transfer(subject: Subject) -> None:
             )
 
 
+class NobodyTakesOverError(RuntimeError):
+    """Nobody is left who could own *workflows* that others still use."""
+
+    def __init__(self, organization_id: str, workflows: int) -> None:
+        super().__init__(
+            f"Organization {organization_id} has no other owner to take its agents"
+        )
+        self.workflows = workflows
+
+
+async def assert_somebody_takes_over(
+    user_id: str, organization_id: str, team_id: str
+) -> None:
+    """Asked before anything of *user_id*'s in the team is stopped, as
+    `hand_over_in_org` can only fail then. Somebody else who owns the organization
+    always can.
+
+    Raises:
+        NobodyTakesOverError: others use workflows of theirs there, and nobody can.
+    """
+    if await _other_owner(None, user_id, organization_id) is not None:
+        return
+    plan = await plan_transfer(user_id, organization_id, team_id)
+    if plan.graph_ids:
+        await _heir(None, user_id, organization_id, team_id, len(plan.graph_ids))
+
+
+class _TakerWithoutProfileError(Exception):
+    """A listing would go to somebody who has no profile yet, so to somebody else than
+    was chosen a moment before."""
+
+
 async def hand_over_in_org(
     user_id: str, organization_id: str, team_id: str | None = None
 ) -> TransferPlan:
     """Give the agents others in the org use to someone there, as a member
     is removed from it, or from *team_id* there (see the module docstring).
-    Returns what went over."""
+    Returns what went over.
+
+    Raises:
+        NobodyTakesOverError: nobody is left who could take it, although somebody was
+            when `assert_somebody_takes_over` asked. Nothing went over.
+        ConflictError: whoever takes it changed twice meanwhile. Nothing went over.
+    """
+    for _ in range(HAND_OVER_TRIES):
+        try:
+            return await _hand_over_in_org(user_id, organization_id, team_id)
+        except _TakerWithoutProfileError:
+            logger.info(f"Whoever takes over from user {user_id} changed meanwhile")
+    raise ConflictError(PEOPLE_CHANGED)
+
+
+async def _hand_over_in_org(
+    user_id: str, organization_id: str, team_id: str | None
+) -> TransferPlan:
     plan = await plan_transfer(user_id, organization_id, team_id)
     # Leaving the organization, their listings there of workflows a team or
     # the organization itself owns stay with those workflows, the org's
@@ -450,16 +576,92 @@ async def hand_over_in_org(
         # A listing names its creator's profile: the owner gets their default
         # one first, if account setup never made it.
         await ensure_user_profile(owner_now.userId)
+    await _give_heirs_profiles(user_id, plan.graph_ids, plan.listing_ids)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         if plan.graph_ids:
             heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
             await _transfer_listings(
-                tx, user_id, plan.listing_ids, heirs, others_to=None
+                tx,
+                user_id,
+                plan.listing_ids,
+                heirs,
+                others_to=None,
+                takers_may_change=True,
             )
         if kept:
-            owner = await _heir(tx, user_id, organization_id, None)
-            await _transfer_listings(tx, user_id, kept, {}, others_to=owner.user_id)
-    _clear_store_caches()
+            owner = await _heir(tx, user_id, organization_id, None, len(kept))
+            await _transfer_listings(
+                tx,
+                user_id,
+                kept,
+                {},
+                others_to=owner.user_id,
+                takers_may_change=True,
+            )
+    clear_store_caches_quietly()
+    return plan
+
+
+async def hand_over_from_leaving_org(
+    user_id: str, organization_id: str, *, hold: SoleOrgsHold | None = None
+) -> TransferPlan:
+    """Take what something outside *organization_id* uses, of a member's
+    there, out of it as it goes with another account: to the member's own
+    personal org and its default team, still theirs, with their listings of
+    it under a slug free there and the grants that open it to someone outside
+    the organization. Their account stays, so they keep what they made; the
+    "deleted user" account takes only an erased account's own (`_transfer`).
+    Not to someone in the organization, as a removal hands it over
+    (`hand_over_in_org`): the one active there is the account it goes with.
+    The clean-up migration 20261222120000_fill_rows_the_rollout_left moves
+    what an erasure without the other-members step left to the same place, by
+    a broader rule: any store listing version or grant still on a workflow
+    keeps it. A workflow another member's runs as a sub-workflow counts as
+    used outside once that one has left, so the caller hands over everyone's
+    until nothing more goes (`other_members._hand_over_all`). Returns what
+    went over; the caller clears the store caches once it has handed over
+    everyone's (`clear_store_caches_quietly`). *hold* runs first in the
+    move's transaction: erasure's check that the organization still goes
+    with the account."""
+    rows = await query_raw_with_schema(
+        _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
+        user_id,
+        organization_id,
+        AgentExecutorBlock().id,
+    )
+    graph_ids = [row["id"] for row in rows]
+    if not graph_ids:
+        return TransferPlan()
+    listings = await query_raw_with_schema(_KEPT_LISTINGS, user_id, graph_ids)
+    plan = TransferPlan(
+        graph_ids=graph_ids, listing_ids=[row["id"] for row in listings]
+    )
+    home_org_id, home_team_id = await personal_org_tenancy(user_id)
+    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        if hold is not None:
+            await hold(tx)
+        await move_graphs_out_of_orgs(
+            plan.graph_ids,
+            from_user_id=user_id,
+            leaving=[organization_id],
+            to_user_id=user_id,
+            to_organization_id=home_org_id,
+            to_team_id=home_team_id,
+            tx=tx,
+        )
+        await execute_raw_with_schema(
+            _GRANTS_FOLLOW, home_org_id, plan.graph_ids, organization_id, client=tx
+        )
+        # Still theirs, so a submission waiting for review stays.
+        await _transfer_listings(
+            tx,
+            user_id,
+            plan.listing_ids,
+            {},
+            others_to=user_id,
+            rehome={organization_id: home_org_id},
+            withdraw_pending=False,
+        )
     return plan
 
 
@@ -471,16 +673,31 @@ async def _transfer_listings(
     *,
     others_to: str | None,
     rehome: dict[str, str] | None = None,
+    withdraw_pending: bool = True,
+    takers_may_change: bool = False,
 ) -> None:
     """Each listing to whoever took its agent, else to *others_to* (or kept,
     when None), under a slug free both among their listings and in the org it
     ends up in; one in an org *rehome* names moves, with its versions, to the
     org it maps that one to. A submission still waiting for review is
-    withdrawn."""
+    withdrawn, unless *withdraw_pending* is False. With *takers_may_change*, raises
+    `_TakerWithoutProfileError` for the caller to choose again."""
     await query_raw_with_schema(_LOCK_KEPT_LISTINGS, listing_ids, user_id, client=tx)
     listings = await StoreListing.prisma(tx).find_many(
         where={"id": {"in": listing_ids}, "owningUserId": user_id}
     )
+    takers = {
+        taker
+        for listing in listings
+        if (taker := heirs.get(listing.agentGraphId, others_to))
+    }
+    if (
+        takers_may_change
+        and takers
+        and len(takers)
+        > await Profile.prisma(tx).count(where={"userId": {"in": list(takers)}})
+    ):
+        raise _TakerWithoutProfileError()
     moved: dict[str, list[str]] = {}
     for listing in listings:
         owner = heirs.get(listing.agentGraphId, others_to)
@@ -493,7 +710,7 @@ async def _transfer_listings(
         )
         if org_id != listing.owningOrgId:
             moved.setdefault(org_id, []).append(listing.id)
-    if listing_ids:
+    if listing_ids and withdraw_pending:
         await execute_raw_with_schema(_WITHDRAW_PENDING, listing_ids, client=tx)
     for org_id, rehomed in moved.items():
         await execute_raw_with_schema(_REHOME_VERSIONS, org_id, rehomed, client=tx)
@@ -509,6 +726,41 @@ class _Heir(BaseModel):
     leaves_team: bool = False
 
 
+async def _give_heirs_profiles(
+    user_id: str,
+    graph_ids: list[str],
+    listing_ids: list[str],
+    *,
+    leaving: list[str] | None = None,
+) -> None:
+    """A listing names its creator's profile, so whoever takes a listed agent over in
+    an org gets their default one first, if account setup never made it. Before the
+    transfer's transaction, which a taken username would end; it decides again who
+    takes them, and stops if they have none (`_TakerWithoutProfileError`)."""
+    if not listing_ids:
+        return
+    listings = await StoreListing.prisma().find_many(where={"id": {"in": listing_ids}})
+    listed = {listing.agentGraphId for listing in listings}
+    places = await _by_place(None, user_id, graph_ids, leaving or [])
+    for (organization_id, team_id), there in places.items():
+        if listed.isdisjoint(there):
+            continue
+        heir = await _heir(None, user_id, organization_id, team_id, len(there))
+        await ensure_user_profile(heir.user_id)
+
+
+async def _by_place(
+    client: Prisma | None, user_id: str, graph_ids: list[str], leaving: list[str]
+) -> dict[tuple[str, str | None], list[str]]:
+    """Those of *graph_ids* that stay in an org, by the org and team they are in."""
+    places: dict[tuple[str, str | None], list[str]] = {}
+    for row in await query_raw_with_schema(
+        _GRAPHS_IN_ORGS, user_id, graph_ids, leaving, client=client
+    ):
+        places.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    return places
+
+
 async def _hand_over_in_orgs(
     tx: Prisma, uid: str, graph_ids: list[str], *, leaving: list[str] | None = None
 ) -> dict[str, str]:
@@ -516,15 +768,10 @@ async def _hand_over_in_orgs(
     module docstring), with the account's library entries for them; those in
     the orgs *leaving* names, which go with the account, stay with it. Returns
     who took each agent."""
-    rows = await query_raw_with_schema(
-        _GRAPHS_IN_ORGS, uid, graph_ids, leaving or [], client=tx
-    )
-    scopes: dict[tuple[str, str | None], list[str]] = {}
-    for row in rows:
-        scopes.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    places = await _by_place(tx, uid, graph_ids, leaving or [])
     heirs: dict[str, str] = {}
-    for (organization_id, team_id), graph_ids in scopes.items():
-        heir = await _heir(tx, uid, organization_id, team_id)
+    for (organization_id, team_id), graph_ids in places.items():
+        heir = await _heir(tx, uid, organization_id, team_id, len(graph_ids))
         if heir.joins_team and team_id is not None:
             await TeamMember.prisma(tx).upsert(
                 where={"teamId_userId": {"teamId": team_id, "userId": heir.user_id}},
@@ -557,26 +804,36 @@ async def _hand_over_in_orgs(
 
 
 async def _heir(
-    tx: Prisma, user_id: str, organization_id: str, team_id: str | None
+    client: Prisma | None,
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    workflows: int,
 ) -> _Heir:
-    owner = await _other_owner(tx, user_id, organization_id)
+    """Who takes over *workflows* of *user_id*'s there. Raises `NobodyTakesOverError`
+    when they are the org's owner and nobody else is left in the team."""
+    owner = await _other_owner(client, user_id, organization_id)
+    team = (
+        await Team.prisma(client).find_unique(where={"id": team_id})
+        if team_id is not None
+        else None
+    )
+    if team is not None and team.archivedAt is None:
+        # Somebody in it first: the org's owner may be the one who leaves it.
+        candidates = await _team_members_who_can_own(
+            client, user_id, organization_id, team.id
+        )
+        if owner is not None and owner.userId in candidates:
+            return _Heir(user_id=owner.userId)
+        admins = [member for member, is_admin in candidates.items() if is_admin]
+        if candidates:
+            return _Heir(user_id=(admins or list(candidates))[0])
     if owner is None:
         # Preflight refuses to erase the only owner of an org others are in.
-        raise RuntimeError(
-            f"Organization {organization_id} has no other owner to take its agents"
-        )
-    if team_id is None:
-        return _Heir(user_id=owner.userId)
-    team = await Team.prisma(tx).find_unique(where={"id": team_id})
-    if team is None or team.archivedAt is not None:
-        return _Heir(user_id=owner.userId, leaves_team=True)
-    candidates = await _team_members_who_can_own(tx, user_id, organization_id, team_id)
-    if owner.userId in candidates:
-        return _Heir(user_id=owner.userId)
-    admins = [member for member, is_admin in candidates.items() if is_admin]
-    if admins or candidates:
-        return _Heir(user_id=(admins or list(candidates))[0])
-    return _Heir(user_id=owner.userId, joins_team=True)
+        raise NobodyTakesOverError(organization_id, workflows)
+    if team is not None and team.archivedAt is None:
+        return _Heir(user_id=owner.userId, joins_team=True)
+    return _Heir(user_id=owner.userId, leaves_team=team_id is not None)
 
 
 async def _other_owner(
@@ -595,7 +852,7 @@ async def _other_owner(
 
 
 async def _team_members_who_can_own(
-    tx: Prisma, user_id: str, organization_id: str, team_id: str
+    tx: Prisma | None, user_id: str, organization_id: str, team_id: str
 ) -> dict[str, bool]:
     """The team's other active members, active in the organization too,
     longest-standing first, each with whether they are its admin."""

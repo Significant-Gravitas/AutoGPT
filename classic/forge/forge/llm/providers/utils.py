@@ -5,6 +5,12 @@ if TYPE_CHECKING:
 
 from .schema import AssistantToolCall, CompletionModelFunction
 
+CUT_OFF_ERROR = (
+    "Your reply was too long and got cut off, so nothing in it was carried out. "
+    "Do this in smaller steps."
+)
+"""What to tell a model that has reached its output limit"""
+
 
 class InvalidFunctionCallError(Exception):
     def __init__(self, name: str, arguments: dict[str, Any], message: str):

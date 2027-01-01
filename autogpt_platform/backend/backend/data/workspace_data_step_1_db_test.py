@@ -87,7 +87,8 @@ async def world(mocker, tmp_path) -> AsyncIterator[World]:
             team_id=personal_team,
         )
         folder_id = str(uuid.uuid4())
-        await prisma.execute_raw(
+        await _without_personal_team_normalizing(
+            "UserWorkspaceFolder",
             'INSERT INTO "UserWorkspaceFolder" '
             '(id, "workspaceId", name, "updatedAt", "scopeKey", "scopeResolved") '
             "VALUES ($1, $2, 'Notes', NOW(), '__legacy_quarantine__', false)",
@@ -200,18 +201,28 @@ async def _as_the_previous_release_left_it(
     )
 
 
+# The workspace guards of 20261222120202_tenancy_guards, which
+# refuse a row left unplaced and keep a placed row's scope as it is.
+_WORKSPACE_GUARDS = {
+    "UserWorkspaceFile": "enforce_workspace_artifact_scope",
+    "UserWorkspaceFolder": "enforce_workspace_folder_scope",
+}
+
+
 async def _without_personal_team_normalizing(table: str, sql: str, *args) -> None:
     """Run *sql* without data step 2's trigger, which sends a personal
     organization's write that names no team to its default team, as rows from
-    before that step can be."""
+    before that step can be, and without the workspace guards, which came
+    later still."""
+    triggers = ["a0_normalize_personal_team"]
+    if table in _WORKSPACE_GUARDS:
+        triggers.append(_WORKSPACE_GUARDS[table])
     async with prisma.tx() as tx:
-        await tx.execute_raw(
-            f'ALTER TABLE "{table}" DISABLE TRIGGER a0_normalize_personal_team'
-        )
+        for trigger in triggers:
+            await tx.execute_raw(f'ALTER TABLE "{table}" DISABLE TRIGGER {trigger}')
         await tx.execute_raw(sql, *args)
-        await tx.execute_raw(
-            f'ALTER TABLE "{table}" ENABLE TRIGGER a0_normalize_personal_team'
-        )
+        for trigger in triggers:
+            await tx.execute_raw(f'ALTER TABLE "{table}" ENABLE TRIGGER {trigger}')
 
 
 async def _run_data_step_1_on(workspace_id: str) -> None:
@@ -224,14 +235,20 @@ async def _run_data_step_1_on(workspace_id: str) -> None:
     end = sql.index("-- From ", start + 1)
     statements = sql_statements(sql[start:end])
     assert statements
-    for statement in statements:
-        target = re.search(
-            r'UPDATE "UserWorkspace(?:File|Folder)" (\w+)\s+SET', statement
-        )
-        assert target is not None, statement
-        await prisma.execute_raw(
-            f'{statement} AND {target.group(1)}."workspaceId" = $1', workspace_id
-        )
+    # It ran before the workspace guards stood.
+    async with prisma.tx() as tx:
+        for table, trigger in _WORKSPACE_GUARDS.items():
+            await tx.execute_raw(f'ALTER TABLE "{table}" DISABLE TRIGGER {trigger}')
+        for statement in statements:
+            target = re.search(
+                r'UPDATE "UserWorkspace(?:File|Folder)" (\w+)\s+SET', statement
+            )
+            assert target is not None, statement
+            await tx.execute_raw(
+                f'{statement} AND {target.group(1)}."workspaceId" = $1', workspace_id
+            )
+        for table, trigger in _WORKSPACE_GUARDS.items():
+            await tx.execute_raw(f'ALTER TABLE "{table}" ENABLE TRIGGER {trigger}')
 
 
 def _sign_in(account: Account) -> None:

@@ -34,6 +34,7 @@ _CLAIMED_NAMES: dict[str, tuple[str, tuple[str, ...]]] = {
     "anthropic": ("Anthropic", ("claude.ai", "claude.com", "anthropic.com")),
     "chatgpt": ("ChatGPT", ("chatgpt.com", "openai.com")),
     "openai": ("OpenAI", ("chatgpt.com", "openai.com")),
+    "antigravity": ("Antigravity", ("antigravity.google", "antigravity.google.com")),
 }
 
 # Letters that read as the Latin ones those names are spelled with but that
@@ -72,14 +73,18 @@ _LOOKALIKES = str.maketrans(
             "t": "тτᴛŧ",
             "U": "Սꓴ",
             "u": "սυᴜʋ",
+            "V": "ѴᏙꓦ",
+            "v": "ѵνᴠ",
+            "Y": "ҮΥᎩꓬ",
+            "y": "уүγʏ",
         }.items()
         for lookalike in lookalikes
     }
 )
 # A capital I reads as an l, and lowercasing makes it an i, so i, l, 1 and |
-# all compare as l; 0 compares as o. This errs toward refusing: OpenAL reads
-# as OpenAI too.
-_ASCII_LOOKALIKES = str.maketrans("i1|0", "lllo")
+# all compare as l; 0 compares as o; v compares as u, since υ and ʋ read as
+# either. This errs toward refusing: OpenAL reads as OpenAI too.
+_ASCII_LOOKALIKES = str.maketrans("i1|0v", "lllou")
 # Stands for a letter beyond ASCII the table doesn't know: ASCII's SUBSTITUTE,
 # which no name holds.
 _UNKNOWN = "\x1a"
@@ -122,6 +127,20 @@ def redirect_host_blocked(redirect_uri: str) -> bool:
     return False
 
 
+def verified_callback_client(redirect_uris: list[str]) -> Optional[str]:
+    """The name of the verified client (`OAUTH_VERIFIED_CALLBACK_CLIENTS`)
+    whose callbacks include every one of these redirect URIs, else None, also
+    for a mix of two clients' callbacks. Exact URLs, not hosts: the registrant
+    picks the path and holds the PKCE verifier, so any page on the host that
+    passed a code on would hand it to them."""
+    if not redirect_uris:
+        return None
+    for name, callbacks in settings.config.oauth_verified_callback_clients.items():
+        if all(uri in callbacks for uri in redirect_uris):
+            return name
+    return None
+
+
 def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     """The name the client claims to be, if a site it redirects to isn't that
     name's. Redirects to an app on the user's device back any name."""
@@ -136,12 +155,16 @@ def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     }
     if not claims or not sites:
         return None
-    if any(
-        domains and all(on_domain(site, domains) for site in sites)
-        for _, domains in (_CLAIMED_NAMES[claim] for claim in claims)
-    ):
-        return None
-    return _CLAIMED_NAMES[claims[0]][0]
+    # Every brand a name claims must back its sites, so one brand's site can't
+    # lend its backing to another. AutoGPT and Otto have no sites: beside a
+    # brand they are the server's own name ("Claude (autogpt)"), and alone
+    # they are never backed.
+    brands = [claim for claim in claims if _CLAIMED_NAMES[claim][1]]
+    for claim in brands or claims:
+        label, domains = _CLAIMED_NAMES[claim]
+        if not domains or not all(on_domain(site, domains) for site in sites):
+            return label
+    return None
 
 
 def _misspelled_host(uri: str) -> bool:

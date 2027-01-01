@@ -11,13 +11,17 @@ import {
   mcpAuthTokenLabel,
   mcpAuthTokenPlaceholder,
 } from "@/components/contextual/MCPAuthSchemeField/helpers";
+import { useConnectLabel } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useMCPConnectPanel } from "./useMCPConnectPanel";
 import type { MCPAuthScheme } from "@/lib/mcp-auth";
+import { FailureLine } from "./FailureLine";
 import { MCPServerURLField } from "./MCPServerURLField";
 import { noPasswordManager } from "./helpers";
 import type { ReactNode } from "react";
 
 interface Props {
+  serviceName?: string;
   onSuccess: (credential?: CredentialsMetaResponse) => void;
   initialServerURL?: string;
   lockServerURL?: boolean;
@@ -30,6 +34,7 @@ interface Props {
 }
 
 export function McpConnectPanel({
+  serviceName,
   onSuccess,
   initialServerURL = "",
   lockServerURL = false,
@@ -40,20 +45,19 @@ export function McpConnectPanel({
   actions,
 }: Props) {
   const state = useMCPConnectPanel({
+    serviceName,
     onSuccess,
     initialServerURL,
     allowedAuthMethods,
     oauthScopes,
     oauthWriteScopes,
   });
+  const isSignIn = state.phase === "form";
+  const connectLabel = useConnectLabel("Sign in", "Connect");
+  const tokenLabel = useConnectLabel("Connect", "Save token");
 
   return (
     <div className="flex flex-col gap-4">
-      {!lockServerURL && (
-        <Text variant="body" tone="secondary">
-          Enter the server URL from the service&apos;s setup instructions.
-        </Text>
-      )}
       <MCPServerURLField
         serverURL={state.serverURL}
         onChange={state.handleServerURLChange}
@@ -110,15 +114,8 @@ export function McpConnectPanel({
           />
         </>
       )}
-      {state.error && (
-        <div
-          role="alert"
-          aria-live="polite"
-          className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-body text-error-foreground"
-        >
-          {state.error}
-        </div>
-      )}
+      <FailureLine line={state.error} />
+      <ConnectOwnerField isSignIn={isSignIn} />
       <div className="flex items-center justify-end gap-2">
         {actions}
         {state.phase === "form" && state.manualSchemes.length > 0 && (
@@ -153,7 +150,7 @@ export function McpConnectPanel({
           }
           loading={state.isSubmitting}
         >
-          {state.phase === "form" ? "Connect" : "Save token"}
+          {isSignIn ? connectLabel : tokenLabel}
         </Button>
       </div>
     </div>

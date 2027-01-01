@@ -1,10 +1,19 @@
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   render as baseRender,
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { turnOnOrganizations } from "@/tests/integrations/company";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
@@ -110,6 +119,23 @@ describe("ToolChain", () => {
     useCopilotUIStore.setState((state) => ({
       artifactPanel: { ...state.artifactPanel, isOpen: false },
     }));
+  });
+
+  it("names a person's experts as the app does with organizations on", async () => {
+    turnOnOrganizations();
+    onTestFinished(() => void vi.unstubAllEnvs());
+    render(
+      <ToolChain
+        parts={[
+          toolPart("list_team", "output-available", {
+            output: { members: [{ name: "Max" }] },
+          }),
+        ]}
+        isStreaming={false}
+      />,
+    );
+    await userEvent.click(getChainHeader(/^Changed your experts/));
+    expect(await screen.findByText("Checked your experts")).toBeDefined();
   });
 
   it("renders nothing when no parts map to chain rows", () => {
@@ -746,6 +772,40 @@ describe("ToolChain", () => {
       ),
     );
     expect(screen.queryByText("Answer a few questions")).toBeNull();
+  });
+
+  it("explains a GitHub connect the offline shell turned down", async () => {
+    const user = userEvent.setup();
+    const explanation =
+      "This shell has no network access, so signing in to GitHub won't let it reach your repository. Use a Local PC chat with GitHub access or ask your administrator to enable a cloud sandbox.";
+    render(
+      <ToolChain
+        parts={[
+          toolPart("connect_integration", "output-available", {
+            input: { provider: "github", for_shell: true },
+            output: {
+              type: "no_results",
+              message: explanation,
+              suggestions: [
+                "Use a Local PC chat with GitHub access",
+                "Ask your administrator to enable a cloud sandbox",
+              ],
+              name: "shell_without_network",
+              session_id: "s1",
+            },
+          }),
+        ]}
+        isStreaming={false}
+      />,
+    );
+
+    await user.click(getChainHeader(/didn't connect github/i));
+    await user.click(getRowToggle(/didn't connect github/i));
+
+    expect(screen.getByText(explanation)).toBeDefined();
+    expect(document.body.textContent).not.toMatch(/connected/i);
+    expect(screen.queryByText("Suggestions")).toBeNull();
+    expect(document.body.textContent).not.toContain("shell_without_network");
   });
 
   it("offers a Proceed step for confirm-only setup cards", async () => {

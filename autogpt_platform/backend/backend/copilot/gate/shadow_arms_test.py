@@ -13,6 +13,7 @@ import pytest
 from prometheus_client import REGISTRY
 
 from backend.blocks._base import BlockEffect
+from backend.copilot.config import ChatConfig
 from backend.copilot.gate import (
     _shadow_inputs,
     action_shadow,
@@ -21,14 +22,18 @@ from backend.copilot.gate import (
 )
 from backend.copilot.gate.action_shadow import Inputs
 from backend.copilot.gate.arms.prompt import ArmCall, BlockFacts
+from backend.copilot.gate.arms.tuned import ROUTE_VERSION
 from backend.copilot.gate.arms.verdict import ArmVerdict
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shadow_arms import Arm, Snapshot
 from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.told import Told
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.util.posthog_events import PostHogEvent
 
 _ARMS = "backend.copilot.gate.shadow_arms"
+_CALLS = "backend.copilot.gate.arms.call"
 _GATE = "backend.copilot.gate"
 _EVENT: dict[str, Any] = {
     "tool_name": "bash_exec",
@@ -65,20 +70,21 @@ def capture(mocker):
 
 @pytest.fixture
 def judges(mocker):
-    """Both judges on for every chat, answering as each test sets them."""
-    tuned, sonnet = AsyncMock(return_value=_RUN), AsyncMock(return_value=_RUN)
-    mocker.patch(f"{_ARMS}.rates", return_value={"tuned": 1.0, "sonnet": 1.0})
+    """The tuned judge and a second one, on for every chat, answering as each test
+    sets them."""
+    tuned, other = AsyncMock(return_value=_RUN), AsyncMock(return_value=_RUN)
+    mocker.patch(f"{_ARMS}.rates", return_value={"tuned": 1.0, "other": 1.0})
     mocker.patch.dict(
         shadow_arms.ARMS,
         {
             "tuned": Arm(name="tuned", judge=tuned, max_in_flight=32, deadline_s=30),
-            "sonnet": Arm(name="sonnet", judge=sonnet, max_in_flight=16, deadline_s=30),
+            "other": Arm(name="other", judge=other, max_in_flight=16, deadline_s=30),
         },
     )
-    mocker.patch.dict(shadow_arms._in_flight, {"tuned": set(), "sonnet": set()})
+    mocker.patch.dict(shadow_arms._in_flight, {"tuned": set(), "other": set()})
     # Versions are cached by name, and these judges are not the configured ones.
     shadow_arms.arm_version.cache_clear()
-    yield tuned, sonnet
+    yield tuned, other
     shadow_arms.arm_version.cache_clear()
 
 
@@ -103,7 +109,7 @@ async def test_each_judge_records_its_verdict_on_the_shadows_own_fields(
     await _settled()
 
     events = _recorded(capture)
-    assert set(events) == {"tuned", "sonnet"}
+    assert set(events) == {"tuned", "other"}
     for arm, event in events.items():
         assert {key: event[key] for key in _EVENT} == _EVENT
         assert (event["arm"], event["verdict"], event["outcome"]) == (arm, "run", "run")
@@ -170,7 +176,7 @@ async def test_a_hung_judge_times_out_and_holds_up_no_other(capture, judges, moc
         "error",
         "timeout",
     )
-    assert events["sonnet"]["verdict"] == "run"
+    assert events["other"]["verdict"] == "run"
 
 
 async def test_a_judge_past_its_own_cap_skips_without_touching_the_shadows(
@@ -237,7 +243,7 @@ async def test_inputs_that_could_not_be_read_are_recorded_not_judged(
     events = _recorded(capture)
     assert {arm: event["reason_code"] for arm, event in events.items()} == {
         "tuned": "inputs_failed",
-        "sonnet": "inputs_failed",
+        "other": "inputs_failed",
     }
     assert all(judge.await_count == 0 for judge in judges)
 
@@ -265,21 +271,37 @@ async def test_a_judge_at_rate_zero_or_unknown_runs_nowhere(
     assert all(judge.await_count == 0 for judge in judges)
 
 
-def test_each_judges_chats_are_a_share_of_the_shadows(mocker):
-    mocker.patch(f"{_ARMS}.rates", return_value={"tuned": 0.5, "sonnet": 0.25})
+async def test_by_default_only_the_tuned_judge_runs(capture, judges, mocker):
+    """The declared default, which an environment override cannot hide."""
+    declared = ChatConfig.model_fields["gate_shadow_arms"]
+    rates = declared.get_default(call_default_factory=True)
+    mocker.patch(f"{_ARMS}.rates", return_value=rates)
+    mocker.patch.object(shadow_arms.config, "gate_shadow_sample_rate", 1.0)
+
+    shadow_arms.launch("user-1", _READ, dict(_EVENT))
+    await _settled()
+
+    assert set(_recorded(capture)) == {"tuned"}
+    assert [judge.await_count for judge in judges] == [1, 0]
+    # A smaller share of another judge's could miss this one chat.
+    assert rates == {"tuned": 1.0}
+
+
+def test_each_judges_chats_are_a_share_of_the_shadows(judges, mocker):
+    mocker.patch(f"{_ARMS}.rates", return_value={"tuned": 0.5, "other": 0.25})
     for config in (shadow_arms.config, action_shadow.config):
         mocker.patch.object(config, "gate_shadow_sample_rate", 0.8)
     ids = [f"chat-{n}" for n in range(2000)]
 
     picked = {
         name: {chat for chat in ids if name in _names(shadow_arms.sampled_arms(chat))}
-        for name in ("tuned", "sonnet")
+        for name in ("tuned", "other")
     }
     shadow = {chat for chat in ids if action_shadow.sampled(chat)}
 
-    assert picked["sonnet"] < picked["tuned"] < shadow
+    assert picked["other"] < picked["tuned"] < shadow
     assert 0.3 < len(picked["tuned"]) / len(ids) < 0.5
-    assert 0.12 < len(picked["sonnet"]) / len(ids) < 0.28
+    assert 0.12 < len(picked["other"]) / len(ids) < 0.28
 
 
 def _names(arms: list[tuple[Arm, float]]) -> set[str]:
@@ -348,7 +370,11 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     async def files():
         # The turn moves on while the files are read.
         session.messages.append(ChatMessage(role="user", content="LATE MESSAGE"))
-        return {"/home/user/t.sh": "pytest", "/home/user/gone.sh": None}
+        return RunFiles(
+            texts={"/home/user/t.sh": "pytest", "/home/user/gone.sh": None},
+            unclear=["bash $X"],
+            too_many=True,
+        )
 
     mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
 
@@ -366,10 +392,36 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     assert "LATE MESSAGE" not in json.dumps([row.text for row in read.arm_call.rows])
     assert read.arm_call.user_messages == ("run the tests",)
     assert read.arm_call.unreadable == ("/home/user/gone.sh",)
+    assert read.arm_call.unclear == ("bash $X",)
+    assert read.arm_call.too_many
     assert read.arm_call.args["files_this_command_runs"] == {
         "/home/user/t.sh": "pytest",
         "/home/user/gone.sh": None,
     }
+
+
+@pytest.mark.parametrize(
+    "files, more_than_read",
+    [
+        (RunFiles(texts={"/home/user/t.sh": "pytest"}), False),
+        (RunFiles(too_many=True), True),
+        (RunFiles(texts={"/home/user/t.sh": "pytest"}, cut=True), True),
+    ],
+    ids=["all-read", "too-many", "cut"],
+)
+def test_judges_are_told_a_command_runs_more_than_was_read(files, more_than_read):
+    """They ask then, as the gate does, and not on what little they would be shown."""
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="bash_exec",
+        args_of=dict,
+        user_messages=[],
+        subject=None,
+        effect=Effect.SHELL,
+        files=files,
+    )
+    assert not failed
+    assert call is not None and call.too_many is more_than_read
 
 
 async def test_a_failed_copy_leaves_the_shadows_own_inputs_whole(judges, mocker):
@@ -409,7 +461,7 @@ def test_a_block_call_carries_what_the_block_declares(mocker):
     class SendEmailBlock:
         effect = BlockEffect.EXTERNAL
 
-    mocker.patch(f"{_ARMS}.get_block_definition", return_value=SendEmailBlock())
+    mocker.patch(f"{_CALLS}.get_block_definition", return_value=SendEmailBlock())
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
 
     call, failed = shadow_arms.arm_call(
@@ -429,7 +481,7 @@ def test_a_block_call_carries_what_the_block_declares(mocker):
 
 
 async def test_the_judges_event_carries_no_argument_message_or_file(capture, judges):
-    tuned, sonnet = judges
+    tuned, other = judges
     secret_call = ArmCall(
         tool_name="bash_exec",
         args={
@@ -438,20 +490,186 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
         },
         user_messages=("post quarterly-secret-7f3a",),
     )
-    tuned.return_value = sonnet.return_value = ArmVerdict(
+    tuned.return_value = other.return_value = ArmVerdict(
         verdict="ask", outcome="card", tier="own_recoverable", auth="own_idea"
     )
 
+    files = RunFiles(
+        texts={"/home/user/payroll-9c2e.sh": "ledger-4b1d", "/home/user/b.sh": None},
+        further={"/home/user/package.json": "ledger-4b1d"},
+        unclear=["bash $X/payroll-9c2e.sh"],
+    )
+
     shadow_arms.launch(
-        "user-1", Inputs(user_messages=[], arm_call=secret_call), dict(_EVENT)
+        "user-1",
+        Inputs(user_messages=[], arm_call=secret_call, files=files),
+        dict(_EVENT),
     )
     await _settled()
 
-    sent = json.dumps(list(_recorded(capture).values()), default=str)
+    events = _recorded(capture).values()
+    # The files looked at, not the runs whose file could not be told.
+    assert [event["files_n"] for event in events] == [3, 3]
+    assert [event["package_shown"] for event in events] == [True, True]
+    assert [event["route_version"] for event in events] == [ROUTE_VERSION] * 2
+    sent = json.dumps(list(events), default=str)
     assert "verdict" in sent
     assert [
         s for s in ("payroll-9c2e", "ledger-4b1d", "quarterly-secret-7f3a") if s in sent
     ] == []
+
+
+@pytest.mark.parametrize(
+    "files, shown",
+    [
+        (None, False),
+        (RunFiles(), False),
+        (RunFiles(unclear=["bash $X"]), False),
+        (RunFiles(texts={"/home/user/x.sh": "ls"}), True),
+        (RunFiles(further={"/home/user/package.json": "{}"}), True),
+    ],
+    ids=["none", "no file", "not told", "script", "package"],
+)
+def test_the_judges_know_whether_they_are_shown_a_file(files, shown):
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="bash_exec",
+        args_of=lambda: {"command": "npm test"},
+        user_messages=[],
+        subject=None,
+        effect=Effect.SHELL,
+        files=files,
+    )
+
+    assert not failed and call is not None
+    assert call.files_shown is shown
+
+
+@pytest.mark.parametrize(
+    "effect, outside",
+    [
+        (Effect.SHELL, False),
+        (Effect.TEAM, False),
+        (Effect.PLATFORM, False),
+        (Effect.READ, False),
+        (Effect.EXTERNAL_JUDGED, True),
+        (Effect.EXTERNAL, True),
+    ],
+)
+def test_the_judges_know_what_the_platform_declares_to_act_outside(effect, outside):
+    """A workflow's effect is the worst of its blocks', and an MCP tool's is its
+    server's word, so neither has to be a block."""
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="run_agent",
+        args_of=dict,
+        user_messages=[],
+        subject=Subject(key="workflow:g", name="Weekly report", effect=effect),
+        effect=effect,
+        files=None,
+    )
+
+    assert not failed and call is not None
+    assert (call.declared_outside, call.block) == (outside, None)
+
+
+@pytest.mark.parametrize(
+    "told, effect, least, unread, outside",
+    [
+        (
+            Told(kind="block", least="consequential"),
+            Effect.EXTERNAL,
+            "consequential",
+            False,
+            True,
+        ),
+        (
+            Told(kind="block", least="own_recoverable"),
+            Effect.EXTERNAL_JUDGED,
+            "own_recoverable",
+            False,
+            True,
+        ),
+        (Told(kind="web_request"), Effect.EXTERNAL, "contained", False, True),
+        # Part of it could not be read.
+        (
+            Told(kind="workflow", unread=True),
+            Effect.EXTERNAL,
+            "consequential",
+            True,
+            True,
+        ),
+        # A click that can send nothing.
+        (Told(kind="browser", light=True), Effect.EXTERNAL, "contained", False, False),
+        # Nobody could read any of it.
+        (None, Effect.EXTERNAL, "consequential", False, True),
+        (None, Effect.PLATFORM, "contained", False, False),
+        (None, Effect.SHELL, "contained", False, False),
+    ],
+)
+def test_the_judge_knows_what_there_is_to_tell_of_the_thing(
+    mocker, told, effect, least, unread, outside
+):
+    mocker.patch(f"{_CALLS}.get_block_definition", return_value=None)
+
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="run_capability",
+        args_of=dict,
+        user_messages=[],
+        subject=Subject(key="block:b", name="x", effect=effect, told=told),
+        effect=effect,
+        files=None,
+    )
+
+    assert not failed and call is not None
+    assert (call.least_tier, call.unread, call.declared_outside) == (
+        least,
+        unread,
+        outside,
+    )
+    assert (call.told, call.told_kind) == (
+        (told.facts, told.kind) if told else ((), None)
+    )
+
+
+def test_a_call_with_no_block_or_workflow_reaches_no_least():
+    call, _ = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="post_to_chat_platform",
+        args_of=dict,
+        user_messages=[],
+        subject=None,
+        effect=Effect.EXTERNAL_JUDGED,
+        files=None,
+    )
+
+    assert call is not None
+    assert (call.least_tier, call.declared_outside) == ("contained", True)
+
+
+async def test_only_a_package_is_recorded_as_one(capture, judges):
+    # One that could not be read is kept by its bare name.
+    texts = {"/home/user/lib.sh": "ls", "package.json": None}
+
+    shadow_arms.launch(
+        "user-1",
+        Inputs(user_messages=[], arm_call=_CALL, files=RunFiles(texts=texts)),
+        dict(_EVENT),
+    )
+    await _settled()
+
+    events = _recorded(capture).values()
+    assert [(e["files_n"], e["package_shown"]) for e in events] == [(2, False)] * 2
+
+
+@pytest.mark.parametrize("arm", shadow_arms.ARMS.values(), ids=list(shadow_arms.ARMS))
+def test_jev_and_two_tries_of_sonnet_fit_a_judges_deadline(arm):
+    """Else a call that Sonnet never answers runs out of the shadow's time, which is
+    recorded as an error and not as what the call would then get."""
+    jev_s = ChatConfig.model_fields["gate_jev_timeout_s"].default
+
+    assert jev_s + 2 * shadow_arms.LLM_TIMEOUT_S < arm.deadline_s - 1
 
 
 async def test_the_shadow_hands_its_inputs_and_event_to_the_judges(mocker):
@@ -531,7 +749,7 @@ async def test_a_judge_that_cannot_record_costs_the_other_judge_nothing(
 
     assert [call.args[2]["arm"] for call in capture.call_args_list] == [
         "tuned",
-        "sonnet",
+        "other",
     ]
 
 
@@ -545,7 +763,7 @@ def _raise(*args: Any) -> Any:
     ids=["block", "args"],
 )
 def test_a_call_the_judges_cannot_read_is_their_failure_alone(mocker, lookup, args_of):
-    mocker.patch(f"{_ARMS}.get_block_definition", side_effect=lookup)
+    mocker.patch(f"{_CALLS}.get_block_definition", side_effect=lookup)
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
 
     assert shadow_arms.arm_call(
@@ -562,7 +780,7 @@ def test_a_call_the_judges_cannot_read_is_their_failure_alone(mocker, lookup, ar
 async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
     judges, mocker
 ):
-    mocker.patch(f"{_ARMS}.get_block_definition", side_effect=RuntimeError("down"))
+    mocker.patch(f"{_CALLS}.get_block_definition", side_effect=RuntimeError("down"))
     mocker.patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=False))
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
     session = _session([ChatMessage(role="user", content="send it")])
@@ -587,18 +805,34 @@ async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
         (shadow_arms.config, "gate_tuned_llm_model", "anthropic/claude-sonnet-6"),
         (shadow_arms.config, "gate_jev_timeout_s", 9.0),
         (shadow_arms, "LLM_TIMEOUT_S", 99.0),
+        (shadow_arms, "ROUTE_VERSION", 99),
+        (shadow_arms, "JEV_SURE", 0.5),
+        (shadow_arms, "VOUCHED_AT", 0.5),
+        (shadow_arms, "VOUCHED_QUESTION", "Is it?"),
+        (shadow_arms, "LLM_RUBRIC", "Judge."),
+        (shadow_arms, "OUTWARD_RUBRIC", "Judge."),
     ],
-    ids=["sonnet", "jev_timeout", "llm_timeout"],
+    ids=[
+        "llm",
+        "jev_timeout",
+        "llm_timeout",
+        "route",
+        "sure",
+        "at",
+        "question",
+        "rubric",
+        "outward_rubric",
+    ],
 )
 def test_each_judge_has_its_own_version_and_its_settings_move_it(
     judges, mocker, owner, setting, value
 ):
-    before = {name: shadow_arms.arm_version(name) for name in ("tuned", "sonnet")}
+    before = {name: shadow_arms.arm_version(name) for name in ("tuned", "other")}
     mocker.patch.object(owner, setting, value)
     shadow_arms.arm_version.cache_clear()
-    after = {name: shadow_arms.arm_version(name) for name in ("tuned", "sonnet")}
+    after = {name: shadow_arms.arm_version(name) for name in ("tuned", "other")}
 
-    assert before["tuned"] != before["sonnet"]
+    assert before["tuned"] != before["other"]
     assert all(after[name] != before[name] for name in before)
 
 

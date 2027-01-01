@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
+import { CompanyAboutField } from "@/components/contextual/CompanyAboutField/CompanyAboutField";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
   Form,
@@ -11,6 +12,7 @@ import {
   FormMessage,
 } from "@/components/molecules/Form/Form";
 
+import { useState } from "react";
 import { useCreateOrgDialog } from "./useCreateOrgDialog";
 
 interface Props {
@@ -20,12 +22,27 @@ interface Props {
   forTeamPlan?: boolean;
   /** The name that plan was set up for, if any. */
   requiredName?: string | null;
+  /** What AutoGPT wrote about the company with that plan, if anything. */
+  about?: string | null;
 }
 
-// A form of its own for each required name, as one can come, go or change
-// while the page is open.
+// A form of its own for each required name and text, as they can come, go or
+// change while the page is open. A new text alone waits until the dialog is
+// closed, so it never replaces what somebody is typing.
 export function CreateOrgDialog(props: Props) {
-  return <CreateOrgForm key={props.requiredName ?? ""} {...props} />;
+  const requiredName = props.requiredName ?? "";
+  const about = props.about ?? "";
+  const [shown, setShown] = useState({ requiredName, about });
+  if (
+    shown.requiredName !== requiredName ||
+    (!props.open && shown.about !== about)
+  ) {
+    setShown({ requiredName, about });
+  }
+
+  return (
+    <CreateOrgForm key={JSON.stringify(shown)} {...props} about={shown.about} />
+  );
 }
 
 function CreateOrgForm({
@@ -33,13 +50,22 @@ function CreateOrgForm({
   onOpenChange,
   forTeamPlan = false,
   requiredName,
+  about,
 }: Props) {
-  const { form, isPending, handleNameChange, handleSubmit, handleClose } =
-    useCreateOrgDialog({
-      onClose: () => onOpenChange(false),
-      forTeamPlan,
-      requiredName: requiredName ?? "",
-    });
+  const {
+    form,
+    name,
+    isPrefilled,
+    isPending,
+    handleNameChange,
+    handleSubmit,
+    handleClose,
+  } = useCreateOrgDialog({
+    onClose: () => onOpenChange(false),
+    forTeamPlan,
+    requiredName: requiredName ?? "",
+    about: about ?? "",
+  });
 
   return (
     <Dialog
@@ -113,16 +139,17 @@ function CreateOrgForm({
             name="description"
             render={({ field }) => (
               <FormItem>
-                <FormControl>
-                  <Input
-                    {...field}
-                    id={field.name}
-                    label="Description (optional)"
-                    placeholder="What is this organization for?"
-                    textSize="body-lg"
-                    wrapperClassName="!mb-0"
-                  />
-                </FormControl>
+                <CompanyAboutField
+                  id={field.name}
+                  label={`About ${name.trim() || "the company"} (optional)`}
+                  note={
+                    isPrefilled
+                      ? "AutoGPT wrote this when it set up your plan, so change what isn't right. Otto and your experts read it in every chat there."
+                      : "Otto and your experts read this in every chat there."
+                  }
+                  value={field.value ?? ""}
+                  onChange={field.onChange}
+                />
                 <FormMessage />
               </FormItem>
             )}

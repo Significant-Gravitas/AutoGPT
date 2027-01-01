@@ -1,0 +1,16 @@
+-- An old unique key goes, now that the key per organization or scope stands
+-- beside it. One pod name per person, from before organizations;
+-- ExpertPod_userId_organizationId_name_key (20261219120009) keys it per
+-- organization. A server from before 20261219120009 relies on the old key, so
+-- it goes only once no such server runs.
+--
+-- Dropped CONCURRENTLY, so no read or write of the table waits for it, which is
+-- why this is the only statement in the file: Prisma sends a migration's
+-- statements together, and a second one would put both in a transaction. An
+-- interrupted drop can leave the index INVALID; IF EXISTS then finishes it. To
+-- recover: mark this migration rolled back (prisma migrate resolve
+-- --rolled-back 20261222120006_drop_expert_pod_per_person_name_key) and deploy
+-- again.
+--
+-- From 20261016173000_private_experts_skills_org, line 128.
+DROP INDEX CONCURRENTLY IF EXISTS "ExpertPod_userId_name_key";

@@ -239,6 +239,8 @@ RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
+# Fails the build unless every tokenizer file loads with no network.
+RUN --network=none python -B -m backend.util.tokenizer
 
 # Declared after the last layer-producing step, like the build arguments
 # below, so choosing a flag does not invalidate the cached layers.

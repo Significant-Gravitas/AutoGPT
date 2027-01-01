@@ -29,8 +29,14 @@ from backend.copilot.transports import (
     is_deployment_chat_available,
     settings,
 )
+from backend.copilot.xai import XAI_CHAT_MODELS
+from backend.data.entitlement import org_whose_plan_decides
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
-from backend.util.entitlements import Entitlement, has_entitlement
+from backend.util.entitlements import (
+    Entitlement,
+    EntitlementVerdict,
+    entitlement_verdict,
+)
 from backend.util.feature_flag import Flag, get_flag_variant
 from backend.util.settings import BehaveAs
 
@@ -88,21 +94,34 @@ class AIConnectionOffersResponse(BaseModel):
     offers: list[AIConnectionOffer]
 
 
-async def get_connection_offers(user_id: str) -> list[AIConnectionOffer]:
-    """Describe every connection, naming the models where they are knowable.
+async def get_connection_offers(
+    user_id: str, org_id: str | None
+) -> list[AIConnectionOffer]:
+    """Describe every connection for chats in *org_id*, naming the models where
+    they are knowable.
 
     The engine is resolved once for the user rather than per offer: it is a
     property of the deployment, not of which connection the user picks.
     """
     config = ChatConfig()
-    (mode, models), advanced_allowed, transports = await asyncio.gather(
+    (mode, models), advanced_lock, transports = await asyncio.gather(
         _platform_models(user_id, config),
-        advanced_tier_allowed(user_id),
+        advanced_tier_lock(user_id, org_id, "platform"),
         get_chat_transports(user_id),
     )
     codex_models = codex_tier_models(mode)
+    # Each connection of the user's own has its own wording for the lock.
+    locks: dict[CopilotLlmAuthProvider, str | None] = {"platform": advanced_lock}
+    for route in OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS:
+        if any(transport.auth_provider == route for transport in transports):
+            locks[route] = await advanced_tier_lock(user_id, org_id, route)
     offers = [
-        _offer(transport, models, codex_models, advanced_allowed)
+        _offer(
+            transport,
+            models,
+            codex_models,
+            locks.get(transport.auth_provider, advanced_lock),
+        )
         for transport in transports
     ]
     locked = await _locked_codex_offer(user_id, offers, codex_models)
@@ -204,6 +223,18 @@ def offer_id_for(transport: ChatTransportResponse) -> str:
 
 
 ADVANCED_TIER_LOCK_REASON = "A Max plan or higher is required for Advanced."
+TEAM_ADVANCED_TIER_LOCK_REASON = (
+    "This organization's plan doesn't include Advanced. Ask its owner about "
+    "adding it."
+)
+NO_ORG_ACCESS_LOCK_REASON = "You can no longer work in this organization."
+OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON = (
+    "Advanced on your own ChatGPT connection needs a personal Max plan or higher."
+)
+OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS: dict[CopilotLlmAuthProvider, str] = {
+    "codex": OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON,
+    "xai": "Advanced on your own xAI key needs a personal Max plan or higher.",
+}
 
 
 class EntitlementUnavailable(Exception):
@@ -214,23 +245,43 @@ class EntitlementUnavailable(Exception):
     """
 
 
-async def advanced_tier_entitled(user_id: str) -> bool:
-    """Whether this user actually holds the Advanced entitlement.
+async def advanced_tier_entitled(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> bool:
+    """Whether :func:`advanced_tier_verdict` grants it."""
+    return (await advanced_tier_verdict(user_id, org_id, route)).granted
+
+
+async def advanced_tier_verdict(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> EntitlementVerdict:
+    """Whether this user holds the Advanced entitlement for a chat in *org_id*
+    on *route*, both of which callers read from the chat itself. On AutoGPT's
+    own connection a team organization's plan decides there. Anywhere else, and
+    on a connection of the user's own, which costs the team nothing, the user's
+    own plan does.
 
     This is the enforcement answer, so it never invents one: a lookup that
     fails raises rather than returning a verdict. The presentation answer
-    lives in ``advanced_tier_allowed`` and is deliberately more forgiving --
+    lives in ``advanced_tier_lock`` and is deliberately more forgiving --
     the two must not be the same function, because a billing hiccup that
     should merely leave a control enabled must not also authorize spend.
     """
     try:
-        return await has_entitlement(user_id, Entitlement.ADVANCED_MODEL_TIER)
+        return await entitlement_verdict(
+            user_id,
+            Entitlement.ADVANCED_MODEL_TIER,
+            org_id if route == "platform" else None,
+        )
     except Exception as exc:
         raise EntitlementUnavailable(str(exc)) from exc
 
 
-async def advanced_tier_allowed(user_id: str) -> bool:
-    """Whether to offer this user the Advanced tier in the picker.
+async def advanced_tier_lock(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> str | None:
+    """Why the picker locks the Advanced tier in *org_id* on *route*, or None to
+    offer it.
 
     Presentation only. A failure to resolve the entitlement leaves the tier
     on offer rather than locked: a billing hiccup should not make someone's
@@ -239,21 +290,36 @@ async def advanced_tier_allowed(user_id: str) -> bool:
     being generous here costs nothing.
     """
     try:
-        return await advanced_tier_entitled(user_id)
-    except EntitlementUnavailable:
+        verdict = await advanced_tier_verdict(user_id, org_id, route)
+        if verdict.granted:
+            return None
+        if verdict.no_access:
+            return NO_ORG_ACCESS_LOCK_REASON
+        if verdict.by_org_plan:
+            return TEAM_ADVANCED_TIER_LOCK_REASON
+        # In a team, say that it is this connection that goes by their own plan.
+        in_a_team = (
+            route != "platform" and await org_whose_plan_decides(org_id) is not None
+        )
+    except Exception:
         logger.warning(
             "Could not resolve the Advanced tier entitlement; leaving it on "
             "offer. The turn is still enforced separately.",
             exc_info=True,
         )
-        return True
+        return None
+    if in_a_team:
+        return OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS.get(
+            route, OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON
+        )
+    return ADVANCED_TIER_LOCK_REASON
 
 
 def _offer(
     transport: ChatTransportResponse,
     platform_models: dict[CopilotLLMModel, str | None],
     codex_models: dict[CopilotLLMModel, str | None],
-    advanced_allowed: bool,
+    advanced_lock: str | None,
 ) -> AIConnectionOffer:
     return AIConnectionOffer(
         offer_id=offer_id_for(transport),
@@ -271,7 +337,7 @@ def _offer(
             transport,
             platform_models,
             codex_models,
-            advanced_allowed,
+            advanced_lock,
         ),
         limitations=_limitations(transport),
     )
@@ -281,24 +347,24 @@ def _tiers_for(
     transport: ChatTransportResponse,
     platform_models: dict[CopilotLLMModel, str | None],
     codex_models: dict[CopilotLLMModel, str | None],
-    advanced_allowed: bool,
+    advanced_lock: str | None,
 ) -> list[ConnectionTier]:
     if transport.auth_provider == "microsoft_365_copilot":
         return []
-    models = platform_models if transport.auth_provider == "platform" else codex_models
+    models: dict[CopilotLLMModel, str | None] = {
+        "platform": platform_models,
+        "codex": codex_models,
+        "xai": {**XAI_CHAT_MODELS},
+    }[transport.auth_provider]
     return [
         ConnectionTier(
             tier=tier,
             label=label,
             selectable=(
-                transport.available and (advanced_allowed or tier != "advanced")
+                transport.available and (advanced_lock is None or tier != "advanced")
             ),
             display_model=models.get(tier),
-            lock_reason=(
-                None
-                if advanced_allowed or tier != "advanced"
-                else ADVANCED_TIER_LOCK_REASON
-            ),
+            lock_reason=advanced_lock if tier == "advanced" else None,
         )
         for tier, label in TIER_LABELS.items()
     ]
@@ -311,6 +377,8 @@ def _provider_family(auth_provider: CopilotLlmAuthProvider) -> str:
         return "openai"
     if auth_provider == "microsoft_365_copilot":
         return "microsoft"
+    if auth_provider == "xai":
+        return "xai"
     return "autogpt"
 
 
@@ -319,6 +387,8 @@ def _auth_method(auth_provider: CopilotLlmAuthProvider) -> str:
         return "chatgpt_oauth"
     if auth_provider == "microsoft_365_copilot":
         return "device_code"
+    if auth_provider == "xai":
+        return "api_key"
     return "deployment"
 
 
@@ -331,6 +401,8 @@ def _backed_by_label(transport: ChatTransportResponse) -> str:
         return "Your ChatGPT plan"
     if transport.auth_provider == "microsoft_365_copilot":
         return "Your Microsoft 365 Copilot plan"
+    if transport.auth_provider == "xai":
+        return "Your xAI API key"
     return "Your AutoGPT plan" if _is_hosted() else "This server's chat provider"
 
 
@@ -350,6 +422,11 @@ def _description(transport: ChatTransportResponse) -> str:
             "New chats are backed by your work or school Microsoft 365 "
             "Copilot plan, and spend no AutoGPT credits."
         )
+    if transport.auth_provider == "xai":
+        return (
+            "New chats run on Grok with your own xAI API key. xAI bills that "
+            "usage to you, and the replies spend no AutoGPT credits."
+        )
     if _is_hosted():
         return "New chats are backed by your AutoGPT plan, and spend AutoGPT credits."
     return "New chats are backed by the chat provider configured on this server."
@@ -357,9 +434,9 @@ def _description(transport: ChatTransportResponse) -> str:
 
 def _limitations(transport: ChatTransportResponse) -> list[str]:
     limitations: list[str] = []
-    if transport.auth_provider in {"codex", "microsoft_365_copilot"}:
+    if transport.auth_provider in {"codex", "microsoft_365_copilot", "xai"}:
         # Stated because it is a real edge a user can hit, not a policy note:
-        # the builder panel rejects a codex route outright.
+        # the builder panel accepts only the platform route.
         limitations.append("The workflow builder's chat panel always runs on AutoGPT.")
     if transport.auth_provider == "microsoft_365_copilot":
         limitations.extend(
@@ -368,6 +445,8 @@ def _limitations(transport: ChatTransportResponse) -> list[str]:
                 "Local files are unsupported; use OneDrive or SharePoint links.",
             ]
         )
+    if transport.auth_provider == "xai":
+        limitations.append("Chats on your Local PC are unsupported.")
     if transport.auth_provider == "platform" and not is_deployment_chat_available():
         limitations.append("No chat provider is configured on this server yet.")
     return limitations

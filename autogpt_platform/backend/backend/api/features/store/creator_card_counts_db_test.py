@@ -37,9 +37,12 @@ async def _seed_listing(
     ``active`` is the index of the version the listing points at, or None for
     a listing with no active version. Returns the version ids.
     """
+    # A listing and its versions live in their workflow's organization.
+    org_id, team_id = await tenancy_for_new_row(owner, None)
     await prisma.models.AgentGraph.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": org_id,
+            "teamId": team_id,
             "id": graph_id,
             "version": 1,
             "name": graph_id,
@@ -53,7 +56,7 @@ async def _seed_listing(
             "slug": graph_id,
             "agentGraphId": graph_id,
             "owningUserId": owner,
-            "owningOrgId": (await tenancy_for_new_row(owner, None))[0],
+            "owningOrgId": org_id,
             "hasApprovedVersion": True,
         }
     )
@@ -61,7 +64,8 @@ async def _seed_listing(
     for number, (status, available, category) in enumerate(versions, start=1):
         version = await prisma.models.StoreListingVersion.prisma().create(
             data={
-                "organizationId": "org-test",
+                "organizationId": org_id,
+                "teamId": team_id,
                 "storeListingId": listing.id,
                 "version": number,
                 "agentGraphId": graph_id,

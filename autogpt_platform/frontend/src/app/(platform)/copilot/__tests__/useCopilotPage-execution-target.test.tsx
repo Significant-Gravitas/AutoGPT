@@ -1,4 +1,4 @@
-import { act, renderHook } from "@/tests/integrations/test-utils";
+import { act } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // A Local PC target picked while the rollout flag was on can't be sent once
@@ -59,6 +59,12 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   };
 });
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: (args: { executionTarget?: unknown }) => {
     chatSessionCalls.push(args);
@@ -143,7 +149,7 @@ vi.mock("../useExpertKickoff", () => ({
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
 import { useCopilotUIStore } from "../store";
-import { useCopilotPage } from "../useCopilotPage";
+import { renderPageHook } from "./render-page-hook";
 
 const initialState = useCopilotUIStore.getState();
 
@@ -175,7 +181,7 @@ describe("useCopilotPage — new chat execution target", () => {
   it("sends a picked Local PC target while Local PC is on", async () => {
     useCopilotUIStore.getState().setNewChatExecutionTarget(LOCAL_TARGET);
 
-    renderHook(() => useCopilotPage());
+    renderPageHook();
     await act(async () => {});
 
     expect(chatSessionCalls.at(-1)?.executionTarget).toEqual(LOCAL_TARGET);
@@ -185,7 +191,7 @@ describe("useCopilotPage — new chat execution target", () => {
     useCopilotUIStore.getState().setNewChatExecutionTarget(LOCAL_TARGET);
     flags.localPC = false;
 
-    renderHook(() => useCopilotPage());
+    renderPageHook();
     await act(async () => {});
 
     expect(chatSessionCalls.at(-1)?.executionTarget).toBeUndefined();

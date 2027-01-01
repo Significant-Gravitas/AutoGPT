@@ -28,11 +28,25 @@ class ActionProposal(BaseModel):
     The message from which the action proposal was parsed. To be set by the parser.
     """
 
+    @property
+    def explanation(self) -> str:
+        """What the model says about this action. This is only meant for the user."""
+        thoughts = self.thoughts
+        text = thoughts if isinstance(thoughts, str) else thoughts.summary()
+        return text or (self.raw_message.thinking if self.raw_message else "")
+
     def get_tools(self) -> list[AssistantFunctionCall]:
         """Get all tools to execute. Returns use_tools if set, otherwise [use_tool]."""
         if self.use_tools:
             return self.use_tools
         return [self.use_tool]
+
+    def match_results(
+        self, result: ActionResult
+    ) -> list[tuple[AssistantFunctionCall, ActionResult]]:
+        """Pair each tool with its own result."""
+        tools = self.get_tools()
+        return list(zip(tools, result.calls or [result] * len(tools)))
 
     @classmethod
     def model_json_schema(
@@ -66,9 +80,13 @@ AnyProposal = TypeVar("AnyProposal", bound=ActionProposal)
 
 class ActionSuccessResult(BaseModel):
     outputs: Any
+    calls: Optional[list[ActionSuccessResult | ActionErrorResult]] = None
+    """The result of each tool, if several were called at once."""
     status: Literal["success"] = "success"
 
     def __str__(self) -> str:
+        if self.calls:
+            return str(self.outputs)
         outputs = str(self.outputs).replace("```", r"\```")
         multiline = "\n" in outputs
         return f"```\n{self.outputs}\n```" if multiline else str(self.outputs)
@@ -99,6 +117,8 @@ class ErrorInfo(BaseModel):
 class ActionErrorResult(BaseModel):
     reason: str
     error: Optional[ErrorInfo] = None
+    calls: Optional[list[ActionErrorResult]] = None
+    """The result of each tool, if several were called at once and all failed."""
     status: Literal["error"] = "error"
 
     @staticmethod
@@ -109,11 +129,15 @@ class ActionErrorResult(BaseModel):
         )
 
     def __str__(self) -> str:
+        if self.calls:
+            return self.reason
         return f"Action failed: '{self.reason}'"
 
 
 class ActionInterruptedByHuman(BaseModel):
     feedback: str
+    calls: None = None
+    """None of the tools were executed, so there is a single result for all of them."""
     status: Literal["interrupted_by_human"] = "interrupted_by_human"
 
     def __str__(self) -> str:
@@ -124,3 +148,23 @@ class ActionInterruptedByHuman(BaseModel):
 
 
 ActionResult = ActionSuccessResult | ActionErrorResult | ActionInterruptedByHuman
+
+
+def combine_results(
+    tools: list[AssistantFunctionCall],
+    results: list[ActionSuccessResult | ActionErrorResult],
+) -> ActionSuccessResult | ActionErrorResult:
+    """Combine the results of tools that were called at once.
+
+    This counts as a success if any of them worked.
+    """
+    if len(results) == 1:
+        return results[0]
+    overview = "\n\n".join(
+        f"{i}. {tool.name}:" + ("\n" if "\n" in str(result) else " ") + str(result)
+        for i, (tool, result) in enumerate(zip(tools, results), 1)
+    )
+    errors = [result for result in results if isinstance(result, ActionErrorResult)]
+    if len(errors) == len(results):
+        return ActionErrorResult(reason=overview, calls=errors)
+    return ActionSuccessResult(outputs=overview, calls=results)

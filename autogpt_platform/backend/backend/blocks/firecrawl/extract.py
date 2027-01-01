@@ -1,7 +1,5 @@
 from typing import Any
 
-from firecrawl import FirecrawlApp
-
 from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 from backend.data.model import NodeExecutionStats
 from backend.sdk import (
@@ -60,6 +58,8 @@ class FirecrawlExtractBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
+        from firecrawl import FirecrawlApp
+
         app = FirecrawlApp(api_key=credentials.api_key.get_secret_value())
 
         try:

@@ -13,10 +13,13 @@ name: AutoGPT Platform - Announce releases in Discord
 # run, and `check` holds no secret and fails the release's own run when the
 # release needs a person, such as notes with no Highlights section. `post`
 # runs on master only, and the discord-announcements environments, which hold
-# the webhook, are open to master only. Old tags' relays dispatch this file:
-# keep its name, the branch name and the input names stable. Inputs may be
-# added with defaults, never renamed or removed. Old tags' checks run
-# master's script: keep its path and its check-mode variables stable.
+# the webhook, are open to master only. A release post pings the role at most
+# about once a week; between pings, `post` can hold a release's first post
+# for up to an hour while the team answers whether it pings, then posts it
+# once. Old tags' relays dispatch this file: keep its name, the branch name
+# and the input names stable. Inputs may be added with defaults, never
+# renamed or removed. Old tags' checks run master's script: keep its path and
+# its check-mode variables stable.
 #
 # Nothing posts until the environment has its DISCORD_WEBHOOK_URL secret.
 
@@ -113,7 +116,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'Significant-Gravitas/AutoGPT'
     name: Post, edit or remove the release's message
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # A held first post waits up to an hour for the team (runbook).
+    timeout-minutes: 90
     permissions:
       contents: read
       deployments: write # the record of which message belongs to which release
@@ -128,6 +132,7 @@ jobs:
       queue: max
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -138,6 +143,7 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_NOTICE_WEBHOOK_URL: ${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}
+          DISCORD_OFFER_WEBHOOK_URL: ${{ secrets.DISCORD_OFFER_WEBHOOK_URL }}
           DISCORD_PING_ROLE_ID: ${{ vars.DISCORD_PING_ROLE_ID }}
           GH_TOKEN: ${{ github.token }}
           ANNOUNCE_TAG: ${{ inputs.tag }}

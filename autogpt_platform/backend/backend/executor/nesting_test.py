@@ -223,6 +223,7 @@ async def _resume(mocker: MockerFixture, parent: str, stored: dict) -> Execution
         )
     )
     db.get_graph_settings = AsyncMock(return_value=GraphSettings())
+    db.get_started_safe_mode = AsyncMock(return_value=None)
     db.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="workspace-1"))
 
     await add_graph_execution(

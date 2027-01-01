@@ -7,10 +7,14 @@ import type {
   ChatRule,
   RuleScope,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
-import { toApprovalItem } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
+import {
+  reviewAnswer,
+  toApprovalItem,
+} from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { headlineButtonId, isHeldCall, receiptText } from "./helpers";
+import { useRowsByPlan } from "./useRowsByPlan";
 
 export interface HeldReceipt {
   outcome: "approved" | "rejected" | "elsewhere";
@@ -47,11 +51,15 @@ export function useHeldReview({ items }: Args) {
   const left = useRef(new Set<string>());
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const order = useRef<string[]>([]);
+  const shown = useRef<AttentionListRow[]>([]);
 
   const rows = orderRows(order.current, items, seen.current, receipts);
+  // What waits for a plan is shown below the rest.
+  const { split, ordered } = useRowsByPlan(rows);
 
   useEffect(() => {
     order.current = rows.map((row) => row.item.id);
+    shown.current = ordered;
   });
 
   // Leaving the page with a refresh pending still refreshes.
@@ -187,12 +195,9 @@ export function useHeldReview({ items }: Args) {
   ) {
     try {
       const res = await processReviews(
-        chatItems.map((item) => ({
-          node_exec_id: item.review!.node_exec_id,
-          approved,
-          chat_rule: approved ? (rule ?? null) : null,
-          ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
-        })),
+        chatItems.map((item) =>
+          reviewAnswer(toApprovalItem(item.review!), approved, rule, scope),
+        ),
         chatItems.map((item) => item.review!),
       );
       return res.status === 200 && res.data.failed_count === 0;
@@ -201,21 +206,24 @@ export function useHeldReview({ items }: Args) {
     }
   }
 
+  // Goes by the list as it stands once the answer is in, not as it was when it was sent.
   function focusNextAfter(ids: string[]) {
-    const current = order.current;
-    const last = Math.max(...ids.map((id) => current.indexOf(id)));
+    const current = shown.current;
+    const last = current.findLastIndex((row) => ids.includes(row.item.id));
     // Only a held call's row has a headline button; setup and question rows do not.
     const next = current
       .slice(last + 1)
-      .find((id) => seen.current.has(id) && !ids.includes(id) && !receipts[id]);
+      .find((row) => isHeldCall(row.item) && !row.receipt);
     if (!next) return;
     requestAnimationFrame(() =>
-      document.getElementById(headlineButtonId(next))?.focus(),
+      document.getElementById(headlineButtonId(next.item.id))?.focus(),
     );
   }
 
   return {
     rows,
+    split,
+    ordered,
     pendingCount: items.filter((item) => !receipts[item.id]).length,
     statusOf: (itemID: string): CardStatus => statuses[itemID] ?? "idle",
     hasFailed: (itemID: string) => failed.includes(itemID),

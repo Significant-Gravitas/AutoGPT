@@ -1,0 +1,113 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "autogpt-official-bot",
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.cjs"
+  },
+  "permissions": {
+    "http": {
+      "enable": true,
+      "domains": [
+        "api.github.com"
+      ]
+    },
+    "redis": true,
+    "reddit": true
+  },
+  "scheduler": {
+    "tasks": {
+      "check-releases": {
+        "endpoint": "/internal/scheduler/check-releases",
+        "cron": "7,22,37,52 * * * *"
+      }
+    }
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "Sync a release post",
+        "description": "Posts a release, or brings its post in line with the release notes",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/menu/sync-release"
+      },
+      {
+        "label": "Remove a release post",
+        "description": "Removes a release's post; a sync puts it back",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/menu/remove-release"
+      },
+      {
+        "label": "Check releases now",
+        "description": "Runs the 15-minute check now",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/menu/check-releases"
+      }
+    ]
+  },
+  "forms": {
+    "syncRelease": "/internal/form/sync-release",
+    "removeRelease": "/internal/form/remove-release"
+  },
+  "settings": {
+    "subreddit": {
+      "releasesAutoPost": {
+        "type": "boolean",
+        "label": "Post releases automatically",
+        "helpText": "Off: the app posts nothing by itself. Sync a release post works either way. Outside r/AutoGPT the posts are crossposts of r/AutoGPT's.",
+        "defaultValue": false
+      },
+      "releasesHighlightDays": {
+        "type": "number",
+        "label": "Highlight each release post for this many days",
+        "helpText": "0 turns highlighting off. The app never adds a seventh highlight, which would push one of yours out.",
+        "defaultValue": 0
+      },
+      "releasesFlair": {
+        "type": "string",
+        "label": "Release post flair",
+        "helpText": "The text of an existing post flair. The app never creates flair.",
+        "defaultValue": "Release"
+      },
+      "releasesFooter": {
+        "type": "string",
+        "label": "Release post footer, used in r/AutoGPT only",
+        "helpText": "Markdown, below the release notes link. Only r/AutoGPT writes release posts; other subreddits crosspost them. {subreddit} becomes the subreddit's name, in lowercase.",
+        "defaultValue": "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-{subreddit}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT)."
+      }
+    },
+    "global": {
+      "githubToken": {
+        "type": "string",
+        "label": "GitHub token",
+        "helpText": "Developer only. A GitHub token with no permissions, for GitHub's higher rate limit. Leave it unset unless GitHub refuses reads.",
+        "isSecret": true
+      },
+      "paused": {
+        "type": "string",
+        "label": "Paused",
+        "helpText": "Developer only. \"on\" stops the app in every subreddit; anything else lets it run.",
+        "defaultValue": ""
+      },
+      "testSubreddit": {
+        "type": "string",
+        "label": "Test subreddit",
+        "helpText": "Developer only. In this subreddit the app runs in test mode: it acts as r/AutoGPT, reads the test repository and posts without the moderators' switch.",
+        "defaultValue": ""
+      },
+      "testRepository": {
+        "type": "string",
+        "label": "Test repository",
+        "helpText": "Developer only. A public repository, as owner/name, with test data.",
+        "defaultValue": ""
+      }
+    }
+  },
+  "scripts": {
+    "dev": "pnpm run build --watch=forever",
+    "build": "pnpm run build"
+  }
+}

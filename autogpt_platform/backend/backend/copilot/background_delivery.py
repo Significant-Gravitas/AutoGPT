@@ -12,7 +12,11 @@ from backend.api.org_rollout import (
 )
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import ORPHAN_RUNNING_RESET_SECONDS
-from backend.copilot.background_task import BackgroundTask, task_metadata
+from backend.copilot.background_task import (
+    BACKGROUND_NOTICE_KEY,
+    BackgroundTask,
+    task_metadata,
+)
 from backend.copilot.executor.utils import enqueue_cancel_task, get_session_lock_key
 from backend.copilot.model import (
     ChatSessionInfo,
@@ -277,7 +281,7 @@ async def _deliver(task: BackgroundTask, parent: ChatSessionInfo | None) -> None
             return
         envelope = continuation_envelope(task)
         metadata = task_metadata(task, "followup", envelope)
-        metadata["background_task_notice"] = task.id
+        metadata[BACKGROUND_NOTICE_KEY] = task.id
         metadata["display_content"] = (
             f"Background subtask {outcome_label(task)}. Otto is following up."
         )

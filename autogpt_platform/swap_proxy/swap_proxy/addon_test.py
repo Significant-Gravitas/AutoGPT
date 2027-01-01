@@ -387,7 +387,7 @@ async def test_a_response_with_a_length_that_decodes_past_the_cap_is_refused(
         await addon.responseheaders(flow)
         assert flow.response.stream is False  # small on the wire: held whole
         await addon.response(flow)
-    assert flow.error is not None and not flow.killable
+    assert_withheld(flow)
     assert audit(caplog) == [("refused-response", "decoded-too-large")]
 
 
@@ -416,7 +416,7 @@ async def test_a_response_in_an_encoding_that_cannot_be_bounded_is_refused(
     addon = addon_for(flow)
     with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
         await addon.response(flow)
-    assert flow.error is not None
+    assert_withheld(flow)
     assert audit(caplog) == [("refused-response", "undecodable-encoding")]
 
 
@@ -528,7 +528,7 @@ async def test_a_response_with_data_after_its_gzip_stream_is_refused(caplog):
     flow.response.raw_content = gzip.compress(b"{}") + TOKEN.encode()
     with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
         await addon.response(flow)
-    assert flow.error is not None
+    assert_withheld(flow)
     assert audit(caplog) == [("refused-response", "undecodable-encoding")]
 
 
@@ -552,6 +552,17 @@ def text_response(body: bytes, *, chunked: bool = False) -> http.HTTPFlow:
     return flow
 
 
+def assert_withheld(flow: http.HTTPFlow, answered: int = 200) -> None:
+    """The box reads that the request was sent, and nothing of the answer."""
+    assert flow.error is None and flow.response is not None
+    assert flow.response.status_code == 424
+    assert set(flow.response.headers) == {"content-type", "content-length"}
+    said = flow.response.raw_content or b""
+    assert len(said) == int(flow.response.headers["content-length"])
+    assert f"may have gone through (the service answered {answered})" in said.decode()
+    assert TOKEN.encode() not in said
+
+
 @pytest.mark.parametrize("which", ["down", "bindings_down"])
 async def test_a_response_the_backend_cannot_vouch_for_is_refused(caplog, which):
     source = Source()
@@ -561,7 +572,7 @@ async def test_a_response_the_backend_cannot_vouch_for_is_refused(caplog, which)
     with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
         await addon.responseheaders(flow)
         await addon.response(flow)
-    assert flow.error is not None and not flow.killable
+    assert_withheld(flow)
     assert audit(caplog) == [("refused-response", "resolver-unavailable")]
 
 
@@ -572,7 +583,7 @@ async def test_a_response_without_a_length_is_refused_before_its_body(caplog):
     addon = addon_for(flow, source=source)
     with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
         await addon.responseheaders(flow)
-    assert flow.error is not None
+    assert flow.error is not None and not flow.killable
     assert audit(caplog) == [("refused-response", "resolver-unavailable")]
 
 
@@ -584,7 +595,7 @@ async def test_a_value_the_box_stored_earlier_is_not_read_back_during_an_outage(
     flow = text_response(b'{"gist": "%s"}' % TOKEN.encode())
     flow.request.headers.pop("authorization", None)
     await addon_for(flow, source=source).response(flow)
-    assert flow.error is not None
+    assert_withheld(flow)
 
 
 @pytest.mark.parametrize(
@@ -644,6 +655,111 @@ async def test_a_value_swapped_into_the_request_is_scrubbed_after_it_is_rotated(
     assert flow.response is not None
     assert flow.response.raw_content == b'{"echo": "hsurr:github"}'
     assert audit(caplog) == [("scrubbed", None)]
+
+
+# ------------------------------------------------------------ one of two that fails
+#
+# A box was granted two connections for one host, and the backend can't refresh
+# or read one of them.
+
+OTHER = "ghp_userAothervalue0002"
+
+
+class TwoConnections(Source):
+    """B works.  A's value is only known for the scrub, or, with *incomplete*, not
+    at all."""
+
+    def __init__(self, incomplete: bool = False):
+        super().__init__()
+        self.incomplete = incomplete
+
+    async def resolve(self, user_id, name, host, box):
+        return Credential(
+            "github",
+            {"b": TOKEN},
+            (HOST,),
+            scrub_only={} if self.incomplete else {"a": OTHER},
+            incomplete=self.incomplete,
+        )
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_one_failing_connection_does_not_stop_the_others_swap(caplog, incomplete):
+    flow = tflow.tflow()
+    flow.request.headers["authorization"] = "Bearer hsurr:github:b"
+    addon = addon_for(flow, source=TwoConnections(incomplete))
+    with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
+        await addon.requestheaders(flow)
+        await addon.request(flow)
+    assert flow.request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert audit(caplog) == [("swapped", "hsurr:github:b")]
+
+
+async def test_a_value_only_to_be_scrubbed_is_never_swapped_in(caplog):
+    flow = tflow.tflow()
+    flow.request.headers["authorization"] = "Bearer hsurr:github:a"
+    with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
+        await addon_for(flow, source=TwoConnections()).request(flow)
+    assert flow.request.headers["authorization"] == "Bearer hsurr:github:a"
+    assert audit(caplog) == [("refused", "hsurr:github")]
+    assert '"reason": "no-token"' in caplog.text
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_the_failing_connections_value_is_scrubbed_beside_the_others(chunked):
+    """From an earlier request: this one carries no placeholder."""
+    body = b'{"a": "%s", "b": "%s"}' % (OTHER.encode(), TOKEN.encode())
+    flow = text_response(b"" if chunked else body, chunked=chunked)
+    addon = addon_for(flow, source=TwoConnections())
+    await addon.responseheaders(flow)
+    assert flow.response is not None
+    if chunked:
+        stream = flow.response.stream
+        assert isinstance(stream, BufferedBody)
+        got = b"".join([*stream(body[:20]), *stream(body[20:]), *stream(b"")])
+    else:
+        await addon.response(flow)
+        got = flow.response.raw_content
+    assert flow.error is None
+    assert got == b'{"a": "hsurr:github:a", "b": "hsurr:github:b"}'
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_a_response_is_refused_when_the_answer_is_incomplete(caplog, chunked):
+    """A write that went through says so with the provider's status."""
+    flow = text_response(b'{"a": "%s"}' % OTHER.encode(), chunked=chunked)
+    assert flow.response is not None
+    flow.response.status_code = 201
+    addon = addon_for(flow, source=TwoConnections(incomplete=True))
+    with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
+        await addon.responseheaders(flow)
+        if not chunked:
+            await addon.response(flow)
+    if chunked:  # it may never end, so the exchange does
+        assert flow.error is not None and not flow.killable
+    else:
+        assert_withheld(flow, answered=201)
+    assert audit(caplog) == [("refused-response", "resolver-unavailable")]
+
+
+async def test_a_refused_response_too_large_to_hold_ends_the_exchange():
+    flow = text_response(b"")
+    assert flow.response is not None
+    flow.response.headers["content-length"] = str(MAX_BODY_BYTES + 1)
+    addon = addon_for(flow, source=TwoConnections(incomplete=True))
+    await addon.responseheaders(flow)
+    assert flow.error is not None and not flow.killable
+
+
+async def test_a_frame_from_the_server_is_scrubbed_or_dropped_likewise():
+    text = '{"a": "%s"}' % OTHER
+    flow = websocket_flow(text, from_client=False)
+    await addon_for(flow, source=TwoConnections()).websocket_message(flow)
+    assert last_message(flow) == '{"a": "hsurr:github:a"}'
+
+    flow = websocket_flow(text, from_client=False)
+    await addon_for(flow, source=TwoConnections(True)).websocket_message(flow)
+    assert flow.websocket is not None and flow.websocket.messages[-1].dropped
 
 
 # ------------------------------------------------------------ what gets opened
@@ -876,7 +992,7 @@ async def test_a_brotli_response_from_a_scrubbed_host_is_refused(
         await addon.responseheaders(flow)
         assert flow.response.stream is False  # held whole
         await addon.response(flow)
-    assert flow.error is not None
+    assert_withheld(flow)
     assert audit(caplog) == [("refused-response", "undecodable-encoding")]
 
 

@@ -170,6 +170,23 @@ async def cancel_left_running(*tasks: asyncio.Task) -> None:
         await asyncio.wait(running, timeout=10)
 
 
+async def wait_for_background_tasks(
+    tasks: set[asyncio.Task[Any]], *, within: float = 60.0
+) -> None:
+    """Wait until *tasks* is empty: a set that code under test keeps its
+    fire-and-forget tasks in, each leaving it in a done callback. Those that
+    one of them starts are waited for too. Raises what a task raised, and
+    ``TimeoutError`` when some are left after *within* seconds.
+    """
+    async with asyncio.timeout(within):
+        while started := list(tasks):
+            await asyncio.gather(*started)
+            # Waiting for tasks that are all done doesn't yield on Python 3.12
+            # and later, so without this their callbacks, and the timeout,
+            # might never run and this would spin for ever.
+            await asyncio.sleep(0)
+
+
 def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
     """From a sync test, run *coro* to its end on a new event loop whose clock
     moves only while the loop waits, and return what it returns.
@@ -355,15 +372,12 @@ async def redis_shard_proxies() -> AsyncIterator[Callable[[str], Awaitable[TcpPr
 
 
 MIGRATIONS = Path(__file__).parents[2] / "migrations"
-# The data steps a later release applies (see its README).
-DATA_STEPS = Path(__file__).parents[2] / "data_steps"
 
 
 def moved_migration_sql(source: str, *steps: str) -> str:
-    """What the migrations *steps* (folders under ``migrations/``, or under
-    ``data_steps/`` for the ones a later release applies) hold of the retired
-    branch migration *source*: each part from its ``-- From <source>,`` comment
-    to the next ``-- From`` comment, in the order *steps* are given."""
+    """What the migrations *steps* (folders under ``migrations/``) hold of the
+    retired branch migration *source*: each part from its ``-- From <source>,``
+    comment to the next ``-- From`` comment, in the order *steps* are given."""
     parts: list[str] = []
     for step in steps:
         text = migration_sql(step)
@@ -377,12 +391,15 @@ def moved_migration_sql(source: str, *steps: str) -> str:
 
 
 def migration_sql(step: str) -> str:
-    """The SQL of migration folder *step*, under ``migrations/`` or, for a data
-    step a later release applies, under ``data_steps/``."""
-    folder = MIGRATIONS / step
-    if not folder.is_dir():
-        folder = DATA_STEPS / step
-    return (folder / "migration.sql").read_text(encoding="utf-8")
+    """The SQL of migration folder *step*, under ``migrations/``."""
+    return (MIGRATIONS / step / "migration.sql").read_text(encoding="utf-8")
+
+
+def without_commits(block: str) -> str:
+    """A migration that commits between batches (one DO block, see
+    20261219140101_personal_chats_to_default_team) without its COMMITs, so a
+    test can run it inside a transaction it rolls back."""
+    return re.sub(r"(?m)^\s*COMMIT;\n", "", block.replace("\r\n", "\n"))
 
 
 def sql_statements(sql: str) -> list[str]:

@@ -42,6 +42,8 @@ def _caller(session_id: str = "s1", expert_id: str | None = None) -> MagicMock:
     session.session_id = session_id
     session.expert_id = expert_id
     session.organization_id = None
+    session.team_id = None
+    session.is_multiplayer = False
     return session
 
 
@@ -97,6 +99,9 @@ class _FakeChatDB:
             rows = [c for c in rows if c.expert_id is not None]
         return rows[offset : offset + limit]
 
+    async def get_chat_session_metadata(self, session_id):
+        return next((c for c in self.chats if c.session_id == session_id), None)
+
     async def get_chat_messages_paginated(
         self,
         session_id,
@@ -104,6 +109,7 @@ class _FakeChatDB:
         before_sequence=None,
         user_id=None,
         organization_id=None,
+        team_id=None,
     ):
         chat = next((c for c in self.chats if c.session_id == session_id), None)
         # Mirrors db.py: ``user_id``, when given, is part of the session

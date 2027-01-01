@@ -29,7 +29,7 @@ def memory_storage_boundary() -> None:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def private_orgs(falkordb_available, monkeypatch):
+async def private_orgs(patient_connects, monkeypatch):
     # The client is shared with the rest of the session: leave it as found.
     connected_here = not db.is_connected()
     await db.connect()
@@ -84,7 +84,7 @@ async def test_default_store_delayed_worker_recall_and_hard_forget(
     release = asyncio.Event()
     clients = {}
 
-    async def client_for(group_id):
+    async def client_for(group_id, scope=None):
         if group_id in clients:
             return clients[group_id]
         scope = next(scope for scope in scopes if scope.group_id == group_id)

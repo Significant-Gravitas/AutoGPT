@@ -12,24 +12,38 @@ import {
   getMicrosoftAccessQueryKey,
   useMicrosoftAccessCheck,
 } from "./useMicrosoftAccessCheck";
-import { pendingScopes } from "./helpers";
+import { allowsAll, pendingScopes } from "./helpers";
 
 interface Args {
   /** What a first sign-in asks for. Omit for the basics. */
   scopes?: string[];
+  /** What the connection must allow before it can be used. */
+  requiredScopes?: string[];
+  /** The account to start on. */
+  credentialID?: string;
+  /** Start by signing in to another account. */
+  addingNew?: boolean;
 }
 
-export function useMicrosoftConnection({ scopes }: Args) {
+export function useMicrosoftConnection({
+  scopes,
+  requiredScopes = [],
+  credentialID = "",
+  addingNew = false,
+}: Args) {
   const queryClient = useQueryClient();
   const saved = useGetV1ListCredentialsByProvider(MICROSOFT_PROVIDER);
   const credentials = saved.data?.status === 200 ? saved.data.data : [];
-  const [selectedID, setSelectedID] = useState("");
+  const [selectedID, setSelectedID] = useState(credentialID);
   const [recovery, setRecovery] = useState<MicrosoftSetupReason | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(addingNew);
   const credential =
-    credentials.find((item) => item.id === selectedID) ?? credentials[0];
+    credentials.find((item) => item.id === selectedID) ??
+    credentials.find((item) => allowsAll(item, requiredScopes)) ??
+    credentials[0];
   const access = useMicrosoftAccessCheck(credential?.id);
-  const check = access.data ?? undefined;
+  // A failed check leaves the last answer cached, which no longer holds.
+  const check = access.isError ? undefined : (access.data ?? undefined);
   // Microsoft refusing the connection (an expired or revoked grant) comes back
   // with its reason; anything else is worth checking again.
   const checkFailure = access.error
@@ -64,6 +78,14 @@ export function useMicrosoftConnection({ scopes }: Args) {
     void oauth.connect();
   }
 
+  // Aimed at the account on screen, so signing in to a different one is refused
+  // instead of leaving this one broken.
+  function reconnect() {
+    if (!credential) return;
+    setRecovery(null);
+    void oauth.connectWith({ credentialID: credential.id });
+  }
+
   // Without browser sign-in, another account connects with a code from the
   // same view as the first one.
   function addAccount() {
@@ -91,7 +113,9 @@ export function useMicrosoftConnection({ scopes }: Args) {
   return {
     credentials,
     credential,
+    isMissingScopes: !credential || !allowsAll(credential, requiredScopes),
     check,
+    isChecked: access.isSuccess && !access.isFetching && Boolean(check),
     checking: access.isFetching,
     checkFailure,
     isLoading: saved.isLoading,
@@ -100,6 +124,7 @@ export function useMicrosoftConnection({ scopes }: Args) {
     adding,
     oauth,
     signIn,
+    reconnect,
     addAccount,
     cancelAddAccount,
     allow,

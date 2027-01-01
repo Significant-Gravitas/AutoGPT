@@ -67,7 +67,7 @@ async def test_runs_storing_one_filename_each_keep_their_own_file(
         await _store_run_output(workspace, f"run {run}".encode()) for run in range(3)
     ]
 
-    manager = WorkspaceManager(workspace.userId, workspace.id)
+    manager = await _run_scope_manager(workspace)
     file_ids = [parse_workspace_uri(ref).file_ref for ref in refs]
     assert [await manager.read_file_by_id(i) for i in file_ids] == [
         b"run 0",
@@ -106,7 +106,7 @@ async def test_a_run_that_loses_its_free_name_mid_write_takes_the_next_one(
     with patch.object(WorkspaceManager, "_free_path", free_path_lost_to_a_racer):
         second = await _store_run_output(workspace, b"run 1")
 
-    manager = WorkspaceManager(workspace.userId, workspace.id)
+    manager = await _run_scope_manager(workspace)
     file_ids = [parse_workspace_uri(ref).file_ref for ref in (first, second)]
     file_ids += racer_ids
     files = [await manager.get_file_info(i) for i in file_ids]
@@ -122,16 +122,32 @@ async def test_a_run_that_loses_its_free_name_mid_write_takes_the_next_one(
     ]
 
 
+async def _run_scope_manager(workspace: UserWorkspace) -> WorkspaceManager:
+    """The workspace as a run of the user's own workflow keeps its files: in
+    the run's scope, the personal organization's default team."""
+    organization_id, team_id = await personal_org_tenancy(workspace.userId)
+    return WorkspaceManager(
+        workspace.userId,
+        workspace.id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+
+
 async def _store_run_output(workspace: UserWorkspace, content: bytes) -> str:
     """Store ``output.mp4`` from a new run as a block's output."""
     graph_exec_id = await _new_run(workspace.userId)
     output = Path(get_exec_file_path(graph_exec_id, "output.mp4"))
     output.parent.mkdir(parents=True)
     output.write_bytes(content)
+    # The run's own scope, as the executor gives a run's blocks.
+    organization_id, team_id = await personal_org_tenancy(workspace.userId)
     context = ExecutionContext(
         user_id=workspace.userId,
         graph_exec_id=graph_exec_id,
         workspace_id=workspace.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     return await store_media_file(
         MediaFileType("output.mp4"), context, return_format="for_block_output"

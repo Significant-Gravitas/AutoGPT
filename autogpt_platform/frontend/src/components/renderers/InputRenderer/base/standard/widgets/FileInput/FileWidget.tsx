@@ -3,8 +3,11 @@ import { FileInput } from "@/components/atoms/FileInput/FileInput";
 import { useWorkspaceUpload } from "./useWorkspaceUpload";
 
 export function FileWidget(props: WidgetProps) {
-  const { onChange, disabled, readonly, value, schema, formContext } = props;
-  const { size, organizationId, teamId } = formContext || {};
+  const { onChange, disabled, readonly, value, schema, formContext, registry } =
+    props;
+  const { size } = formContext || {};
+  const { organizationId, teamId, workOffReason } =
+    formContext ?? registry?.formContext ?? {};
   const displayName = schema?.title || "File";
   const tenantScope =
     organizationId !== undefined || teamId !== undefined
@@ -32,6 +35,7 @@ export function FileWidget(props: WidgetProps) {
       organizationId={tenantScope?.organizationId}
       teamId={tenantScope?.teamId}
       showStorageNote={false}
+      uploadOffReason={workOffReason}
       className={
         disabled || readonly ? "pointer-events-none opacity-50" : undefined
       }

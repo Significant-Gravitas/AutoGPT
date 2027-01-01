@@ -6,13 +6,20 @@ credit spend in the window reaches the approval threshold, new work is parked
 as a ``PendingHumanReview`` row — the row Home's "Needs You" list, the run
 page and the chat card already render and decide — and proceeds once the
 user approves. One approval unlocks the rest of the window.
+
+An expert a team owns is approved for all its members at once, by someone who
+manages the team's experts (`team_expert_spending.approve_more`). Until then its
+members' work is refused, not parked: the row would ask the one who started it,
+who may not be the one to decide.
 """
 
 import logging
 import uuid
+from datetime import datetime
+from typing import Literal
 
 import prisma.models
-from prisma.enums import ReviewStatus
+from prisma.enums import OwnerType, ReviewStatus
 from pydantic import BaseModel
 
 from backend.copilot import db as chat_db
@@ -23,8 +30,14 @@ from backend.copilot.constants import (
 )
 from backend.data import human_review
 from backend.data.execution import ExecutionStatus, update_graph_execution_stats
-from backend.data.expert_access import owner_access_where
-from backend.data.expert_spend import SpendWindow, get_spend, window_start
+from backend.data.expert_access import owner_access_where, team_expert_at_work_where
+from backend.data.expert_spend import (
+    SpendWindow,
+    get_spend,
+    read_spends,
+    spend_approved,
+    window_start,
+)
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -49,6 +62,15 @@ class SpendApprovalNeeded(BaseModel):
     team_id: str | None = None
 
     @property
+    def refusal(self) -> str:
+        """What to say of work refused for a team's expert."""
+        return (
+            f"{self.expert_name} has used {self.spent} credits {self.period}, and "
+            f"needs approval to go past {self.threshold}, so nothing was run. "
+            "Someone who manages the team's experts can approve more."
+        )
+
+    @property
     def period(self) -> str:
         return "this week" if self.window == "week" else "today"
 
@@ -66,7 +88,7 @@ def approval_threshold() -> int | None:
     return value if value > 0 else None
 
 
-def approval_window() -> SpendWindow:
+def approval_window() -> Literal["week", "day"]:
     return settings.config.expert_spend_approval_window
 
 
@@ -89,21 +111,24 @@ async def spend_approval_required(
     each pass before any of them meters, bounded by their own cost."""
     if not settings.config.enable_credit:
         return None
-    threshold = approval_threshold()
-    if threshold is None:
-        return None
     window = approval_window()
-    spent = await get_spend(expert_id, window)
-    if spent < threshold:
-        return None
-    if await _approved_in_window(user_id, expert_id, window):
-        return None
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            **owner_access_where(user_id),
+            "OR": [owner_access_where(user_id), team_expert_at_work_where(user_id)],
         }
     )
+    teams = expert is not None and expert.ownerType == OwnerType.TEAM
+    past = await _past(expert_id, threshold_of(expert))
+    if past is None:
+        return None
+    spent, threshold = past
+    if (
+        await spend_approved(expert_id, window)
+        if teams
+        else await _approved_in_window(user_id, expert_id, window)
+    ):
+        return None
     return SpendApprovalNeeded(
         expert_id=expert_id,
         expert_name=expert.name if expert else "Your expert",
@@ -113,6 +138,65 @@ async def spend_approval_required(
         organization_id=expert.organizationId if expert else None,
         team_id=expert.teamId if expert else None,
     )
+
+
+async def approval_needed_by_team(
+    expert: prisma.models.Expert, now: datetime, *, spent: int
+) -> tuple[int, int] | None:
+    """:func:`approvals_needed_by_teams` of one, going by *spent*, which the caller read
+    of the window *now* falls in."""
+    needed = await approvals_needed_by_teams([expert], now, read={expert.id: spent})
+    return needed.get(expert.id)
+
+
+async def approvals_needed_by_teams(
+    experts: list[prisma.models.Expert],
+    now: datetime,
+    *,
+    read: dict[str, int] | None = None,
+) -> dict[str, tuple[int, int]]:
+    """What each of the *experts*, which teams own, has spent in the window *now* falls
+    in and its threshold, while its paid work is refused until someone who manages the
+    team's experts approves more. Read at once, and *read* is what the caller has already;
+    those that don't wait are left out."""
+    if not settings.config.enable_credit:
+        return {}
+    thresholds = {
+        expert.id: threshold
+        for expert in experts
+        if (threshold := threshold_of(expert)) is not None
+    }
+    if not thresholds:
+        return {}
+    kept = await read_spends(list(thresholds), approval_window(), now)
+    spent = {id: spend.spent for id, spend in kept.items()} | (read or {})
+    return {
+        id: (credits, threshold)
+        for id, threshold in thresholds.items()
+        if (credits := spent[id]) is not None
+        and credits >= threshold
+        and not kept[id].approved
+    }
+
+
+def threshold_of(expert: prisma.models.Expert | None) -> int | None:
+    """The threshold that holds for it: what the managers of a team's expert set, else
+    the platform's. None when it never waits."""
+    if (
+        expert is None
+        or expert.ownerType != OwnerType.TEAM
+        or expert.spendApprovalThreshold is None
+    ):
+        return approval_threshold()
+    return expert.spendApprovalThreshold or None
+
+
+async def _past(expert_id: str, threshold: int | None) -> tuple[int, int] | None:
+    """Its spend in the current window and *threshold*, once it reached that."""
+    if threshold is None or not settings.config.enable_credit:
+        return None
+    spent = await get_spend(expert_id, approval_window())
+    return (spent, threshold) if spent >= threshold else None
 
 
 async def _approved_in_window(

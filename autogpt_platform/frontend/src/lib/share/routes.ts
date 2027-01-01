@@ -47,7 +47,7 @@ function escapeRegex(value: string): string {
 }
 
 export function sharedChatFileUrl(shareToken: string, fileId: string): string {
-  return `/api/proxy/api/public/shared/chats/${shareToken}/files/${fileId}/download`;
+  return `/api/proxy/api/public/shared/chats/${shareToken}/files/${encodeURIComponent(fileId)}/download`;
 }
 
 export function sharedChatFilePattern(shareToken: string): RegExp {

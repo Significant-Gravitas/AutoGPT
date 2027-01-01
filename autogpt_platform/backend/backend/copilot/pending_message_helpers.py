@@ -53,6 +53,7 @@ from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.stream_registry import STOP_HOLD_FIELD, ActiveSession
 from backend.copilot.stream_registry import get_session as get_active_session_meta
 from backend.copilot.stream_registry import get_session_meta_key
+from backend.copilot.tree import without_trees
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
     chat_db,
@@ -60,7 +61,12 @@ from backend.data.db_accessors import (
     require_exact_chat_session_scope,
 )
 from backend.data.redis_client import get_redis_async
-from backend.data.redis_helpers import RedisListCapacityExceeded, as_str, incr_with_ttl
+from backend.data.redis_helpers import (
+    RedisHashNotTheSenders,
+    RedisListCapacityExceeded,
+    as_str,
+    incr_with_ttl,
+)
 from backend.data.workspace import (
     build_files_block,
     resolve_attachable_workspace_files,
@@ -95,6 +101,18 @@ class StreamRegistryUnavailable(Exception):
     maps any Redis brown-out to the same polished 503 + ``Retry-After``
     response, regardless of which step tripped first.
     """
+
+
+class SomeoneElsesTurnError(HTTPException):
+    """In a multiplayer chat a message joins only its own sender's running
+    turn: each turn runs as the person who sent it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=409,
+            detail="Otto is still answering someone else in this chat. "
+            "Send this again once that reply finishes.",
+        )
 
 
 async def is_turn_in_flight(session_id: str) -> bool:
@@ -282,6 +300,7 @@ async def queue_user_message(
     require_turn_in_flight: bool = False,
     metadata: dict[str, Any] | None = None,
     message_id: str | None = None,
+    own_turn_only: bool = False,
 ) -> QueuePendingMessageResponse:
     """Push *message* into the per-session pending buffer.
 
@@ -294,12 +313,18 @@ async def queue_user_message(
     for internal senders only (a session messaging another session); the
     HTTP path never passes it.
 
+    ``own_turn_only`` goes with ``require_turn_in_flight``: the running turn
+    must run as ``user_id``, or ``RedisHashNotTheSenders`` is raised. Alone it
+    is a ``ValueError``: only that push checks the sender.
+
     The text gets the same input normalisation as a message that starts a
     turn: server-only blocks are stripped here, because a queued message
     reaches the model through the drain, after the engines' own entry
     sanitising has run. A message with nothing left once normalised raises
     :class:`~backend.copilot.service.EmptyUserMessage` and queues nothing.
     """
+    if own_turn_only and not require_turn_in_flight:
+        raise ValueError("own_turn_only needs require_turn_in_flight")
     message = normalise_user_message(message)
     # Checked here: the message goes to Redis, and the drain writes its row
     # acting for the user, which the database manager checks in its call
@@ -339,6 +364,7 @@ async def queue_user_message(
             session_meta_key=get_session_meta_key(session_id),
             hold_field=STOP_HOLD_FIELD,
             deduplicate=message_id is not None,
+            sender_id=user_id if own_turn_only else None,
         )
         return QueuePendingMessageResponse(
             buffer_length=new_len or 0,
@@ -486,6 +512,7 @@ async def queue_pending_for_http(
             file_ids=sanitized_file_ids,
             require_turn_in_flight=True,
             message_id=client_message_id,
+            own_turn_only=True,
         )
     )
     try:
@@ -507,6 +534,10 @@ async def queue_pending_for_http(
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
         raise HTTPException(status_code=404, detail="Session not found") from exc
+    except RedisHashNotTheSenders as exc:
+        if client_message_id is not None:
+            await release_client_message(session_id, client_message_id, claim_owner)
+        raise SomeoneElsesTurnError() from exc
     except RedisListCapacityExceeded as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
@@ -969,7 +1000,9 @@ def drained_rows_entry(
         drainedCount=len(pending),
         messages=[
             StreamPendingDrainedMessage(
-                id=pm.id, content=content_of(pm), metadata=pm.metadata or None
+                id=pm.id,
+                content=content_of(pm),
+                metadata=without_trees(pm.metadata) or None,
             )
             for pm in pending
         ],

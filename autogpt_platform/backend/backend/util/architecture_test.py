@@ -210,9 +210,7 @@ _GLOBAL_CLOCK_PATCH_TARGETS = frozenset(
 # Pre-existing offenders: "<path> <target>" -> how many such patches the file
 # makes. Burn this down; do not add to it. A count above it fails the rule, a
 # count below it fails the staleness check, so a fixed site lowers the number.
-_GLOBAL_CLOCK_PATCH_OFFENDERS = {
-    "blocks/rss_test.py asyncio.sleep": 2,
-}
+_GLOBAL_CLOCK_PATCH_OFFENDERS: dict[str, int] = {}
 
 
 def test_no_global_clock_or_sleep_patches():
@@ -558,7 +556,7 @@ _WORKDIR_FILE_CALL_OFFENDERS: dict[str, tuple[int, str]] = {
     "copilot/sdk/service.py _cleanup_sdk_tool_results shutil.rmtree": (2, _WHOLE_DIR),
     "copilot/sdk/service.py _make_cli_tmpdir os.lstat": (1, _CLI_TMPDIR),
     "copilot/sdk/service.py _make_cli_tmpdir os.mkdir": (1, _CLI_TMPDIR),
-    "copilot/sdk/service.py _scrub_resumed_memory_for_retry .read_bytes": (
+    "copilot/sdk/service.py _read_session_for_retry .read_bytes": (
         1,
         _CLI_PROJECTS,
     ),
@@ -567,6 +565,10 @@ _WORKDIR_FILE_CALL_OFFENDERS: dict[str, tuple[int, str]] = {
         _CLI_PROJECTS,
     ),
     "copilot/sdk/service.py _write_cli_session_to_disk os.makedirs": (1, _CLI_PROJECTS),
+    "copilot/sdk/service.py _restore_cli_session_for_turn shutil.rmtree": (
+        1,
+        _CLI_PROJECTS,
+    ),
     "copilot/sdk/service.py delete_stale_cli_session_file .unlink": (1, _CLI_PROJECTS),
     "copilot/sdk/service.py read_cli_session_from_disk .read_bytes": (1, _CLI_PROJECTS),
     "copilot/sdk/service.py read_cli_session_from_disk .write_bytes": (
@@ -598,7 +600,13 @@ _WORKDIR_FILE_CALL_OFFENDERS: dict[str, tuple[int, str]] = {
         _CLI_PROJECTS,
     ),
     "copilot/transcript.py cleanup_stale_project_dirs .stat": (2, _CLI_PROJECTS),
+    "copilot/transcript.py clear_project_dir os.rename": (1, _CLI_PROJECTS),
     "copilot/transcript.py read_compacted_entries .read_text": (1, _CLI_PROJECTS),
+    "copilot/transcript.py remove_cleared_project_dirs .glob": (1, _CLI_PROJECTS),
+    "copilot/transcript.py remove_cleared_project_dirs shutil.rmtree": (
+        1,
+        _CLI_PROJECTS,
+    ),
 }
 
 

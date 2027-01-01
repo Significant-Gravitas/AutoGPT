@@ -1,5 +1,7 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useEffect } from "react";
@@ -56,6 +58,9 @@ function MemorySettings() {
 
   const chatPanel = useMemoryChatPanel({ scopeExpertID });
   const learning = useLearningHistory(scopeExpertID);
+  const { offReason: chatOffReason, isLoading: isChatComing } = useChatWork();
+  const isAnythingOff =
+    chatOffReason !== null || (!isChatComing && learning.decisions.length > 0);
 
   return (
     <div className="flex flex-col gap-4">
@@ -68,6 +73,13 @@ function MemorySettings() {
         </Text>
       </header>
 
+      {isAnythingOff ? (
+        <PlanLine
+          place={chatOffReason === null ? "memory" : "page"}
+          className="pl-4"
+        />
+      ) : null}
+
       <ScopeCard
         scopeExpertID={scopeExpertID}
         experts={experts}
@@ -77,6 +89,7 @@ function MemorySettings() {
       <SummaryCard
         scopeExpertID={scopeExpertID}
         scopeName={scopeName}
+        offReason={chatOffReason}
         onViewSummary={() => void chatPanel.openWithSeed("summary")}
       />
 
@@ -93,6 +106,7 @@ function MemorySettings() {
           facts={facts}
           isLoading={isLoadingFacts}
           forgettingUuid={forgettingUuid}
+          chatOffReason={chatOffReason}
           onForget={forgetFact}
           onForgetTopic={() => void chatPanel.openWithSeed("forget")}
         />
@@ -113,12 +127,15 @@ function MemorySettings() {
         isStarting={chatPanel.isStarting}
         startError={chatPanel.startError}
         sessionId={chatPanel.sessionId}
+        organizationId={chatPanel.organizationId}
         messages={chatPanel.messages}
         status={chatPanel.status}
         error={chatPanel.error}
         queuedMessages={chatPanel.queuedMessages}
         isTurnSettling={chatPanel.isTurnSettling}
         onSend={chatPanel.onSend}
+        pendingSend={chatPanel.pendingSend}
+        onBackendTurn={chatPanel.followBackendTurn}
         onStop={chatPanel.stop}
         onRetry={chatPanel.retryStart}
         onClose={chatPanel.close}

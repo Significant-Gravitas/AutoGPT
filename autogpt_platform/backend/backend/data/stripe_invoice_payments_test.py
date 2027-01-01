@@ -9,6 +9,8 @@ import stripe
 from backend.data import stripe_invoice_payments
 from backend.data.stripe_invoice_payments import (
     PaymentFailure,
+    paid_by_stripe_collection,
+    paid_outside_stripe,
     payment_failure,
     payment_in_progress,
 )
@@ -238,6 +240,10 @@ def test_the_reason_is_the_most_specific_code_stripe_gave(error, status, reason)
     assert failure.failure_reason == reason
 
 
+def _payment(kind: str) -> dict:
+    return {"status": "paid", "payment": {"type": kind, kind: "id_1"}}
+
+
 def _basil_invoice(*payments: tuple[str, str]) -> dict:
     """An invoice in the basil shape, from (status, PaymentIntent id) pairs."""
     return {
@@ -300,3 +306,51 @@ async def test_an_invoice_that_names_no_payment_counts_as_in_progress(
     assert await payment_in_progress({"id": "in_1"}) is True
     retrieve_invoice.assert_awaited_once_with("in_1", expand=["payments"])
     payment_intents.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "invoice,outside",
+    [
+        ({"paid_out_of_band": True}, True),
+        ({"paid_out_of_band": False}, False),
+        ({"payments": {"data": [_payment("payment_intent")]}}, False),
+        ({"payments": {"data": [_payment("payment_record")]}}, True),
+        # It does not say, so the wallet's own record has to.
+        ({}, False),
+        ({"payments": {"data": []}}, False),
+        # A credit note covered it: Stripe marks it paid and cancels the payment.
+        (_basil_invoice(("canceled", "pi_1")), False),
+    ],
+    ids=[
+        "acacia-yes",
+        "acacia-no",
+        "card",
+        "recorded",
+        "not-expanded",
+        "no-payment",
+        "credited",
+    ],
+)
+def test_an_invoice_paid_outside_stripe_is_told_apart_in_either_shape(invoice, outside):
+    assert paid_outside_stripe({"id": "in_1", "status": "paid", **invoice}) is outside
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payments, collected",
+    [
+        ([_payment("payment_intent")], True),
+        ([_payment("payment_record")], False),
+        ([], True),
+        (_basil_invoice(("canceled", "pi_1"))["payments"]["data"], True),
+    ],
+    ids=["card", "recorded", "nothing-to-pay", "credited"],
+)
+async def test_only_a_payment_recorded_outside_stripe_was_not_settled_in_it(
+    payments, collected
+):
+    """A wallet debit is refunded unless its own out-of-band payment is what
+    settled the invoice, so an invoice a credit note covered must not look
+    like one the wallet paid. The same invoices read this way before basil."""
+    invoice = {"id": "in_1", "status": "paid", "payments": {"data": payments}}
+    assert await paid_by_stripe_collection(invoice) is collected

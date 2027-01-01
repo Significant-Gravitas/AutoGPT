@@ -76,6 +76,28 @@ async def test_card_paying_an_unsettled_wallet_debit_refunds_it_once(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sdk_version,endpoint_version", VERSIONS)
+async def test_crediting_an_invoice_with_an_unsettled_wallet_debit_refunds_it(
+    sdk_version, endpoint_version
+):
+    """A credit note for the whole invoice marks it paid though nobody paid:
+    the wallet's debit bought nothing, so it goes back."""
+    with World(balance=5000, api_version=sdk_version) as world:
+        event = _renewal_failed(world)
+        world.stripe.fail_next["pay"] = 1
+        with pytest.raises(stripe.APIConnectionError):
+            await handle_subscription_payment_failure(event)
+        world.stripe.credit_in_full("in_1")
+
+        paid = world.stripe.view("in_1", endpoint_version)
+        await reconcile_wallet_payment_on_paid_invoice(paid)
+        await reconcile_wallet_payment_on_paid_invoice(paid)
+
+    assert world.ledger.transactions == {"in_1": -2000, "in_1:wallet-refund": 2000}
+    assert world.ledger.balance == 5000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sdk_version,endpoint_version", VERSIONS)
 async def test_crash_after_stripe_paid_before_settlement_was_recorded(
     sdk_version, endpoint_version
 ):
