@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig, MotionGlobalConfig } from "framer-motion";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { expect, it, onTestFinished, vi } from "vitest";
