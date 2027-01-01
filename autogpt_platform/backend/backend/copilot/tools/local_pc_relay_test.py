@@ -25,6 +25,7 @@ from backend.copilot.tools.local_pc_relay_protocol import (
 from backend.copilot.tools.local_pc_relay_test_support import FakeRedis, FakeWebSocket
 from backend.copilot.tools.local_pc_relay_transport import RedisRelayTransport
 from backend.copilot.tools.local_pc_shim import (
+    COMMAND_WAIT_CAPABILITY,
     LocalPCShim,
     ShimConnectionManager,
     ShimHello,
@@ -203,6 +204,71 @@ async def test_two_process_managers_relay_rpc_and_hello() -> None:
     await websocket.close()
     await asyncio.wait_for(serve, _HANG_SECONDS)
     await shim.kill()
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_command_is_called_off_and_the_connection_goes_on() -> None:
+    """The computer answers both, the command it dropped and the message that
+    called it off. Neither answer finds anyone waiting, and an answer the relay
+    has no request for ends the connection, with every other request on it."""
+    redis = FakeRedis()
+    server_manager = ShimConnectionManager(relay=RedisShimRelay(redis))
+    worker_manager = ShimConnectionManager(relay=RedisShimRelay(redis))
+    websocket = FakeWebSocket()
+    hello = _hello()
+    hello.capabilities.append(COMMAND_WAIT_CAPABILITY)
+    serve = asyncio.create_task(
+        server_manager.serve_websocket(
+            "session-1",
+            websocket,
+            hello,
+            user_id="user-1",
+            client_id="autogpt-local-executor",
+        )
+    )
+    commands: list[asyncio.Task] = []
+
+    def run(command: str) -> asyncio.Task:
+        commands.append(asyncio.create_task(shim.commands.run(command)))
+        return commands[-1]
+
+    async def next_request() -> dict:
+        return json.loads(
+            await asyncio.wait_for(websocket.outbound.get(), _HANG_SECONDS)
+        )
+
+    async def answer(kind: str, request: dict, payload: dict) -> None:
+        frame = {"type": kind, "id": request["id"], "ts": 0, "payload": payload}
+        await websocket.inbound.put(json.dumps(frame))
+
+    try:
+        shim = await LocalPCShim.for_session(
+            "session-1", manager=worker_manager, connect_timeout=_HANG_SECONDS
+        )
+        stopped = run("make")
+        request = await next_request()
+        stopped.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopped
+        calling_off = await next_request()
+        assert calling_off["type"] == "CANCEL_COMMAND"
+        assert calling_off["payload"] == {"request_id": request["id"]}
+
+        await answer("ACK", calling_off, {"ok": True})
+        dropped = {"code": "SHIM_OVERLOADED", "message": "It was called off."}
+        await answer("ERROR", request, dropped)
+
+        after = run("make again")
+        result = {"stdout": "built", "stderr": "", "exit_code": 0, "timed_out": False}
+        await answer("COMMAND_RESULT", await next_request(), result)
+        assert (await asyncio.wait_for(after, _HANG_SECONDS)).stdout == "built"
+        assert not serve.done()
+
+        await websocket.close()
+        await asyncio.wait_for(serve, _HANG_SECONDS)
+    finally:
+        await cancel_left_running(*commands, serve)
+        await worker_manager.close_existing_session("session-1")
 
 
 @pytest.mark.asyncio

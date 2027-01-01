@@ -17,9 +17,11 @@ import {
 import {
   clearSignInFailure,
   serverNameOf,
+  showHandedOverFailure,
   showSignInFailure,
   SIGN_IN_OPENED_IN_TAB,
 } from "@/lib/sign-in-failure";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 import { trackCredentialConnectionFailure } from "@/services/credentials/connection-analytics";
 import { useEffect, useRef, useState } from "react";
@@ -102,6 +104,7 @@ export function useCredentialsInput({
   >(null);
 
   const api = useBackendAPI();
+  const readConnectionsAgain = useReadConnectionsAgain();
   const credentials = useCredentials(
     schema,
     siblingInputs,
@@ -321,6 +324,7 @@ export function useCredentialsInput({
   async function executeOAuthFlow(credentialID?: string) {
     // Each request goes to the organization that is open as it is sent.
     let askedOrgID = pinnedOrgOf(pinToOpenOrg());
+    let isHandedOver = false;
     setOAuthError(null);
     clearSignInFailure();
 
@@ -414,6 +418,7 @@ export function useCredentialsInput({
       oauthAbortRef.current = cleanup.abort;
 
       const result = await promise;
+      isHandedOver = true;
       askedOrgID = pinnedOrgOf(pinToOpenOrg());
 
       // Exchange code for tokens via the provider (updates credential cache)
@@ -473,11 +478,15 @@ export function useCredentialsInput({
           provider,
         });
       }
-      showSignInFailure(
-        usesClientMetadataDocument ? asNotApprovedYet(error) : error,
-        isMCP ? serverNameOf(discriminatorValue!) : providerName,
-        setOAuthError,
-      );
+      const service = isMCP ? serverNameOf(discriminatorValue!) : providerName;
+      if (!isHandedOver)
+        showSignInFailure(
+          usesClientMetadataDocument ? asNotApprovedYet(error) : error,
+          service,
+          setOAuthError,
+        );
+      else if (showHandedOverFailure(error, service, setOAuthError))
+        readConnectionsAgain();
     } finally {
       // A superseded flow must not tear down the newer flow's state —
       // nulling oauthAbortRef here would orphan the newer popup's abort

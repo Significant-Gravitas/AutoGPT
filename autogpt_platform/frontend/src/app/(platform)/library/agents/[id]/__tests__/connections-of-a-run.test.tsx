@@ -474,11 +474,21 @@ describe("Whose connection a run uses", () => {
   });
 
   it.each([
-    ["the person's own", [MY_STRIPE], MY_STRIPE.id],
-    ["the team's without one", [], ANTHROPIC.id],
+    [
+      "the person's own",
+      [MY_STRIPE],
+      MY_STRIPE.id,
+      "Stripe: Yours, My payments",
+    ],
+    [
+      "the team's without one",
+      [],
+      ANTHROPIC.id,
+      "Anthropic: Design's, Acme payments",
+    ],
   ])(
     "starts a field that the platform has a key for, too, on %s",
-    async (_, mine, id) => {
+    async (_, mine, id, name) => {
       const { started } = await openRunForm({
         needs: { model: fieldOf(["anthropic", "stripe"], "api_key") },
         mine,
@@ -486,6 +496,8 @@ describe("Whose connection a run uses", () => {
         // It has one of another kind, which doesn't fit.
         platform: ["anthropic"],
       });
+      // The platform's keys can be known later than the team's.
+      await screen.findByRole("button", { name });
       await clickWhenOn("Start Task");
       await waitFor(() => expect(started).toHaveLength(1));
       expect(started[0].credentials_inputs?.model.id).toBe(id);

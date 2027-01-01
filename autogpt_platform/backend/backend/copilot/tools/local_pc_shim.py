@@ -49,6 +49,16 @@ _LLM_STREAM_MAX_CONCURRENT = 4
 # The longest the companion runs one command. HELLO_ACK sends it, and the
 # companion keeps the smaller of this and its own setting.
 COMMAND_TIMEOUT_SECONDS = 30
+# How long a command may wait on the computer for its turn, when the chats there
+# already run as many as it takes at once. The wait is no part of the time above.
+# HELLO_ACK sends it to a companion that offers COMMAND_WAIT_CAPABILITY, which
+# keeps the smaller of this and its own setting.
+COMMAND_WAIT_SECONDS = 30
+# Commands wait for their turn on this companion, and one that still waits can
+# be called off (CANCEL_COMMAND).
+COMMAND_WAIT_CAPABILITY = "command_wait"
+# The call-offs being sent, kept so that none is collected before it is.
+_call_offs: set[asyncio.Task[None]] = set()
 # The most the companion reads or writes in one file message. HELLO_ACK sends
 # it, and the companion keeps the smaller of this and its own setting.
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
@@ -1204,6 +1214,9 @@ class _CommandsProxy:
         # still has to be stopped and reported, and an RPC that gave up first
         # would report a plain timeout as an unconfirmed side effect.
         deadline = min(timeout or COMMAND_TIMEOUT_SECONDS, COMMAND_TIMEOUT_SECONDS)
+        if COMMAND_WAIT_CAPABILITY in self._shim.capabilities:
+            # That deadline runs from the command's turn, which it may wait for.
+            deadline += COMMAND_WAIT_SECONDS
         try:
             resp = await self._shim._rpc(
                 "EXECUTE_COMMAND",
@@ -1919,6 +1932,16 @@ class LocalPCShim(LocalPCExecutorMarker):
             # into a typed OpUnconfirmedError (non-idempotent ops) or trigger
             # a single auto-retry (idempotent ops).
             raise _RpcAttemptFailed(msg_id, msg_type, timed_out=True) from exc
+        except asyncio.CancelledError:
+            if (
+                msg_type == "EXECUTE_COMMAND"
+                and COMMAND_WAIT_CAPABILITY in self.capabilities
+            ):
+                # In a task of its own, as this one is being cancelled.
+                sending = asyncio.create_task(_call_off_command(websocket, msg_id))
+                _call_offs.add(sending)
+                sending.add_done_callback(_call_offs.discard)
+            raise
         except Exception as exc:
             outcome = "error"
             # WS disconnect / send error / recv loop closure — the response
@@ -2396,6 +2419,24 @@ class LocalPCShim(LocalPCExecutorMarker):
                 pass
         if self._manager is not None:
             self._manager.remove_shim(self.sandbox_id, self)
+
+
+async def _call_off_command(websocket: TextTransport, request_id: str) -> None:
+    """Tell the computer that nobody waits for this command any more: the turn
+    that sent it was stopped. One still waiting for its turn there is dropped,
+    so nothing starts on the computer after a Stop; one that runs already runs
+    on."""
+    message = {
+        "type": "CANCEL_COMMAND",
+        "id": str(uuid.uuid4()),
+        "ts": time.time(),
+        "payload": {"request_id": request_id},
+    }
+    try:
+        await websocket.send_text(json.dumps(message))
+    except Exception:
+        # The connection is gone, and what waited on it went with it.
+        logger.debug("[LocalPC] A command was not called off", exc_info=True)
 
 
 def _record_response_outcome(msg_type: str, response: dict) -> str:
