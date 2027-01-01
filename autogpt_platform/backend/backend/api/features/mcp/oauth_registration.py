@@ -35,6 +35,12 @@ PREREGISTERED_APPS: dict[str, PreregisteredApp] = {
         client_secret_field="asana_mcp_client_secret",
         endpoint_hosts=frozenset({"app.asana.com"}),
     ),
+    # Xero's MCP server takes the same app as the Xero blocks.
+    "api.xero.com": PreregisteredApp(
+        client_id_field="xero_client_id",
+        client_secret_field="xero_client_secret",
+        endpoint_hosts=frozenset({"login.xero.com", "identity.xero.com"}),
+    ),
 }
 
 

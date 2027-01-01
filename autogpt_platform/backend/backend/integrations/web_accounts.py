@@ -300,6 +300,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_wodify",
         "mcp_wonder",
         "mcp_wrike",
+        "mcp_xero",
     }
 )
 

@@ -596,6 +596,13 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
             "asana",
             ["oauth"],
         ),
+        (
+            "api.xero.com",
+            "https://api.xero.com/mcp/v1",
+            "mcp_xero",
+            "xero",
+            ["oauth"],
+        ),
     ],
 )
 def test_services_sign_in_through_the_platforms_registered_app(
