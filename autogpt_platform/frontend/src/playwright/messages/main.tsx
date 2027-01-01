@@ -34,6 +34,7 @@ function Fixture() {
   const [open, setOpen] = useState(true);
   const [name, setName] = useState("");
   const [undone, setUndone] = useState(0);
+  const [isInnerOpen, setIsInnerOpen] = useState(false);
 
   function handleSave() {
     if (offlineAt) {
@@ -68,7 +69,10 @@ function Fixture() {
         value={name}
         onChange={(event) => setName(event.target.value)}
       />
-      <Button onClick={handleSave}>Save</Button>
+      {params.has("note") && <Input id="note" label="Note" />}
+      <Button onClick={handleSave} disabled={params.has("once") && undone > 0}>
+        Save
+      </Button>
     </div>
   );
 
@@ -76,7 +80,9 @@ function Fixture() {
     <>
       <output aria-label="Open">{open ? "yes" : "no"}</output>
       <output aria-label="Undone">{undone}</output>
-      {kind === "sheet" ? (
+      {kind === "page" ? (
+        <main className="h-[400vh]">{form}</main>
+      ) : kind === "sheet" ? (
         <Sheet open={open} onOpenChange={setOpen}>
           <SheetContent aria-describedby={undefined}>
             <SheetTitle>A form</SheetTitle>
@@ -99,6 +105,17 @@ function Fixture() {
         <Dialog title="A form" controlled={{ isOpen: open, set: setOpen }}>
           <Dialog.Content>
             {form}
+            {kind === "dialog-with-another" && (
+              <>
+                <Button onClick={() => setIsInnerOpen(true)}>Another</Button>
+                <Dialog
+                  title="Another one"
+                  controlled={{ isOpen: isInnerOpen, set: setIsInnerOpen }}
+                >
+                  <Dialog.Content>Nothing to fill in</Dialog.Content>
+                </Dialog>
+              </>
+            )}
             {kind === "dialog-with-hint" && (
               <Popover>
                 <PopoverTrigger>Hint</PopoverTrigger>

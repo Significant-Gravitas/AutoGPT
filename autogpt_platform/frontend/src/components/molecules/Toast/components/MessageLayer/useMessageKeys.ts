@@ -2,7 +2,12 @@ import { type RefObject, useEffect } from "react";
 
 import { isKey } from "@/lib/keyboard";
 
-import { getMessages, getOpenSurface, getTabStops } from "./helpers";
+import {
+  getMessages,
+  getOpenSurface,
+  getTabStops,
+  giveFocusBack,
+} from "./helpers";
 
 /**
  * While something is open, Tab goes round in it. Messages come at the end of
@@ -31,8 +36,9 @@ function handleKeyDown(event: KeyboardEvent, cameFrom: HTMLElement | null) {
 
   if (isKey(event, "Escape") && isInMessages) {
     take(event);
-    // Sonner gives the focus back to where it came from.
+    // Sonner gives the focus back to where it came from, if that can take it.
     focused.blur();
+    if (document.activeElement === document.body) giveFocusBack(cameFrom);
     return;
   }
 

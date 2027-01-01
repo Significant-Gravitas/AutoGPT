@@ -256,3 +256,112 @@ test("stays while the focus is in it, also when another one goes", async ({
   await expect(saved).toHaveCount(1);
   expect(await isInMessage(saved)).toBe(true);
 });
+
+test("closed, leaves a long page where it was scrolled to", async ({
+  page,
+}) => {
+  const message = await openHalfFilledForm(page, "page");
+  const name = page.getByLabel("Name");
+  await name.click();
+  await page.evaluate(() => window.scrollTo(0, 2000));
+  await message.getByRole("button", { name: "Close toast" }).click();
+  await expect(message).toHaveCount(0);
+  await expect(name).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(2000);
+});
+
+for (const kind of ["dialog", "page"]) {
+  test(`pressed on a ${kind}, lets the next press go to another field`, async ({
+    page,
+  }) => {
+    const message = await openHalfFilledForm(page, kind, "&note");
+    await page.getByLabel("Name").click();
+    for (const part of [
+      message.getByText("Saved"),
+      message.getByRole("button", { name: "Undo" }),
+    ]) {
+      await part.click();
+      expect(await isInMessage(message)).toBe(true);
+      await page.getByLabel("Note").click();
+      await expect(page.getByLabel("Note")).toBeFocused();
+      await page.keyboard.type("b");
+    }
+    await expect(page.getByLabel("Note")).toHaveValue("bb");
+    await expect(page.getByLabel("Name")).toHaveValue("Half a na");
+  });
+
+  test(`pressed with a mouse on a ${kind}, still goes by itself`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const message = await openHalfFilledForm(page, kind, "&goes");
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await message.getByRole("button", { name: "Undo" }).click();
+    await expect(page.getByLabel("Undone")).toHaveText("1");
+    // While the mouse is over it, it waits.
+    await passTime(page, 10);
+    await expect(message).toHaveCount(1);
+    await page.mouse.move(4, 4);
+    await expect(async () => {
+      await passTime(page, 10);
+      await expect(message).toHaveCount(0, { timeout: 500 });
+    }).toPass();
+    await expect(page.getByLabel("Open")).toHaveText("yes");
+  });
+}
+
+for (const viewport of SIZES) {
+  test(`is reached and left after a dialog inside the dialog has closed, at ${viewport.width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.goto(
+      "/src/playwright/messages/index.html?kind=dialog-with-another",
+    );
+    await page.getByLabel("Name").fill("Half a na");
+    await page.getByRole("button", { name: "Another" }).click();
+    const inner = page.getByRole("dialog", { name: "Another one" });
+    await expect(inner).toBeVisible();
+    // Escape before the outer one knows of it would close that as well.
+    await expect(page.locator('[role="dialog"]').first()).toHaveCSS(
+      "pointer-events",
+      "none",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByLabel("Open")).toHaveText("yes");
+    await expect(inner).toHaveCount(0);
+    await expect(page.getByLabel("Open")).toHaveText("yes");
+
+    await page.getByRole("button", { name: "Save" }).click();
+    const message = page.locator("[data-sonner-toast]");
+    await expect(message).toHaveAttribute("data-mounted", "true");
+    await haveArrived(message);
+    await tabIntoMessage(page, message);
+    await page.keyboard.press("Escape");
+    expect(await isInMessage(message)).toBe(false);
+    await expectFormAsLeft(page);
+  });
+}
+
+test("left with Escape, leads into the form though what had the focus is switched off", async ({
+  page,
+}) => {
+  const message = await openHalfFilledForm(page, "dialog", "&once");
+  await tabIntoMessage(page, message);
+  const undo = message.getByRole("button", { name: "Undo" });
+  for (let i = 0; i < 5; i += 1) {
+    if (await undo.evaluate((it) => it === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  const isInForm = () =>
+    page.evaluate(() =>
+      Boolean(document.activeElement?.closest('[role="dialog"]')),
+    );
+  expect(await isInForm()).toBe(true);
+  await page.keyboard.press("Tab");
+  expect(await isInForm()).toBe(true);
+  await expectFormAsLeft(page);
+});

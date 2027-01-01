@@ -1,9 +1,22 @@
 import { create } from "zustand";
 
-const useLayer = create<{ layer: HTMLElement | null }>(() => ({ layer: null }));
+interface Layer {
+  layer: HTMLElement | null;
+  /** How many things are open that render `ReachMessages`. */
+  surfaces: number;
+}
+
+const useLayer = create<Layer>(() => ({ layer: null, surfaces: 0 }));
 
 export function setMessageLayer(layer: HTMLElement | null) {
   useLayer.setState({ layer });
+}
+
+/** Something opened. Answers what to call once it has closed. */
+export function noteSurface() {
+  useLayer.setState(({ surfaces }) => ({ surfaces: surfaces + 1 }));
+  return () =>
+    useLayer.setState(({ surfaces }) => ({ surfaces: surfaces - 1 }));
 }
 
 export function useMessageLayer() {
@@ -18,17 +31,16 @@ export function getMessages() {
 }
 
 const MODAL = '[aria-modal="true"]';
-// Radix marks what is open, but not whether the rest of the page is shut out:
-// that shows on the body.
-const SHUTS_OUT_THE_PAGE = `${MODAL}, [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]`;
+// Radix marks what is open, but not whether it keeps the focus. A popover that
+// doesn't counts only beside something that does.
+const OPEN = `${MODAL}, [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]`;
 
 /** What is open over the page and has `element` in it, or else the last one
  * opened. */
 export function getOpenSurface(element: Element | null) {
-  const isPageShutOut = document.body.style.pointerEvents === "none";
   const lastFirst = [
     ...document.querySelectorAll<HTMLElement>(
-      isPageShutOut ? SHUTS_OUT_THE_PAGE : MODAL,
+      useLayer.getState().surfaces > 0 ? OPEN : MODAL,
     ),
   ].reverse();
   return (
@@ -51,4 +63,15 @@ export function getTabStops(container: HTMLElement) {
       !element.closest(GONE) &&
       (element.checkVisibility?.({ checkVisibilityCSS: true }) ?? true),
   );
+}
+
+/** Back to where it came from, or else, when that is gone or switched off by
+ * now, to the first stop of what is open. */
+export function giveFocusBack(cameFrom: HTMLElement | null) {
+  if (cameFrom?.isConnected) cameFrom.focus({ preventScroll: true });
+  if (document.activeElement !== document.body) return;
+  const surface = getOpenSurface(cameFrom);
+  if (surface) {
+    (getTabStops(surface)[0] ?? surface).focus({ preventScroll: true });
+  }
 }
