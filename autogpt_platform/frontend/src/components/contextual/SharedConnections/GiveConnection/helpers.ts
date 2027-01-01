@@ -37,7 +37,7 @@ export function actsAs(
 }
 
 /** The grey line of one's own connection, under its name: "Signs in as you",
- *  "Signs in as you · without Calendar", "A key". Null where it can't be told. */
+ *  "Signs in as you · without Calendar", "A key". */
 export function ownLine(
   connection: CredentialsMetaResponse,
   email: string | undefined,
@@ -47,10 +47,8 @@ export function ownLine(
       return `Signs in as ${actsAs(connection, email)}${withoutWhat(connection)}`;
     case "login":
       return "A username and password";
-    case "key":
-      return "A key";
     default:
-      return null;
+      return "A key";
   }
 }
 
@@ -65,10 +63,8 @@ export function kindInSentence(
       return `${actsAs(connection, email) === "you" ? "signs in as you" : "a sign-in"}${withoutWhat(connection)}`;
     case "login":
       return "a username and password";
-    case "key":
-      return "a key";
     default:
-      return null;
+      return "a key";
   }
 }
 

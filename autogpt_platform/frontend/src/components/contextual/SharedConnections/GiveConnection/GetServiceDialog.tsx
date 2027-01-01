@@ -12,7 +12,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
 import { ConnectionRow } from "../ConnectionRow";
-import { isSignIn } from "../connection-kind";
+import { kindOf } from "../connection-kind";
 import { accountName, ownLine } from "./helpers";
 
 interface Props {
@@ -42,7 +42,7 @@ export function GetServiceDialog({
   const { user } = useAuth();
   const service = serviceLabelFromIcon(provider);
   const name = teamInSentence(team.name, "the team");
-  const asSignIn = own.some(isSignIn);
+  const asSignIn = own.some((each) => kindOf(each) === "sign-in");
   const address = isLongTeamName(team.name)
     ? null
     : addressLike(team.name, user?.email);
