@@ -36,3 +36,8 @@ export function pinToOpenOrg(request?: RequestInit): RequestInit {
     },
   };
 }
+
+/** The organization such a request goes to, null for the person's own place. */
+export function pinnedOrgOf(request: RequestInit) {
+  return new Headers(request.headers).get(ORG_HEADER_NAME) || null;
+}

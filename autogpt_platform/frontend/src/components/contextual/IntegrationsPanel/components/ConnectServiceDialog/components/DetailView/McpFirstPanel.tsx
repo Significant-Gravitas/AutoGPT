@@ -9,6 +9,7 @@ import { withoutDuplicateKeyMethod, type AuthMethod } from "../../helpers";
 import { MCPPresetPanel } from "./MCPPresetPanel";
 
 interface Props {
+  serviceName: string;
   server: NonNullable<ProviderMetadata["mcp_server"]>;
   /** The vendor's block credential methods, if it also ships any. */
   nativeMethods: AuthMethod[];
@@ -21,6 +22,7 @@ interface Props {
 /** The service's own sign-in, shown first, with the block credential one
  *  click away when the vendor also ships one. */
 export function McpFirstPanel({
+  serviceName,
   server,
   nativeMethods,
   onUseNative,
@@ -30,6 +32,7 @@ export function McpFirstPanel({
   const isSettled = useConnectOwner()?.isSettled ?? false;
   return (
     <MCPPresetPanel
+      serviceName={serviceName}
       server={withoutDuplicateKeyMethod(server, nativeMethods)}
       onSuccess={onSuccess}
       actions={

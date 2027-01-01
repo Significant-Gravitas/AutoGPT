@@ -5,10 +5,7 @@ import {
   getV1GetGraphVersion,
   useDeleteV1DeleteGraphExecution,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import {
-  getGetV2ListLibraryAgentsQueryKey,
-  useDeleteV2DeleteLibraryAgent,
-} from "@/app/api/__generated__/endpoints/library/library";
+import { useDeleteV2DeleteLibraryAgent } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV1ListExecutionSchedulesForAGraphQueryOptions,
   useDeleteV1DeleteExecutionSchedule,
@@ -42,6 +39,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 import { ShareAgentDialog } from "@/app/(platform)/library/components/ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
+import { forgetWorkflow } from "@/services/library/forget-workflow";
 import { getBuilderHref } from "@/services/org-team/builder";
 
 interface Props {
@@ -99,13 +97,10 @@ export function AgentActionsDropdown({
     try {
       await deleteAgent({ libraryAgentId: agent.id });
 
-      await queryClient.refetchQueries({
-        queryKey: getGetV2ListLibraryAgentsQueryKey(),
-      });
-
       toast({ title: "Workflow deleted" });
       setShowDeleteDialog(false);
       router.push("/library");
+      forgetWorkflow(queryClient, agent.id);
     } catch (error: unknown) {
       toast({
         title: "Failed to delete workflow",

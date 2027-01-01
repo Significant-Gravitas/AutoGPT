@@ -188,22 +188,16 @@ export function ConnectServiceDialog({
                       animate="active"
                       exit="exit"
                     >
-                      {askWhose ? (
-                        <ConnectOwnerProvider
-                          orgID={askWhose.orgID}
-                          owner={owner}
-                          setOwner={setOwner}
-                          isAskedFirst={askWhose.preset === null}
-                          isForOthers={askWhose.isForOthers ?? false}
-                          running={running}
-                          setRunning={setRunning}
-                          ownListRead={ownListRead}
-                        >
-                          {detail}
-                        </ConnectOwnerProvider>
-                      ) : (
-                        detail
-                      )}
+                      <ConnectOwnerProvider
+                        askWhose={askWhose}
+                        owner={owner}
+                        setOwner={setOwner}
+                        running={running}
+                        setRunning={setRunning}
+                        ownListRead={ownListRead}
+                      >
+                        {detail}
+                      </ConnectOwnerProvider>
                     </motion.div>
                   )}
                 </AnimatePresence>
