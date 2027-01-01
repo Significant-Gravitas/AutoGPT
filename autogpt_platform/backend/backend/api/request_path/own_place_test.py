@@ -2,6 +2,7 @@
 team expert's routine: through the real routes and Postgres."""
 
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -16,7 +17,12 @@ from backend.api.features.search.content_handlers import ChatSessionHandler
 from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.team_expert_routines_test import chats_on
 from backend.api.request_path.team_experts_test import Scene, organizations_on, scene
-from backend.api.request_path.team_routine_runs_test import _on, _run_chat
+from backend.api.request_path.team_routine_runs_test import ALL, _on, _run_chat
+from backend.copilot.db import (
+    get_sessions_with_pending_question,
+    set_session_pending_question,
+    user_has_any_session,
+)
 from backend.copilot.model import (
     ChatMessage,
     append_and_save_message,
@@ -47,14 +53,19 @@ async def test_a_routines_run_is_no_recent_chat_of_whoever_is_responsible(
     headers = scene.lead.headers(scene.org_id, scene.squad)
     routine = await _on(api, scene)
     run = await _run_chat(scene, routine)
+    assert not await user_has_any_session(lead)
     chat = await create_chat_session(
         lead, dry_run=False, expert_id=routine.expertId, origin="interactive"
     )
+    assert await user_has_any_session(lead)
     for made in (run, chat):
         await append_and_save_message(
             made.session_id, ChatMessage(role="user", content="Sum up the week.")
         )
         await update_session_title(made.session_id, lead, "Zebra weekly digest")
+        await set_session_pending_question(
+            made.session_id, lead, "Which week?", datetime.now(UTC)
+        )
 
     lists = {
         "recent": "/api/chat/sessions",
@@ -70,8 +81,13 @@ async def test_a_routines_run_is_no_recent_chat_of_whoever_is_responsible(
     counted = (await api.get("/api/chat/sessions", headers=headers)).json()
     assert counted["total"] == 1
 
-    searchable = await ChatSessionHandler().get_valid_content_ids()
-    assert chat.session_id in searchable and run.session_id not in searchable
+    search = ChatSessionHandler()
+    to_index = {item.content_id for item in await search.get_missing_items(ALL)}
+    for searchable in (to_index, await search.get_valid_content_ids()):
+        assert chat.session_id in searchable and run.session_id not in searchable
+
+    asked = await get_sessions_with_pending_question(lead)
+    assert [waiting.session_id for waiting in asked] == [chat.session_id]
 
     opened = await api.get(f"/api/chat/sessions/{run.session_id}", headers=headers)
     assert opened.status_code == 200, opened.text

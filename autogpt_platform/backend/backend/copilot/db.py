@@ -1671,7 +1671,8 @@ async def get_sessions_with_pending_question(
     """Sessions of *user_id* still waiting on an answer, newest question first.
 
     Leaves out dream sessions and the onboarding interview, as the chat list
-    does: neither is a chat the person returns to.
+    does: neither is a chat the person returns to. Nor a run of a team expert's
+    routine, where nobody can answer.
 
     Excludes *delegated* sub-threads (``delegated_by_session_id``): the caller
     that delegated is still waiting on that answer and owns reporting back, so
@@ -1690,6 +1691,7 @@ async def get_sessions_with_pending_question(
         '"userId" = $1',
         _EXCLUDE_DREAM_SESSIONS_SQL,
         _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
+        _EXCLUDE_ROUTINE_RUNS_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
     if organization_id is not None:

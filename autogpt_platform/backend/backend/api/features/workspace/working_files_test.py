@@ -117,7 +117,10 @@ async def test_files_and_home_show_the_deliverables_not_the_working_files(
     # Home: the sticker and the Airtable actions, named as a person reads them.
     # The user's own Home, the only one their activity log shows on.
     events = await _get_work_events(
-        user_id=user_id, since=started, personal_workspace=True
+        user_id=user_id,
+        since=started,
+        organization_id=None,
+        personal_workspace=True,
     )
     work = compose_recent_work(
         now=datetime.now(UTC),
