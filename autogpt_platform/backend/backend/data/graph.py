@@ -765,6 +765,18 @@ def _mappable_discriminator_default(
     return default if default in mapping else None
 
 
+def selected_discriminator_value(node: Node, field: CredentialsFieldInfo) -> Any:
+    """What the step's own inputs select for *field*: the value it is saved with, or
+    the block's default, which a run fills in. None without a discriminator, or if it
+    has neither."""
+    if not (discriminator := field.discriminator):
+        return None
+    value = node.input_default.get(discriminator)
+    if value is None:
+        value = node.block.input_schema.get_field_schema(discriminator).get("default")
+    return value
+
+
 def _refuses_platform_credentials(
     nodes: Mapping[str, Node], node_field_pairs: Iterable[tuple[str, str]]
 ) -> bool:
