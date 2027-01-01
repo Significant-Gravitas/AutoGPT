@@ -32,12 +32,14 @@ function handleKeyDown(event: KeyboardEvent) {
     return;
   }
 
-  const isTab = isKey(event, "Tab") && !event.altKey && !event.ctrlKey;
+  const isTab =
+    isKey(event, "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey;
   if (!isTab || !(isInMessages || modal.contains(focused))) return;
   const [here, there] = isInMessages ? [messages, modal] : [modal, messages];
   const edge = getTabStops(here).at(event.shiftKey ? 0 : -1);
+  if (edge && edge !== focused) return;
   const next = getTabStops(there).at(event.shiftKey ? -1 : 0);
-  if (!next || (edge && edge !== focused)) return;
+  if (!next) return;
   take(event);
   next.focus();
   // Leaving the messages, Sonner first gives the focus back by itself.

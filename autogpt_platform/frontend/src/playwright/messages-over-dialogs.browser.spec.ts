@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const SIZES = [
   { width: 1440, height: 900 },
@@ -6,7 +6,7 @@ const SIZES = [
 ];
 
 // `dialog` is a drawer at the second size.
-const KINDS = ["dialog", "plain", "sheet"];
+const KINDS = ["dialog", "plain", "sheet", "popover"];
 
 async function openHalfFilledForm(page: Page, kind: string) {
   await page.goto(`/src/playwright/messages/index.html?kind=${kind}`);
@@ -18,6 +18,19 @@ async function openHalfFilledForm(page: Page, kind: string) {
     Promise.all(element.getAnimations().map((each) => each.finished)),
   );
   return message;
+}
+
+function isInMessage(message: Locator) {
+  return message.evaluate((element) =>
+    element.contains(document.activeElement),
+  );
+}
+
+async function tabIntoMessage(page: Page, message: Locator) {
+  for (let i = 0; i < 6 && !(await isInMessage(message)); i += 1) {
+    await page.keyboard.press("Tab");
+  }
+  expect(await isInMessage(message)).toBe(true);
 }
 
 async function expectFormAsLeft(page: Page) {
@@ -61,23 +74,19 @@ for (const viewport of SIZES) {
         await expect(page.getByLabel("Open")).toHaveText("no");
       });
 
-      // The rest is about the focus, which all of them keep in the same way.
-      if (kind !== "dialog") return;
+      // The rest is about the focus: a dialog, a drawer and a sheet keep it in
+      // the same way.
+      if (kind !== "dialog" && kind !== "popover") return;
 
       test("is reached with Tab, waits there, and gives the focus back", async ({
         page,
       }) => {
+        await page.clock.install();
         const message = await openHalfFilledForm(page, kind);
-        const inMessage = () =>
-          message.evaluate((element) =>
-            element.contains(document.activeElement),
-          );
-        for (let i = 0; i < 6 && !(await inMessage()); i += 1) {
-          await page.keyboard.press("Tab");
-        }
-        expect(await inMessage()).toBe(true);
-        // Longer than a message stays by itself.
-        await page.waitForTimeout(6_000);
+        await tabIntoMessage(page, message);
+        // Longer than a message stays by itself, in steps: a slow page has to
+        // notice the focus before the time is up.
+        for (let i = 0; i < 20; i += 1) await page.clock.runFor(500);
         await expect(message).toHaveCount(1);
 
         const undo = message.getByRole("button", { name: "Undo" });
@@ -90,7 +99,7 @@ for (const viewport of SIZES) {
         await expect(page.getByLabel("Undone")).toHaveText("1");
 
         await page.keyboard.press("Escape");
-        expect(await inMessage()).toBe(false);
+        expect(await isInMessage(message)).toBe(false);
         expect(
           await page.evaluate(() =>
             Boolean(document.activeElement?.closest('[role="dialog"]')),
@@ -98,27 +107,44 @@ for (const viewport of SIZES) {
         ).toBe(true);
         await expectFormAsLeft(page);
         // Left, it goes by itself again.
-        await expect(message).toHaveCount(0, { timeout: 8_000 });
+        await expect(async () => {
+          await page.clock.runFor(10_000);
+          await expect(message).toHaveCount(0, { timeout: 500 });
+        }).toPass();
       });
 
-      test("lets Tab go round, back into the form", async ({ page }) => {
-        const message = await openHalfFilledForm(page, kind);
-        const visited: string[] = [];
-        for (let i = 0; i < 12; i += 1) {
-          await page.keyboard.press("Tab");
-          visited.push(
-            await page.evaluate(() => {
-              const focused = document.activeElement;
-              if (focused?.closest("[data-sonner-toast]")) return "message";
-              return focused?.closest('[role="dialog"]') ? "form" : "page";
-            }),
-          );
-        }
-        await expect(message).toHaveCount(1);
-        expect(visited).not.toContain("page");
-        const round = visited.filter((at, i) => at !== visited[i - 1]);
-        expect(round.length).toBeGreaterThan(2);
-      });
+      for (const key of ["Tab", "Shift+Tab"]) {
+        test(`lets ${key} go round, back into the form`, async ({ page }) => {
+          const message = await openHalfFilledForm(page, kind);
+          const visited = ["form"];
+          for (let i = 0; i < 12; i += 1) {
+            await page.keyboard.press(key);
+            visited.push(
+              await page.evaluate(() => {
+                const focused = document.activeElement;
+                if (focused?.closest("[data-sonner-toast]")) return "message";
+                return focused?.closest('[role="dialog"]') ? "form" : "page";
+              }),
+            );
+          }
+          await expect(message).toHaveCount(1);
+          expect(visited).not.toContain("page");
+          const round = visited.filter((at, i) => at !== visited[i - 1]);
+          expect(round.slice(0, 3)).toEqual(["form", "message", "form"]);
+        });
+      }
     });
   }
 }
+
+test("is still reached once a hint inside the dialog has closed", async ({
+  page,
+}) => {
+  const message = await openHalfFilledForm(page, "dialog-with-hint");
+  await page.getByRole("button", { name: "Hint" }).click();
+  await expect(page.getByText("Any name will do")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("Any name will do")).toHaveCount(0);
+  await tabIntoMessage(page, message);
+  await expectFormAsLeft(page);
+});

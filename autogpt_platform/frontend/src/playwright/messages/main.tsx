@@ -12,6 +12,12 @@ import {
 } from "@/components/molecules/Dialog/components/DialogPrimitives";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/molecules/Popover/Popover";
+import {
   Sheet,
   SheetContent,
   SheetTitle,
@@ -72,9 +78,22 @@ function Fixture() {
             {form}
           </DialogContent>
         </PlainDialog>
+      ) : kind === "popover" ? (
+        <Popover open={open} onOpenChange={setOpen} modal>
+          <PopoverAnchor className="mx-auto mt-40 w-72" />
+          <PopoverContent aria-label="A form">{form}</PopoverContent>
+        </Popover>
       ) : (
         <Dialog title="A form" controlled={{ isOpen: open, set: setOpen }}>
-          <Dialog.Content>{form}</Dialog.Content>
+          <Dialog.Content>
+            {form}
+            {kind === "dialog-with-hint" && (
+              <Popover>
+                <PopoverTrigger>Hint</PopoverTrigger>
+                <PopoverContent>Any name will do</PopoverContent>
+              </Popover>
+            )}
+          </Dialog.Content>
         </Dialog>
       )}
       <Toaster />
