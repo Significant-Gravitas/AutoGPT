@@ -117,7 +117,7 @@ export function RoutineForm({
             </Text>
           </div>
           <Part title="When" size="field">
-            {form.isTimeOpen ? (
+            {form.isTimeOpen && !isGone ? (
               <>
                 {shown ? (
                   <div className="flex flex-wrap items-center gap-x-3">
@@ -147,14 +147,16 @@ export function RoutineForm({
                 <Text as="span" variant="body" tone="secondary">
                   {shown?.words.times}
                 </Text>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="inline-xs"
-                  onClick={form.openTime}
-                >
-                  Change the time
-                </Button>
+                {isGone ? null : (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="inline-xs"
+                    onClick={form.openTime}
+                  >
+                    Change the time
+                  </Button>
+                )}
               </div>
             )}
           </Part>

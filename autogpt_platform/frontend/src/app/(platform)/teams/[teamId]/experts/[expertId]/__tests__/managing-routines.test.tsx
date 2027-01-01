@@ -857,7 +857,9 @@ describe("Managing the routines of a team's expert", () => {
           );
         }
         expect(prompt).toHaveProperty("value", "Follow the links on the site.");
-        expect(form.queryByRole("button", { name: "Save changes" })).toBeNull();
+        for (const name of ["Save changes", "Change the time"]) {
+          expect(form.queryByRole("button", { name })).toBeNull();
+        }
         expect(form.queryByText("Saving makes you responsible for it.")).toBe(
           null,
         );
