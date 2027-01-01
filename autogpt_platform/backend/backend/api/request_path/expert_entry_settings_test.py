@@ -137,8 +137,17 @@ async def test_an_entry_says_who_may_update_it(
 
     async def told(headers: dict[str, str]) -> bool | None:
         read = await api.get(f"/api/library/agents/{entry}", headers=headers)
+        by_graph = await api.get(
+            f"/api/library/agents/by-graph/{scene.graph_id}", headers=headers
+        )
+        batch = await api.get(
+            "/api/library/agents/batch", params={"ids": entry}, headers=headers
+        )
         assert read.status_code == 200, read.text
-        return read.json()["can_update"]
+        said = read.json()["can_update"]
+        assert by_graph.json()["can_update"] is said, by_graph.text
+        assert [one["can_update"] for one in batch.json()] == [said], batch.text
+        return said
 
     asking = {
         "member": scene.headers(scene.member),
@@ -151,7 +160,8 @@ async def test_an_entry_says_who_may_update_it(
         "member": managers == "MEMBERS" or not expert_has_it,
     }
     row = await db.libraryagent.find_unique_or_raise(where={"id": entry})
-    assert await shared_entries.may_update(row, looks.user_id) is False
+    told = await shared_entries.updatable_entries([row], looks.user_id)
+    assert told == {entry: False}
     for who, headers in asking.items():
         updated = await api.patch(
             f"/api/library/agents/{entry}", json={"graph_version": 2}, headers=headers

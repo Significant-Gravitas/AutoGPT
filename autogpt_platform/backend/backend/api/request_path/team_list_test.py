@@ -291,16 +291,27 @@ async def test_a_teams_workflow_count_is_the_length_of_its_library_list(
 
 
 async def test_a_single_team_says_what_the_list_says_of_it(
-    api: httpx.AsyncClient, company: Company
+    api: httpx.AsyncClient, accounts: Accounts, company: Company
 ) -> None:
     """Its admins stay the list's to say, and a team out of sight isn't found."""
+    has = {company.general: 0, company.design: 1, company.ops: 2, company.secret: 3}
+    makers = {company.design: company.member, company.secret: company.team_admin}
+    for team_id, workflows in has.items():
+        for _ in range(workflows):
+            maker = makers.get(team_id, company.owner)
+            made = await accounts.workflow(maker, company.org_id, team_id)
+            # One that the team keeps, which everybody who sees the team counts.
+            await prisma.libraryagent.update(
+                where={"id": made.library_agent_id},
+                data={"userId": None, "ownerType": "TEAM"},
+            )
     for person in (company.owner, company.admin, company.member, company.team_admin):
         teams = await _teams(api, company, person, detail=True)
         for team_id in (company.general, company.design, company.ops, company.secret):
             if team_id in teams:
                 one = await _team(api, company, person, team_id)
                 assert one == {**teams[team_id], "admins": None}
-                assert one["workflow_count"] == 0
+                assert one["workflow_count"] == has[team_id]
             else:
                 answer = await api.get(
                     f"{company.teams_url()}/{team_id}", headers=company.as_(person)

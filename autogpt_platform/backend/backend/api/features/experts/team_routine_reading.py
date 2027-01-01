@@ -118,10 +118,10 @@ async def count_team_runs(
     return counted
 
 
-# The entries `_listed` finds, without those the list can't read, and of them those
-# that `_has_started` says no to.
+# The entries `_listed` finds, without those the list can't read.
 _COUNT_RUNS = """
     SELECT COUNT(*)::int AS runs,
+        -- The ones that `_has_started` says no to.
         (COUNT(*) FILTER (WHERE "eventType" = $4))::int AS did_not_run
     FROM {schema_prefix}"ActivityEvent"
     WHERE "expertId" = $1

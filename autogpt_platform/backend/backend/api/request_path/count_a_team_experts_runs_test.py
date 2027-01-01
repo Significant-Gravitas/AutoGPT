@@ -87,6 +87,11 @@ async def test_it_counts_the_runs_of_the_list_since_then(
     assert await started() == [False, True, True, True, True]
     await db.chatmessage.delete_many(where={"sessionId": old.session_id})
     await db.chatsession.delete(where={"id": old.session_id})
+    # Nor does it go by the chat that the entry names, if that is taken from it.
+    await db.activityevent.update_many(
+        where={"sessionId": old.session_id, "eventType": "routine.run.started"},
+        data={"sessionId": None},
+    )
     assert await started() == [False, True, True, True, True]
     assert await _count(api, scene, expert_id, days=10) == (5, 1)
 

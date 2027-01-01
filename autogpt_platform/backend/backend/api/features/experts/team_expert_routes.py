@@ -486,11 +486,14 @@ async def count_team_expert_runs(
     )
 
 
-# After /runs/count, which it would read as an id.
+# Declared after /runs/count, or "count" would match as a run_id.
 @router.get(
     "/{expert_id}/runs/{run_id}",
     summary="Get a run of a team expert's routine",
     operation_id="get_team_expert_run",
+    responses={
+        404: {"description": "No such run of the expert, or the caller can't see it"}
+    },
 )
 async def get_team_expert_run(
     org_id: str, ws_id: str, expert_id: str, run_id: str, user_id: Caller
