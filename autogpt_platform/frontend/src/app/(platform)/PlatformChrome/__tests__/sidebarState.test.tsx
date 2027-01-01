@@ -303,6 +303,27 @@ describe("the app sidebar across reloads", () => {
     },
   );
 
+  it.each([
+    { before: "open", remembered: true },
+    { before: "closed", remembered: false },
+  ])(
+    "stays open for somebody who opened it beside a panel ($before before), through the next panel and after it",
+    async ({ remembered }) => {
+      rememberSidebar(remembered);
+      const view = load();
+      await act(async () => view.setPanels({ soul: false, skill: true }));
+      expect(sidebarState()).toBe("collapsed");
+      fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
+      expect(sidebarState()).toBe("expanded");
+
+      await act(async () => view.setPanels({ soul: true, skill: false }));
+      expect(sidebarState()).toBe("expanded");
+
+      await act(async () => view.setPanels({ soul: false, skill: false }));
+      expect(sidebarState()).toBe("expanded");
+    },
+  );
+
   it("does not open the mobile sheet over the page when open is remembered", () => {
     Object.defineProperty(window, "innerWidth", {
       value: 375,

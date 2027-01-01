@@ -319,6 +319,17 @@ describe("Settings memory page — learning", () => {
     expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
   });
 
+  it("says once that nothing can be decided where graph memory is off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_GRAPH_MEMORY", "disabled");
+    await openInCompany("canceled");
+    expect(whatIsOff()).toEqual(["Keep current", "Apply change"]);
+    expect(
+      screen.getAllByText(
+        /^Acme's plan was canceled\. Skills can be changed again with a new plan\./,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("switches nothing off while the plan runs", async () => {
     await openInCompany("active");
     expect(whatIsOff()).toEqual([]);

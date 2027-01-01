@@ -21,9 +21,11 @@ export function usePanelSidebarCollapse(isPanelOpen: boolean) {
   useEffect(() => {
     const current = sidebarRef.current;
     if (!isPanelOpen || !current) return;
-    if (openPanels === 0 && !isChangingPanel) wasOpenBefore = current.open;
+    const isFirst = openPanels === 0 && !isChangingPanel;
+    if (isFirst) wasOpenBefore = current.open;
     openPanels += 1;
-    current.setOpen(false, { persist: false });
+    // Open beside a panel that has folded it, it was opened by hand.
+    if (isFirst || !current.open) current.setOpen(false, { persist: false });
     current.setOpenMobile(false);
 
     return () => {
