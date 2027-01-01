@@ -213,6 +213,9 @@ beforeEach(() => {
     http.get(`${EXPERT_URL}/routines`, () =>
       HttpResponse.json({ routines: [], permissions }),
     ),
+    http.get(`${EXPERT_URL}/runs`, () =>
+      HttpResponse.json({ runs: [], has_more: false, next_before: null }),
+    ),
     http.get(TEAM_URL, () =>
       HttpResponse.json({
         id: "design",
@@ -264,6 +267,7 @@ describe("A team's expert's page", () => {
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Overview",
       "Routines",
+      "Runs",
       "Workflows",
       "Limits",
     ]);
@@ -800,7 +804,7 @@ describe("A team's expert's page", () => {
   });
 
   it("opens the Overview for a tab that isn't there", async () => {
-    search.value = "?tab=runs";
+    search.value = "?tab=chats";
     renderPage();
     const tab = await screen.findByRole("tab", { name: "Overview" });
     expect(tab.getAttribute("aria-selected")).toBe("true");
