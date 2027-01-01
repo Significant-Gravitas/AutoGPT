@@ -12,6 +12,7 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import { McpConnectPanel } from "../McpConnectPanel";
+import { OAuthConnectButton } from "../OAuthConnectButton";
 import { useOAuthConnect } from "../useOAuthConnect";
 
 const popup = vi.hoisted(() => ({
@@ -94,6 +95,43 @@ describe("A sign-in from the connect dialog that came to nothing", () => {
         false,
       ),
     );
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("says what went wrong beside the button, and takes it away with the next try", async () => {
+    popup.outcomes = [
+      fails(new OAuthCallbackError("refused", null)),
+      () => Promise.resolve({ code: "a-code", state: "a-state" }),
+      () => new Promise(() => {}),
+    ];
+    server.use(
+      http.post("*/api/integrations/:provider/callback", () =>
+        HttpResponse.error(),
+      ),
+    );
+    render(
+      <>
+        <OAuthConnectButton
+          provider="google"
+          providerName="Google"
+          buttonLabel="Connect"
+          onSuccess={vi.fn()}
+        />
+        <Toaster />
+      </>,
+    );
+    await press();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Google refused the sign-in. Nothing changed. Try again, or sign in with another account.",
+    );
+    await press();
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "We don't know whether Google is connected now. The answer got lost. Look for it in your connections before you try again.",
+      ),
+    );
+    await press();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 

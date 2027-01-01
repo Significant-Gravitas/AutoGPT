@@ -14,7 +14,9 @@ import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnect
 import { openOAuthPopup, preOpenOAuthPopup } from "@/lib/oauth-popup";
 import {
   clearSignInFailure,
+  inOneLine,
   isAnswerLost,
+  showSignInFailure,
   signInUnknown,
   SIGN_IN_OPENED_IN_TAB,
   toastSignInFailure,
@@ -39,6 +41,9 @@ interface Args {
   credentialID?: string;
   request?: RequestInit;
   onError?: (error: unknown) => void;
+  /** For a page with a place for what went wrong. Null takes it away again.
+   *  Without one it is a message. */
+  sayInPage?: (line: string | null) => void;
 }
 
 /** Narrows or upgrades a single connect, for callers whose ask depends on
@@ -68,6 +73,7 @@ export function useOAuthConnect({
   credentialID,
   request,
   onError,
+  sayInPage,
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
@@ -128,6 +134,7 @@ export function useOAuthConnect({
     isPendingRef.current = true;
     setIsPending(true);
     clearSignInFailure();
+    sayInPage?.(null);
     // Open the sign-in window synchronously, before the first await — iOS
     // Safari discards the tap's user-gesture context at any async break and
     // then blocks every window.open(), including the new-tab fallback, so
@@ -247,14 +254,18 @@ export function useOAuthConnect({
       if (isHandedOver && isAnswerLost(error)) {
         void invalidateConnectionQueries(queryClient);
         credentialsActions?.reload();
-        toast(signInUnknown(signInNameOf(provider)));
+        const unknown = signInUnknown(signInNameOf(provider));
+        if (sayInPage) sayInPage(inOneLine(unknown));
+        else toast(unknown);
         return;
       }
       if (onError) {
         onError(error);
         return;
       }
-      toastSignInFailure(error, signInNameOf(provider));
+      if (sayInPage)
+        showSignInFailure(error, signInNameOf(provider), sayInPage);
+      else toastSignInFailure(error, signInNameOf(provider));
     } finally {
       isPendingRef.current = false;
       setIsPending(false);
