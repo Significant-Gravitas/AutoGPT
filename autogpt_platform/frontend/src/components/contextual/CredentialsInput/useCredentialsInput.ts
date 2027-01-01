@@ -31,6 +31,7 @@ import {
   getSupportedTypes,
   getSystemCredentials,
   isSystemCredential,
+  ownBeforeShared,
   processCredentialDeletion,
   resolveActionTarget,
 } from "./helpers";
@@ -162,6 +163,9 @@ export function useCredentialsInput({
 
     const isDeletingSelected =
       isDeletingCredential && credentialToDelete?.id === selectedCredential.id;
+    // It may be the team's, whose list couldn't be read.
+    if (!stillExists && credentials.hasUnreadShared && !isDeletingSelected)
+      return;
     if (!stillExists && !isDeletingSelected) {
       setRemovedCredentialTitle(
         selectedCredential.title || credentials.providerName,
@@ -235,9 +239,11 @@ export function useCredentialsInput({
 
       // A block that refuses the platform's shared keys would fail on a
       // system credential, so only the user's own credentials are candidates.
-      const savedCreds = schema.refuses_platform_credentials
-        ? filterSystemCredentials(credentials.savedCredentials)
-        : credentials.savedCredentials;
+      const savedCreds = ownBeforeShared(
+        schema.refuses_platform_credentials
+          ? filterSystemCredentials(credentials.savedCredentials)
+          : credentials.savedCredentials,
+      );
       if (savedCreds.length === 0) return;
 
       if (hasAttemptedAutoSelect.current) return;
