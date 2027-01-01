@@ -209,6 +209,52 @@ it("keeps memory available when skill learning is disabled", () => {
   expect(screen.getByRole("heading", { name: "Memory" })).toBeDefined();
 });
 
+function recordDecisions() {
+  const decide = vi.fn();
+  server.use(
+    getDecideSkillLearningProposalMockHandler200(
+      async ({ request, params }) => {
+        decide({ params, body: await request.json() });
+        return {
+          status: "applied",
+          status_label: "Applied",
+          reason: "kept current",
+          version: null,
+          pattern_class: null,
+          blocked_step: null,
+        };
+      },
+    ),
+  );
+  return decide;
+}
+
+/** A skill with a proposal for it, opened by link in its drawer at `version`. */
+function openInDrawer(version: string) {
+  const own = { ...proposal, expert_id: null };
+  const ready = { ...own, state: "ready", state_label: "Ready to use" };
+  const current = { ...ready, id: "ver-3", version: 3 };
+  const old = { ...ready, id: "ver-2", version: 2 };
+  server.use(
+    getGetSkillLearningDetailMockHandler200({
+      skill_name: "csv-import-checks",
+      expert_id: null,
+      state: "needs_decision",
+      state_label: "Needs your decision",
+      current_version: current,
+      open_decision: own,
+      versions: [own, current, old],
+      policy: {},
+      use: proposal.use!,
+    }),
+  );
+  window.history.replaceState(
+    {},
+    "",
+    `/settings/memory?skill=csv-import-checks&version=${version}`,
+  );
+}
+
 describe("Settings memory page — learning", () => {
   it("shows learning history with plain explanations and honest skips", async () => {
     render(<SettingsMemoryPage />);
@@ -230,22 +276,7 @@ describe("Settings memory page — learning", () => {
   });
 
   it("lists open decisions and records a keep-current decision", async () => {
-    const decide = vi.fn();
-    server.use(
-      getDecideSkillLearningProposalMockHandler200(
-        async ({ request, params }) => {
-          decide({ params, body: await request.json() });
-          return {
-            status: "applied",
-            status_label: "Applied",
-            reason: "kept current",
-            version: null,
-            pattern_class: null,
-            blocked_step: null,
-          };
-        },
-      ),
-    );
+    const decide = recordDecisions();
     render(<SettingsMemoryPage />);
 
     expect(await screen.findByText("Needs your decision")).toBeDefined();
@@ -366,28 +397,7 @@ describe("Settings memory page — learning", () => {
   });
 
   it("says in a skill's drawer, on every tab, that skills can't be changed, and lets nobody try", async () => {
-    const own = { ...proposal, expert_id: null };
-    const ready = { ...own, state: "ready", state_label: "Ready to use" };
-    const current = { ...ready, id: "ver-3", version: 3 };
-    const old = { ...ready, id: "ver-2", version: 2 };
-    server.use(
-      getGetSkillLearningDetailMockHandler200({
-        skill_name: "csv-import-checks",
-        expert_id: null,
-        state: "needs_decision",
-        state_label: "Needs your decision",
-        current_version: current,
-        open_decision: own,
-        versions: [own, current, old],
-        policy: {},
-        use: proposal.use!,
-      }),
-    );
-    window.history.replaceState(
-      {},
-      "",
-      "/settings/memory?skill=csv-import-checks&version=ver-2",
-    );
+    openInDrawer("ver-2");
     await openInCompany("canceled");
 
     const drawer = within(
@@ -414,6 +424,35 @@ describe("Settings memory page — learning", () => {
       ).toHaveLength(1);
     }
   });
+
+  it.each(
+    (["ended", "canceled", "none"] as const).flatMap((plan) => [
+      { plan, place: "on the page" },
+      { plan, place: "in the skill's drawer" },
+    ]),
+  )(
+    "keeps a skill as it is $place, with plan: $plan",
+    async ({ plan, place }) => {
+      const decide = recordDecisions();
+      openInDrawer("ver-9");
+      await openInCompany(plan);
+      const where =
+        place === "on the page"
+          ? screen.getByTestId("open-decisions-card")
+          : await screen.findByRole("complementary", {
+              name: "csv-import-checks",
+            });
+
+      await userEvent.click(
+        await within(where).findByRole("button", { name: "Keep current" }),
+      );
+
+      await waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
+      expect(decide.mock.calls[0][0].body).toMatchObject({
+        action: "keep_current",
+      });
+    },
+  );
 
   it("starts a chat on the person's own AI connection without a plan, and decides nothing", async () => {
     await openInCompany("none", { hasOwnConnection: true });
