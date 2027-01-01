@@ -102,7 +102,7 @@ export function useBuilderChatSend({
     sessionId,
     tenantScope,
     waitForTurn,
-    dispatch,
+    dispatch: dispatchIfFree,
     isShown,
     setAside: keepForItsChat,
     leftReason: setAsideReason ?? "You left the chat before it went out.",
@@ -247,6 +247,12 @@ export function useBuilderChatSend({
 
   function isShown(forSessionId: string) {
     return isMountedRef.current && sessionIdRef.current === forSessionId;
+  }
+
+  function dispatchIfFree(forSessionId: string, input: SendInput) {
+    if (!isShown(forSessionId) || isInFlightRef.current) return false;
+    dispatch(input);
+    return true;
   }
 
   function dispatch(input: SendInput) {

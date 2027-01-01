@@ -1,6 +1,9 @@
 import type { UIMessage } from "ai";
 import type { ReplyTimingStart } from "./helpers/replyTiming";
-import type { StoredAttachmentPart } from "./helpers/workspaceAttachments";
+import type {
+  StoredAttachmentPart,
+  WorkspaceAttachment,
+} from "./helpers/workspaceAttachments";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
@@ -28,12 +31,15 @@ import { getMessageSnapshotDigest } from "./helpers/messageSnapshotDigest";
  */
 export interface SessionCoord {
   lastSubmittedMessageText: string | null;
+  /** What went out with it, for a refusal to put back in the box. */
+  lastSubmittedAttachments: WorkspaceAttachment[];
   lastSubmittedKickoffExpertId: string | null;
   lastSubmittedKickoffAttemptToken: string | null;
 }
 
 const defaultCoord: SessionCoord = {
   lastSubmittedMessageText: null,
+  lastSubmittedAttachments: [],
   lastSubmittedKickoffExpertId: null,
   lastSubmittedKickoffAttemptToken: null,
 };
