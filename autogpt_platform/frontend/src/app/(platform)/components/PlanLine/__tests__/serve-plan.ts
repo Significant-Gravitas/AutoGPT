@@ -113,7 +113,17 @@ export async function untilPlanDrawn(asked: Mock, queryClient: QueryClient) {
   const askedForConnections = askedAfterPlan.get(asked);
   if (askedForConnections)
     await waitFor(() => expect(askedForConnections).toHaveBeenCalled());
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  // Nothing that is switched on may still be without its answer: a chat's button
+  // goes by the connections also for somebody with none of their own.
+  await waitFor(() => {
+    const unanswered = queryClient
+      .getQueryCache()
+      .findAll({ type: "active" })
+      .filter(({ state }) => state.status === "pending")
+      .map(({ queryKey }) => queryKey[0]);
+    expect(unanswered).toEqual([]);
+    expect(queryClient.isFetching()).toBe(0);
+  });
   const unread = queryClient
     .getQueryCache()
     .findAll({ queryKey: ["/api/chat/connections"] })
