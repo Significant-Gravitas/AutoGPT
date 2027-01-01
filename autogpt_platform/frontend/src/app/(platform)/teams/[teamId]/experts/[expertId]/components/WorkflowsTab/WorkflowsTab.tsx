@@ -9,6 +9,8 @@ import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflo
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
+import { describeWorkflowNeeds } from "../../needs";
+import { useWorksWith } from "../../useWorksWith";
 import { TabHeading } from "../TabHeading";
 import { NotInstalled } from "./components/NotInstalled";
 import { RemoveWorkflowDialog } from "./components/RemoveWorkflowDialog";
@@ -24,6 +26,7 @@ interface Props {
 export function WorkflowsTab({ expert, teamName, canManage }: Props) {
   const { name, workflows } = expert;
   const { offReason } = useOrgWork(expert.organization_id);
+  const { needsOf } = useWorksWith(expert);
   const [isAdding, setIsAdding] = useState(false);
   // Each opening of the question is an object of its own, also for the same
   // workflow.
@@ -83,6 +86,7 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
               key={workflow.id}
               expert={expert}
               workflow={workflow}
+              needs={describeWorkflowNeeds(needsOf(workflow))}
               onRemove={
                 canManage
                   ? () => setQuestion({ workflowID: workflow.id })
