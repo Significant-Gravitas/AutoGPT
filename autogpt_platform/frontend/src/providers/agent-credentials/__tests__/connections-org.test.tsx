@@ -23,7 +23,10 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 
-import { ConnectionsOrgContext } from "../connections-org";
+import {
+  ConnectionsOrgContext,
+  usePinToConnectionsOrg,
+} from "../connections-org";
 import CredentialsProvider, {
   CredentialsActionsContext,
   CredentialsOfOrganization,
@@ -70,6 +73,13 @@ function Microsoft() {
   return null;
 }
 
+const keyIn = (organizationID: string) => ({
+  id: "stripe-1",
+  provider: "stripe",
+  type: "api_key",
+  title: `A key in ${organizationID}`,
+});
+
 let asked: string[] = [];
 
 /** What was asked about connections, and of which organization. */
@@ -103,14 +113,7 @@ beforeEach(() => {
       HttpResponse.json([]),
     ),
     http.get("*/api/integrations/credentials", ({ request }) =>
-      HttpResponse.json([
-        {
-          id: "stripe-1",
-          provider: "stripe",
-          type: "api_key",
-          title: `A key in ${request.headers.get("X-Org-Id")}`,
-        },
-      ]),
+      HttpResponse.json([keyIn(request.headers.get("X-Org-Id") ?? "")]),
     ),
     http.get("*/api/integrations/microsoft/credentials", () =>
       HttpResponse.json([microsoft]),
@@ -248,3 +251,75 @@ it("stays with the open one for an organization the person isn't in", async () =
   expect(await screen.findByText(`A key in ${BIRCH}`)).toBeDefined();
   expect(places(/integrations\/credentials$/)).toEqual([BIRCH]);
 });
+
+it("keeps one that is made late in the organization it was made in", async () => {
+  let know = (_id: string) => {};
+  let make = () => {};
+  const held = new Promise<void>((resolve) => {
+    make = resolve;
+  });
+  let made: Promise<unknown> | undefined;
+  server.use(
+    http.post("*/api/integrations/stripe/credentials", async () => {
+      await held;
+      return HttpResponse.json({ ...keyIn(ORG_ID), id: "late", title: "Late" });
+    }),
+  );
+  function MakeLate() {
+    const providers = useContext(CredentialsProvidersContext);
+    return (
+      <button
+        onClick={() => {
+          made = providers?.stripe?.createAPIKeyCredentials({
+            api_key: "a-key-to-test-with",
+            title: "Late",
+          });
+        }}
+      >
+        Make one slowly
+      </button>
+    );
+  }
+  function Workflow() {
+    const [organizationID, setOrganizationID] = useState(ORG_ID);
+    know = setOrganizationID;
+    return (
+      <CredentialsOfOrganization organizationID={organizationID}>
+        <Keys />
+        <MakeLate />
+      </CredentialsOfOrganization>
+    );
+  }
+  render(
+    <CredentialsProvider>
+      <Workflow />
+    </CredentialsProvider>,
+  );
+  try {
+    expect(await screen.findByText(`A key in ${ORG_ID}`)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Make one slowly" }));
+    act(() => know(CEDAR));
+    expect(await screen.findByText(`A key in ${CEDAR}`)).toBeDefined();
+  } finally {
+    make();
+  }
+  await act(async () => void (await made));
+  expect(screen.queryByText("Late")).toBeNull();
+});
+
+function Pinned({ request }: { request?: RequestInit }) {
+  const pin = usePinToConnectionsOrg();
+  return <p>{new Headers(pin(request).headers).get("X-Org-Id")}</p>;
+}
+
+it.each([
+  ["its own", undefined, ORG_ID],
+  ["the same one", { headers: { "X-Org-Id": ORG_ID } }, ORG_ID],
+  ["another one", { headers: { "x-org-id": CEDAR } }, CEDAR],
+])(
+  "names one organization where a request names %s",
+  (_, request, expected) => {
+    renderInAcme(<Pinned request={request} />);
+    expect(screen.getByText(expected)).toBeDefined();
+  },
+);

@@ -22,19 +22,18 @@ export function usePinToConnectionsOrg() {
   const orgID = useContext(ConnectionsOrgContext);
   // The same function for the same organization, for callers with dependencies.
   return useCallback(
-    (request?: RequestInit) =>
-      pinToOpenOrg(
-        orgID
-          ? {
-              ...request,
-              headers: {
-                [ORG_HEADER_NAME]: orgID,
-                [TEAM_HEADER_NAME]: "",
-                ...Object.fromEntries(new Headers(request?.headers)),
-              },
-            }
-          : request,
-      ),
+    (request?: RequestInit) => {
+      if (!orgID) return pinToOpenOrg(request);
+      const headers = new Headers({
+        [ORG_HEADER_NAME]: orgID,
+        [TEAM_HEADER_NAME]: "",
+      });
+      // What a request names itself wins, in whatever case it is written.
+      new Headers(request?.headers).forEach((value, name) =>
+        headers.set(name, value),
+      );
+      return pinToOpenOrg({ ...request, headers });
+    },
     [orgID],
   );
 }

@@ -217,15 +217,8 @@ export function CredentialsOfOrganization({
   const outerProviders = useContext(CredentialsProvidersContext);
 
   const elsewhereID = isElsewhere ? organizationID : null;
-  const [providers, setProviders] =
-    useState<CredentialsProvidersContextType | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [shownOrgID, setShownOrgID] = useState(elsewhereID);
-  if (shownOrgID !== elsewhereID) {
-    setShownOrgID(elsewhereID);
-    setProviders(null);
-    setLoadFailed(false);
-  }
+  const [read, setRead] = useState(() => nothingRead(elsewhereID));
+  if (read.orgID !== elsewhereID) setRead(nothingRead(elsewhereID));
   const [actions, setActions] = useState<CredentialsActions | null>(null);
 
   return (
@@ -235,8 +228,7 @@ export function CredentialsOfOrganization({
         <CredentialsReader
           key={elsewhereID}
           organizationID={elsewhereID}
-          setProviders={setProviders}
-          setLoadFailed={setLoadFailed}
+          setRead={setRead}
           setActions={setActions}
         />
       ) : null}
@@ -244,10 +236,10 @@ export function CredentialsOfOrganization({
         value={elsewhereID ? actions : outerActions}
       >
         <CredentialsLoadFailedContext.Provider
-          value={elsewhereID ? loadFailed : outerLoadFailed}
+          value={elsewhereID ? read.loadFailed : outerLoadFailed}
         >
           <CredentialsProvidersContext.Provider
-            value={elsewhereID ? providers : outerProviders}
+            value={elsewhereID ? read.providers : outerProviders}
           >
             {children}
           </CredentialsProvidersContext.Provider>
@@ -257,12 +249,55 @@ export function CredentialsOfOrganization({
   );
 }
 
-interface ReaderProps extends ScopedCredentialsArgs {
+interface ReadElsewhere {
+  /** Whose connections these are. */
+  orgID: string | null;
+  providers: CredentialsProvidersContextType | null;
+  loadFailed: boolean;
+}
+
+function nothingRead(orgID: string | null): ReadElsewhere {
+  return { orgID, providers: null, loadFailed: false };
+}
+
+interface ReaderProps {
+  organizationID: string;
+  setRead: Dispatch<SetStateAction<ReadElsewhere>>;
   setActions: (actions: CredentialsActions) => void;
 }
 
-function CredentialsReader({ setActions, ...args }: ReaderProps) {
-  const actions = useScopedCredentials(args);
+/** Keeps to its own organization's: what it began can end after another one's
+ *  took the place. */
+function CredentialsReader({
+  organizationID,
+  setRead,
+  setActions,
+}: ReaderProps) {
+  const setProviders = useCallback(
+    (next: SetStateAction<CredentialsProvidersContextType | null>) =>
+      setRead((read) =>
+        read.orgID === organizationID
+          ? {
+              ...read,
+              providers:
+                typeof next === "function" ? next(read.providers) : next,
+            }
+          : read,
+      ),
+    [organizationID, setRead],
+  );
+  const setLoadFailed = useCallback(
+    (loadFailed: boolean) =>
+      setRead((read) =>
+        read.orgID === organizationID ? { ...read, loadFailed } : read,
+      ),
+    [organizationID, setRead],
+  );
+  const actions = useScopedCredentials({
+    organizationID,
+    setProviders,
+    setLoadFailed,
+  });
   useEffect(() => setActions(actions), [setActions, actions]);
   return null;
 }
@@ -298,7 +333,7 @@ interface ScopedCredentialsArgs {
   setProviders: Dispatch<
     SetStateAction<CredentialsProvidersContextType | null>
   >;
-  setLoadFailed: Dispatch<SetStateAction<boolean>>;
+  setLoadFailed: (loadFailed: boolean) => void;
 }
 
 /** Reads the person's connections in one organization and keeps them up to
