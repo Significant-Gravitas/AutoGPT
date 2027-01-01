@@ -128,7 +128,9 @@ def transaction_scope_offences(
     offences: dict[int, str] = {}
     for body, bound in _transaction_scopes(_parsed(path)):
         for line, reason in _scan(module, body, bound, frozenset(), root):
-            offences.setdefault(line, f"{path.relative_to(root)}:{line} {reason}")
+            offences.setdefault(
+                line, f"{path.relative_to(root).as_posix()}:{line} {reason}"
+            )
     return [offences[line] for line in sorted(offences)]
 
 
