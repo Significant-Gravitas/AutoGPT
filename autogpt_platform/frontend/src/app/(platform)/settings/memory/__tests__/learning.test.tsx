@@ -11,6 +11,7 @@ import {
 } from "vitest";
 
 import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
@@ -285,19 +286,33 @@ describe("Settings memory page — learning", () => {
     );
   });
 
-  it("decides nothing while the organization's plan has stopped, and says so", async () => {
+  it("decides nothing and starts no chat once the organization's plan has ended, and says so once", async () => {
     openCompany();
     onTestFinished(leaveCompany);
     servePlan("ended");
     render(<SettingsMemoryPage />);
 
     expect(await screen.findByText(/^Acme's plan ended on/)).toBeDefined();
-    for (const name of ["Keep current", "Apply change"]) {
-      expect(screen.getByRole("button", { name })).toHaveProperty(
-        "disabled",
-        true,
-      );
-    }
+    await screen.findByRole("button", { name: "Apply change" });
+    expect(whatIsOff()).toEqual([
+      "View my summary",
+      "Forget a topic…",
+      "Keep current",
+      "Apply change",
+    ]);
+    expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
+  });
+
+  it("starts a chat on the person's own AI connection without a plan, and decides nothing", async () => {
+    openCompany();
+    onTestFinished(leaveCompany);
+    servePlan("none", { hasOwnConnection: true });
+    render(<SettingsMemoryPage />);
+
+    expect(await screen.findByText(/^Acme has no plan yet/)).toBeDefined();
+    await waitFor(() =>
+      expect(whatIsOff()).toEqual(["Keep current", "Apply change"]),
+    );
   });
 
   it("opens a personal skill's exact version from history and restores it without an expert id", async () => {
