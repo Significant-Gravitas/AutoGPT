@@ -134,8 +134,23 @@ export function readRun({ run, messages, isFromStart, labels }: ReadArgs) {
   };
 }
 
+// A line that opens or closes a block of code.
+const FENCE = /^[ \t]*(?:`{3,}[^`\n]*|~{3,}.*)$/m;
+
+/** On one line, with code as it was written. What is nothing but marks stays as
+ *  it is. */
 function toPlainText(markdown: string) {
-  return stripMarkdownForSpeech(markdown).replace(/\s+/g, " ").trim();
+  const line = markdown
+    .split(FENCE)
+    .map((text, index) =>
+      index % 2 === 0 ? stripMarkdownForSpeech(text) : text,
+    )
+    .join(" ");
+  return toOneLine(line) || toOneLine(markdown);
+}
+
+function toOneLine(text: string) {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function sayText(text: string, index: number): ChainRow[] {
