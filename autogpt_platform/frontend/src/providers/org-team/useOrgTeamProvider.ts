@@ -5,6 +5,7 @@ import {
   selectIsSessionUnknown,
   useAuthStore,
 } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import {
   resetQueriesForFirstOrganization,
@@ -177,6 +178,7 @@ export function useOrgTeamProvider() {
       isUntouched.current = false;
       personalScope.current = null;
       personalLookup.current = null;
+      earlyList.current = null;
       useOrgTeamStore.getState().dropScope();
       useOrgTeamStore.getState().clearContext();
     }
@@ -187,7 +189,11 @@ export function useOrgTeamProvider() {
     if (!collaborationReady) {
       void lookUpPersonalWorkspace(lookupKey);
       const { personalOrgID } = useOrgTeamStore.getState();
-      const isForCompany = readRememberedPlace(personalOrgID) === "company";
+      // While staff act as somebody else, this browser says nothing of where
+      // that person was.
+      const isForCompany =
+        !ImpersonationState.get() &&
+        readRememberedPlace(personalOrgID) === "company";
       if (isForCompany && earlyList.current?.key !== lookupKey) {
         earlyList.current = { key: lookupKey, answer: fetchOrgList() };
       }

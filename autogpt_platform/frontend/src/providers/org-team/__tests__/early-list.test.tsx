@@ -2,6 +2,7 @@ import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/fe
 import { Providers } from "@/app/providers";
 import { ACCOUNT_CLOSED_PATH } from "@/lib/auth/closed-account";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -221,6 +222,17 @@ it.each([
   ["their own place was", () => storage.set(Key.ACTIVE_ORG, OWN.id)],
 ])("waits for the flags where %s", async (_, remember) => {
   remember();
+  await openPage();
+  expect(askedFor).toEqual([]);
+
+  act(() => answerFlags(true));
+
+  await until(() => expect(askedFor).toEqual(["sam"]));
+});
+
+it("waits for the flags while staff act as somebody else", async () => {
+  rememberAcme();
+  vi.spyOn(ImpersonationState, "get").mockReturnValue("sam");
   await openPage();
   expect(askedFor).toEqual([]);
 
