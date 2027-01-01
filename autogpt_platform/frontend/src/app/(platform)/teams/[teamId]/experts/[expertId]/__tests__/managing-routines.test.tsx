@@ -996,6 +996,157 @@ describe("Managing the routines of a team's expert", () => {
     });
   });
 
+  describe("for somebody who has set no time zone, in New York", () => {
+    let stored: string;
+
+    /** As the server keeps it, which reads a time it is sent in UTC without one. */
+    function serveUnsetZone(isSaved = true) {
+      stored = "not-set";
+      const resolved = Intl.DateTimeFormat().resolvedOptions();
+      const browser = vi
+        .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+        .mockReturnValue({ ...resolved, timeZone: "America/New_York" });
+      onTestFinished(() => browser.mockRestore());
+      server.use(
+        http.get("*/api/auth/user/timezone", () =>
+          HttpResponse.json({ timezone: stored }),
+        ),
+        http.post("*/api/auth/user/timezone", async ({ request }) => {
+          if (!isSaved) {
+            return HttpResponse.json({ detail: "Down" }, { status: 500 });
+          }
+          ({ timezone: stored } = (await request.json()) as {
+            timezone: string;
+          });
+          return HttpResponse.json({ timezone: stored });
+        }),
+        http.post(ROUTINES_URL, async ({ request }) => {
+          const wanted = await note("add", request);
+          const timezone = stored === "not-set" ? "UTC" : stored;
+          const added = off("New", { ...wanted, id: "new", timezone });
+          routines = [...routines, added];
+          return HttpResponse.json(added);
+        }),
+      );
+    }
+
+    async function openAdding() {
+      renderPage();
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a routine" }),
+      );
+      const form = within(await findDialog("Add a routine"));
+      await userEvent.type(form.getByLabelText("Name"), "Weekly look");
+      await userEvent.type(
+        form.getByLabelText("What should Maria do?"),
+        "Read the site.",
+      );
+      return form;
+    }
+
+    it("means 9:00 by the clock they see", async () => {
+      serveUnsetZone();
+      const form = await openAdding();
+      expect(
+        await form.findByText(
+          /^Times are in your time zone, America\/New_York\./,
+        ),
+      ).toBeDefined();
+      const add = form.getByRole("button", { name: "Add routine" });
+      await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(add);
+      await findDialog("Switch on “Weekly look”?");
+      expect(routines).toMatchObject([
+        { crons: ["0 9 * * *"], timezone: "America/New_York" },
+      ]);
+    });
+
+    it("takes no time when that can't be saved", async () => {
+      serveUnsetZone(false);
+      const form = await openAdding();
+      expect(
+        await form.findByText(
+          "Couldn't load your time zone, so no time can be set.",
+        ),
+      ).toBeDefined();
+      expect(
+        form
+          .getByRole("button", { name: "Add routine" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+
+    it("leaves their profile alone until they set a time", async () => {
+      serveUnsetZone();
+      routines = [routine("Links")];
+      renderPage("?tab=routines&routine=Links");
+      await userEvent.click(
+        within(await findDialog("Links")).getByRole("button", {
+          name: "Change",
+        }),
+      );
+      const form = within(await findDialog("Change “Links”"));
+      await userEvent.type(form.getByLabelText("Name"), " check");
+      await userEvent.click(form.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(stored).toBe("not-set");
+    });
+  });
+
+  it("keeps the time that was picked while the other kind is looked at", async () => {
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a routine" }),
+    );
+    const form = within(await findDialog("Add a routine"));
+    await userEvent.type(form.getByLabelText("Name"), "Weekly look");
+    await userEvent.type(
+      form.getByLabelText("What should Maria do?"),
+      "Read the site.",
+    );
+    await form.findByRole("tab", { name: "Once" });
+    await pickHour("5");
+    await userEvent.click(form.getByRole("tab", { name: "Once" }));
+    await form.findByLabelText("Day and time");
+    await userEvent.click(form.getByRole("tab", { name: "Repeats" }));
+    expect(document.getElementById("time-hour")?.textContent).toBe("5");
+    await userEvent.click(form.getByRole("button", { name: "Add routine" }));
+    await waitFor(() =>
+      expect(sent).toMatchObject([{ body: { crons: ["0 5 * * *"] } }]),
+    );
+  });
+
+  it("begins with the kind of time the routine has by now", async () => {
+    routines = [routine("Links")];
+    const readAgain = renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Change" }),
+    );
+    const form = within(await findDialog("Change “Links”"));
+    put("Links", {
+      crons: [],
+      timezone: null,
+      run_at: new Date(Date.now() + 30 * 86_400_000),
+      version: "v2",
+    });
+    await readAgain();
+    await form.findByText(/^Once, on/);
+    await userEvent.click(
+      form.getByRole("button", { name: "Change the time" }),
+    );
+    expect(
+      (await form.findByRole("tab", { name: "Once" })).getAttribute(
+        "aria-selected",
+      ),
+    ).toBe("true");
+    // Nothing was changed yet.
+    expect(
+      form
+        .getByRole("button", { name: "Save changes" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
   it.each([
     ["Add a routine", "Add routine", null],
     ["Switch on “Report”?", "Switch it on", "Report"],

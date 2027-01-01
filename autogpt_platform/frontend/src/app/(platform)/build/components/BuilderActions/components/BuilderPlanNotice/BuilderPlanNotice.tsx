@@ -1,12 +1,9 @@
-import { PlanRenewalAction } from "@/app/(platform)/components/OrgPlanBanner/components/PlanRenewalAction/PlanRenewalAction";
-import { getBannerCopy } from "@/app/(platform)/components/OrgPlanBanner/helpers";
 import {
   planLineSentence,
   unsavedWorkSentence,
 } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { PlanLink } from "@/app/(platform)/components/PlanLine/PlanLink";
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
-import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Text } from "@/components/atoms/Text/Text";
 import type { StoppedPlan } from "@/services/org-team/plan-status";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
@@ -14,15 +11,13 @@ import { useUnsavedWork } from "../../../../hooks/useUnsavedWork";
 
 interface Props {
   organizationID: string | null;
-  status: OrgPlanStatus | null;
 }
 
 // The plan's line, compact above the builder's toolbar, once the plan has
-// stopped. Before that, the organization banner's warning and its grace days.
-export function BuilderPlanNotice({ organizationID, status }: Props) {
+// stopped.
+export function BuilderPlanNotice({ organizationID }: Props) {
   const { stoppedPlan, orgName } = useOrgWork(organizationID);
-  const copy = !stoppedPlan && status ? getBannerCopy(status) : null;
-  if (!stoppedPlan && !copy) return null;
+  if (!stoppedPlan) return null;
 
   return (
     <div
@@ -38,19 +33,12 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
         align="center"
         className="text-balance"
       >
-        {stoppedPlan ? (
-          <>
-            <StoppedSentence
-              plan={stoppedPlan}
-              orgName={orgName}
-              organizationID={organizationID}
-            />{" "}
-            <PlanLink plan={stoppedPlan} organizationID={organizationID} />
-          </>
-        ) : (
-          copy?.message
-        )}
-        {copy?.action ? <PlanRenewalAction action={copy.action} /> : null}
+        <StoppedSentence
+          plan={stoppedPlan}
+          orgName={orgName}
+          organizationID={organizationID}
+        />{" "}
+        <PlanLink plan={stoppedPlan} organizationID={organizationID} />
       </Text>
     </div>
   );

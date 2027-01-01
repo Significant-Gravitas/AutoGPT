@@ -151,7 +151,10 @@ export function useRoutineForm({
       stops,
     },
     isTimeOpen,
-    openTime: () => setOpened({ routine }),
+    openTime: () => {
+      setOpened({ routine });
+      setIsOnce(!!routine?.run_at);
+    },
     keepTime: () => {
       setOpened(null);
       setIsOnce(!!routine?.run_at);

@@ -95,13 +95,6 @@ export function msUntilPlanReturns(
   return Math.min(DAY_MS, ...ahead);
 }
 
-// Why Run, Schedule and Otto's chat are off while the organization is
-// read-only: the same words its banner starts with.
-export function readOnlyReason(status: OrgPlanStatus) {
-  const ended = status.ends_at ? ` on ${formatPlanDay(status.ends_at)}` : "";
-  return `${status.org_name}'s plan ended${ended}. Workflows and chats are read-only until it's renewed.`;
-}
-
 // For words alone: in the grace days it has ended too, and everything still
 // works. What is switched off goes by `hasStopped`, or `useOrgWork`.
 export function hasPlanEnded({ state }: OrgPlanResponse) {
