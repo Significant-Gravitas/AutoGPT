@@ -286,6 +286,23 @@ async def require_may_change(
         raise NotAuthorizedError(EXPERT_HAS_IT)
 
 
+async def may_update(entry: LibraryAgent, user_id: str) -> bool | None:
+    """Whether *user_id* may change the version and settings of a shared *entry*, by what
+    a change asks: their role there, and whether they manage the team's experts when one
+    of those has it. None for a person's own."""
+    if not ownership.is_shared(entry.ownerType):
+        return None
+    if await ownership.shared_role_refusal(
+        user_id, entry.organizationId, entry.teamId, ownership.SharedAction.EDIT
+    ):
+        return False
+    try:
+        await require_may_change(entry, user_id)
+    except NotAuthorizedError:
+        return False
+    return True
+
+
 async def settings_experts_run_with(
     tx: prisma.Prisma, entries: list[LibraryAgent]
 ) -> GraphSettings | None:

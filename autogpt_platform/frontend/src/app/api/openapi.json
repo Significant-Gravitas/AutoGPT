@@ -20324,6 +20324,66 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{run_id}": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Get a run of a team expert's routine",
+        "description": "One run by its id, as the list has it. For the team.",
+        "operationId": "get_team_expert_run",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Run Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRun" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages": {
       "get": {
         "tags": ["v2", "orgs", "experts"],
@@ -39124,6 +39184,11 @@
             "title": "Can Delete",
             "description": "Whether the reader may delete it; null where it wasn't checked"
           },
+          "can_update": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Can Update",
+            "description": "For an entry that a team or the organization keeps, read on its own: whether the reader may move it to another version and change its settings, for everyone there. Null for a person's own, and in a list"
+          },
           "is_hidden": {
             "type": "boolean",
             "title": "Is Hidden",
@@ -50124,6 +50189,11 @@
             "enum": ["running", "succeeded", "failed"],
             "title": "Status"
           },
+          "started": {
+            "type": "boolean",
+            "title": "Started",
+            "description": "False for one that should have run and never started: it was never a chat, and 'reason' says why. One that started stays so once its chat is deleted."
+          },
           "reason": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Reason",
@@ -50163,6 +50233,7 @@
           "routine_id",
           "title",
           "status",
+          "started",
           "reason",
           "started_at",
           "ended_at",
@@ -50183,7 +50254,7 @@
           "did_not_run": {
             "type": "integer",
             "title": "Did Not Run",
-            "description": "Those of them that never started, for a reason the list gives."
+            "description": "Those of them whose 'started' is false in the list."
           }
         },
         "type": "object",
@@ -50344,7 +50415,7 @@
           "workflow_count": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Workflow Count",
-            "description": "With detail=full: how many workflows the team has; null for a team whose workflows the caller may not view."
+            "description": "How many workflows the team has: for a single team, and in the list with detail=full; null for a team whose workflows the caller may not view."
           },
           "admins": {
             "anyOf": [

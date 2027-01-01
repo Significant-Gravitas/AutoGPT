@@ -650,12 +650,14 @@ async def _get_checked_library_agent(
         store_version_ids,
         sub_graphs,
         deletable,
+        updatable,
         settings,
     ) = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
         shared_entries.deletable_entries([library_agent], user_id),
+        shared_entries.may_update(library_agent, user_id),
         settings_if_archived(library_agent, user_id),
     )
 
@@ -671,6 +673,7 @@ async def _get_checked_library_agent(
                 (library_agent.agentGraphId, library_agent.agentGraphVersion)
             ),
             can_delete=deletable.get(library_agent.id),
+            can_update=updatable,
         )
         return shown.model_copy(update=settings) if settings else shown
 

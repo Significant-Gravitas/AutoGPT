@@ -79,6 +79,17 @@ async def test_it_counts_the_runs_of_the_list_since_then(
     assert await _count(api, scene, expert_id) == (4, 1)
     assert await _count(api, scene, expert_id, days=10) == (5, 1)
 
+    # By what the list says of each. One whose chat is deleted has started all the same.
+    async def started() -> list[bool]:
+        runs = await _runs(api, scene, expert_id, scene.member)
+        return sorted(run["started"] for run in runs)
+
+    assert await started() == [False, True, True, True, True]
+    await db.chatmessage.delete_many(where={"sessionId": old.session_id})
+    await db.chatsession.delete(where={"id": old.session_id})
+    assert await started() == [False, True, True, True, True]
+    assert await _count(api, scene, expert_id, days=10) == (5, 1)
+
     # They stay when the routine is removed, in the list and in the count.
     removed = await api.delete(
         scene.experts(f"/{expert_id}/routines/{routine.id}"),

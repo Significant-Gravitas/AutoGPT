@@ -184,6 +184,7 @@ async def get_team(
             can_manage_workspaces=check_org_permission(
                 live_ctx, OrgAction.MANAGE_WORKSPACES
             ),
+            detail_for=live_ctx,
         )
 
 

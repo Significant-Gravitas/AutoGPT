@@ -51,6 +51,11 @@ class TeamExpertRun(BaseModel):
     routine_id: str
     title: str = Field(description="The routine's, as it is called now.")
     status: RoutineRunStatus
+    started: bool = Field(
+        description="False for one that should have run and never started: it was never "
+        "a chat, and 'reason' says why. One that started stays so once its chat is "
+        "deleted."
+    )
     reason: str | None = Field(
         description="Why it failed or didn't run, or what it went ahead without."
     )
@@ -81,7 +86,7 @@ class TeamExpertRunList(BaseModel):
 class TeamExpertRunCount(BaseModel):
     runs: int = Field(description="As many as the list has since then.")
     did_not_run: int = Field(
-        description="Those of them that never started, for a reason the list gives."
+        description="Those of them whose 'started' is false in the list."
     )
 
 
@@ -110,7 +115,8 @@ async def count_team_runs(
     return counted
 
 
-# The entries `list_team_runs` lists, without those it can't read.
+# The entries `_listed` finds, without those the list can't read, and of them those
+# that `_has_started` says no to.
 _COUNT_RUNS = """
     SELECT COUNT(*)::int AS runs,
         (COUNT(*) FILTER (WHERE "eventType" = $4))::int AS did_not_run
@@ -142,16 +148,7 @@ async def list_team_runs(
         NotAuthorizedError: they aren't in the team.
     """
     await _require_reader(user_id, organization_id, team_id, expert_id)
-    where: ActivityEventWhereInput = {
-        "expertId": expert_id,
-        "category": ActivityEventCategory.RUN,
-        # One entry for each run: its start, or its end if it never had a chat.
-        # `_COUNT_RUNS` counts the same ones: change both together.
-        "OR": [
-            {"eventType": RUN_STARTED},
-            {"eventType": RUN_FINISHED, "sessionId": None},
-        ],
-    }
+    where = _listed(expert_id)
     if routine_id is not None:
         where["objectId"] = routine_id
     # Only from a run of this list: from any other it would start anywhere in it.
@@ -172,6 +169,29 @@ async def list_team_runs(
         has_more=has_more,
         next_before=firsts[-1].id if has_more else None,
     )
+
+
+async def get_team_run(
+    user_id: str, organization_id: str, team_id: str, expert_id: str, run_id: str
+) -> TeamExpertRun:
+    """One run, as the list has it.
+
+    Raises:
+        NotFoundError: the list has no such run, for whatever reason: in the same words
+            also when *user_id* may not see the team or the expert.
+        NotAuthorizedError: as for the list, they only look at the team.
+    """
+    try:
+        await _require_reader(user_id, organization_id, team_id, expert_id)
+    except NotFoundError:
+        raise NotFoundError(RUN_NOT_FOUND) from None
+    row = await prisma.models.ActivityEvent.prisma().find_first(
+        where={"AND": [{"id": run_id}, _listed(expert_id)]}
+    )
+    runs = await _runs(expert_id, [ActivityEvent.from_db(row)]) if row else []
+    if not runs:
+        raise NotFoundError(RUN_NOT_FOUND)
+    return runs[0]
 
 
 async def read_team_run(
@@ -204,6 +224,24 @@ async def read_team_run(
     if page is None:
         raise NotFoundError(RUN_NOT_FOUND)
     return page
+
+
+def _listed(expert_id: str) -> ActivityEventWhereInput:
+    """One entry for each run of the expert: its start, or its end if it never started.
+    `_COUNT_RUNS` counts the same ones: change both together."""
+    return {
+        "expertId": expert_id,
+        "category": ActivityEventCategory.RUN,
+        "OR": [
+            {"eventType": RUN_STARTED},
+            {"eventType": RUN_FINISHED, "sessionId": None},
+        ],
+    }
+
+
+def _has_started(first: ActivityEvent) -> bool:
+    """By a run's first entry (`_listed`), which stays as it was when its chat goes."""
+    return first.event_type == RUN_STARTED
 
 
 async def _require_reader(
@@ -258,6 +296,7 @@ async def _runs(expert_id: str, firsts: list[ActivityEvent]) -> list[TeamExpertR
                 routine_id=first.object_id,
                 title=titles.get(first.object_id) or first.title,
                 status=run.status,
+                started=_has_started(first),
                 reason=run.reason,
                 started_at=run.started_at,
                 ended_at=run.ended_at,
