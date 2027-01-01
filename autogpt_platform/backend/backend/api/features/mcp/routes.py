@@ -58,6 +58,10 @@ from backend.integrations.credential_lease import (
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
+from backend.integrations.oauth.base import (
+    SIGN_IN_NO_LONGER_VALID,
+    SIGN_IN_NOT_FINISHED,
+)
 from backend.integrations.providers import ProviderName
 from backend.util.product_analytics import track_integration_connected
 from backend.util.request import (
@@ -554,7 +558,7 @@ async def mcp_oauth_callback(
     if not valid_state:
         raise fastapi.HTTPException(
             status_code=400,
-            detail="Invalid or expired state token.",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
 
     async with oauth_credential_scope(user_id, valid_state):
@@ -602,10 +606,17 @@ async def mcp_oauth_callback(
                 request.code, valid_state.scopes, valid_state.code_verifier
             )
         except Exception as e:
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail=f"OAuth token exchange failed: {e}",
+            # Not the error's own text, which quotes the server's answer.
+            failure = type(e).__name__
+            if isinstance(e, (HTTPClientError, HTTPServerError)):
+                failure = f"{failure} {e.status_code}"
+            logger.warning(
+                "MCP token exchange failed for "
+                f"{server_host(meta['server_url'])}: {failure}"
             )
+            raise fastapi.HTTPException(
+                status_code=400, detail=SIGN_IN_NOT_FINISHED
+            ) from e
 
         # Enrich credential metadata for future lookup and token refresh
         if credentials.metadata is None:

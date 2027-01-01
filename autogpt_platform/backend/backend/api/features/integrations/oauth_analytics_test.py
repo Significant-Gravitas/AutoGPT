@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from backend.api.features.integrations.router import router
 from backend.data.model import OAuth2Credentials, OAuthState
+from backend.integrations.oauth.base import SignInAdvice
 from backend.util import posthog_client
 
 app = fastapi.FastAPI()
@@ -176,6 +177,26 @@ class TestOAuthExchangeFailed:
         assert failure["failure_class"] == "token_exchange"
         assert failure["status_code"] == 400
         assert failure["detail"] == "ValueError: (invalid_grant) Missing code verifier."
+        # The person reads what it means for them, and nothing of the service's.
+        assert resp.json()["detail"] == (
+            "We couldn't finish the sign-in, so nothing changed. Please try again."
+        )
+
+    def test_what_the_person_can_put_right_is_shown_to_them(self, capture: Mock):
+        advice = "No Page was shared. Connect again, and select the Page."
+        exchange = AsyncMock(side_effect=SignInAdvice(advice))
+        with (
+            patch(
+                f"{ROUTER}._get_provider_oauth_handler",
+                return_value=_handler(exchange),
+            ),
+            patch(f"{ROUTER}.creds_manager") as mock_mgr,
+        ):
+            mock_mgr.store.verify_state_token = AsyncMock(return_value=_state())
+            resp = _post_callback()
+
+        assert (resp.status_code, resp.json()["detail"]) == (400, advice)
+        assert _only_failure(capture)["detail"] == f"SignInAdvice: {advice}"
 
     def test_token_exchange_detail_hides_client_secret_and_code_verifier(
         self, capture: Mock

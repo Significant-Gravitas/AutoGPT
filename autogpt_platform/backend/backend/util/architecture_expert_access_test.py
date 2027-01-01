@@ -70,7 +70,7 @@ _OWNER_ALONE = {
     "api/features/experts/experts_db.py: remove_expert_skill_name",
     "api/features/experts/experts_db.py: resolve_expert_for_graph",
     "api/features/experts/credentials.py: _owned_expert",
-    "api/features/experts/raise_attachments.py: _install_marketplace_workflow_once_locked",
+    "api/features/experts/raise_attachments.py: _install_marketplace_workflow_once",
     "api/features/experts/routines.py: _owner_where",
     "api/features/experts/routines.py: _owned_owner",
     "api/features/experts/routines.py: create_routine",
