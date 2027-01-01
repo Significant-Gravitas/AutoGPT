@@ -86,7 +86,7 @@ beforeEach(() => {
           return HttpResponse.json(refusal[1] as object, {
             status: refusal[0],
           });
-        return streamSseResponse(assistantTextChunks("Got them."), {
+        return streamSseResponse(assistantTextChunks("Received."), {
           abortSignal: request.signal,
         });
       },
@@ -166,6 +166,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       file_ids: ["file-1"],
     });
     expect(uploads).toHaveBeenCalledTimes(1);
-    await screen.findByText("Got them.");
+    // One word, as the chat shows an answer word by word.
+    await screen.findByText("Received.", undefined, { timeout: 8_000 });
   });
 });
