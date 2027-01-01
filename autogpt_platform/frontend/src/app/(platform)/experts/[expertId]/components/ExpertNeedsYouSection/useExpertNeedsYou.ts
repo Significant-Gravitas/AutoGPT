@@ -22,10 +22,11 @@ export function useExpertNeedsYou({ expertId }: Args) {
   });
   const items = dashboardQuery.data ?? EMPTY;
   const held = useHeldReview({ items });
-  const carousel = useReviewCarousel({ rows: held.rows, held });
+  const carousel = useReviewCarousel({ rows: held.ordered, held });
 
   return {
-    rows: held.rows,
+    ...held.split(held.rows),
+    isEmpty: held.rows.length === 0,
     pendingCount: held.pendingCount,
     pendingIDs,
     decide,

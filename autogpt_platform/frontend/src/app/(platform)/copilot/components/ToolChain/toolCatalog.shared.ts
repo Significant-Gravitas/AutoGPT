@@ -45,6 +45,9 @@ export interface ToolMeta {
   done: ToolLabel;
   /** Appended to the done label when a lookup finds nothing ("none yet"). */
   empty?: string;
+  /** Replaces the done label when the tool answers `no_results`: it said why
+   *  it did not do the work, so the done label would claim it did. */
+  declined?: string;
   subject?: (input: ToolInput, context: ToolDisplayContext) => string | null;
 }
 

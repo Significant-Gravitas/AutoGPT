@@ -22,6 +22,7 @@ import {
   mail,
   referenceCard,
   mcpTool,
+  realCard,
   realCardSchemaHandler,
   realCards,
   shell,
@@ -147,7 +148,7 @@ const STOPPED_PART = (stopped: string, command: string): MessagePart =>
       tool_name: "bash_exec",
       review_id: null,
       stopped,
-      ask: "Run a command in the sandbox",
+      ask: "Run a command on a cloud computer",
     },
   }) as MessagePart;
 
@@ -455,6 +456,7 @@ function homeRow(
           primary_action: { label: action, href: "/copilot?sessionId=s1" },
         }}
         isProcessing={false}
+        offReason={null}
         onDecision={() => undefined}
       />
     </div>
@@ -502,9 +504,29 @@ export const RealPostToX = realStory("Post To X");
 export const RealWorkflow = realStory("Workflow");
 export const RealSandboxCommand = realStory("Sandbox Command");
 export const RealCheckedCommand = realStory("Checked Command");
+export const RealExplainedCommand = realStory("Explained Command");
+export const RealCommandThatRunsAFile = realStory("Command That Runs A File");
+// Nobody has looked at the file that it runs, and that is said beside the words.
+export const RealUncheckedCommand = realStory("Unchecked Command");
+export const RealExplainedCodeStep = realStory("Explained Code Step");
+export const RealExplainedOutsideTool = realStory("Explained Outside Tool");
+export const RealCommandWithoutWords = realStory("Command Without Words");
+export const RealBrowserForm = realStory("Browser Form");
 export const RealGmailNewsletter = realStory("Gmail Newsletter");
 // A step of a workflow Otto started, parked on its own review: its card in the chat.
 export const RealWorkflowStep = realStory("Workflow Step");
+
+// From four cards up each is a line, which says what its command does.
+export const RealCommandsInALongList: Story = {
+  args: queueOf(
+    [
+      "Explained Command",
+      "Command That Runs A File",
+      "Command Without Words",
+      "Gmail Send",
+    ].map(realCard),
+  ),
+};
 
 // One turn's three real cards. Review all opens Home's dialog over them; once
 // one is answered, Close and continue starts the turn and folds the box.

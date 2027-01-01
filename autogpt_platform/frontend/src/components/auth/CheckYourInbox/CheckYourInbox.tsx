@@ -54,7 +54,7 @@ export function CheckYourInbox({
         <span className="font-medium break-all text-foreground-base">
           {email}
         </span>
-        . Open the link in it to {copy.action}.
+        . {copy.instruction}
       </Text>
 
       <Text variant="small" tone="muted" className="mt-2">

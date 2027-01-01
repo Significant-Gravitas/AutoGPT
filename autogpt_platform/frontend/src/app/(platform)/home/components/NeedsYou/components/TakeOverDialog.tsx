@@ -2,12 +2,19 @@ import { useListTeamExpertRoutines } from "@/app/api/__generated__/endpoints/exp
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
+import {
+  describeOnce,
+  hasPassed,
+  proposeNewTime,
+} from "@/services/experts/routine-once";
 import { useState } from "react";
+import type { TakeOver } from "../useTeamExpertAction";
 
 interface Props {
   action: HomeTeamExpertAction;
@@ -15,7 +22,7 @@ interface Props {
   isPending: boolean;
   onOpenChange: (open: boolean) => void;
   /** Takes over the routine as it is shown, and says whether that worked. */
-  onTakeOver: (version: string) => Promise<boolean>;
+  onTakeOver: (takeOver: TakeOver) => Promise<boolean>;
 }
 
 /** Shows what the routine does before someone takes responsibility for it: it
@@ -44,14 +51,27 @@ export function TakeOverDialog({
   const routine = query.data;
   const [refused, setRefused] = useState<string | null>(null);
   const hasChanged = !!refused && !!routine && routine.version !== refused;
+  const [picked, setPicked] = useState<string | null>(null);
+  const [isPicking, setIsPicking] = useState(false);
+  // As the routine is now: since Home was read its time may have passed, or
+  // somebody may have moved it.
+  const runAt = routine?.run_at ? new Date(routine.run_at) : null;
+  const needsNewTime = runAt !== null && hasPassed(runAt);
+  const wanted = needsNewTime ? (picked ?? proposeNewTime(runAt)) : "";
+  const newTime = wanted ? new Date(wanted) : undefined;
+  const isTooLate = !!newTime && hasPassed(newTime);
 
   function handleOpenChange(open: boolean) {
-    if (!open) setRefused(null);
+    if (!open) {
+      setRefused(null);
+      setPicked(null);
+      setIsPicking(false);
+    }
     onOpenChange(open);
   }
 
   async function handleTakeOver(version: string) {
-    if (await onTakeOver(version)) return;
+    if (await onTakeOver({ version, newTime })) return;
     setRefused(version);
     await query.refetch();
   }
@@ -86,9 +106,9 @@ export function TakeOverDialog({
                   {routine.crons.map(humanizeCronExpression).join(", ")}
                   {routine.timezone ? ` (${routine.timezone})` : ""}
                 </Text>
-              ) : routine.run_at ? (
+              ) : runAt ? (
                 <Text variant="small" tone="muted">
-                  Once, on {new Date(routine.run_at).toLocaleString()}
+                  {describeOnce(runAt)}
                 </Text>
               ) : null}
               <Text variant="body" weight="medium" className="mt-3">
@@ -103,6 +123,22 @@ export function TakeOverDialog({
               What it does could not be loaded. Close this and try again.
             </Text>
           )}
+          {needsNewTime ? (
+            <DateTimeInput
+              id={`new-time-${action.routine_id}`}
+              label="New time"
+              value={wanted}
+              onChange={(value) => setPicked(value ?? "")}
+              onOpenChange={setIsPicking}
+              // Its outline stands a pixel outside, where a drawer cuts it off.
+              wrapperClassName="mx-px"
+              error={
+                isTooLate && !isPicking
+                  ? "That time has already passed. Give a future one."
+                  : undefined
+              }
+            />
+          ) : null}
         </div>
         <Dialog.Footer>
           <Button
@@ -115,7 +151,7 @@ export function TakeOverDialog({
           <Button
             variant="primary"
             size="small"
-            disabled={!routine}
+            disabled={!routine || (needsNewTime && (!newTime || isTooLate))}
             loading={isPending}
             onClick={() => routine && void handleTakeOver(routine.version)}
           >

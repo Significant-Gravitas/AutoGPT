@@ -30,7 +30,10 @@ import {
   processCredentialDeletion,
   resolveActionTarget,
 } from "./helpers";
-import { getWebhooksLeftNotice } from "@/components/contextual/IntegrationsPanel/helpers";
+import {
+  getAccessLeftNotice,
+  getWebhooksLeftNotice,
+} from "@/components/contextual/IntegrationsPanel/helpers";
 
 export type CredentialsInputState = ReturnType<typeof useCredentialsInput>;
 
@@ -574,10 +577,18 @@ export function useCredentialsInput({
       if (state.shouldUnselectCurrent) {
         handleCredentialChange(undefined);
       }
-      if (state.webhooksLeft) {
+      const accessLeft = state.credentialToDelete
+        ? undefined
+        : getAccessLeftNotice([provider]);
+      const leftBehind = [
+        state.webhooksLeft && getWebhooksLeftNotice([provider]),
+        accessLeft,
+      ].filter(Boolean);
+      if (leftBehind.length > 0) {
         toast({
           title: "Disconnected",
-          description: getWebhooksLeftNotice([provider]),
+          description: leftBehind.join(" "),
+          duration: accessLeft ? Infinity : undefined,
         });
       }
       setDeleteWarningMessage(state.warningMessage);

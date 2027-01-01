@@ -1,9 +1,6 @@
-import { Button } from "@/components/atoms/Button/Button";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDuplicateGraph } from "../../hooks/useDuplicateGraph";
-import { Copy01Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/atoms/Icon/Icon";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { BannerShell } from "./components/BannerShell";
 
@@ -12,10 +9,9 @@ export const READ_ONLY_TITLE =
 
 export function ReadOnlyBanner() {
   const { organizationId } = useBuilderTenantScope();
-  const { teamId, setTeamId, hasTeams, teamsFailed, isReady } =
-    useCreateTeamSelection(organizationId);
+  const teamSelection = useCreateTeamSelection(organizationId);
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
-    useDuplicateGraph(teamId);
+    useDuplicateGraph(teamSelection.teamId);
 
   // Show the Duplicate CTA immediately while we look up the library agent, only
   // falling back to the "add to library" hint once we know it can't be forked.
@@ -31,28 +27,15 @@ export function ReadOnlyBanner() {
       }
     >
       {showDuplicate && (
-        <div className="flex items-center gap-2">
-          <TeamPicker
-            hasTeams={hasTeams}
-            teamsFailed={teamsFailed}
-            value={teamId}
-            onChange={setTeamId}
-            hideLabel
-            label="Duplicate into team"
-            className="!h-9 w-40"
-            wrapperClassName="!mb-0"
-          />
-          <Button
-            variant="primary"
-            size="small"
-            onClick={duplicate}
-            loading={isDuplicating}
-            disabled={!canDuplicate || !isReady}
-            leftIcon={<Icon icon={Copy01Icon} className="size-4" />}
-          >
-            Duplicate
-          </Button>
-        </div>
+        <TeamActionButton
+          action="duplicate"
+          selection={teamSelection}
+          onClick={duplicate}
+          isBusy={isDuplicating}
+          isDisabled={!canDuplicate}
+          size="small"
+          className="max-sm:order-last max-sm:w-full sm:max-w-96"
+        />
       )}
     </BannerShell>
   );

@@ -108,9 +108,77 @@ async def test_a_billing_manager_reads_who_is_invited_as_an_admin_does(
         "expires_at",
         "created_at",
         "team_ids",
+        "invited_by",
+        "invited_by_user_id",
+        "teams",
     }
     for row in await _rows(company):
         assert row.token not in by_billing.text
+
+
+async def test_each_says_who_sent_it_and_names_its_teams(
+    api: httpx.AsyncClient, accounts: Accounts, company: Company
+) -> None:
+    open_team = await accounts.team(company.org_id, company.owner)
+    board = await accounts.team(company.org_id, company.admin)
+    deleted = await accounts.team(company.org_id, company.owner)
+    for team_id, name in ((open_team, "Sales"), (board, "Board"), (deleted, "Old")):
+        await prisma.team.update(where={"id": team_id}, data={"name": name})
+    await prisma.team.update(where={"id": board}, data={"joinPolicy": "PRIVATE"})
+    await prisma.team.update(
+        where={"id": deleted}, data={"archivedAt": datetime.now(UTC)}
+    )
+    elsewhere, _ = await accounts.team_org(company.stranger)
+    other = await accounts.team(elsewhere, company.stranger)
+    await prisma.user.update(
+        where={"id": company.owner.user_id}, data={"name": "Olive Owner"}
+    )
+    teams = [board, deleted, other, open_team]
+    by_admin = await _invitation(company.org_id, teams, company.admin, days=2)
+
+    async def told(
+        person: Account,
+    ) -> dict[str, tuple[str, str | None, list[object]]]:
+        answered = await api.get(
+            company.path(), params=EVERYTHING, headers=company.headers(person)
+        )
+        assert answered.status_code == 200, answered.text
+        return {
+            row["id"]: (
+                row["invited_by_user_id"],
+                row["invited_by"],
+                [(t["id"], t["name"], t["is_private"]) for t in row["teams"]],
+            )
+            for row in answered.json()
+        }
+
+    general = await prisma.team.find_unique_or_raise(where={"id": company.general})
+    finance = await prisma.team.find_unique_or_raise(where={"id": company.finance})
+    in_general = [(general.id, general.name, False)]
+    # The admin gave no name, so goes by the address the member list shows.
+    address = f"{company.admin.user_id}@example.com"
+    # Board is private, and only the admin is in it.
+    in_two = [(board, "Board", True), (open_team, "Sales", False)]
+    expected = {
+        company.waiting: (
+            company.owner.user_id,
+            "Olive Owner",
+            [*in_general, (finance.id, finance.name, True)],
+        ),
+        company.expired: (company.owner.user_id, "Olive Owner", in_general),
+        by_admin.id: (company.admin.user_id, address, in_two),
+    }
+    for person in (company.owner, company.admin, company.billing):
+        assert await told(person) == expected
+
+    # A sender who is no member any more and has no name stays unnamed: their address
+    # is for the member list only. Of a deleted account, only the id is left.
+    for sender in (company.stranger.user_id, "erased"):
+        await prisma.orginvitation.update(
+            where={"id": by_admin.id}, data={"invitedByUserId": sender}
+        )
+        told_now = await told(company.billing)
+        assert told_now[by_admin.id] == (sender, None, in_two)
 
 
 async def test_a_billing_manager_does_nothing_with_an_invitation(
@@ -166,6 +234,22 @@ async def test_nobody_else_reads_who_is_invited(
     )
     assert removed.status_code == 204, removed.text
     await refused(company.billing)
+
+
+async def test_whose_billing_role_was_taken_away_reads_it_no_more(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    headers = company.headers(company.billing)
+    assert (await api.get(company.path(), headers=headers)).status_code == 200
+    changed = await api.patch(
+        f"/api/orgs/{company.org_id}/members/{company.billing.user_id}",
+        json={"is_billing_manager": False},
+        headers=company.headers(company.owner),
+    )
+    assert changed.status_code == 200, changed.text
+
+    refused = await api.get(company.path(), headers=headers)
+    assert refused.status_code == 403, refused.text
 
 
 async def _invitation(

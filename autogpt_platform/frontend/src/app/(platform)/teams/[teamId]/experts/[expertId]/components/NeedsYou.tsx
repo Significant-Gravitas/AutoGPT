@@ -5,25 +5,23 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 
-import { ExpertAttentionCard } from "@/app/(platform)/experts/[expertId]/components/ExpertNeedsYouSection/ExpertAttentionCard";
+import { AttentionCardFrame } from "@/app/(platform)/experts/[expertId]/components/ExpertNeedsYouSection/AttentionCardFrame";
+import { TeamExpertActions } from "@/app/(platform)/home/components/NeedsYou/components/TeamExpertActions";
 import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { okData } from "@/app/api/helpers";
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import { sayWhoPaused } from "@/services/experts/pause-words";
 import { nameManagers } from "@/services/experts/team-managers";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
-import { describePause } from "../helpers";
-import { useTeamNeeds } from "../useTeamNeeds";
-
-interface Props {
-  expert: TeamExpert;
-  team: TeamResponse;
-  canManage: boolean;
-}
+import { describePause, describeWaiting } from "../helpers";
+import { listNeeds } from "../needs";
+import { useTeamRoutines } from "../useTeamRoutines";
 
 const ICONS: Record<HomeTeamExpertAction["action"], IconSvgElement> = {
   resume: PauseIcon,
@@ -31,33 +29,104 @@ const ICONS: Record<HomeTeamExpertAction["action"], IconSvgElement> = {
   take_over: UserQuestion01Icon,
 };
 
+interface Props {
+  expert: TeamExpert;
+  team: TeamResponse;
+  canManage: boolean;
+  limitsUsed: TeamExpertLimitsUsed | null;
+  waitsForApproval: boolean;
+}
+
 /** Over the tabs: what the expert waits for. Only somebody who manages it can
  *  do something about it; anyone else reads who can. */
-export function NeedsYou({ expert, team, canManage }: Props) {
-  const { needs } = useTeamNeeds(expert, canManage);
-  if (!canManage) {
-    return expert.paused_at ? <WhoCanResume expert={expert} /> : null;
-  }
+export function NeedsYou({ canManage, ...rest }: Props) {
+  if (canManage) return <Cards {...rest} />;
+  const isPaused = rest.expert.paused_at !== null;
+  return isPaused || rest.waitsForApproval ? (
+    <WhoCanHelp
+      expert={rest.expert}
+      describe={isPaused ? describePause : describeWaiting}
+    />
+  ) : null;
+}
+
+function Cards({
+  expert,
+  team,
+  limitsUsed,
+  waitsForApproval,
+}: Omit<Props, "canManage">) {
+  const { offReason } = useOrgWork(expert.organization_id);
+  const lacksSomeone = expert.needs_someone_responsible ?? false;
+  const { routines } = useTeamRoutines(expert, lacksSomeone);
+  const needs = listNeeds({
+    expert,
+    teamName: team.name,
+    limitsUsed,
+    waitsForApproval,
+    routines: (lacksSomeone && routines) || [],
+  });
   if (needs.length === 0) return null;
 
   return (
     <section aria-label="Needs you" className="flex min-w-0 flex-col gap-2">
-      {needs.map((item) => (
-        <ExpertAttentionCard
-          key={item.id}
-          item={item}
-          icon={item.team_expert ? ICONS[item.team_expert.action] : undefined}
-          note={describeResume(item, expert.name, nameInSentence(team.name))}
-          // What a team's expert needs has a button of its own.
-          isProcessing={false}
-          onDecision={() => undefined}
-        />
+      {needs.map((need) => (
+        <AttentionCardFrame
+          key={need.action.routine_id ?? need.action.action}
+          icon={
+            <span className="inline-flex shrink-0 self-start pt-0.5">
+              <Icon
+                icon={ICONS[need.action.action]}
+                size={18}
+                tone="warning"
+                aria-hidden="true"
+              />
+            </span>
+          }
+          title={need.title}
+          isWaiting={need.isWaiting}
+          actions={
+            <TeamExpertActions
+              item={need}
+              expertName={expert.name}
+              whoPausedIt={sayWhoPaused(expert.pause)}
+              action={need.action}
+              offReason={offReason}
+            />
+          }
+        >
+          {need.sentence ? (
+            <Text
+              variant="small"
+              as="span"
+              tone="secondary"
+              className="break-words"
+            >
+              {need.sentence}
+            </Text>
+          ) : null}
+          {need.note ? (
+            <Text
+              variant="small"
+              as="span"
+              tone="muted"
+              className="break-words"
+            >
+              {need.note}
+            </Text>
+          ) : null}
+        </AttentionCardFrame>
       ))}
     </section>
   );
 }
 
-function WhoCanResume({ expert }: { expert: TeamExpert }) {
+interface WhoCanHelpProps {
+  expert: TeamExpert;
+  describe: (name: string, managers: string | null) => string;
+}
+
+function WhoCanHelp({ expert, describe }: WhoCanHelpProps) {
   const { data: members } = useGetV2ListWorkspaceMembers(
     expert.organization_id,
     expert.team_id,
@@ -65,19 +134,7 @@ function WhoCanResume({ expert }: { expert: TeamExpert }) {
   );
   return (
     <Text variant="body" tone="secondary">
-      {describePause(expert.name, members ? nameManagers(members) : null)}
+      {describe(expert.name, members ? nameManagers(members) : null)}
     </Text>
   );
-}
-
-// After a person's pause the question says it.
-function describeResume(
-  { team_expert }: HomeAttentionItem,
-  name: string,
-  teamName: string,
-) {
-  if (team_expert?.action !== "resume" || team_expert.paused_by_a_person) {
-    return null;
-  }
-  return `Resume lets ${name} work again for everyone in ${teamName}, and the limits count from zero.`;
 }

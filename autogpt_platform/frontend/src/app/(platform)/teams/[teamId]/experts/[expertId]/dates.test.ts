@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDay, formatWhen, isThisWeek, readZoned, sayWhen } from "./dates";
+import {
+  formatDay,
+  formatWhen,
+  getWeekStart,
+  readZoned,
+  sayWhen,
+} from "./dates";
 
 // A Wednesday.
 const now = new Date("2026-12-30T15:00:00Z");
@@ -19,19 +25,41 @@ describe("days on the page", () => {
     expect(sayWhen(new Date(at), LONDON)).toBe(said);
   });
 
-  it("names a day of another year with it", () => {
-    expect(formatDay(new Date("2027-01-07T09:00:00Z"), LONDON)).toBe(
-      "Thu, Jan 7, 2027",
-    );
+  it.each([
+    ["near, so its weekday says enough", "2027-01-07T09:00Z", "Thu, Jan 7"],
+    ["further away", "2027-01-20T09:00Z", "Jan 20, 2027"],
+  ])("names a day of another year that is %s", (_, at, words) => {
+    expect(formatDay(new Date(at), LONDON)).toBe(words);
   });
 
-  it("counts a week from Monday, where the reader is", () => {
-    const at = (time: string) => new Date(time);
-    expect(isThisWeek(at("2026-12-28T00:30:00Z"), LONDON)).toBe(true);
-    expect(isThisWeek(at("2026-12-27T23:30:00Z"), LONDON)).toBe(false);
-    // Still Sunday evening in Chicago.
-    const chicago = { timeZone: "America/Chicago", now };
-    expect(isThisWeek(at("2026-12-28T00:30:00Z"), chicago)).toBe(false);
+  it.each([
+    ["in London", "Europe/London", "2026-12-30T15:00Z", "2026-12-28T00:00Z"],
+    // Still Sunday evening there.
+    ["in Chicago", "America/Chicago", "2026-12-28T00:30Z", "2026-12-21T06:00Z"],
+    ["in India", "Asia/Kolkata", "2026-12-28T00:30Z", "2026-12-27T18:30Z"],
+    [
+      "over New Year",
+      "Europe/London",
+      "2027-01-02T12:00Z",
+      "2026-12-28T00:00Z",
+    ],
+    // Summer time began that Sunday.
+    [
+      "after the change",
+      "Europe/London",
+      "2026-03-30T12:00Z",
+      "2026-03-29T23:00Z",
+    ],
+    [
+      "before the change",
+      "Europe/London",
+      "2026-03-29T12:00Z",
+      "2026-03-23T00:00Z",
+    ],
+  ])("begins the week on Monday %s", (_, timeZone, at, start) => {
+    expect(getWeekStart({ timeZone, now: new Date(at) })).toEqual(
+      new Date(start),
+    );
   });
 
   it.each([

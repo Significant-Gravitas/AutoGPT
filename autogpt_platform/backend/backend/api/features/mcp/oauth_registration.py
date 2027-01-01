@@ -1,10 +1,10 @@
 from typing import Any
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from backend.blocks.mcp.oauth import MCPTokenEndpointAuthMethod
 from backend.integrations.mcp_catalog import MCPServerMetadata
+from backend.util.request import parse_url
 from backend.util.settings import Secrets
 
 
@@ -29,6 +29,11 @@ PREREGISTERED_APPS: dict[str, PreregisteredApp] = {
         client_id_field="hubspot_mcp_client_id",
         client_secret_field="hubspot_mcp_client_secret",
         endpoint_hosts=frozenset({"mcp.hubspot.com"}),
+    ),
+    "mcp.asana.com": PreregisteredApp(
+        client_id_field="asana_mcp_client_id",
+        client_secret_field="asana_mcp_client_secret",
+        endpoint_hosts=frozenset({"app.asana.com"}),
     ),
 }
 
@@ -114,7 +119,7 @@ def check_preregistered_endpoints(server_url: str, metadata: dict[str, object]):
     for key in ("authorization_endpoint", "token_endpoint"):
         if not _is_https_on(metadata.get(key), app.endpoint_hosts):
             raise ValueError(
-                f"The {key} advertised by {urlsplit(server_url).hostname} is not "
+                f"The {key} advertised by {parse_url(server_url).hostname} is not "
                 f"an HTTPS URL on {', '.join(sorted(app.endpoint_hosts))}"
             )
 
@@ -133,7 +138,7 @@ def preregistered_revocation_endpoint(
 
 def _preregistered_app(server_url: str) -> PreregisteredApp | None:
     try:
-        parts = urlsplit(server_url)
+        parts = parse_url(server_url)
         host = parts.hostname
     except ValueError:
         return None
@@ -147,7 +152,7 @@ def _is_https_on(url: object, hosts: frozenset[str]) -> bool:
     if not isinstance(url, str):
         return False
     try:
-        parts = urlsplit(url)
+        parts = parse_url(url)
         host = parts.hostname
     except ValueError:
         return False

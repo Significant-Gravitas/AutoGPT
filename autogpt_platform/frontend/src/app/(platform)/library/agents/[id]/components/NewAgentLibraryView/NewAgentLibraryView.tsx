@@ -17,6 +17,7 @@ import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUna
 import { EmptyTemplates } from "./components/other/EmptyTemplates";
 import { EmptyTriggers } from "./components/other/EmptyTriggers";
 import { MarketplaceBanners } from "./components/other/MarketplaceBanners";
+import { ReadOnlyReasonTooltip } from "./components/ReadOnlyReasonTooltip";
 import { SectionWrap } from "./components/other/SectionWrap";
 import { TriggerNotFound } from "./components/other/TriggerNotFound";
 import { LoadingSelectedContent } from "./components/selected-views/LoadingSelectedContent";
@@ -37,6 +38,7 @@ import { useNewAgentLibraryView } from "./useNewAgentLibraryView";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 export function NewAgentLibraryView() {
   const {
@@ -75,6 +77,7 @@ export function NewAgentLibraryView() {
   } = useMarketplaceUpdate({ agent });
 
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const { offReason } = useOrgWork(agent?.organization_id ?? null);
 
   // A triggered preset whose webhook was detached is filed under Templates, so
   // its stored inputs can still carry the trigger node's mask. Memoised because
@@ -82,6 +85,25 @@ export function NewAgentLibraryView() {
   const activeTemplateInputs = useMemo(
     () => splitPresetInputs(activeTemplate?.inputs),
     [activeTemplate?.inputs],
+  );
+
+  const newTaskButton = (
+    <Button
+      variant="outline"
+      size="small"
+      className="w-full"
+      disabled={
+        offReason !== null ||
+        isNewAgentTaskDisabled({
+          sidebarLoading,
+          sidebarHasError,
+          isTemplateLoading,
+          activeTab,
+        })
+      }
+    >
+      <Icon icon={PlusSignIcon} size={16} /> New workflow task
+    </Button>
   );
 
   function renderBanners() {
@@ -99,6 +121,7 @@ export function NewAgentLibraryView() {
           isUpdating={isUpdating}
           onUpdate={handleUpdateToLatest}
           onPublish={handlePublishUpdate}
+          publishOffReason={offReason}
           onViewChanges={() => setChangelogOpen(true)}
         />
       </>
@@ -264,22 +287,14 @@ export function NewAgentLibraryView() {
               AGENT_LIBRARY_SECTION_PADDING_X,
             )}
           >
+            {offReason ? (
+              <ReadOnlyReasonTooltip reason={offReason} className="w-full">
+                {newTaskButton}
+              </ReadOnlyReasonTooltip>
+            ) : null}
+            {/* Kept while the button is off: what is typed in an open form stays. */}
             <RunAgentModal
-              triggerSlot={
-                <Button
-                  variant="outline"
-                  size="small"
-                  className="w-full"
-                  disabled={isNewAgentTaskDisabled({
-                    sidebarLoading,
-                    sidebarHasError,
-                    isTemplateLoading,
-                    activeTab,
-                  })}
-                >
-                  <Icon icon={PlusSignIcon} size={16} /> New workflow task
-                </Button>
-              }
+              triggerSlot={offReason ? undefined : newTaskButton}
               agent={agent}
               onRunCreated={onRunInitiated}
               onScheduleCreated={onScheduleCreated}

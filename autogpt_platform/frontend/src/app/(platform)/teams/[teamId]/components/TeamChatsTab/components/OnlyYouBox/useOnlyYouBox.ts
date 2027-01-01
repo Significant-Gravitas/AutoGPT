@@ -9,10 +9,10 @@ import {
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
-import { useOwnExpertsHere } from "../../../../useOwnExpertsHere";
+import { useOwnExpertsHere } from "../../../../../useOwnExpertsHere";
+import { useTeamChats } from "../../../../../useTeamChats";
+import { useTeamFileCount } from "../../../../../useTeamFileCount";
 import { CHATS_SHOWN } from "../../helpers";
-import { useTeamChats } from "../../useTeamChats";
-import { useTeamFileCount } from "../../useTeamFileCount";
 
 interface Args {
   orgID: string;

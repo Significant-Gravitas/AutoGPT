@@ -41,11 +41,9 @@ function mockSaveControl() {
     isSaving: false,
     graphVersion: undefined,
     handleSave: vi.fn(),
-    teamId: null,
-    setTeamId: vi.fn(),
-    showTeamPicker: false,
-    teamsFailed: false,
+    teamSelection: null,
     isReady: true,
+    savedLine: null,
   });
 }
 

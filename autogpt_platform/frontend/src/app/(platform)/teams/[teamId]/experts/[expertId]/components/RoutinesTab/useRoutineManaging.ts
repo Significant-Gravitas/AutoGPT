@@ -52,6 +52,7 @@ export type RoutineManaging = ReturnType<typeof useRoutineManaging>;
 
 /** For the row and the opened routine of somebody who manages it. */
 export type Manage = RoutineManaging & {
-  /** The company's plan has ended: nothing can be switched on. */
-  isReadOnly: boolean;
+  /** Why nothing can be added, switched on or taken over: the company's plan has
+   *  stopped. Null while it hasn't. */
+  offReason: string | null;
 };

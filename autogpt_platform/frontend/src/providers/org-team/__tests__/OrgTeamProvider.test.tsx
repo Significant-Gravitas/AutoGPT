@@ -45,10 +45,13 @@ vi.mock("@/services/feature-flags/flag-source", () => ({
   useFlagSource: () => ({ value: undefined, resolved: true }),
 }));
 
-// The menu asks the same address whether the person may create one. Without
-// it, every request there is the provider's.
+// The menu asks the same address whether the person may create one, and
+// whether a plan waits. Without it, every request there is the provider's.
 vi.mock("@/services/org-team/useCanCreateOrganization", () => ({
   useCanCreateOrganization: () => false,
+}));
+vi.mock("@/components/contextual/StartOrganization/useWaitingPlan", () => ({
+  useWaitingPlan: () => ({ plan: null, isLoading: false, refetch: vi.fn() }),
 }));
 
 import OrgTeamProvider from "../OrgTeamProvider";
@@ -252,12 +255,18 @@ describe("OrgTeamProvider", () => {
         orgs: [PERSONAL_ORG],
         isLoaded: true,
       });
-      // One request opens it: no team list.
-      expect(
-        fetchMock.mock.calls
-          .map(([url]) => url)
-          .filter((url) => url.startsWith("/api/proxy/api/orgs")),
-      ).toEqual(["/api/proxy/api/orgs/default"]);
+      // One request opens it: no team list. The other asks whether they are
+      // still in the organization that was saved.
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls
+            .map(([url]) => url)
+            .filter((url) => url.startsWith("/api/proxy/api/orgs")),
+        ).toEqual([
+          "/api/proxy/api/orgs/default",
+          `/api/proxy/api/orgs/${COMPANY_ORG.id}`,
+        ]),
+      );
       // Nothing was scoped before the first load, so nothing is refetched.
       expect(resetQueries).not.toHaveBeenCalled();
       expect(window.localStorage.getItem("active-org-id")).toBeNull();

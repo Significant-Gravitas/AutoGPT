@@ -286,7 +286,7 @@ describe("Connect an integration from the @ mention list", () => {
       "Team Linear",
     );
     await userEvent.type(
-      within(dialog).getByPlaceholderText("sk-..."),
+      within(dialog).getByPlaceholderText("Paste your API key"),
       "lin_api_key",
     );
     await userEvent.click(

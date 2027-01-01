@@ -5,10 +5,18 @@ interface Props extends Omit<ComponentPropsWithoutRef<"button">, "name"> {
   picture: ReactNode;
   name: ReactNode;
   line?: string;
+  /** The line is a sentence, to be read whole. */
+  wrapsLine?: boolean;
 }
 
 /** One row of the list: a picture, a name and a quiet line under it. */
-export function PlaceRow({ picture, name, line, ...props }: Props) {
+export function PlaceRow({
+  picture,
+  name,
+  line,
+  wrapsLine = false,
+  ...props
+}: Props) {
   return (
     <button
       type="button"
@@ -27,7 +35,12 @@ export function PlaceRow({ picture, name, line, ...props }: Props) {
           {name}
         </Text>
         {line ? (
-          <Text as="span" variant="small" tone="secondary" className="truncate">
+          <Text
+            as="span"
+            variant="small"
+            tone="secondary"
+            className={wrapsLine ? undefined : "truncate"}
+          >
             {line}
           </Text>
         ) : null}

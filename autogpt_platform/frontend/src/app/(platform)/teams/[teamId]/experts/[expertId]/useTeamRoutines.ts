@@ -4,13 +4,14 @@ import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 /** An expert's routines, for people in its team. */
-export function useTeamRoutines(expert: TeamExpert) {
+export function useTeamRoutines(expert: TeamExpert, enabled = true) {
   const query = useListTeamExpertRoutines(
     expert.organization_id,
     expert.team_id,
     expert.id,
     {
       query: {
+        enabled,
         select: (response) => okData(response)?.routines,
       },
       request: getTenantRequestInit(expert.organization_id, null),

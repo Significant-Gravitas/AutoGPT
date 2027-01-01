@@ -24,7 +24,7 @@ const Y_TICK_COUNT = 4;
 
 export function UsageCard({ index = 0 }: Props) {
   const reduceMotion = useReducedMotion();
-  const { usage, isLoading, heading } = useUsageCard();
+  const { usage, isLoading } = useUsageCard();
 
   const sectionMotion = getSectionMotionProps(index, Boolean(reduceMotion));
 
@@ -53,7 +53,7 @@ export function UsageCard({ index = 0 }: Props) {
     <motion.section {...sectionMotion} className="flex w-full flex-col gap-2">
       <div className="px-4">
         <Text variant="body" weight="medium" as="span">
-          {heading}
+          Usage
         </Text>
       </div>
 

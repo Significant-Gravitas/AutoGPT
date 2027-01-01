@@ -17,7 +17,7 @@ interface Props {
 /** What the expert did, one line each, from what it was told on. */
 export function RunSteps({ view, expertName }: Props) {
   const { instructions, steps, hasEarlier } = view;
-  if (!instructions && steps.length === 0) return null;
+  if (!instructions && steps.length === 0 && !hasEarlier) return null;
   return (
     <section className="flex flex-col gap-2">
       <Text as="h3" variant="body" weight="medium" tone="primary">

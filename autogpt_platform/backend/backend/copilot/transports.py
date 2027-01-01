@@ -19,6 +19,7 @@ from typing import Optional, get_args
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig, CopilotLlmAuthProvider
+from backend.copilot.xai import is_usable_xai_credential
 from backend.data.db_accessors import user_db
 from backend.data.model import Credentials, OAuth2Credentials
 from backend.data.user import set_user_default_chat_route
@@ -86,13 +87,14 @@ def is_deployment_chat_available() -> bool:
 
 async def get_chat_transports(user_id: str) -> list[ChatTransportResponse]:
     """Every transport this user can chat over, one of them marked default."""
-    # A new chat waits for this list before it is created, so the three
+    # A new chat waits for this list before it is created, so the four
     # reads run side by side. The list answers only once every read has
     # ended, and a failure is raised in a fixed order (ChatGPT, Microsoft,
-    # the saved default), whichever read fails first.
-    codex, microsoft_365, saved = await asyncio.gather(
+    # xAI, the saved default), whichever read fails first.
+    codex, microsoft_365, xai, saved = await asyncio.gather(
         _valid_codex_credentials(user_id),
         _valid_microsoft_365_copilot_credentials(user_id),
+        _valid_xai_credentials(user_id),
         user_db().get_user_default_chat_route(user_id),
         return_exceptions=True,
     )
@@ -100,6 +102,8 @@ async def get_chat_transports(user_id: str) -> list[ChatTransportResponse]:
         raise codex
     if isinstance(microsoft_365, BaseException):
         raise microsoft_365
+    if isinstance(xai, BaseException):
+        raise xai
     if isinstance(saved, BaseException):
         raise saved
     saved_provider, saved_credential_id = saved
@@ -135,6 +139,21 @@ async def get_chat_transports(user_id: str) -> list[ChatTransportResponse]:
             default=False,
         )
         for credentials in microsoft_365
+    )
+    transports.extend(
+        ChatTransportResponse(
+            auth_provider="xai",
+            credential_id=credentials.id,
+            # With more than one key, the name says which one xAI bills.
+            label=(
+                f"Grok ({credentials.title})"
+                if len(xai) > 1 and credentials.title
+                else "Grok"
+            ),
+            available=True,
+            default=False,
+        )
+        for credentials in xai
     )
     _mark_default(transports, saved_provider, saved_credential_id)
     return transports
@@ -224,7 +243,7 @@ def _mark_default(
 ) -> None:
     chosen = _saved_default(
         transports, saved_provider, saved_credential_id
-    ) or _automatic_default(transports)
+    ) or automatic_default(transports)
     for transport in transports:
         transport.default = transport is chosen
 
@@ -251,7 +270,7 @@ def _saved_default(
     return _find_transport(transports, saved_provider, saved_credential_id)
 
 
-def _automatic_default(
+def automatic_default(
     transports: list[ChatTransportResponse],
 ) -> ChatTransportResponse | None:
     """What the server picked before anyone could save a preference."""
@@ -275,7 +294,12 @@ def _automatic_default(
     ]
     if len(codex) == 1:
         return codex[0]
-    return user_connections[0] if len(user_connections) == 1 else None
+    # An xAI key is often saved for workflows, so it only becomes the default
+    # when it is the one connection there is.
+    others = [
+        transport for transport in user_connections if transport.auth_provider != "xai"
+    ] or user_connections
+    return others[0] if len(others) == 1 else None
 
 
 def _find_transport(
@@ -316,6 +340,15 @@ def _is_valid_codex_credentials(credentials: Credentials | None) -> bool:
     except CodexAuthBundleError:
         return False
     return True
+
+
+async def _valid_xai_credentials(user_id: str) -> list[Credentials]:
+    credentials = await credentials_manager.store.get_creds_by_provider(
+        user_id, ProviderName.XAI
+    )
+    return [
+        credential for credential in credentials if is_usable_xai_credential(credential)
+    ]
 
 
 async def _valid_microsoft_365_copilot_credentials(

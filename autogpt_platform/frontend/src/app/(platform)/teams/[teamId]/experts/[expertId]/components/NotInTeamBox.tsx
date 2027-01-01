@@ -7,6 +7,8 @@ import { okData } from "@/app/api/helpers";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
+import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 import { nameManagers } from "@/services/experts/team-managers";
 
 import { describeOutside } from "../helpers";
@@ -50,8 +52,8 @@ export function NotInTeamBox({ expert, team, canStop }: Props) {
             {detail}
           </Text>
         ) : (
-          <Link href={`/teams/${team.id}`} variant="secondary">
-            Open {team.name}
+          <Link href={getTeamExpertsHref(team.id)} variant="secondary">
+            Open {nameInSentence(team.name)}
           </Link>
         )}
       </div>

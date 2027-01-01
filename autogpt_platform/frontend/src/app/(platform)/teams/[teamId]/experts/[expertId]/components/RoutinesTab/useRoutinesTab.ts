@@ -16,10 +16,10 @@ import { describeRoutine, type RoutineWords } from "./helpers";
 export interface ShownRoutine {
   routine: TeamExpertRoutine;
   words: RoutineWords;
+  /** The connections its runs may use. Null while that isn't known. */
+  uses: TeamExpertConnection[] | null;
   /** The reader is responsible for it. */
   isReaders: boolean;
-  /** The connections its runs may use. */
-  uses: TeamExpertConnection[];
 }
 
 interface Args {
@@ -43,11 +43,23 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     expert.team_id,
     { query: { enabled: isEmpty && !canManage, select: okData } },
   );
-  const { data: connections, isError: isConnectionsError } =
-    useListTeamExpertConnections(orgID, expert.team_id, expert.id, {
+  const connections = useListTeamExpertConnections(
+    orgID,
+    expert.team_id,
+    expert.id,
+    {
       query: { select: (response) => okData(response)?.connections },
       request: getTenantRequestInit(orgID, null),
-    });
+    },
+  );
+
+  function whatItUses({ connection_ids: ids }: TeamExpertRoutine) {
+    if (!ids?.length) return [];
+    return (
+      connections.data?.filter(({ id }) => id !== null && ids.includes(id)) ??
+      null
+    );
+  }
 
   function show(routine: TeamExpertRoutine): ShownRoutine {
     const who = nameOf(routine.responsible_user_id);
@@ -61,9 +73,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
         orgName,
         readerTimezone: timeZone,
       }),
-      uses: (connections ?? []).filter(
-        ({ id }) => id !== null && routine.connection_ids?.includes(id),
-      ),
+      uses: whatItUses(routine),
     };
   }
 
@@ -77,9 +87,13 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     timeZone,
     isError,
     retry,
+    /** Asks again for the connections, once they couldn't be read. */
+    retryConnections: connections.isError
+      ? () => void connections.refetch()
+      : undefined,
     managers: teamMembers ? whoManages({ name: teamName }, teamMembers) : null,
-    connections: connections ?? null,
-    isConnectionsError,
+    connections: connections.data ?? null,
+    isConnectionsError: connections.isError,
     open: find(openID),
     find,
     openRoutine: (id: string) => void setOpenID(id),

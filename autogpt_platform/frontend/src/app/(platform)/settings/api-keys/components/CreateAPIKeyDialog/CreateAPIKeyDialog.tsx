@@ -19,11 +19,7 @@ export function CreateAPIKeyDialog({ open, onOpenChange }: Props) {
     isPending,
     handleSubmit,
     handleClose,
-    teamId,
-    setTeamId,
-    hasTeams,
-    teamsFailed,
-    isReady,
+    teamSelection,
   } = useCreateAPIKeyForm({ onClose: () => onOpenChange(false) });
 
   const isSuccess = view === "success";
@@ -56,11 +52,7 @@ export function CreateAPIKeyDialog({ open, onOpenChange }: Props) {
             form={form}
             onSubmit={handleSubmit}
             isPending={isPending}
-            teamId={teamId}
-            setTeamId={setTeamId}
-            hasTeams={hasTeams}
-            teamsFailed={teamsFailed}
-            isReady={isReady}
+            teamSelection={teamSelection}
           />
         )}
       </Dialog.Content>

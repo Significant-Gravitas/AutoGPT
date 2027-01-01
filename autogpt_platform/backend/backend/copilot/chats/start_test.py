@@ -329,3 +329,56 @@ async def test_a_first_message_the_chat_refuses_leaves_the_chat_for_a_retry(
 
     assert refused.value.status_code == 429
     world.adopt.assert_awaited_once()
+
+
+async def test_a_local_pc_chat_leaves_a_default_xai_key_for_the_platform(
+    world: _World,
+) -> None:
+    """Grok has no engine bound to the user's computer."""
+    world.transports.return_value = [
+        _transport("platform", None, default=False),
+        _transport("xai", "cred-xai", default=True),
+    ]
+
+    route = await start.prepare_new_chat(CALLER, None, None, local=True)
+
+    assert route.auth_provider == "platform"
+
+
+async def test_a_local_pc_chat_refuses_a_picked_xai_key(world: _World) -> None:
+    world.transports.return_value = [_transport("xai", "cred-xai", default=False)]
+
+    with pytest.raises(HTTPException) as refused:
+        await start.prepare_new_chat(
+            CALLER,
+            None,
+            ChatRoute(auth_provider="xai", credential_id="cred-xai"),
+            local=True,
+        )
+
+    assert refused.value.detail == "xai_local_pc_unsupported"
+
+
+@pytest.mark.parametrize(
+    "others, expected",
+    [
+        ([("codex", "cred-codex")], "codex"),
+        ([("microsoft_365_copilot", "cred-m365")], None),
+        ([], None),
+    ],
+)
+async def test_a_local_pc_chat_without_the_platform_skips_the_default_xai_key(
+    world: _World, others: list[tuple[str, str]], expected: str | None
+) -> None:
+    world.transports.return_value = [
+        _transport("xai", "cred-xai", default=True),
+        *[_transport(provider, cred, default=False) for provider, cred in others],
+    ]
+
+    if expected is None:
+        with pytest.raises(HTTPException) as refused:
+            await start.prepare_new_chat(CALLER, None, None, local=True)
+        assert refused.value.detail == "xai_local_pc_unsupported"
+    else:
+        route = await start.prepare_new_chat(CALLER, None, None, local=True)
+        assert route.auth_provider == expected

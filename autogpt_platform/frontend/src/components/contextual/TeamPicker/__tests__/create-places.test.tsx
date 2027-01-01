@@ -8,9 +8,7 @@ import {
   getPostV2AddMarketplaceAgentResponseMock,
   getPostV2ForkLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
-import { getPostV1CreateExecutionScheduleResponseMock } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { getGetV2GetSpecificAgentMockHandler } from "@/app/api/__generated__/endpoints/store/store.msw";
-import { CronSchedulerDialog } from "@/app/(platform)/build/components/BuilderActions/components/CronSchedulerDialog/CronSchedulerDialog";
 import { NewSaveControl } from "@/app/(platform)/build/components/NewControlPanel/NewSaveControl/NewSaveControl";
 import { ReadOnlyBanner } from "@/app/(platform)/build/components/ReadOnlyBanner/ReadOnlyBanner";
 import { useControlPanelStore } from "@/app/(platform)/build/stores/controlPanelStore";
@@ -40,7 +38,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLastUsedTeam, setLastUsedTeam, type TeamMemory } from "../helpers";
 
 // Where something new is saved decides who can see it, so each place that
-// makes something must send it to the team it shows. The eighth, a new chat on
+// makes something must send it to the team it shows. A new chat on
 // Home, is in copilot/__tests__/new-chat-team.test.tsx.
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
@@ -81,8 +79,10 @@ const WORKFLOW_FILE = JSON.stringify({
   links: [],
 });
 
-function inPicker(name: string) {
-  return () => screen.queryByRole("combobox", { name })?.textContent;
+// The place named on the button, or in the key's field.
+function on(name: RegExp) {
+  return () =>
+    screen.queryByRole("button", { name })?.querySelector("bdi")?.textContent;
 }
 
 async function press(name: string | RegExp) {
@@ -98,11 +98,11 @@ const PLACES: Place[] = [
     answer: () => ({ ...getPostV1CreateNewGraphResponseMock() }),
     memory: "new-work",
     screen: <NewSaveControl />,
-    shown: inPicker("Team"),
+    shown: on(/^Save to/),
     fill: async () => {
       await userEvent.type(screen.getByLabelText("Name"), "Morning digest");
     },
-    submit: "Save Workflow",
+    submit: /^Save (to|workflow)/,
   },
   {
     name: "a duplicate in the builder",
@@ -111,29 +111,8 @@ const PLACES: Place[] = [
     memory: "new-work",
     searchParams: "?flowID=graph-1",
     screen: <ReadOnlyBanner />,
-    shown: inPicker("Duplicate into team"),
-    submit: "Duplicate",
-  },
-  {
-    name: "a schedule in the builder",
-    // It offers a team only before the workflow is saved, when it has no id.
-    path: "graphs//schedules",
-    answer: () => ({ ...getPostV1CreateExecutionScheduleResponseMock() }),
-    memory: "new-work",
-    screen: (
-      <CronSchedulerDialog
-        open
-        setOpen={() => {}}
-        inputs={{}}
-        credentials={{}}
-        defaultCronExpression="0 9 * * *"
-      />
-    ),
-    shown: inPicker("Team"),
-    fill: async () => {
-      await userEvent.type(screen.getByLabelText("Schedule Name"), "Mornings");
-    },
-    submit: "Done",
+    shown: on(/^Duplicate to/),
+    submit: /^Duplicate/,
   },
   {
     name: "a new folder",
@@ -142,14 +121,14 @@ const PLACES: Place[] = [
     memory: "new-work",
     screen: <LibraryFolderCreationDialog />,
     trigger: "Create folder",
-    shown: inPicker("Team"),
+    shown: on(/^Create in/),
     fill: async () => {
       await userEvent.type(screen.getByLabelText("Folder name"), "Invoices");
       fireEvent.click(screen.getByRole("combobox", { name: "Folder color" }));
       fireEvent.click(await screen.findByRole("option", { name: "Blue" }));
       await press("Pick 📁");
     },
-    submit: "Create",
+    submit: /^Create (in|folder)/,
   },
   {
     name: "an imported workflow",
@@ -157,7 +136,7 @@ const PLACES: Place[] = [
     answer: () => ({ ...getPostV1CreateNewGraphResponseMock() }),
     memory: "new-work",
     screen: <LibraryImportDialog isOpen onOpenChange={() => {}} />,
-    shown: inPicker("Team"),
+    shown: on(/^Import to/),
     fill: async () => {
       const input = document.querySelector<HTMLInputElement>(
         '[role="tabpanel"][data-state="active"] input[type="file"]',
@@ -170,7 +149,7 @@ const PLACES: Place[] = [
         }),
       );
     },
-    submit: "Upload",
+    submit: /^Import/,
   },
   {
     name: "an add from the marketplace",
@@ -197,12 +176,12 @@ const PLACES: Place[] = [
     answer: () => ({ ...getPostV1CreateNewApiKeyResponseMock() }),
     memory: "api-key",
     screen: <CreateAPIKeyDialog open onOpenChange={() => {}} />,
-    shown: inPicker("Restrict to team"),
+    shown: on(/^This key works in/),
     fill: async () => {
       await userEvent.type(screen.getByLabelText("Name"), "CI key");
       fireEvent.click(screen.getAllByRole("checkbox")[0]);
     },
-    submit: "Create Key",
+    submit: "Create key",
   },
 ];
 
@@ -371,11 +350,11 @@ describe.each(PLACES)("$name", (place) => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   });
 
-  it("starts in the organization when no team was picked", async () => {
+  it("starts in General when no team was picked", async () => {
     open(place);
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
   });
 
   it("goes to the team picked last, also when that changes while it is open", async () => {
@@ -412,23 +391,23 @@ describe.each(PLACES)("$name", (place) => {
     expect(getLastUsedTeam("org-1", place.memory)).toBe(DESIGN.id);
   });
 
-  it("goes to the organization after the person leaves the team", async () => {
+  it("goes to General after the person leaves the team", async () => {
     setLastUsedTeam("org-1", DESIGN.id, place.memory);
     open(place);
     await shows(place, "Design");
 
     act(() => useOrgTeamStore.getState().setTeams([GENERAL, FINANCE]));
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
   });
 
-  it("goes to the organization when the picked team no longer exists", async () => {
+  it("goes to General when the picked team no longer exists", async () => {
     setLastUsedTeam("org-1", "team-gone", place.memory);
     open(place);
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
     expect(getLastUsedTeam("org-1", place.memory)).toBeNull();
   });
 });
@@ -441,7 +420,51 @@ it("saves a workflow that has its team already, also when the teams can't be loa
   expect(
     await screen.findByRole("button", { name: save.submit }),
   ).toHaveProperty("disabled", false);
-  expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+  expect(screen.queryByText("Couldn't load your teams.")).toBeNull();
+});
+
+describe("the save shortcut in the builder", () => {
+  const [save] = PLACES;
+
+  function pressShortcut() {
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  }
+
+  beforeEach(() => useControlPanelStore.setState({ saveControlOpen: false }));
+
+  it("shows the team of a new workflow first, and saves there when pressed again", async () => {
+    setLastUsedTeam("org-1", DESIGN.id);
+    open(save);
+
+    pressShortcut();
+    await shows(save, "Design");
+    expect(sent).toEqual([]);
+
+    pressShortcut();
+    await waitFor(() =>
+      expect(sent).toEqual([{ org: "org-1", team: DESIGN.id }]),
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("saves at once in the person's own organization", async () => {
+    useOrgTeamStore.setState({
+      orgs: [{ ...organization("org-1", "Personal"), isPersonal: true }],
+      teams: [GENERAL],
+    });
+    open(save);
+
+    pressShortcut();
+    await waitFor(() => expect(sent).toEqual([{ org: "org-1", team: null }]));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("opens nothing for a workflow that is saved already", async () => {
+    open({ ...save, searchParams: "?flowID=graph-1" });
+
+    pressShortcut();
+    expect(useControlPanelStore.getState().saveControlOpen).toBe(false);
+  });
 });
 
 describe("a pick in one place", () => {
@@ -449,10 +472,12 @@ describe("a pick in one place", () => {
     const [save, duplicate] = PLACES;
     open(save);
     open(duplicate);
-    await shows(duplicate, "Organization");
+    await shows(duplicate, "General");
 
-    fireEvent.click(await screen.findByRole("combobox", { name: "Team" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Design" }));
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Change the team" })[0],
+    );
+    fireEvent.click(await screen.findByRole("radio", { name: /^Design/ }));
 
     await shows(save, "Design");
     await shows(duplicate, "Design");
@@ -463,12 +488,17 @@ describe("a pick in one place", () => {
     const apiKey = PLACES[PLACES.length - 1];
     setLastUsedTeam("org-1", DESIGN.id);
     open(apiKey);
-    await shows(apiKey, "Organization");
+    await shows(apiKey, "General");
 
-    fireEvent.click(screen.getByRole("combobox", { name: "Restrict to team" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Finance" }));
+    fireEvent.click(screen.getByRole("button", { name: /^This key works in/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: /^Finance/ }));
 
     await shows(apiKey, "Finance");
+    expect(
+      screen.getByText(
+        "Only what you can do in Finance. Nothing else at Acme.",
+      ),
+    ).toBeDefined();
     expect(getLastUsedTeam("org-1", "api-key")).toBe(FINANCE.id);
     expect(getLastUsedTeam("org-1")).toBe(DESIGN.id);
   });

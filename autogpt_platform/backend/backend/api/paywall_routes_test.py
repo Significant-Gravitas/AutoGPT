@@ -18,6 +18,7 @@ from fastapi.routing import APIRoute
 
 from backend.api.rest_api import app
 from backend.data.entitlement import (
+    enforce_organization_paywall,
     enforce_payment_paywall,
     enforce_payment_paywall_to_read,
 )
@@ -161,6 +162,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
@@ -225,9 +227,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/credits/{transaction_key}/refund",
     # Onboarding: the wizard, the brain dump and the plan shown beside the
     # trial (settled when the step stops waiting), all before anything is
-    # paid for. The plan's hire checks the paywall. POST /api/experts is here from when onboarding hired the
-    # team before the plan picker.
-    "POST /api/experts",
+    # paid for. The plan's hire checks the paywall.
     "GET /api/onboarding",
     "PATCH /api/onboarding",
     "GET /api/onboarding/agents",
@@ -362,6 +362,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/skill-learning/skills/{name}",
     "GET /api/skill-learning/status",
     "GET /api/skills",
+    "GET /api/skills/_shared",
     "GET /api/skills/{name}",
     "GET /api/skills/{name}/package",
     "GET /api/store/listings/versions/{store_listing_version_id}/graph",
@@ -406,6 +407,7 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/library/presets/{preset_id}",
     "DELETE /api/schedules/{schedule_id}",
     "POST /api/skill-learning/sources/{source_kind}/{source_ref}/exclude",
+    "DELETE /api/skills/_shared/{path:path}",
     "DELETE /api/skills/{name}",
     "DELETE /api/store/submissions/{submission_id}",
     "DELETE /api/workspace/files/{file_id}",
@@ -534,8 +536,13 @@ CLOSED_SAMPLES = [
 def test_every_route_checks_the_paywall_or_is_listed_open():
     unlisted, checked_but_listed = [], []
     for key, route in _routes_with_a_user():
-        checked = _depends_on(route.dependant, enforce_payment_paywall) or _depends_on(
-            route.dependant, enforce_payment_paywall_to_read
+        checked = any(
+            _depends_on(route.dependant, check)
+            for check in (
+                enforce_payment_paywall,
+                enforce_payment_paywall_to_read,
+                enforce_organization_paywall,
+            )
         )
         listed = (
             key in OPEN_WHILE_PAYWALLED
@@ -563,6 +570,14 @@ def test_only_what_shows_things_stays_open_in_a_read_only_organization():
         for key, route in _routes_with_a_user()
         if _depends_on(route.dependant, enforce_payment_paywall_to_read)
     } == {"GET /api/workspace/files/{file_id}/preview"}
+
+
+def test_only_hiring_stays_open_to_a_person_without_a_plan_of_their_own():
+    assert {
+        key
+        for key, route in _routes_with_a_user()
+        if _depends_on(route.dependant, enforce_organization_paywall)
+    } == {"POST /api/experts"}
 
 
 def test_the_open_lists_name_only_routes_that_exist():

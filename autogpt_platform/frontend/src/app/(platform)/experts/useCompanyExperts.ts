@@ -2,8 +2,9 @@ import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useCompany } from "@/services/org-team/useCompany";
 import { useCompanyMember } from "@/services/org-team/useCompanyMember";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useState } from "react";
+import { useChatWork } from "../components/PlanLine/useChatWork";
 import { describeOwn } from "./own-sentence";
 import { useTeamSection } from "./components/TeamSection/useTeamSection";
 
@@ -25,7 +26,8 @@ export function useCompanyExperts({ hiredCount, isLoading }: Args) {
   );
   const allTeams = useOrgTeamStore((state) => state.teams);
   const areTeamsLoaded = useOrgTeamStore((state) => state.isLoaded);
-  const { isReadOnly } = useOrgPlanStatus();
+  const { offReason } = useOrgWork();
+  const { offReason: chatOffReason } = useChatWork();
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
   const isRows = company !== null && isPhone;
@@ -48,7 +50,9 @@ export function useCompanyExperts({ hiredCount, isLoading }: Args) {
             isOwner: member?.is_owner ?? null,
           })
         : null,
-    isReadOnly,
+    // Why work is off here, and chats: an organization whose plan has stopped.
+    offReason,
+    chatOffReason,
     isRows,
     isSearchShown: isRows
       ? canSearchRows && isSearchOpen

@@ -27,16 +27,21 @@ export function BuiltInAvatarPicker({
   isSaving,
   onPick,
 }: Props) {
-  const [turn, setTurn] = useState(0);
+  // By its address: the list changes with the expert, also while this saves.
+  const [picked, setPicked] = useState<string | null>(null);
   const pictures = listBuiltInPictures(categories, avatarUrl);
-  const shown = turn === 0 ? avatarUrl : pictures[(turn - 1) % pictures.length];
+
+  function pickNext() {
+    const at = picked ? pictures.indexOf(picked) : -1;
+    setPicked(pictures[(at + 1) % pictures.length]);
+  }
 
   return (
     <div
       data-slot="built-in-avatar-picker"
       className="flex w-full flex-col items-center gap-4 rounded-2xl border border-border-base bg-canvas p-5"
     >
-      <ExpertAvatar name={name} avatarUrl={shown} size={144} />
+      <ExpertAvatar name={name} avatarUrl={picked ?? avatarUrl} size={144} />
       <Text variant="small" tone="muted" align="center">
         {note}
       </Text>
@@ -46,15 +51,15 @@ export function BuiltInAvatarPicker({
           size="small"
           leadingIcon={RefreshIcon}
           disabled={isSaving}
-          onClick={() => setTurn(turn + 1)}
+          onClick={pickNext}
         >
           Another picture
         </Button>
         <Button
           size="small"
           loading={isSaving}
-          disabled={turn === 0}
-          onClick={() => shown && onPick(shown)}
+          disabled={picked === null}
+          onClick={() => picked && onPick(picked)}
         >
           Use this avatar
         </Button>

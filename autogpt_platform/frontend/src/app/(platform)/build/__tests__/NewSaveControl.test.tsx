@@ -51,7 +51,7 @@ function setupMock(overrides: {
   graphVersion?: number;
   name?: string;
   description?: string;
-  showTeamPicker?: boolean;
+  offersTeam?: boolean;
 }) {
   const form = createMockForm({
     name: overrides.name ?? "",
@@ -63,11 +63,21 @@ function setupMock(overrides: {
     isSaving: overrides.isSaving ?? false,
     graphVersion: overrides.graphVersion,
     handleSave: mockHandleSave,
-    teamId: null,
-    setTeamId: vi.fn(),
-    showTeamPicker: overrides.showTeamPicker ?? false,
-    teamsFailed: false,
+    teamSelection: overrides.offersTeam
+      ? {
+          teamId: null,
+          setTeamId: vi.fn(),
+          forgetCompanyWide: vi.fn(),
+          hasTeams: true,
+          isLoadingTeams: false,
+          teamsFailed: false,
+          retryTeams: vi.fn(),
+          isReady: true,
+          teamRequestInit: {},
+        }
+      : null,
     isReady: true,
+    savedLine: null,
   });
 
   return form;
@@ -122,22 +132,26 @@ describe("NewSaveControl", () => {
       isLoaded: true,
     });
     useControlPanelStore.setState({ saveControlOpen: true });
-    setupMock({ showTeamPicker: false });
+    setupMock({ offersTeam: false });
     const { rerender } = render(
       <TooltipProvider>
         <NewSaveControl />
       </TooltipProvider>,
     );
 
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
 
-    setupMock({ showTeamPicker: true });
+    setupMock({ offersTeam: true });
     rerender(
       <TooltipProvider>
         <NewSaveControl />
       </TooltipProvider>,
     );
-    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Change the team" }),
+    ).toBeDefined();
   });
 
   it("renders save button trigger", () => {
@@ -319,6 +333,6 @@ describe("NewSaveControl", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Save Workflow")).toBeDefined();
+    expect(screen.getByText("Save workflow")).toBeDefined();
   });
 });

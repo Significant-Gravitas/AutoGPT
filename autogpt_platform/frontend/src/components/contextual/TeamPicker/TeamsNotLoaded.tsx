@@ -6,11 +6,11 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { cn } from "@/lib/utils";
-import { useOrgTeamStore } from "@/services/org-team/store";
-
-const MESSAGE = "We couldn't load your teams.";
 
 interface Props {
+  /** What could not be read, if not the teams. */
+  message?: string;
+  onRetry: () => void;
   /** For a card with no room for the sentence: it is Try again's tooltip. */
   isCompact?: boolean;
   className?: string;
@@ -18,16 +18,20 @@ interface Props {
 
 /** Why a screen that makes something can't save it yet. The screen's own
  *  button is off meanwhile. */
-export function TeamsNotLoaded({ isCompact = false, className }: Props) {
-  const retryTeams = useOrgTeamStore((state) => state.retryTeams);
+export function TeamsNotLoaded({
+  message = "Couldn't load your teams.",
+  onRetry,
+  isCompact = false,
+  className,
+}: Props) {
   const tryAgain = (
     <Button
       type="button"
       variant="link"
       size={isCompact ? "inline-xs" : "inline"}
-      aria-label={isCompact ? `${MESSAGE} Try again` : undefined}
+      aria-label={isCompact ? `${message} Try again` : undefined}
       withTooltip={false}
-      onClick={retryTeams}
+      onClick={onRetry}
     >
       Try again
     </Button>
@@ -37,7 +41,7 @@ export function TeamsNotLoaded({ isCompact = false, className }: Props) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>{tryAgain}</TooltipTrigger>
-        <TooltipContent>{MESSAGE}</TooltipContent>
+        <TooltipContent>{message}</TooltipContent>
       </Tooltip>
     );
   }
@@ -47,7 +51,7 @@ export function TeamsNotLoaded({ isCompact = false, className }: Props) {
       className={cn("flex flex-wrap items-center gap-x-2 gap-y-1", className)}
     >
       <Text variant="body" tone="secondary">
-        {MESSAGE}
+        {message}
       </Text>
       {tryAgain}
     </div>

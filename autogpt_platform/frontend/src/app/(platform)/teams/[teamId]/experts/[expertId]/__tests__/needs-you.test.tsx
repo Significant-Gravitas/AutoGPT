@@ -1,9 +1,11 @@
-import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
+import type { PauseOfTeamExpert } from "@/app/api/__generated__/models/pauseOfTeamExpert";
+import type { TeamExpertBudgets } from "@/app/api/__generated__/models/teamExpertBudgets";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { mariaNeeds, serveNeeds } from "@/tests/integrations/team-expert-needs";
 import {
   render,
   screen,
@@ -19,6 +21,7 @@ import {
   EXPERT_URL,
   MANAGER,
   MEMBER,
+  routine,
   serveExpert,
   serveTeam,
 } from "./fixtures";
@@ -38,28 +41,69 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-const plan = vi.hoisted(() => ({ isReadOnly: false }));
-vi.mock("@/services/org-team/useOrgPlanStatus", () => ({
-  useOrgPlanStatus: () => plan,
+const work = vi.hoisted(() => ({ offReason: null as string | null }));
+vi.mock("@/services/org-team/useOrgWork", () => ({
+  useOrgWork: () => work,
 }));
 
-const BY_BUDGET = mariaNeeds(
-  "resume",
-  "Maria is paused",
-  "Weekly budget reached: 2000 of 2000 credits.",
-);
-const BY_NADIA = mariaNeeds(
-  "resume",
-  "Maria is paused",
-  "Nadia paused it, from outside the team.",
-  { paused_by_a_person: true },
-);
+const BY_BUDGET: PauseOfTeamExpert = {
+  why: "weekly_budget",
+  used: 2000,
+  weekly_budget: 2000,
+};
+const BY_NADIA: PauseOfTeamExpert = {
+  why: "by_hand",
+  paused_by_user_id: "nadia",
+  paused_by_name: "Nadia",
+  from_outside_the_team: true,
+};
+const BUDGETS: TeamExpertBudgets = {
+  weekly: 2000,
+  daily: null,
+  five_hour: null,
+  approval_threshold: 1000,
+  approval_window: "week",
+};
 
-let needs: HomeAttentionItem[];
-let resumed: number;
+function usedThisWeek(weekly: number, daily = 0): TeamExpertLimitsUsed {
+  const from_zero_at = new Date(Date.now() + 86_400_000);
+  return {
+    weekly: { used: weekly, from_zero_at },
+    daily: { used: daily, from_zero_at },
+    five_hour: { used: 0, from_zero_at },
+  };
+}
 
-function servePaused(permissions: TeamExpertPermissions = MANAGER) {
-  serveExpert(permissions, { paused_at: new Date("2026-12-28T00:00:00Z") });
+let calls: string[];
+
+function servePaused(
+  pause: PauseOfTeamExpert | null,
+  permissions: TeamExpertPermissions = MANAGER,
+) {
+  serveExpert(permissions, {
+    paused_at: new Date("2026-12-28T00:00:00Z"),
+    pause,
+  });
+}
+
+function serveWaiting(
+  permissions: TeamExpertPermissions = MANAGER,
+  budgets: Partial<TeamExpertBudgets> = {},
+) {
+  serveExpert(
+    permissions,
+    { budgets: { ...BUDGETS, ...budgets } },
+    { limits_used: usedThisWeek(1250, 1100), waits_for_spend_approval: true },
+  );
+}
+
+function serveRoutines(routines: TeamExpertRoutine[]) {
+  server.use(
+    http.get(`${EXPERT_URL}/routines`, () => {
+      calls.push("routines");
+      return HttpResponse.json({ routines, permissions: MANAGER });
+    }),
+  );
 }
 
 function renderPage() {
@@ -73,21 +117,25 @@ function renderPage() {
 
 beforeEach(() => {
   openCompany();
-  plan.isReadOnly = false;
-  needs = [];
-  resumed = 0;
+  work.offReason = null;
+  calls = [];
   serveTeam();
-  serveNeeds(() => needs);
+  serveRoutines([]);
   server.use(
-    http.get(`${EXPERT_URL}/routines`, () =>
-      HttpResponse.json({ routines: [], permissions: MANAGER }),
-    ),
+    http.get("*/api/home", () => {
+      calls.push("home");
+      return HttpResponse.json({ attention: [] });
+    }),
     http.get(`${EXPERT_URL}/runs`, () =>
       HttpResponse.json({ runs: [], has_more: false, next_before: null }),
     ),
     http.post(`${EXPERT_URL}/resume`, () => {
-      resumed += 1;
-      needs = [];
+      calls.push("resume");
+      serveExpert();
+      return HttpResponse.json({});
+    }),
+    http.post(`${EXPERT_URL}/spending/approve`, () => {
+      calls.push("approve");
       serveExpert();
       return HttpResponse.json({});
     }),
@@ -97,14 +145,17 @@ beforeEach(() => {
 afterEach(leaveCompany);
 
 const findCards = () => screen.findByRole("region", { name: "Needs you" });
+const queryCards = () => screen.queryByRole("region", { name: "Needs you" });
 
 describe("What a team's expert needs, on its page", () => {
   it("resumes at once after its weekly budget paused it", async () => {
-    needs = [BY_BUDGET];
-    servePaused();
+    servePaused(BY_BUDGET);
     renderPage();
     const cards = await findCards();
     expect(within(cards).getByText("Waiting")).toBeDefined();
+    expect(
+      within(cards).getByText("Weekly budget reached: $20.00 of $20.00."),
+    ).toBeDefined();
     expect(
       within(cards).getByText(
         "Resume lets Maria work again for everyone in Design, and the limits count from zero.",
@@ -113,101 +164,149 @@ describe("What a team's expert needs, on its page", () => {
     // The card's is the only one.
     await userEvent.click(screen.getByRole("button", { name: /^Resume/ }));
     expect(await screen.findByText("Resumed")).toBeDefined();
-    expect(resumed).toBe(1);
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull(),
-    );
+    await waitFor(() => expect(queryCards()).toBeNull());
     // The expert was read again too.
     expect(await screen.findByRole("button", { name: "Pause" })).toBeDefined();
+    expect(calls.filter((call) => call === "resume")).toHaveLength(1);
+    expect(calls).not.toContain("home");
   });
 
-  it("asks first after a person's pause", async () => {
-    needs = [BY_NADIA];
-    servePaused();
+  it.each([
+    [BY_NADIA, "Nadia paused it, from outside the team."],
+    [
+      { ...BY_NADIA, paused_by_name: null, from_outside_the_team: false },
+      "Someone paused it.",
+    ],
+  ])("asks first after a person's pause (%#)", async (pause, sentence) => {
+    servePaused(pause);
     renderPage();
     const cards = await findCards();
+    expect(within(cards).getByText(sentence)).toBeDefined();
     expect(within(cards).queryByText("Waiting")).toBeNull();
     expect(within(cards).queryByText(/^Resume lets/)).toBeNull();
     await userEvent.click(
       within(cards).getByRole("button", { name: /^Resume/ }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Resume Maria?" });
-    expect(dialog.textContent).toContain(
-      "Nadia paused it, from outside the team. Once resumed,",
-    );
-    expect(resumed).toBe(0);
+    expect(dialog.textContent).toContain(`${sentence} Once resumed,`);
+    expect(calls).not.toContain("resume");
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Resume" }),
     );
     expect(await screen.findByText("Resumed")).toBeDefined();
-    expect(resumed).toBe(1);
+    expect(calls).toContain("resume");
   });
 
-  it("shows only what this expert needs, in Home's order", async () => {
-    needs = [
-      mariaNeeds(
-        "approve_more",
-        "Maria needs approval to spend more",
-        "It has used 1200 credits, and works on past 1000 only with approval.",
-      ),
-      mariaNeeds("resume", "Sam is paused", "Nadia paused it.", {
-        expert_id: "sam",
-      }),
-      mariaNeeds(
-        "take_over",
-        "“Links” needs someone responsible",
-        "Maria has stopped doing it.",
-        { routine_id: "links" },
-      ),
-    ];
-    serveExpert();
+  it("still asks while it isn't known who paused it", async () => {
+    servePaused(null);
+    renderPage();
+    await userEvent.click(
+      within(await findCards()).getByRole("button", { name: /^Resume/ }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Resume Maria?" });
+    expect(within(dialog).getByText(/^Once resumed,/)).toBeDefined();
+    expect(calls).not.toContain("resume");
+  });
+
+  it.each([
+    ["week" as const, "$12.50"],
+    ["day" as const, "$11.00"],
+  ])("approves more, counted by the %s", async (approval_window, used) => {
+    serveWaiting(MANAGER, { approval_window });
     renderPage();
     const cards = await findCards();
+    expect(
+      within(cards).getByText("Maria needs approval to spend more"),
+    ).toBeDefined();
+    expect(
+      within(cards).getByText(
+        `It has used ${used}, and works on past $10.00 only with approval.`,
+      ),
+    ).toBeDefined();
+    await userEvent.click(
+      within(cards).getByRole("button", { name: /^Approve more/ }),
+    );
+    expect(await screen.findByText("Approved")).toBeDefined();
+    await waitFor(() => expect(queryCards()).toBeNull());
+    expect(calls).toContain("approve");
+  });
+
+  it("names each routine nobody is responsible for, after the pause", async () => {
+    serveExpert(MANAGER, {
+      paused_at: new Date("2026-12-28T00:00:00Z"),
+      pause: BY_BUDGET,
+      needs_someone_responsible: true,
+    });
+    serveRoutines([
+      routine("Links", { stopped_by: "nobody_responsible" }),
+      routine("Mentions"),
+      routine("Numbers", { stopped_by: "not_a_manager" }),
+    ]);
+    renderPage();
+    const cards = await findCards();
+    await within(cards).findByText("“Links” needs someone responsible");
     expect(
       within(cards)
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual([
-      "Approve more: Maria needs approval to spend more",
+      "Resume: Maria is paused",
       "Take it over: “Links” needs someone responsible",
+      "Take it over: “Numbers” needs someone responsible",
     ]);
+    expect(
+      within(cards).getByText(
+        "Maria has stopped doing it: whoever was responsible has no account any more.",
+      ),
+    ).toBeDefined();
+    expect(
+      within(cards).getByText(
+        "Maria has stopped doing it: whoever was responsible no longer manages the team's experts.",
+      ),
+    ).toBeDefined();
   });
 
-  it("can still resume when Home's list can't be read, and asks", async () => {
-    server.use(
-      http.get("*/api/home", () =>
-        HttpResponse.json({ detail: "Down" }, { status: 500 }),
-      ),
-    );
-    servePaused();
+  it("shows nothing when nothing is needed", async () => {
+    serveExpert();
     renderPage();
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Resume" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Resume Maria?" });
-    expect(within(dialog).getByText(/^Once resumed,/)).toBeDefined();
-    expect(resumed).toBe(0);
+    await screen.findByRole("button", { name: "Pause" });
+    expect(queryCards()).toBeNull();
   });
 
   it("tells a member who can resume it", async () => {
-    servePaused(MEMBER);
+    servePaused(BY_BUDGET, MEMBER);
     renderPage();
     expect(
       await screen.findByText(
         "Maria is paused. Nadia Rahman can resume Maria.",
       ),
     ).toBeDefined();
+    expect(queryCards()).toBeNull();
     expect(screen.queryByRole("button", { name: /^Resume/ })).toBeNull();
   });
 
-  it("offers nothing once the plan has ended", async () => {
-    plan.isReadOnly = true;
-    needs = [BY_BUDGET];
-    servePaused();
+  it("tells a member who can approve more, without the amounts", async () => {
+    serveWaiting(MEMBER);
+    renderPage();
+    expect(
+      await screen.findByText(
+        "Maria needs approval to spend more. Nadia Rahman can approve more.",
+      ),
+    ).toBeDefined();
+    expect(queryCards()).toBeNull();
+  });
+
+  it("offers nothing once the plan has ended, and says why", async () => {
+    work.offReason = "Read-only until Acme's plan is renewed";
+    servePaused(BY_BUDGET);
     renderPage();
     const resume = within(await findCards()).getByRole("button", {
       name: /^Resume/,
     });
     expect(resume.hasAttribute("disabled")).toBe(true);
+    await userEvent.hover(resume.parentElement!);
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Read-only until Acme's plan is renewed",
+    );
   });
 });

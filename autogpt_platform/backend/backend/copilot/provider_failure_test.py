@@ -32,6 +32,33 @@ def _api_error(
     return cls("boom", response=response, body=body)
 
 
+class TestXaiBadKey:
+    """xAI answers a wrong or revoked key with a 400, not a 401."""
+
+    def test_it_asks_for_the_key_to_be_reconnected(self) -> None:
+        body = {
+            "code": "invalid-argument",
+            "error": "Incorrect API key provided. You can obtain an API key "
+            "from https://console.x.ai.",
+        }
+
+        failure = classify(
+            _api_error(BadRequestError, 400, body=body), auth_provider="xai"
+        )
+
+        assert failure is not None
+        assert failure.kind == ProviderFailureKind.INVALID_CREDENTIAL
+
+    def test_another_bad_request_is_still_ours(self) -> None:
+        body = {"code": "invalid-argument", "error": "Unknown tool type"}
+
+        failure = classify(
+            _api_error(BadRequestError, 400, body=body), auth_provider="xai"
+        )
+
+        assert failure is None
+
+
 class TestWhatTheFailureIs:
     @pytest.mark.parametrize(
         "exc, expected",
@@ -347,3 +374,10 @@ class TestCodexFailuresSpeakToThePerson:
         )
         assert failure is not None
         assert failure.message == "boom"
+
+
+def test_an_xai_429_is_requests_arriving_too_fast_not_a_spent_quota() -> None:
+    failure = classify(_api_error(RateLimitError, 429), auth_provider="xai")
+
+    assert failure is not None
+    assert failure.kind == ProviderFailureKind.TRANSIENT

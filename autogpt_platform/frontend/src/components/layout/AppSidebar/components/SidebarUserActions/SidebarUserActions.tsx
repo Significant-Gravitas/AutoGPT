@@ -21,8 +21,9 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 export function SidebarUserActions() {
   const { user, isLoggedIn, isUserLoading } = useAuth();
-  const { state } = useSidebar();
-  const isCollapsed = state === "collapsed";
+  const { state, isMobile } = useSidebar();
+  // A phone's drawer is always whole, whatever a computer's was left at.
+  const isCollapsed = state === "collapsed" && !isMobile;
   const isBillingEnabled = useIsBillingEnabled();
   const { isInOrganization } = useOrganizationPlaces();
   const dynamicMenuItems = getAccountMenuItems(
@@ -57,7 +58,7 @@ export function SidebarUserActions() {
       divided
       className="sticky bottom-0 z-raised mt-auto shrink-0 px-4"
     >
-      <div className="flex w-full items-center justify-between group-data-[collapsible=icon]:-ml-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:items-start group-data-[collapsible=icon]:gap-1">
+      <div className="flex w-full items-center justify-between gap-2 group-data-[collapsible=icon]:-ml-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:items-start group-data-[collapsible=icon]:gap-1">
         {isCollapsed ? (
           <SidebarTooltip inheritDelay>
             <SidebarTooltipTrigger asChild>
@@ -76,7 +77,7 @@ export function SidebarUserActions() {
             a wallet that only appears once the sidebar is expanded is one
             new users never find. */}
         {profile && (
-          <div {...tourTarget("wallet")}>
+          <div {...tourTarget("wallet")} className="shrink-0">
             <Wallet key={profile.username} compact />
           </div>
         )}

@@ -14,6 +14,6 @@ export function useHasPlaceChip() {
  *  menu is the way to switch. */
 export function useIsPlaceChipShown() {
   const hasPlaceChip = useHasPlaceChip();
-  const isHomeScrolled = useIsHomeScrolled();
+  const isHomeScrolled = useIsHomeScrolled(hasPlaceChip);
   return hasPlaceChip && !isHomeScrolled;
 }

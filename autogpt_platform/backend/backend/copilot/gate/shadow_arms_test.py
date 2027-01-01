@@ -28,6 +28,7 @@ from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shadow_arms import Arm, Snapshot
 from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.told import Told
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.util.posthog_events import PostHogEvent
 
@@ -573,19 +574,41 @@ def test_the_judges_know_what_the_platform_declares_to_act_outside(effect, outsi
 
 
 @pytest.mark.parametrize(
-    "key, effect, least",
+    "told, effect, least, unread, outside",
     [
-        ("block:b", Effect.EXTERNAL, "consequential"),
-        ("workflow:g", Effect.EXTERNAL, "consequential"),
-        ("workflow:g", Effect.EXTERNAL_JUDGED, "own_recoverable"),
-        ("workflow:g", Effect.PLATFORM, "contained"),
-        ("block:b", Effect.SHELL, "contained"),
-        # Nobody may have declared it: a tool that is not mapped is external too.
-        ("mcp:mcp.example::send", Effect.EXTERNAL, "contained"),
+        (
+            Told(kind="block", least="consequential"),
+            Effect.EXTERNAL,
+            "consequential",
+            False,
+            True,
+        ),
+        (
+            Told(kind="block", least="own_recoverable"),
+            Effect.EXTERNAL_JUDGED,
+            "own_recoverable",
+            False,
+            True,
+        ),
+        (Told(kind="web_request"), Effect.EXTERNAL, "contained", False, True),
+        # Part of it could not be read.
+        (
+            Told(kind="workflow", unread=True),
+            Effect.EXTERNAL,
+            "consequential",
+            True,
+            True,
+        ),
+        # A click that can send nothing.
+        (Told(kind="browser", light=True), Effect.EXTERNAL, "contained", False, False),
+        # Nobody could read any of it.
+        (None, Effect.EXTERNAL, "consequential", False, True),
+        (None, Effect.PLATFORM, "contained", False, False),
+        (None, Effect.SHELL, "contained", False, False),
     ],
 )
-def test_the_least_a_call_reaches_is_what_its_block_or_workflow_declares(
-    mocker, key, effect, least
+def test_the_judge_knows_what_there_is_to_tell_of_the_thing(
+    mocker, told, effect, least, unread, outside
 ):
     mocker.patch(f"{_CALLS}.get_block_definition", return_value=None)
 
@@ -594,13 +617,20 @@ def test_the_least_a_call_reaches_is_what_its_block_or_workflow_declares(
         tool_name="run_capability",
         args_of=dict,
         user_messages=[],
-        subject=Subject(key=key, name="x", effect=effect),
+        subject=Subject(key="block:b", name="x", effect=effect, told=told),
         effect=effect,
         files=None,
     )
 
     assert not failed and call is not None
-    assert call.least_tier == least
+    assert (call.least_tier, call.unread, call.declared_outside) == (
+        least,
+        unread,
+        outside,
+    )
+    assert (call.told, call.told_kind) == (
+        (told.facts, told.kind) if told else ((), None)
+    )
 
 
 def test_a_call_with_no_block_or_workflow_reaches_no_least():
@@ -610,7 +640,7 @@ def test_a_call_with_no_block_or_workflow_reaches_no_least():
         args_of=dict,
         user_messages=[],
         subject=None,
-        effect=Effect.EXTERNAL,
+        effect=Effect.EXTERNAL_JUDGED,
         files=None,
     )
 
@@ -780,6 +810,7 @@ async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
         (shadow_arms, "VOUCHED_AT", 0.5),
         (shadow_arms, "VOUCHED_QUESTION", "Is it?"),
         (shadow_arms, "LLM_RUBRIC", "Judge."),
+        (shadow_arms, "OUTWARD_RUBRIC", "Judge."),
     ],
     ids=[
         "llm",
@@ -790,6 +821,7 @@ async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
         "at",
         "question",
         "rubric",
+        "outward_rubric",
     ],
 )
 def test_each_judge_has_its_own_version_and_its_settings_move_it(

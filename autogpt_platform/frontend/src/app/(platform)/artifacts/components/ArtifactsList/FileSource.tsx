@@ -1,11 +1,19 @@
 "use client";
 
-import { useListWorkspaceFolders } from "@/app/api/__generated__/endpoints/workspace/workspace";
+import {
+  getListWorkspaceFoldersQueryKey,
+  useListWorkspaceFolders,
+} from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { okData } from "@/app/api/helpers";
 import { Text } from "@/components/atoms/Text/Text";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
+import { useFilesScope } from "../../useFilesScope";
 import { ancestorsOf } from "../WorkspaceFolders/folderTree";
 import { getFileSource } from "./helpers";
 
@@ -26,8 +34,22 @@ export function FileSource({ file, currentFolderId, className }: Props) {
   const source = getFileSource(file);
   const showFolder =
     Boolean(file.folder_id) && file.folder_id !== currentFolderId;
+  const page = useFilesScope();
+  // A folder is listed with its own team's, and the page can span teams.
+  const { organizationId, teamId } = file.organization_id
+    ? { organizationId: file.organization_id, teamId: file.team_id }
+    : page;
   const { data } = useListWorkspaceFolders({
-    query: { select: okData, enabled: showFolder },
+    query: {
+      select: okData,
+      enabled: showFolder && page.isReady,
+      queryKey: getTeamScopedQueryKey(
+        getListWorkspaceFoldersQueryKey(),
+        organizationId,
+        teamId,
+      ),
+    },
+    request: getTenantRequestInit(organizationId, teamId, page.isReady),
   });
   const folderPath =
     showFolder && file.folder_id && data

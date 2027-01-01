@@ -4,6 +4,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -42,10 +43,13 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-const plan = vi.hoisted(() => ({ isReadOnly: false }));
-vi.mock("@/services/org-team/useOrgPlanStatus", () => ({
-  useOrgPlanStatus: () => plan,
+const work = vi.hoisted(() => ({
+  stoppedPlan: null,
+  orgName: "Acme",
+  isLoading: false,
+  offReason: null as string | null,
 }));
+vi.mock("@/services/org-team/useOrgWork", () => ({ useOrgWork: () => work }));
 
 let routines: TeamExpertRoutine[];
 let sent: { what: string; body: unknown }[];
@@ -97,7 +101,7 @@ function renderPage(search = "?tab=routines") {
 
 beforeEach(() => {
   openCompany();
-  plan.isReadOnly = false;
+  work.offReason = null;
   routines = [];
   sent = [];
   serveExpert();
@@ -457,17 +461,38 @@ describe("Managing the routines of a team's expert", () => {
     expect(await findSwitch("Two")).toBeDefined();
   });
 
-  it("switches off but not on once the plan has ended", async () => {
-    plan.isReadOnly = true;
-    routines = [routine("Posts check"), off("Report")];
-    renderPage();
+  it("switches off, but starts nothing once the plan has stopped, and says why", async () => {
+    work.offReason = "Acme's plan has ended.";
+    routines = [
+      routine("Posts check"),
+      off("Report"),
+      off("Orphan", { stopped_by: "nobody_responsible" }),
+    ];
+    renderPage("?tab=routines&routine=Orphan");
+    const sheet = await findDialog("Orphan");
+    const takeOver = within(sheet).getByRole("button", {
+      name: "Take it over",
+    });
+    expect(takeOver.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
     const report = await findSwitch("Report");
     expect(report.hasAttribute("disabled")).toBe(true);
-    expect(
-      screen
-        .getByRole("button", { name: "Add a routine" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const add = screen.getByRole("button", { name: "Add a routine" });
+    expect(add.hasAttribute("disabled")).toBe(true);
+    for (const control of [report, add]) {
+      const frame = control.closest<HTMLElement>(
+        '[data-testid="read-only-reason"]',
+      );
+      act(() => frame?.focus());
+      expect((await screen.findByRole("tooltip")).textContent).toBe(
+        "Acme's plan has ended.",
+      );
+      act(() => frame?.blur());
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    }
+
     await userEvent.click(await findSwitch("Posts check"));
     expect(await screen.findByText("“Posts check” is off")).toBeDefined();
   });

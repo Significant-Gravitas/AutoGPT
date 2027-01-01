@@ -4,6 +4,7 @@ import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   title: string;
+  /** Left out when there is nothing: the box below says so. */
   count?: number;
   line: string;
   /** At its right end. */
@@ -18,11 +19,11 @@ export function TabHeading({ title, count, line, action }: Props) {
         <Text as="h2" variant="body-md" weight="medium" tone="primary">
           {title}
         </Text>
-        {count === undefined ? null : (
+        {count ? (
           <Text as="span" variant="small" tone="muted" tabular>
             {count}
           </Text>
-        )}
+        ) : null}
         <Text as="span" variant="small" tone="muted">
           {line}
         </Text>

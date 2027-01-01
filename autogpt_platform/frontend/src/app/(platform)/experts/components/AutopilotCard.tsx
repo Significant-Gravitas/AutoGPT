@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -30,7 +31,7 @@ interface Props {
   scheduleCount: number;
   workflowCount: number;
   companyName: string | null;
-  isReadOnly: boolean;
+  chatOffReason: string | null;
   onChat: () => void;
 }
 
@@ -39,7 +40,7 @@ export function AutopilotCard({
   scheduleCount,
   workflowCount,
   companyName,
-  isReadOnly,
+  chatOffReason,
   onChat,
 }: Props) {
   const totalsID = useId();
@@ -133,16 +134,18 @@ export function AutopilotCard({
       </Link>
 
       <div className="flex items-center gap-2 px-4 pb-4">
-        <Button
-          variant="secondary"
-          size="small"
-          className="flex-1"
-          leadingIcon={BubbleChatIcon}
-          disabled={isReadOnly}
-          onClick={onChat}
-        >
-          Chat
-        </Button>
+        <ReadOnlyReasonTooltip reason={chatOffReason} className="flex-1">
+          <Button
+            variant="secondary"
+            size="small"
+            className="flex-1"
+            leadingIcon={BubbleChatIcon}
+            disabled={chatOffReason !== null}
+            onClick={onChat}
+          >
+            Chat
+          </Button>
+        </ReadOnlyReasonTooltip>
       </div>
     </section>
   );

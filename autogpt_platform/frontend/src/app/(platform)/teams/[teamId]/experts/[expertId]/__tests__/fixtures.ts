@@ -6,6 +6,7 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertDetail } from "@/app/api/__generated__/models/teamExpertDetail";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
@@ -35,6 +36,7 @@ const MARIA: TeamExpert = {
   workflows: [],
   budgets: null,
   connected_providers: [],
+  soul_version: "as-read",
   paused_at: null,
   setup_status: "ready",
   setup_failures: [],
@@ -68,11 +70,13 @@ function person(id: string, name: string, isAdmin = false) {
 export function serveExpert(
   permissions: TeamExpertPermissions = MANAGER,
   over: Partial<TeamExpert> = {},
+  rest: Partial<TeamExpertDetail> = {},
 ) {
   server.use(
     getGetTeamExpertMockHandler({
       expert: { ...MARIA, ...over },
       permissions,
+      ...rest,
     }),
   );
 }
@@ -82,8 +86,8 @@ export function serveTeam() {
   server.use(
     getGetV1GetUserTimezoneMockHandler({ timezone: "Europe/London" }),
     getGetV2ListOrganizationMembersMockHandler([
-      person("user-lee", "Lee Chen"),
-      person("nadia", "Nadia Rahman"),
+      { ...person("user-lee", "Lee Chen"), is_you: true },
+      { ...person("nadia", "Nadia Rahman"), is_you: false },
     ]),
     getGetV2ListWorkspaceMembersMockHandler([
       person("nadia", "Nadia Rahman", true),

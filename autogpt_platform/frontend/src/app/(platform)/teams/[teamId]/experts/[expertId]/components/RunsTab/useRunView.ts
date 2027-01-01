@@ -16,6 +16,7 @@ export function useRunView({ run, expert }: Args) {
   const { messages, isError, hasEarlier, ...rest } = useRunMessages(
     expert,
     sessionID,
+    run.status !== "running",
   );
   const read = messages
     ? readRun({
