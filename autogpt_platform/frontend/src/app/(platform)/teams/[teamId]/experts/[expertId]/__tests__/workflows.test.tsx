@@ -139,6 +139,7 @@ beforeEach(() => {
     workflows: [AUDIT, BRIEF],
     budgets: null,
     connected_providers: [],
+    soul_version: "as-read",
     paused_at: null,
     setup_status: "ready",
     setup_failures: [],

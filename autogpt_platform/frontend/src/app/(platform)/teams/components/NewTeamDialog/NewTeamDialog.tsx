@@ -22,12 +22,19 @@ import { useNewTeam } from "./useNewTeam";
 interface Props {
   orgID: string;
   orgName: string;
+  // The name the first step opens with.
+  startingName?: string;
   onClose: () => void;
 }
 
 /** A new team in two steps: what it is, then who is in it. Opens the team's
  *  members once it is made. Mounted while it is open. */
-export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
+export function NewTeamDialog({
+  orgID,
+  orgName,
+  startingName = "",
+  onClose,
+}: Props) {
   const {
     step,
     goToPeople,
@@ -46,7 +53,7 @@ export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
     setTicked,
     isCreating,
     create,
-  } = useNewTeam({ orgID, onClose });
+  } = useNewTeam({ orgID, startingName, onClose });
 
   return (
     <Dialog

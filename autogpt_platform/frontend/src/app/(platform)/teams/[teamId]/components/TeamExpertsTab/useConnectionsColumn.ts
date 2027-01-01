@@ -7,6 +7,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
+import { gapsIn } from "@/components/contextual/SharedConnections/google-parts";
 import {
   accountLine,
   whoUsesIt,
@@ -65,6 +66,12 @@ export function useConnectionsColumn({
         memberCount: team.member_count,
       };
 
+  // Of all the experts here, what no connection serves.
+  const waiting = gapsIn(
+    experts.flatMap(({ workflows }) => workflows),
+    [...ofTeam, ...ofOrg],
+  ).flatMap(({ workflows }) => workflows);
+
   function usersOf(connection: SharedCredentialMeta) {
     return areExpertsKnown ? connections.usersOf(connection) : null;
   }
@@ -72,9 +79,10 @@ export function useConnectionsColumn({
   function detailOf(connection: SharedCredentialMeta, nobody: string | null) {
     const users = usersOf(connection);
     const isKnown = users && (users.length > 0 || unknownUsers.length === 0);
+    const account = accountLine(connection, waiting);
     return isKnown && nobody
-      ? `${accountLine(connection)} · ${whoUsesIt(users, nobody)}`
-      : accountLine(connection);
+      ? `${account} · ${whoUsesIt(users, nobody)}`
+      : account;
   }
 
   function ownerOf(connection: SharedCredentialMeta): ConnectionOwner {
