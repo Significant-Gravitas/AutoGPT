@@ -4,6 +4,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 
 import {
   createLabel,
+  type CreatingState,
   type OrganizationDraft,
   PLAN_WITHDRAWN,
   type WaitingPlan,
@@ -22,7 +23,9 @@ interface Props {
   plan: WaitingPlan;
   draft?: OrganizationDraft | null;
   onDraft?: (draft: OrganizationDraft) => void;
-  onBusyChange: (isBusy: boolean) => void;
+  onCreating: (state: CreatingState) => void;
+  /** Something else may take its place at any moment. */
+  isDisabled: boolean;
 }
 
 /**
@@ -30,7 +33,13 @@ interface Props {
  * which show it as long as the plan waits. With the plan its form goes too, so
  * a message says why.
  */
-export function TeamPlanForm({ plan, draft, onDraft, onBusyChange }: Props) {
+export function TeamPlanForm({
+  plan,
+  draft,
+  onDraft,
+  onCreating,
+  isDisabled,
+}: Props) {
   const { readPlanAgain } = useReadPlanAgain("team_plan_waiting");
   const organization = useNewOrganization({
     plan,
@@ -38,7 +47,7 @@ export function TeamPlanForm({ plan, draft, onDraft, onBusyChange }: Props) {
     onWithdrawn: handleWithdrawn,
     draft,
     onDraft,
-    onBusyChange,
+    onCreating,
   });
   const { isCreating, lockedName, name, notice, planBefore } = organization;
 
@@ -69,7 +78,12 @@ export function TeamPlanForm({ plan, draft, onDraft, onBusyChange }: Props) {
       <PinnedFoot>
         <div className="flex flex-col gap-3 pt-3 pb-2">
           {notice ? <PlanNote notice={notice} /> : null}
-          <Button type="submit" className="w-full" loading={isCreating}>
+          <Button
+            type="submit"
+            className="w-full"
+            loading={isCreating}
+            disabled={isDisabled}
+          >
             {createLabel(name)}
           </Button>
           {lockedName ? null : (

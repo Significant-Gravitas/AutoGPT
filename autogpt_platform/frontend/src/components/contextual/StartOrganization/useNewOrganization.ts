@@ -13,6 +13,7 @@ import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNa
 import type { PlanNotice } from "./components/PlanNote";
 import {
   ALREADY_CREATED,
+  type CreatingState,
   creationError,
   hasToCheck,
   isOtherPlan,
@@ -40,7 +41,7 @@ interface Args {
   /** What was typed before, for a form that comes back. */
   draft?: OrganizationDraft | null;
   onDraft?: (draft: OrganizationDraft) => void;
-  onBusyChange?: (isBusy: boolean) => void;
+  onCreating?: (state: CreatingState) => void;
   /** It is there, and opens next. */
   onCreated?: () => void;
 }
@@ -54,13 +55,13 @@ export function useNewOrganization({
   onWithdrawn,
   draft,
   onDraft,
-  onBusyChange,
+  onCreating,
   onCreated,
 }: Args) {
   const { openOrganization } = useOrganizationNavigation();
-  const { findCreated } = useOrganizationCreatedAfterAll();
+  const { noteOrganizations, findCreated } = useOrganizationCreatedAfterAll();
   const create = usePostV2CreateOrganization();
-  const [isCreating, setIsCreatingState] = useState(false);
+  const [creating, setCreatingState] = useState<CreatingState>(null);
   // A text AutoGPT writes later never takes the place of what is being typed.
   const [about] = useState(plan?.about ?? null);
   const lockedName = plan?.name ?? null;
@@ -81,9 +82,9 @@ export function useNewOrganization({
   });
   const typedName = useWatch({ control: form.control, name: "name" }).trim();
 
-  function setIsCreating(isBusy: boolean) {
-    setIsCreatingState(isBusy);
-    onBusyChange?.(isBusy);
+  function setCreating(state: CreatingState) {
+    setCreatingState(state);
+    onCreating?.(state);
   }
 
   // The address comes from the name; a taken one makes way for the next.
@@ -112,40 +113,43 @@ export function useNewOrganization({
     throw taken;
   }
 
-  /** Answers whether the plan explains it: it has started already, it is gone,
-   * or what it says now is to be checked first. */
+  /** Answers how it goes on when the plan explains it: it has started already,
+   * it is gone, or what it says now is to be checked first. */
   async function explainByPlan(
     shown: WaitingPlan,
     name: string,
     error?: ApiError,
-  ) {
+  ): Promise<{ then: CreatingState } | null> {
     const latest = await readPlanAgain();
     if (latest && !latest.plan) {
-      const createdID = await findCreated(name, latest.coveringOrgID);
-      if (!createdID) {
+      const createdID = await findCreated(name, latest);
+      if (createdID === undefined) return { then: "unchecked" };
+      if (createdID === null) {
         onWithdrawn(name);
-        return true;
+        return { then: null };
       }
       toast({ title: ALREADY_CREATED });
       onCreated?.();
       await openOrganization(createdID);
-      return true;
+      return { then: null };
     }
-    if (error?.status === 403) return false;
+    if (error?.status === 403) return null;
     const isToCheck = hasToCheck(shown, latest?.plan ?? undefined, error);
     setIsHeldBack(isToCheck);
-    return isToCheck;
+    return isToCheck ? { then: null } : null;
   }
 
   async function handleCreate(values: NewOrganizationValues) {
     setKnownPlan(plan);
     setIsHeldBack(false);
     onDraft?.({ values, plan });
-    setIsCreating(true);
+    setCreating("sending");
+    let next: CreatingState = null;
     try {
+      if (plan) await noteOrganizations();
       // Nobody starts a plan on terms that weren't on the screen.
       if (plan && !plan.terms) {
-        await explainByPlan(plan, values.name);
+        next = (await explainByPlan(plan, values.name))?.then ?? null;
         return;
       }
       const org = await send(values);
@@ -155,11 +159,13 @@ export function useNewOrganization({
       await openOrganization(org.id);
     } catch (error) {
       if (plan && isPlanRefusal(error)) {
-        if (await explainByPlan(plan, values.name, error)) return;
+        const explained = await explainByPlan(plan, values.name, error);
+        next = explained?.then ?? null;
+        if (explained) return;
       }
       form.setError("name", { type: REFUSED, message: creationError(error) });
     } finally {
-      setIsCreating(false);
+      setCreating(next);
     }
   }
 
@@ -179,6 +185,7 @@ export function useNewOrganization({
 
   /** What to know about the plan before they press. */
   function currentNotice(): PlanNotice | null {
+    if (creating === "unchecked") return "unchecked";
     if (isHeldBack && !plan?.terms) return "no-terms";
     if (planBefore) return isHeldBack ? "changed" : "changed-meanwhile";
     return isHeldBack ? "check" : null;
@@ -191,7 +198,7 @@ export function useNewOrganization({
     planBefore,
     notice: currentNotice(),
     isPrefilled: Boolean(about),
-    isCreating,
+    isCreating: creating === "sending",
     handleChange,
     handleSubmit,
   };

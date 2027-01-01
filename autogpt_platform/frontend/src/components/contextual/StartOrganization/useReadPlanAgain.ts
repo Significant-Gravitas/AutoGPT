@@ -13,6 +13,8 @@ export interface PlanAnswer {
   plan: WaitingPlan | null;
   /** The organization whose plan covers the person by now. */
   coveringOrgID: string | null;
+  /** Nobody's did while theirs waited, so it is the plan that started. */
+  isCoverNew: boolean;
 }
 
 /** Asks the server what became of the plan, as `field` says it for the place
@@ -36,6 +38,7 @@ export function useReadPlanAgain(
     return {
       plan: context[field] ? toWaitingPlan(context) : null,
       coveringOrgID: context.covering_org_id ?? null,
+      isCoverNew: field === "team_plan_waiting",
     };
   }
 

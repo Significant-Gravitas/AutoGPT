@@ -76,6 +76,9 @@ export function toWaitingPlan(context: DefaultOrgResponse): WaitingPlan {
   };
 }
 
+/** `unchecked`: refused, and nobody can tell whether it was created before. */
+export type CreatingState = "sending" | "unchecked" | null;
+
 /** Tells one plan from another: they have no id here. A new text about the
  * company leaves it the same plan. */
 export function planKey(plan: WaitingPlan | null) {

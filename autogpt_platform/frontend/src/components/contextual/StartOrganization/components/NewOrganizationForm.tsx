@@ -4,7 +4,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { InvitationList } from "@/components/contextual/InvitationSheet/components/InvitationList";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { createLabel, type WaitingPlan } from "../helpers";
+import { createLabel, type CreatingState, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
 import type { PlanAnswer } from "../useReadPlanAgain";
 import { OrganizationFields } from "./OrganizationFields";
@@ -18,7 +18,7 @@ interface Props {
   isLoadingPlan: boolean;
   invitations: UserInvitationResponse[];
   onViewInvitation: (invitation: UserInvitationResponse) => void;
-  onBusyChange: (isBusy: boolean) => void;
+  onCreating: (state: CreatingState) => void;
   readPlanAgain: () => Promise<PlanAnswer | undefined>;
   onWithdrawn: (name: string) => void;
   onCreated: () => void;
@@ -30,7 +30,7 @@ export function NewOrganizationForm({
   isLoadingPlan,
   invitations,
   onViewInvitation,
-  onBusyChange,
+  onCreating,
   readPlanAgain,
   onWithdrawn,
   onCreated,
@@ -40,7 +40,7 @@ export function NewOrganizationForm({
     plan,
     readPlanAgain,
     onWithdrawn,
-    onBusyChange,
+    onCreating,
     onCreated,
   });
   const { isCreating, name, notice, planBefore } = organization;

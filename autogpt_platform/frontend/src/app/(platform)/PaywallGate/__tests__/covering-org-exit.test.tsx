@@ -90,14 +90,16 @@ function MockDialog({
   title,
   children,
   controlled,
+  isDismissible = true,
 }: {
   title: ReactNode;
   children: ReactNode;
   controlled?: { isOpen: boolean; set: (open: boolean) => void };
+  isDismissible?: boolean;
 }) {
   if (controlled && !controlled.isOpen) return null;
   return (
-    <div role="dialog" aria-labelledby="title">
+    <div role="dialog" aria-labelledby="title" data-dismissible={isDismissible}>
       <h2 id="title">{title}</h2>
       {children}
       <button onClick={() => controlled?.set(false)}>✕</button>
@@ -433,7 +435,8 @@ describe("Choose your plan, in the personal organization of someone a company's 
       await waitFor(() => expect(looksAtThePlan).toBeGreaterThan(looks));
       await vi.advanceTimersByTimeAsync(1_000);
 
-      expect(screen.getByRole("dialog", { name: TEAM_PLAN })).toBeDefined();
+      const paywall = screen.getByRole("dialog", { name: TEAM_PLAN });
+      expect(paywall.dataset.dismissible).toBe("false");
       expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
       expect(view.hasAttribute("disabled")).toBe(true);
       const personal = screen.getByRole("button", {
@@ -444,9 +447,8 @@ describe("Choose your plan, in the personal organization of someone a company's 
       expect(router.replace).not.toHaveBeenCalled();
 
       finish();
-      expect(
-        await screen.findByRole("dialog", { name: "Choose your plan" }),
-      ).toBeDefined();
+      await screen.findByRole("dialog", { name: "Choose your plan" });
+      expect(screen.getByRole("dialog").dataset.dismissible).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "✕" }));
       expect(router.replace).toHaveBeenCalledWith("/settings/billing");
     });
@@ -642,37 +644,45 @@ describe("Choose your plan, in the personal organization of someone a company's 
       ).toBeDefined();
     });
 
-    it("stays until it is known whether the address names one that waits", async () => {
-      page.path = "/home";
-      covering(null);
-      let isAsked = false;
-      let answer = () => {};
-      const answered = new Promise<void>((resolve) => {
-        answer = resolve;
-      });
-      onTestFinished(() => answer());
-      server.use(
-        getGetV2ListPendingInvitationsForCurrentUserMockHandler(async () => {
-          isAsked = true;
-          await answered;
-          return [];
-        }),
-      );
-      render(
-        <NuqsTestingAdapter searchParams="?invitation=made-up">
-          <PaywallGate>protected</PaywallGate>
-        </NuqsTestingAdapter>,
-      );
-      const paywall = { name: "Choose your plan" };
-      await waitFor(() => expect(isAsked).toBe(true));
-      const shown = await screen.findByRole("dialog", paywall);
+    it.each([
+      [false, "Choose your plan", "Start Pro"],
+      [true, TEAM_PLAN, "Create Acme"],
+    ])(
+      "stays until it is known whether the address names one that waits, and starts nothing (team plan: %s)",
+      async (hasTeamPlan, name, start) => {
+        page.path = "/home";
+        covering(null, hasTeamPlan);
+        let isAsked = false;
+        let answer = () => {};
+        const answered = new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        onTestFinished(() => answer());
+        server.use(
+          getGetV2ListPendingInvitationsForCurrentUserMockHandler(async () => {
+            isAsked = true;
+            await answered;
+            return [];
+          }),
+        );
+        render(
+          <NuqsTestingAdapter searchParams="?invitation=made-up">
+            <PaywallGate>protected</PaywallGate>
+          </NuqsTestingAdapter>,
+        );
+        await waitFor(() => expect(isAsked).toBe(true));
+        const button = await screen.findByRole("button", { name: start });
+        const shown = screen.getByRole("dialog", { name });
+        expect(button).toHaveProperty("disabled", true);
 
-      answer();
-      await waitFor(() =>
-        expect(screen.queryByText("Northwind invited you")).toBeNull(),
-      );
-      expect(screen.getByRole("dialog", paywall)).toBe(shown);
-    });
+        answer();
+        await waitFor(() =>
+          expect(screen.queryByText("Northwind invited you")).toBeNull(),
+        );
+        expect(screen.getByRole("dialog", { name })).toBe(shown);
+        await waitFor(() => expect(button).toHaveProperty("disabled", false));
+      },
+    );
 
     it("has what they typed when it is back after an invitation", async () => {
       page.path = "/home";

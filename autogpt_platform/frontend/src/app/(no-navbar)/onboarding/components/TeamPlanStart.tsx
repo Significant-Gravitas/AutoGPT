@@ -5,7 +5,10 @@ import { Text } from "@/components/atoms/Text/Text";
 import { InvitationList } from "@/components/contextual/InvitationSheet/components/InvitationList";
 import { InvitationSheet } from "@/components/contextual/InvitationSheet/InvitationSheet";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
-import type { WaitingPlan } from "@/components/contextual/StartOrganization/helpers";
+import type {
+  CreatingState,
+  WaitingPlan,
+} from "@/components/contextual/StartOrganization/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { Logout03Icon } from "@hugeicons/core-free-icons";
 import { useTeamPlanStart } from "./useTeamPlanStart";
@@ -13,7 +16,7 @@ import { useTeamPlanStart } from "./useTeamPlanStart";
 interface Props {
   plan: WaitingPlan;
   isCreating: boolean;
-  onBusyChange: (isBusy: boolean) => void;
+  onCreating: (state: CreatingState) => void;
   /** An invitation was answered: an organization's plan may cover them now. */
   onAnswered: () => void;
 }
@@ -23,13 +26,12 @@ interface Props {
 export function TeamPlanStart({
   plan,
   isCreating,
-  onBusyChange,
+  onCreating,
   onAnswered,
 }: Props) {
   const { user } = useAuth();
-  const { invitations, handleView, handleAnswered } = useTeamPlanStart({
-    onAnswered,
-  });
+  const { invitations, isOpening, handleView, handleAnswered } =
+    useTeamPlanStart({ onAnswered });
 
   return (
     <div className="flex min-h-svh w-full flex-col items-center justify-center bg-canvas px-4 py-6 md:py-16">
@@ -62,7 +64,11 @@ export function TeamPlanStart({
                 Your team plan is ready
               </Text>
             </div>
-            <TeamPlanForm plan={plan} onBusyChange={onBusyChange} />
+            <TeamPlanForm
+              plan={plan}
+              onCreating={onCreating}
+              isDisabled={isOpening}
+            />
           </div>
         </Card>
         <div className="mt-2 md:absolute md:bottom-6 md:left-6 md:mt-0">

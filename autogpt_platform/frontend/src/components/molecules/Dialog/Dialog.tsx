@@ -20,6 +20,9 @@ interface Props extends PropsWithChildren {
   className?: string;
 
   forceOpen?: boolean;
+  /** Off while something in it is under way and `set` ignores closing: a drawer
+   * that was swiped away would hang where the finger let go. */
+  isDismissible?: boolean;
   onClose?: (() => void) | undefined;
   controlled?: {
     isOpen: boolean;
@@ -40,6 +43,7 @@ function Dialog({
   className,
 
   forceOpen = false,
+  isDismissible = true,
   onClose,
   controlled,
 }: Props) {
@@ -87,7 +91,7 @@ function Dialog({
           autoFocus
           // Held open, it can't be swiped away either: vaul would leave it
           // where the finger let go.
-          dismissible={!forceOpen}
+          dismissible={!forceOpen && isDismissible}
           open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {

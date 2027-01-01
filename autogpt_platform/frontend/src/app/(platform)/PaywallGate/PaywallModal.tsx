@@ -38,20 +38,29 @@ function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
 // An invitation is answered over Home. Joining may end the need for a plan;
 // when the sheet closes without that, the paywall is back.
 export function PaywallModal() {
-  const { isOpen } = useOpenInvitation();
+  const { isOpen, isLoading } = useOpenInvitation();
   const pathname = usePathname();
   // What they typed is still there when the paywall is back.
   const [draft, setDraft] = useState<OrganizationDraft | null>(null);
   if (isOpen && pathname === HOME_PATH) return null;
-  return <Paywall draft={draft} onDraft={setDraft} />;
+  return (
+    <Paywall
+      draft={draft}
+      onDraft={setDraft}
+      mayGiveWay={isLoading && pathname === HOME_PATH}
+    />
+  );
 }
 
 interface PaywallProps {
   draft: OrganizationDraft | null;
   onDraft: (draft: OrganizationDraft) => void;
+  /** The address names an invitation, and it isn't known yet whether that
+   * waits. Nothing is created or bought that it would interrupt. */
+  mayGiveWay: boolean;
 }
 
-function Paywall({ draft, onDraft }: PaywallProps) {
+function Paywall({ draft, onDraft, mayGiveWay }: PaywallProps) {
   const {
     isLoading,
     plans,
@@ -80,7 +89,7 @@ function Paywall({ draft, onDraft }: PaywallProps) {
   const {
     plan: teamPlan,
     isCreating,
-    handleBusyChange,
+    handleCreating,
   } = useShownPlan(recovery.paymentFailed ? null : waitingTeamPlan);
   const canDeleteAccount = useCanDeleteAccount();
   const deletion = useDeleteAccountFlowOpener("paywall");
@@ -92,6 +101,8 @@ function Paywall({ draft, onDraft }: PaywallProps) {
     />
   );
 
+  const trialHere = { ...trial, isBlocked: trial.isBlocked || mayGiveWay };
+
   // Nobody buys a plan of their own while the team plan may be starting.
   function handleClose() {
     if (!isCreating) openBilling();
@@ -100,6 +111,7 @@ function Paywall({ draft, onDraft }: PaywallProps) {
   return (
     <Dialog
       variant="compact"
+      isDismissible={!isCreating}
       title={
         teamPlan ? (
           <PaywallTeamPlanTitle email={user?.email} />
@@ -158,7 +170,8 @@ function Paywall({ draft, onDraft }: PaywallProps) {
                 plan={teamPlan}
                 draft={draft}
                 onDraft={onDraft}
-                onBusyChange={handleBusyChange}
+                onCreating={handleCreating}
+                isDisabled={mayGiveWay}
               />
             </>
           ) : (
@@ -197,11 +210,14 @@ function Paywall({ draft, onDraft }: PaywallProps) {
                       cycle={selectedCycle}
                       onCycle={setSelectedCycle}
                       onSelect={handleSelectPlan}
-                      pending={isPending}
+                      pending={isPending || mayGiveWay}
                       selectedTier={selectedTier}
                     />
                     {!trial.trial?.eligible && (
-                      <TrialCardContent returnTo="billing" controller={trial} />
+                      <TrialCardContent
+                        returnTo="billing"
+                        controller={trialHere}
+                      />
                     )}
                   </div>
                 ) : (
@@ -214,7 +230,7 @@ function Paywall({ draft, onDraft }: PaywallProps) {
                     billing={selectedCycle}
                     onBillingChange={setSelectedCycle}
                     onSelectPlan={handleSelectPlan}
-                    isUpdatingTier={isPending}
+                    isUpdatingTier={isPending || mayGiveWay}
                     selectedPlan={selectedTier}
                     trialOffer={trialOffer}
                     onStartTrial={trial.startTrial}
@@ -224,7 +240,7 @@ function Paywall({ draft, onDraft }: PaywallProps) {
                       !trialOffer && (
                         <TrialCardContent
                           returnTo="billing"
-                          controller={trial}
+                          controller={trialHere}
                         />
                       )
                     }

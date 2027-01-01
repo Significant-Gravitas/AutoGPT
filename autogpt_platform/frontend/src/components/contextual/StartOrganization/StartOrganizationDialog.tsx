@@ -28,6 +28,7 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
     <Dialog
       title={view ? titleFor(view, invitations.length) : undefined}
       styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      isDismissible={!dialog.isBusy}
       controlled={{
         isOpen: dialog.isOpen,
         set: (next) => {
@@ -42,7 +43,7 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
             isLoadingPlan={dialog.isLoadingPlan}
             invitations={invitations}
             onViewInvitation={dialog.handleViewInvitation}
-            onBusyChange={dialog.handleBusyChange}
+            onCreating={dialog.handleCreating}
             readPlanAgain={dialog.readPlanAgain}
             onWithdrawn={dialog.handleWithdrawn}
             onCreated={dialog.handleCreated}

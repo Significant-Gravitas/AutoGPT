@@ -72,9 +72,10 @@ describe("Dialog as Drawer (small screen)", () => {
 
   // A drawer that follows a finger captures its pointer first.
   test.each([
-    [false, 1],
-    [true, 0],
-  ])("can be swiped unless it is held open (%s)", (forceOpen, captures) => {
+    [{}, 1],
+    [{ forceOpen: true }, 0],
+    [{ isDismissible: false }, 0],
+  ])("can be swiped unless it is held open (%o)", (held, captures) => {
     const capture = vi.fn();
     Object.defineProperty(Element.prototype, "setPointerCapture", {
       configurable: true,
@@ -84,7 +85,7 @@ describe("Dialog as Drawer (small screen)", () => {
       render(
         <Dialog
           title="Sending"
-          forceOpen={forceOpen}
+          {...held}
           controlled={{ isOpen: true, set: vi.fn() }}
         >
           <Dialog.Content>

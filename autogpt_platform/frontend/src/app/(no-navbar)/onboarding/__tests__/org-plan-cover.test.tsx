@@ -342,6 +342,11 @@ beforeEach(() => {
   useAuthStore.setState({ user, hasLoadedUser: true, isUserLoading: false });
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    http.get("*/api/orgs", () =>
+      HttpResponse.json([
+        { id: PERSONAL_ORG, name: "Pat", slug: "pat", is_personal: true },
+      ]),
+    ),
     http.get("*/api/onboarding", () =>
       HttpResponse.json(
         getGetV1OnboardingStateResponseMock({
@@ -1034,6 +1039,68 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(router.replace).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(router.replace).toHaveBeenCalled());
+  });
+
+  it("creates nothing until it is known whether the address opens an invitation over the form", async () => {
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    invite(() => {});
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler(async () => {
+        await late;
+        return [];
+      }),
+    );
+    renderWithAddress("?invitation=inv-northwind");
+    const create = await screen.findByRole("button", { name: "Create Acme" });
+    expect(create).toHaveProperty("disabled", true);
+
+    answer();
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+  });
+
+  it("keeps the form when nobody can tell whether the organization was created, until they join another one", async () => {
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    invite(() => serveAccount({ covered: true }));
+    server.use(
+      http.post("*/api/orgs", () => {
+        serveAccount({ covered: false });
+        server.use(
+          http.get("*/api/orgs", () =>
+            HttpResponse.json({ detail: "Down" }, { status: 500 }),
+          ),
+        );
+        return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+      }),
+    );
+    renderWithAddress();
+    fireEvent.click(await screen.findByRole("button", { name: "Create Acme" }));
+    expect(
+      await screen.findByText(
+        "We couldn't check whether your organization was created. Check your connection and try again.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByTestId("step-team")).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Northwind" }),
+    );
+    await screen.findByRole("dialog", { name: "You're in Northwind" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByTestId("step-team")).toBeDefined();
   });
 
   it("asks for no invitations while the address names none", async () => {

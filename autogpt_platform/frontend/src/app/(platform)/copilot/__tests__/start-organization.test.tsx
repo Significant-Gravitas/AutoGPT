@@ -3,6 +3,7 @@ import { webcrypto } from "node:crypto";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { useQueryState } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
 import {
@@ -21,9 +22,14 @@ import {
   getGetV2ListUserOrganizationsMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
-import { START_ORGANIZATION_HREF } from "@/components/contextual/StartOrganization/helpers";
+import {
+  START_ORGANIZATION,
+  START_ORGANIZATION_HREF,
+  START_ORGANIZATION_PARAM,
+} from "@/components/contextual/StartOrganization/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { normalizeOrg } from "@/services/org-team/normalize";
@@ -132,6 +138,17 @@ const READY: DefaultOrgResponse = {
   team_plan_terms: TERMS,
 };
 
+const ACME: OrgResponse = {
+  ...NOTHING,
+  id: "org-acme",
+  name: "Acme",
+  slug: "acme",
+  is_personal: false,
+};
+
+const UNCHECKED =
+  "We couldn't check whether your organization was created. Check your connection and try again.";
+
 const UNREAD: DefaultOrgResponse = { ...NOTHING, team_plan_ready: null };
 
 const NORTHWIND: UserInvitationResponse = {
@@ -147,6 +164,7 @@ const NORTHWIND: UserInvitationResponse = {
 
 let context: DefaultOrgResponse;
 let invitations: UserInvitationResponse[];
+let organizations: OrgResponse[];
 let sent: Record<string, unknown>[];
 let isPaymentEnabled: boolean;
 const asked = new Set<string>();
@@ -188,9 +206,20 @@ function refusal(status: number, detail: string) {
   return HttpResponse.json({ detail }, { status });
 }
 
+/** What the account menu's row does. */
+function StartAgain() {
+  const [, setParam] = useQueryState(START_ORGANIZATION_PARAM);
+  return (
+    <button onClick={() => void setParam(START_ORGANIZATION)}>
+      Start again
+    </button>
+  );
+}
+
 function openHome(href = "/home", queryClient?: QueryClient) {
   return render(
     <NuqsTestingAdapter hasMemory searchParams={href.split("?")[1] ?? ""}>
+      <StartAgain />
       <CopilotPage />
     </NuqsTestingAdapter>,
     { queryClient },
@@ -247,6 +276,7 @@ beforeEach(() => {
   router.replace.mockClear();
   context = READY;
   invitations = [];
+  organizations = [NOTHING];
   sent = [];
   isPaymentEnabled = true;
   asked.clear();
@@ -263,6 +293,7 @@ beforeEach(() => {
       return context;
     }),
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => invitations),
+    getGetV2ListUserOrganizationsMockHandler(() => organizations),
     getGetPlatformConfigMockHandler(() => {
       asked.add("payment");
       return { payment_enabled: isPaymentEnabled };
@@ -590,13 +621,11 @@ describe("starting an organization with the plan that waits", () => {
   ])(
     "opens the organization that is there after all: %s",
     async (_, id, name, covering_org_id) => {
-      server.use(
-        getGetV2ListUserOrganizationsMockHandler([
+      mockCreating(() => {
+        organizations = [
           NOTHING,
           { ...NOTHING, id, name, slug: "acme", is_personal: false },
-        ]),
-      );
-      mockCreating(() => {
+        ];
         context = { ...NOTHING, covering_org_id };
         return refusal(409, "Not ready.");
       });
@@ -617,26 +646,89 @@ describe("starting an organization with the plan that waits", () => {
     },
   );
 
-  it("doesn't take an organization they were in before for the one that was to be created", async () => {
-    const acme = {
-      ...NOTHING,
-      id: "org-acme",
-      name: "Acme",
-      slug: "acme",
-      is_personal: false,
-    };
-    useOrgTeamStore.getState().setOrgs([normalizeOrg(acme)]);
-    server.use(getGetV2ListUserOrganizationsMockHandler([NOTHING, acme]));
+  it.each([
+    ["has loaded", true],
+    ["hasn't loaded yet when the form opens", false],
+  ])(
+    "doesn't take an organization they were in before for the one that was to be created, when the list %s",
+    async (_, hasLoaded) => {
+      organizations = [NOTHING, ACME];
+      if (hasLoaded) {
+        useOrgTeamStore.getState().setOrgs(organizations.map(normalizeOrg));
+      }
+      mockCreating(() => {
+        context = { ...NOTHING, covering_org_id: ACME.id };
+        return refusal(409, "Not ready.");
+      });
+      const dialog = await openDialog("Your team plan is ready");
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
+
+      expect(await screen.findByText(/was withdrawn/)).toBeDefined();
+      expect(router.replace).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says so when it can't check whether the organization was created, and checks again", async () => {
+    let isAway = false;
+    server.use(
+      http.get("/api/proxy/api/orgs", () =>
+        isAway ? refusal(500, "Down") : undefined,
+      ),
+    );
     mockCreating(() => {
-      context = { ...NOTHING, covering_org_id: acme.id };
+      context = NOTHING;
+      organizations = [NOTHING, ACME];
+      isAway = sent.length === 1;
       return refusal(409, "Not ready.");
     });
     const dialog = await openDialog("Your team plan is ready");
     await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Create Acme");
 
-    expect(await screen.findByText(/was withdrawn/)).toBeDefined();
+    expect(await within(dialog).findByText(UNCHECKED)).toBeDefined();
+    expect(screen.queryByText(/was withdrawn/)).toBeNull();
+    expect(within(dialog).getByText("15, one is yours")).toBeDefined();
+    expect(nameField(dialog).value).toBe("Acme");
+    await press(dialog, "Create Acme");
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id),
+    );
+    expect(sent).toHaveLength(2);
+  });
+
+  it("claims nothing of an organization with that name when it couldn't read the ones there were", async () => {
+    let isAway = true;
+    server.use(
+      http.get("/api/proxy/api/orgs", () =>
+        isAway ? refusal(500, "Down") : undefined,
+      ),
+    );
+    organizations = [NOTHING, ACME];
+    mockCreating(() => {
+      context = NOTHING;
+      isAway = false;
+      return refusal(409, "Not ready.");
+    });
+    const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    expect(await within(dialog).findByText(UNCHECKED)).toBeDefined();
     expect(router.replace).not.toHaveBeenCalled();
+
+    // Closed, it lets go of a plan that is no more.
+    await press(dialog, "Not now");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start again" }),
+    );
+    expect(
+      await screen.findByRole("dialog", {
+        name: "No team plan is set up for you yet",
+      }),
+    ).toBeDefined();
   });
 
   it("shows what changed when another plan is read while it is open, also when that is the credits alone", async () => {
@@ -862,6 +954,37 @@ describe("starting an organization with the plan that waits", () => {
     await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Create Acme");
     await waitFor(() => expect(sent).toHaveLength(1));
+  });
+
+  it("can't be swiped away on a phone while it creates", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    // A drawer that follows a finger captures its pointer first.
+    const follow = vi.fn();
+    Object.defineProperty(Element.prototype, "setPointerCapture", {
+      configurable: true,
+      value: follow,
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(Element.prototype, "setPointerCapture");
+    });
+    mockCreating(() => refusal(500, "Down"));
+    const finish = holdCreating();
+    const dialog = await openDialog("Your team plan is ready");
+    fireEvent.pointerDown(within(dialog).getByText("Seats"));
+    expect(follow).toHaveBeenCalled();
+    fireEvent.pointerUp(within(dialog).getByText("Seats"));
+
+    fireEvent.change(nameField(dialog), { target: { value: "Acme" } });
+    const create = within(dialog).getByRole("button", { name: "Create Acme" });
+    fireEvent.click(create);
+    await waitFor(() => expect(create).toHaveProperty("disabled", true));
+    follow.mockClear();
+    fireEvent.pointerDown(within(dialog).getByText("Seats"));
+    expect(follow).not.toHaveBeenCalled();
+
+    finish();
+    await within(dialog).findByText(/^We couldn't create it\./);
   });
 
   it("stays with the organization that is being created", async () => {

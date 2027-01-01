@@ -26,8 +26,8 @@ export default function OnboardingPage() {
   const {
     teamPlan,
     isCreatingOrganization,
-    handleCreatingChange,
-    decideCoverAgain,
+    handleCreating,
+    handleInvitationAnswered,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -55,8 +55,8 @@ export default function OnboardingPage() {
       <TeamPlanStart
         plan={teamPlan}
         isCreating={isCreatingOrganization}
-        onBusyChange={handleCreatingChange}
-        onAnswered={decideCoverAgain}
+        onCreating={handleCreating}
+        onAnswered={handleInvitationAnswered}
       />
     );
   }

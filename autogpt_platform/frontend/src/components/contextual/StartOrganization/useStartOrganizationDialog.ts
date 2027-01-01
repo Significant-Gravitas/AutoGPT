@@ -6,13 +6,14 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
-import { needsPlan, type WaitingPlan } from "./helpers";
+import { type CreatingState, needsPlan, type WaitingPlan } from "./helpers";
 import { useReadPlanAgain } from "./useReadPlanAgain";
 import { useWaitingPlan } from "./useWaitingPlan";
 
 type View = "ready" | "plain" | "ask" | "unknown";
 
 interface Sent {
+  state: CreatingState;
   view: View | null;
   plan: WaitingPlan | null;
 }
@@ -31,7 +32,8 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
   // While an organization is being created, its form stays the one that was
-  // sent, whatever is read about the plan meanwhile.
+  // sent, whatever is read about the plan meanwhile, and also while nobody can
+  // tell whether that created it.
   const [sent, setSent] = useState<Sent | null>(null);
   /** The name of the organization whose plan was withdrawn meanwhile. */
   const [withdrawnFor, setWithdrawnFor] = useState<string | null>(null);
@@ -48,10 +50,11 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
       isCurrent = false;
       setIsAsked(false);
       setWithdrawnFor(null);
+      setSent((last) => (last?.state === "sending" ? last : null));
     };
   }, [open, isOn, refetch]);
 
-  const isBusy = sent !== null;
+  const isBusy = sent?.state === "sending";
   const plan = sent ? sent.plan : waiting.plan;
 
   function currentView(): View | null {
@@ -75,8 +78,8 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const [shown, setShown] = useState<View | null>(null);
   if (view !== null && shown !== view) setShown(view);
 
-  function handleBusyChange(isCreating: boolean) {
-    setSent(isCreating ? { plan, view } : null);
+  function handleCreating(state: CreatingState) {
+    setSent(state && { state, plan, view });
   }
 
   // Before the organization opens: what holds the dialog open, such as Home's
@@ -104,7 +107,8 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     isWithdrawn: withdrawnFor !== null,
     typedName: withdrawnFor ?? "",
     isCheckingAgain: isFetching,
-    handleBusyChange,
+    isBusy,
+    handleCreating,
     handleCheckAgain: () => void refetch(),
     readPlanAgain,
     handleWithdrawn: setWithdrawnFor,

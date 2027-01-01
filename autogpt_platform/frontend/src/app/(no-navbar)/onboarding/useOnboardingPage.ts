@@ -138,6 +138,12 @@ export function useOnboardingPage() {
     if (progress.isReady && trackingKey) trackOnboardingStep(trackingKey);
   }, [progress.isReady, trackingKey]);
 
+  // What it stood still for is settled once they have joined another one.
+  function handleInvitationAnswered() {
+    shown.handleCreating(null);
+    decideCoverAgain();
+  }
+
   async function handlePreparingComplete() {
     if (
       !progress.isReady ||
@@ -189,8 +195,8 @@ export function useOnboardingPage() {
     retryProgress: progress.retry,
     teamPlan: shown.plan,
     isCreatingOrganization: shown.isCreating,
-    handleCreatingChange: shown.handleBusyChange,
-    decideCoverAgain,
+    handleCreating: shown.handleCreating,
+    handleInvitationAnswered,
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),
