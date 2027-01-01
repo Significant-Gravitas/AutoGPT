@@ -416,7 +416,7 @@ async def _execute_graph(**kwargs):
     args = GraphExecutionJobArgs(**kwargs)
     start_time = asyncio.get_event_loop().time()
     db = get_database_manager_async_client()
-    run = ScheduledRun(db, args)
+    run = ScheduledRun(args)
     try:
         if not args.organization_id and args.team_id is None:
             resolved_scope = (
@@ -3548,6 +3548,16 @@ def _notice_state(notice: RunsSkipped | None) -> tuple[str, NoticeState] | None:
     return None if notice is None else (notice.generation, notice.state)
 
 
+def _is_as_wanted(stored: RunsSkipped | None, wanted: RunsSkipped) -> bool:
+    """Whether a notice's write has nothing to do: also the version that its alert
+    links to is the wanted one."""
+    return (
+        stored is not None
+        and _notice_state(stored) == _notice_state(wanted)
+        and stored.linked_version == wanted.linked_version
+    )
+
+
 class _NoticeChange(BaseModel):
     """What a notice write does with the notice it read: answer without
     writing, or write *notice* (None drops it) and answer True once it lands."""
@@ -4888,9 +4898,7 @@ class Scheduler(AppService):
             input_credentials=input_credentials,
         )
         _check_schedule_size(merged.model_dump(mode="json"))
-        graph_version = run_async(
-            version_now(get_database_manager_async_client(), merged)
-        )
+        graph_version = run_async(version_now(merged))
         run_async(
             execution_utils.validate_and_construct_node_execution_input(
                 graph_id=merged.graph_id,
@@ -5107,7 +5115,7 @@ class Scheduler(AppService):
             stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
             if _as_json(stored) != fired_fields:
                 return _NoticeChange(answer=False)
-            if _notice_state(info.runs_skipped) == _notice_state(runs_skipped):
+            if _is_as_wanted(info.runs_skipped, runs_skipped):
                 return _NoticeChange(answer=True)
             if _notice_state(info.runs_skipped) != _notice_state(fired.runs_skipped):
                 return _NoticeChange(answer=False)

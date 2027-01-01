@@ -21,15 +21,19 @@ from prisma.models import AgentGraphExecution, AlertCondition
 from pydantic import BaseModel, SecretStr
 from pytest_mock import MockerFixture
 
+from backend.api.features.schedule_visibility import as_they_run
 from backend.api.request_path.conftest import Account, Accounts, waiting_on
 from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.io import AgentInputBlock
+from backend.data import db_accessors
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManagerAsyncClient
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
+from backend.data.schedule_versions import ScheduledWorkflow
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobArgs, _execute_graph
 from backend.integrations.creds_manager import IntegrationCredentialsManager
@@ -337,19 +341,51 @@ async def test_a_share_changed_as_the_run_is_written_waits_for_it(
 async def test_it_runs_the_version_it_holds_while_the_question_gets_no_answer(
     api: httpx.AsyncClient, shared: Shared, mocker: MockerFixture
 ):
-    """The database service is on an older release, or answers with an error."""
+    """The database service answers with an error."""
     await _share(api, shared, version=1)
     await _schedule(api, shared)
     asked = mocker.patch.object(
-        get_database_manager_async_client(),
+        get_database_manager_async_client(should_retry=False),
         "versions_to_run",
-        AsyncMock(side_effect=RuntimeError("no such method")),
+        AsyncMock(side_effect=RuntimeError("no answer")),
     )
 
     await _start(shared)
 
     assert asked.await_count == 1
     assert await _runs(shared) == [1]
+
+
+async def test_a_database_service_on_an_older_release_holds_up_nothing(
+    api: httpx.AsyncClient,
+    shared: Shared,
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+):
+    """It lacks the question's route, which a client that retries asks for minutes."""
+    await _share(api, shared, version=1)
+    await _schedule(api, shared)
+    [stored] = await get_scheduler_client().get_graph_execution_schedules(
+        graph_id=shared.graph_id, user_id=shared.maker.user_id
+    )
+
+    async def asked_by_a_later_release(
+        self, workflows: list[ScheduledWorkflow]
+    ) -> list[int]:
+        raise AssertionError("only its name and its arguments are used")
+
+    mocker.patch.object(
+        DatabaseManagerAsyncClient, "versions_to_run", asked_by_a_later_release
+    )
+    async with asyncio.timeout(60):
+        await _start(shared)
+        # A list, in a process without a database connection of its own.
+        mocker.patch.object(db_accessors.db, "is_connected", return_value=False)
+        listed = await as_they_run([stored])
+
+    assert await _runs(shared) == [1]
+    assert listed == [stored]
+    assert "MissingRouteError" in caplog.text
 
 
 def _step_with_a_key() -> graph_db.Node:

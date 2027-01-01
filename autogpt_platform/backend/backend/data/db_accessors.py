@@ -524,7 +524,9 @@ def schedule_versions_db():
     else:
         from backend.util.clients import get_database_manager_async_client
 
-        schedule_versions = get_database_manager_async_client()
+        # Asked once: who asks can do without, and a service on an older release, which
+        # lacks the call, would be asked for minutes.
+        schedule_versions = get_database_manager_async_client(should_retry=False)
 
     return schedule_versions
 

@@ -126,6 +126,20 @@ def _still_these_revisions(
     }
 
 
+async def update_alert_data(user_id: str, cause_key: str, data: dict) -> None:
+    """What a live condition says, changed in place: whoever was alerted to it isn't
+    alerted again, and one that is over stays as it is."""
+    async with alert_condition_identity_mutation_barrier(user_id, cause_key):
+        await AlertCondition.prisma().update_many(
+            where={
+                "userId": user_id,
+                "causeKey": cause_key,
+                "status": {"not": AlertConditionStatus.RESOLVED},
+            },
+            data={"data": SafeJson(data)},
+        )
+
+
 async def raise_alert_condition(
     user_id: str,
     cause: AlertCause,

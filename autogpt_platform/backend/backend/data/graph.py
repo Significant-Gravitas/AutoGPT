@@ -55,6 +55,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    SkipValidation,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
@@ -3714,7 +3715,7 @@ async def validate_graph_execution_permissions(
 class RightsWithoutAShare(BaseModel):
     """What opens one version of a workflow to a person, team shares left out."""
 
-    graph: AgentGraph | None
+    graph: SkipValidation[AgentGraph | None]
     # Their own, or their team's or organization's and their role there runs it.
     owns_it: bool
     # This very version, as one that was submitted to the marketplace.
