@@ -14,7 +14,11 @@ from prisma.enums import APIKeyPermission, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
-from backend.api.features.experts import scheduling, workflow_once
+from backend.api.features.experts import (
+    scheduling,
+    team_expert_workflows,
+    workflow_once,
+)
 from backend.api.features.library import db as library_db
 from backend.api.features.library import shared_entries
 from backend.api.request_path.conftest import Account, Accounts
@@ -426,6 +430,52 @@ async def test_an_entry_that_gives_way_before_the_expert_has_it(
         where={"expertId": owner.expert_id}
     )
     assert row.libraryAgentId == happened[-1]
+
+
+async def test_an_entry_updated_before_the_expert_has_it(
+    api: httpx.AsyncClient, scene: Scene, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expert has it as the library does, as when the update comes a second later,
+    and what the install returns says so."""
+    owner = await _owner(scene, kind)
+    await _entry_of(owner, api, scene)
+    await db.expertworkflow.delete_many(where={"expertId": owner.expert_id})
+    await _next_version(scene.listing_id)
+    where, name = (
+        (library_db, "add_store_agent_to_library")
+        if kind == "a person's own"
+        else (shared_entries, "keep_listing_for_team")
+    )
+    write = getattr(where, name)
+
+    async def written(*args: Any, **asked: Any) -> Any:
+        found = await write(*args, **asked)
+        moved = await api.patch(
+            f"/api/library/agents/{found.id}",
+            json={"graph_version": 2},
+            headers=owner.headers,
+        )
+        assert moved.status_code == 200, moved.text
+        return found
+
+    monkeypatch.setattr(where, name, written)
+
+    user_id, expert_id = owner.person.user_id, owner.expert_id
+    if kind == "a person's own":
+        attached = await workflow_once.attach_marketplace_workflow(
+            user_id,
+            expert_id,
+            scene.listing_id,
+            organization_id=owner.person.org_id,
+            team_id=owner.person.team_id,
+        )
+    else:
+        attached = await team_expert_workflows.add_marketplace_workflow(
+            user_id, scene.org_id, scene.squad, expert_id, scene.listing_id
+        )
+
+    assert (attached.already_there, attached.graph_version) == (None, 2)
+    assert [version for _, version in await owner.has()] == [2]
 
 
 async def test_a_listing_withdrawn_since_returns_the_one_there(

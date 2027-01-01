@@ -143,7 +143,8 @@ async def _install(
     Raises:
         ConflictError: the entry was deleted meanwhile, or gave way to another.
     """
-    if await entry_to_attach(change.tx, entry.id) is None:
+    current = await entry_to_attach(change.tx, entry.id)
+    if current is None:
         raise ConflictError(CHANGED_MEANWHILE)
     if store_listing_version_id is not None:
         # An install of this listing whose entry is gone names no workflow,
@@ -157,7 +158,7 @@ async def _install(
     installed = await change.tx.expertworkflow.create(
         data={
             "expertId": expert_id,
-            "libraryAgentId": entry.id,
+            "libraryAgentId": current.id,
             "storeListingVersionId": store_listing_version_id,
             "scheduleCron": schedule_cron,
         }
@@ -167,6 +168,6 @@ async def _install(
     )
     return Attached(
         row=installed,
-        graph_id=entry.agentGraphId,
-        graph_version=entry.agentGraphVersion,
+        graph_id=current.agentGraphId,
+        graph_version=current.agentGraphVersion,
     )
