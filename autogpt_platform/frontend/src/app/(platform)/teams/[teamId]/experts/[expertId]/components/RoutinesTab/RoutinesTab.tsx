@@ -14,7 +14,7 @@ import { RoutineDialogs } from "./components/RoutineDialogs";
 import { RoutineRow } from "./components/RoutineRow";
 import { RoutineSheet } from "./components/RoutineSheet";
 import { sayNothingRuns } from "./helpers";
-import { useRoutineManaging } from "./useRoutineManaging";
+import type { RoutineManaging } from "./useRoutineManaging";
 import { useRoutinesTab } from "./useRoutinesTab";
 
 interface Props {
@@ -22,10 +22,17 @@ interface Props {
   team: TeamResponse;
   orgName: string;
   canManage: boolean;
+  managing: RoutineManaging;
 }
 
 /** The work the expert does at set times. */
-export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
+export function RoutinesTab({
+  expert,
+  team,
+  orgName,
+  canManage,
+  managing,
+}: Props) {
   const { name } = expert;
   const tab = useRoutinesTab({
     expert,
@@ -35,7 +42,6 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
   });
   const { offReason, stoppedPlan } = useOrgWork(expert.organization_id);
   const nothingRuns = sayNothingRuns(expert, stoppedPlan, orgName);
-  const managing = useRoutineManaging({ expert, openRoutine: tab.openRoutine });
   // Null for somebody who only reads.
   const manage = canManage ? { ...managing, offReason } : null;
   const { routines } = tab;
@@ -45,7 +51,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
   const { dialog } = managing;
   // Not about one that somebody else removed meanwhile.
   const isDialogOpen =
-    dialog !== null && (dialog.kind === "add" || tab.find(dialog.id) !== null);
+    dialog !== null && (!("id" in dialog) || tab.find(dialog.id) !== null);
 
   return (
     <section
@@ -125,7 +131,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         timeZone={tab.timeZone}
         onRetryConnections={tab.retryConnections}
         manage={manage}
-        onClose={tab.closeRoutine}
+        onClose={() => tab.open && tab.closeRoutine(tab.open.routine.id)}
       />
       {manage ? (
         <RoutineDialogs tab={tab} managing={managing} expertName={name} />

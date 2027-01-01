@@ -50,7 +50,7 @@ export function RemoveDialog({
             <Button
               variant="link"
               size="inline"
-              disabled={requests.isPending}
+              disabled={requests.isPending(routine.id)}
               onClick={async () => {
                 if (await requests.switchOff(routine)) onClose();
               }}
@@ -66,7 +66,7 @@ export function RemoveDialog({
           <Button
             variant="destructive"
             size="small"
-            loading={requests.isPending}
+            loading={requests.isPending(routine.id)}
             onClick={async () => {
               if (await requests.remove(routine)) onRemoved();
             }}

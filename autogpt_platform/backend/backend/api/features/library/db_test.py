@@ -1037,7 +1037,7 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
     updated_row = MagicMock(id="agent-team-a")
     duplicate = MagicMock(id="agent-team-a-dup", organizationId="org-1")
     client = MagicMock(
-        find_first_or_raise=AsyncMock(return_value=row),
+        find_first=AsyncMock(return_value=row),
         find_many=AsyncMock(return_value=[duplicate]),
         delete_many=AsyncMock(return_value=1),
         update=AsyncMock(return_value=updated_row),
@@ -1083,7 +1083,7 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
     )
 
     scope_key = db.library_scope_key("org-1", "team-a")
-    client.find_first_or_raise.assert_awaited_once_with(
+    client.find_first.assert_awaited_once_with(
         where={
             "userId": "user-1",
             "agentGraphId": "graph-1",
@@ -4532,7 +4532,7 @@ async def test_re_adding_a_listing_leaves_another_organizations_entry_alone(mock
 def library_rows(mocker):
     """The LibraryAgent queries inside update_agent_version_in_library."""
     rows = MagicMock()
-    rows.find_first_or_raise = AsyncMock(return_value=MagicMock(id="entry-a"))
+    rows.find_first = AsyncMock(return_value=MagicMock(id="entry-a"))
     rows.find_many = AsyncMock(return_value=[])
     rows.delete_many = AsyncMock()
     rows.update = AsyncMock(return_value=MagicMock())
@@ -4593,7 +4593,7 @@ async def test_a_version_moves_only_the_named_entry_in_the_callers_organizations
     )
 
     assert library_rows.update.await_args.kwargs["where"] == {"id": "entry-a"}
-    where = library_rows.find_first_or_raise.await_args.kwargs["where"]
+    where = library_rows.find_first.await_args.kwargs["where"]
     assert where["id"] == "entry-a"
     assert where["AND"] == [{"organizationId": {"in": ["org-a"]}}]
 
@@ -4681,7 +4681,7 @@ async def test_an_entry_is_not_pointed_at_the_users_version_outside_its_organiza
             organization_ids=organization_ids,
         )
 
-    library_rows.find_first_or_raise.assert_not_awaited()
+    library_rows.find_first.assert_not_awaited()
     library_rows.update.assert_not_awaited()
 
 

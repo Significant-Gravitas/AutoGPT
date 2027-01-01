@@ -20,7 +20,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { getWeekStart } from "../dates";
+import { getWeekStart } from "@/services/experts/reader-dates";
 import TeamExpertPage from "../page";
 import { EXPERT_URL, MEMBER, serveExpert, serveTeam } from "./fixtures";
 

@@ -2,7 +2,9 @@ import {
   addTeamExpertRoutine,
   disableTeamExpertRoutine,
   enableTeamExpertRoutine,
+  getListTeamExpertConnectionsQueryKey,
   getListTeamExpertRoutinesQueryKey,
+  getListTeamExpertRoutinesQueryOptions,
   removeTeamExpertRoutine,
   updateTeamExpertRoutine,
 } from "@/app/api/__generated__/endpoints/experts/experts";
@@ -19,19 +21,25 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+/** What a request is about that adds one. */
+export const NEW_ROUTINE = "new";
+
 /** What somebody who manages the expert does with its routines. Each answers
  *  null when it was refused, and says why. */
 export function useRoutineRequests(expert: TeamExpert) {
   const queryClient = useQueryClient();
-  const [isPending, setIsPending] = useState(false);
+  // For which routines one runs, once for each. A dialog may be closed meanwhile,
+  // and the next one begun.
+  const [running, setRunning] = useState<string[]>([]);
   const place = [expert.organization_id, expert.team_id, expert.id] as const;
   const request = getTenantRequestInit(expert.organization_id, null);
 
   async function ask<Answer>(
+    about: string,
     send: () => Promise<Answer>,
     onRefused?: (error: unknown) => boolean,
   ) {
-    setIsPending(true);
+    setRunning((before) => [...before, about]);
     try {
       return await send();
     } catch (error) {
@@ -49,51 +57,68 @@ export function useRoutineRequests(expert: TeamExpert) {
         queryKey: getListTeamExpertRoutinesQueryKey(...place),
       });
       void queryClient.invalidateQueries({
+        queryKey: getListTeamExpertConnectionsQueryKey(...place),
+      });
+      void queryClient.invalidateQueries({
         queryKey: getGetHomeDashboardQueryKey(),
       });
-      setIsPending(false);
+      setRunning((before) => before.toSpliced(before.indexOf(about), 1));
     }
   }
 
   return {
-    isPending,
+    /** Of that routine, or `NEW_ROUTINE`. */
+    isPending: (about: string) => running.includes(about),
+    /** The routine as it is now, read anew. Null when that failed, which it says,
+     *  or when somebody has removed it. */
+    readNow: async (id: string) => {
+      const list = await ask(id, async () =>
+        okData(
+          await queryClient.fetchQuery({
+            ...getListTeamExpertRoutinesQueryOptions(...place, { request }),
+            staleTime: 0,
+          }),
+        ),
+      );
+      return list?.routines.find((routine) => routine.id === id) ?? null;
+    },
     /** `onConflict`: it isn't the routine they agreed to any more, or it still
-     *  asks something. */
+     *  asks something. It says whether anybody was told. */
     switchOn: (
       { id }: TeamExpertRoutine,
       wanted: SwitchTeamExpertRoutineOnRequest,
-      onConflict: (reason: string) => void,
+      onConflict: (reason: string) => boolean,
     ) =>
       ask(
+        id,
         async () =>
           okData(await enableTeamExpertRoutine(...place, id, wanted, request)),
         (error) => {
           if (!(error instanceof ApiError) || error.status !== 409)
             return false;
-          onConflict(error.message);
-          return true;
+          return onConflict(error.message);
         },
       ),
     switchOff: async ({ id, title }: TeamExpertRoutine) => {
-      const off = await ask(() =>
+      const off = await ask(id, () =>
         disableTeamExpertRoutine(...place, id, request),
       );
       if (off) toast({ title: `“${title}” is off` });
       return off !== null;
     },
     add: (wanted: AddTeamExpertRoutineRequest) =>
-      ask(async () =>
+      ask(NEW_ROUTINE, async () =>
         okData(await addTeamExpertRoutine(...place, wanted, request)),
       ),
     change: (
       { id }: TeamExpertRoutine,
       wanted: ChangeTeamExpertRoutineRequest,
     ) =>
-      ask(async () =>
+      ask(id, async () =>
         okData(await updateTeamExpertRoutine(...place, id, wanted, request)),
       ),
     remove: async ({ id, title }: TeamExpertRoutine) => {
-      const removed = await ask(() =>
+      const removed = await ask(id, () =>
         removeTeamExpertRoutine(...place, id, request),
       );
       if (removed) toast({ title: `“${title}” was removed` });

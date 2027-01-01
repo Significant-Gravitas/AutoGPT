@@ -16,7 +16,13 @@ export function Instructions({ text }: Props) {
 
   useLayoutEffect(() => {
     const words = ref.current?.firstElementChild;
-    if (words) setIsCut(words.scrollHeight > words.clientHeight + 1);
+    if (!words) return;
+    const measure = () => setIsCut(words.scrollHeight > words.clientHeight + 1);
+    measure();
+    // The window may get narrower, which cuts them.
+    const observer = new ResizeObserver(measure);
+    observer.observe(words);
+    return () => observer.disconnect();
   }, [text, isWhole]);
 
   return (

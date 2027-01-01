@@ -47,7 +47,9 @@ import { LimitsTab } from "../LimitsTab";
 import { NeedsYou } from "../NeedsYou";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
+import { NewNoticeDialog } from "../RoutinesTab/components/NewNoticeDialog";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
+import { useRoutineManaging } from "../RoutinesTab/useRoutineManaging";
 import { RunsTab } from "../RunsTab/RunsTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab/WorkflowsTab";
@@ -169,6 +171,11 @@ function Shown({
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
+  const managing = useRoutineManaging({
+    expert,
+    isTabOpen: tab === "routines",
+    openRoutine: (routine) => openTab("routines", { routine }),
+  });
   const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
   // Not for a later way back to Runs, or a link to it.
   useEffect(() => {
@@ -261,6 +268,7 @@ function Shown({
             <TabsLineContent value="basics">{overview}</TabsLineContent>
             <TabsLineContent value="routines">
               <RoutinesTab
+                managing={managing}
                 expert={expert}
                 team={team}
                 orgName={orgName}
@@ -309,6 +317,13 @@ function Shown({
           </>
         )}
       </div>
+      {managing.dialog?.kind === "new-notice" ? (
+        <NewNoticeDialog
+          shown={managing.dialog}
+          requests={managing.requests}
+          onClose={managing.closeDialog}
+        />
+      ) : null}
       <TeamSoulDrawer
         key={soulKey}
         expert={isSoulOpen ? expert : null}

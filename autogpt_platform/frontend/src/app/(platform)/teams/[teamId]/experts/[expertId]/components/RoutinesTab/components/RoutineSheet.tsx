@@ -16,7 +16,7 @@ import {
 } from "@/components/molecules/Sheet/Sheet";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
-import { sayWhen } from "../../../dates";
+import { sayWhen } from "@/services/experts/reader-dates";
 import { useTeamExpertTab } from "../../../useTeamExpertTab";
 import { useLastRun } from "../../../useTeamRuns";
 import { sayLastRun } from "../../RunsTab/helpers";
@@ -123,12 +123,20 @@ function RoutineDetails({
 }: DetailsProps) {
   const expertName = expert.name;
   const { routine, words, uses } = shown;
+  const asksRef = useRef<HTMLElement>(null);
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
           {manage && words.isSwitchable ? (
-            <RoutineSwitch routine={routine} manage={manage} />
+            <RoutineSwitch
+              routine={routine}
+              manage={manage}
+              onAsk={() => {
+                asksRef.current?.scrollIntoView?.({ block: "nearest" });
+                asksRef.current?.focus({ preventScroll: true });
+              }}
+            />
           ) : null}
           <Text variant="body" tone="secondary">
             <Text as="span" variant="body" weight="medium" tone="primary">
@@ -216,7 +224,7 @@ function RoutineDetails({
         )}
       </Part>
       {routine.asks.length > 0 ? (
-        <Part title="Before it can be switched on">
+        <Part title="Before it can be switched on" ref={asksRef}>
           <ul className="flex list-disc flex-col gap-1 pl-5">
             {routine.asks.map((question) => (
               <Text as="li" key={question} variant="body" tone="secondary">

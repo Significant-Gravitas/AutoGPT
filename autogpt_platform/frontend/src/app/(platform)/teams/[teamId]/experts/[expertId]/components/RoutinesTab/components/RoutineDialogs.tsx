@@ -1,6 +1,5 @@
 import type { RoutineManaging } from "../useRoutineManaging";
 import type { useRoutinesTab } from "../useRoutinesTab";
-import { NewNoticeDialog } from "./NewNoticeDialog";
 import { RemoveDialog } from "./RemoveDialog";
 import { RoutineForm } from "./RoutineForm";
 import { SwitchOnDialog } from "./SwitchOnDialog";
@@ -11,47 +10,41 @@ interface Props {
   expertName: string;
 }
 
-/** The one dialog that is open, if any. */
+/** The one dialog that is open, if any, but for a new notice: that is the page's. */
 export function RoutineDialogs({ tab, managing, expertName }: Props) {
-  const { dialog, requests, closeDialog } = managing;
-  if (!dialog) return null;
+  const { dialog, requests } = managing;
+  if (!dialog || dialog.kind === "new-notice") return null;
+  const close = () => managing.closeDialog(dialog);
   const shown = dialog.kind === "add" ? null : tab.find(dialog.id);
 
   if (dialog.kind === "add" || (dialog.kind === "change" && shown)) {
     return (
       <RoutineForm
+        key={shown?.routine.id}
         shown={shown}
         expertName={expertName}
         timeZone={tab.timeZone}
         requests={requests}
-        onClose={closeDialog}
-        onAdded={managing.switchOn}
-        onNewNotice={managing.showNewNotice}
+        onClose={close}
+        onAdded={(routine) => managing.askAfterAdding(dialog, routine)}
+        onNewNotice={(routine, notice) =>
+          managing.showNewNotice(dialog, routine, notice)
+        }
       />
     );
   }
   // Somebody else removed it meanwhile.
   if (!shown) return null;
-  if (dialog.kind === "new-notice") {
-    return (
-      <NewNoticeDialog
-        routine={shown.routine}
-        notice={dialog.notice}
-        requests={requests}
-        onClose={closeDialog}
-      />
-    );
-  }
   if (dialog.kind === "remove") {
     return (
       <RemoveDialog
         routine={shown.routine}
         expertName={expertName}
         requests={requests}
-        onClose={closeDialog}
+        onClose={close}
         onRemoved={() => {
-          closeDialog();
-          tab.closeRoutine();
+          close();
+          tab.closeRoutine(dialog.id);
         }}
       />
     );
@@ -66,8 +59,10 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
       isTakeOver={dialog.kind === "take-over"}
       timeZone={tab.timeZone}
       requests={requests}
-      onClose={closeDialog}
-      onNewNotice={(notice) => managing.showNewNotice(dialog.id, notice)}
+      onClose={close}
+      onNewNotice={(routine, notice) =>
+        managing.showNewNotice(dialog, routine, notice)
+      }
     />
   );
 }

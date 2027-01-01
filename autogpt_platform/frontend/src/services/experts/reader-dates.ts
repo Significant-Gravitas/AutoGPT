@@ -1,4 +1,4 @@
-// Every day and hour on this page, in the reader's time zone.
+// Days and hours in the reader's time zone, as a team expert's page writes them.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -57,16 +57,23 @@ function nameNearDay(date: Date, { timeZone, now }: ReaderClock) {
 export function getWeekStart({ timeZone, now }: ReaderClock = {}) {
   const today = new Date(`${dayKey(now ?? new Date(), timeZone)}T00:00:00Z`);
   const monday = today.getTime() - ((today.getUTCDay() + 6) % 7) * DAY_MS;
-  return readClock(monday, timeZone);
+  return readClock(monday, timeZone).at;
 }
 
-// The moment a clock there shows what `asUTC` shows in UTC: less how far it is
-// ahead. The second time that is read off on the right side of a change to summer
-// time.
+// The moment a clock there shows what `asUTC` shows in UTC. In the night it goes
+// back an hour comes twice, and the first one counts. In the night it goes forward
+// one is left out: `exists` is false then, and the moment is an hour later.
 function readClock(asUTC: number, timeZone?: string) {
-  let at = asUTC;
-  for (let i = 0; i < 2; i++) at = asUTC - getAhead(at, timeZone);
-  return new Date(at);
+  // How far it is ahead a day before and a day after, so on either side of a
+  // change.
+  const moments = [-DAY_MS, DAY_MS].map(
+    (away) => asUTC - getAhead(asUTC + away, timeZone),
+  );
+  const real = moments.filter((at) => at + getAhead(at, timeZone) === asUTC);
+  return {
+    at: new Date(real.length > 0 ? Math.min(...real) : moments[0]),
+    exists: real.length > 0,
+  };
 }
 
 function getAhead(at: number, timeZone?: string) {
@@ -80,8 +87,21 @@ function dayKey(date: Date, timeZone?: string) {
 }
 
 /** The moment that "2026-12-31T09:00" is in a time zone, which need not be the
- *  browser's. Null for what isn't a time. */
+ *  browser's. Null for what isn't a time, and for one that is left out there
+ *  (`sayLeftOut`). */
 export function readZoned(local: string, timeZone: string) {
   const asUTC = Date.parse(`${local}Z`);
-  return Number.isNaN(asUTC) ? null : readClock(asUTC, timeZone);
+  if (Number.isNaN(asUTC)) return null;
+  const { at, exists } = readClock(asUTC, timeZone);
+  return exists ? at : null;
+}
+
+/** Why a picked time can't be taken: the clocks go forward over it. Null for any
+ *  other, and while none is picked. */
+export function sayLeftOut(local: string, timeZone: string) {
+  const asUTC = Date.parse(`${local}Z`);
+  if (Number.isNaN(asUTC) || readClock(asUTC, timeZone).exists) return null;
+  const shown = new Date(asUTC);
+  const clock = { timeZone: "UTC" };
+  return `There is no ${formatHour(shown, clock)} on ${formatDay(shown, clock)}: the clocks go forward then. Pick another time.`;
 }

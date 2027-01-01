@@ -11,6 +11,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -100,12 +101,18 @@ function connection(id: string, title: string, service: string) {
 }
 
 function renderPage(search = "?tab=routines") {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <NuqsTestingAdapter searchParams={search} hasMemory>
       <TeamExpertPage />
       <Toaster />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
+  /** As coming back to the window does. */
+  return () => act(() => queryClient.invalidateQueries());
 }
 
 beforeEach(() => {
@@ -181,7 +188,7 @@ beforeEach(() => {
 afterEach(leaveCompany);
 
 const findSwitch = (title: string) =>
-  screen.findByRole("switch", { name: `${title} is on` });
+  screen.findByRole("switch", { name: title });
 const findDialog = (name: string) => screen.findByRole("dialog", { name });
 
 describe("Managing the routines of a team's expert", () => {
@@ -223,9 +230,8 @@ describe("Managing the routines of a team's expert", () => {
     );
     expect(await screen.findByText("“Report” is on")).toBeDefined();
     expect(screen.getByText("You're responsible for it.")).toBeDefined();
-    expect(sent).toEqual([
-      { what: "on", body: { version: "v1", connection_ids: ["c1"] } },
-    ]);
+    // Nobody chose anything, so nothing is said of connections.
+    expect(sent).toEqual([{ what: "on", body: { version: "v1" } }]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -249,9 +255,7 @@ describe("Managing the routines of a team's expert", () => {
       within(dialog).getByRole("button", { name: "Switch it on" }),
     );
     await waitFor(() =>
-      expect(sent).toEqual([
-        { what: "on", body: { version: "v1", connection_ids: [] } },
-      ]),
+      expect(sent).toEqual([{ what: "on", body: { version: "v1" } }]),
     );
   });
 
@@ -292,10 +296,14 @@ describe("Managing the routines of a team's expert", () => {
   it("shows the routine as it is now when it changed meanwhile", async () => {
     routines = [off("Report")];
     server.use(
-      http.post(`${ROUTINES_URL}/:id/enable`, () => {
-        put("Report", { version: "v2", prompt: "Something else." });
-        return HttpResponse.json({ detail: "Changed." }, { status: 409 });
-      }),
+      http.post(
+        `${ROUTINES_URL}/:id/enable`,
+        () => {
+          put("Report", { version: "v2", prompt: "Something else." });
+          return HttpResponse.json({ detail: "Changed." }, { status: 409 });
+        },
+        { once: true },
+      ),
     );
     renderPage();
     await userEvent.click(await findSwitch("Report"));
@@ -314,6 +322,12 @@ describe("Managing the routines of a team's expert", () => {
       "It has changed since you opened this. Here is how it is now.",
     );
     expect(within(dialog).getByText("Something else.")).toBeDefined();
+
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it on" }),
+    );
+    expect(await screen.findByText("“Report” is on")).toBeDefined();
+    expect(sent).toEqual([{ what: "on", body: { version: "v2" } }]);
   });
 
   it("opens one with a question instead of switching it on", async () => {
@@ -322,6 +336,13 @@ describe("Managing the routines of a team's expert", () => {
     await userEvent.click(await findSwitch("Digest"));
     const sheet = await findDialog("Digest");
     expect(within(sheet).getByText("Which pages matter?")).toBeDefined();
+    // Opened already, a press leads to the question.
+    await userEvent.click(within(sheet).getByRole("switch"));
+    expect(document.activeElement).toBe(
+      within(sheet).getByRole("region", {
+        name: "Before it can be switched on",
+      }),
+    );
     expect(sent).toEqual([]);
   });
 
@@ -464,7 +485,7 @@ describe("Managing the routines of a team's expert", () => {
 
     await userEvent.click(within(dialog).getByLabelText("Day and time"));
     await userEvent.click(
-      await screen.findByRole("button", { name: /July 15/ }),
+      await screen.findByRole("button", { name: "Thursday, July 15th, 2027" }),
     );
     await userEvent.click(within(dialog).getByLabelText("Day and time"));
     fireEvent.change(await screen.findByLabelText("Time"), {
@@ -580,6 +601,383 @@ describe("Managing the routines of a team's expert", () => {
     ]);
   });
 
+  describe("when a colleague changes the routine while the form is open", () => {
+    const LINKS = {
+      responsible_user_id: "nadia",
+      prompt: "Follow every link.",
+      notice: NOTICE,
+    };
+    const CHANGED = "It has changed since you opened this.";
+
+    async function openForm(over: Partial<TeamExpertRoutine> = {}) {
+      routines = [routine("Links", { ...LINKS, ...over })];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      const sheet = await findDialog("Links");
+      await userEvent.click(
+        within(sheet).getByRole("button", { name: "Change" }),
+      );
+      const form = within(await findDialog("Change “Links”"));
+      return {
+        readAgain,
+        form,
+        name: form.getByLabelText("Name"),
+        prompt: form.getByLabelText("What should Maria do?"),
+        save: () =>
+          userEvent.click(form.getByRole("button", { name: "Save changes" })),
+      };
+    }
+
+    async function retype(field: HTMLElement, text: string) {
+      await userEvent.clear(field);
+      await userEvent.type(field, text);
+    }
+
+    it("sends a new name alone, and not the old instructions", async () => {
+      const { readAgain, form, name, prompt, save } = await openForm();
+      await retype(name, "Broken links");
+      put("Links", { prompt: "Only the blog.", version: "v2" });
+      await readAgain();
+      // Nobody typed in it, so it follows.
+      await waitFor(() =>
+        expect(prompt).toHaveProperty("value", "Only the blog."),
+      );
+      expect(form.getByText(`${CHANGED} Here is how it is now.`)).toBeDefined();
+      await save();
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { what: "change", body: { title: "Broken links" } },
+        ]),
+      );
+    });
+
+    it("keeps a save back that would replace newer instructions, until they were seen", async () => {
+      const shown: (string | null)[] = [];
+      HTMLElement.prototype.scrollIntoView = function (this: Element) {
+        shown.push(this.textContent);
+      };
+      onTestFinished(() => {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      });
+      const { form, prompt, save } = await openForm();
+      await retype(prompt, "Follow the links on the site.");
+      put("Links", { prompt: "Only the blog.", version: "v2" });
+      await save();
+      const line = `${CHANGED} Saving replaces the newer text with yours. Canceling throws your text away.`;
+      expect(await form.findByText(line)).toBeDefined();
+      expect(form.getByText("Now: Only the blog.")).toBeDefined();
+      await waitFor(() => expect(shown).toContain(line));
+      expect(prompt).toHaveProperty("value", "Follow the links on the site.");
+      expect(sent).toEqual([]);
+
+      await save();
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "change",
+            body: { prompt: "Follow the links on the site." },
+          },
+        ]),
+      );
+    });
+
+    it("says so for a time that both changed", async () => {
+      const { readAgain, form, save } = await openForm();
+      await userEvent.click(
+        form.getByRole("button", { name: "Change the time" }),
+      );
+      put("Links", { crons: ["0 16 * * 5"], version: "v2" });
+      await readAgain();
+      expect(
+        await form.findByText(
+          `${CHANGED} Saving replaces the newer time with yours. Canceling keeps the newer one.`,
+        ),
+      ).toBeDefined();
+      expect(form.getByText("Now: Fridays at 4:00 PM")).toBeDefined();
+      await save();
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { what: "change", body: { crons: ["0 9 * * *"] } },
+        ]),
+      );
+    });
+
+    it("keeps a save back that would only now make them responsible", async () => {
+      const { form, prompt, save } = await openForm({
+        enabled: false,
+        responsible_user_id: null,
+      });
+      await retype(prompt, "Follow the links on the site.");
+      const warning = "Saving makes you responsible for it.";
+      expect(form.queryByText(warning)).toBeNull();
+      put("Links", {
+        enabled: true,
+        responsible_user_id: "nadia",
+        version: "v2",
+      });
+      await save();
+      expect(await form.findByText(warning)).toBeDefined();
+      expect(sent).toEqual([]);
+      await save();
+      await waitFor(() => expect(sent).toHaveLength(1));
+    });
+  });
+
+  describe("when an answer comes late", () => {
+    /** Answers switching on only when told to. */
+    function holdEnable(status = 200) {
+      let arrive = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      onTestFinished(() => arrive());
+      server.use(
+        http.post(`${ROUTINES_URL}/:id/enable`, async ({ params }) => {
+          await isHeld;
+          return status === 200
+            ? HttpResponse.json({
+                routine: put(params.id, { enabled: true }),
+                notice: "It may use Acme site (github).",
+              })
+            : HttpResponse.json({ detail: "It was changed." }, { status });
+        }),
+      );
+      return () => arrive();
+    }
+
+    /** Switches "Report" on, doesn't wait for it, and begins another one. */
+    async function goOn(tick?: string) {
+      routines = [off("Report")];
+      renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const question = within(await findDialog("Switch on “Report”?"));
+      if (tick) {
+        await userEvent.click(
+          await question.findByRole("checkbox", { name: tick }),
+        );
+      }
+      await waitFor(() =>
+        expect(
+          question
+            .getByRole("button", { name: "Switch it on" })
+            .hasAttribute("disabled"),
+        ).toBe(false),
+      );
+      await userEvent.click(
+        question.getByRole("button", { name: "Switch it on" }),
+      );
+      await userEvent.click(question.getByRole("button", { name: "Not now" }));
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a routine" }),
+      );
+      const form = within(await findDialog("Add a routine"));
+      await userEvent.type(form.getByLabelText("Name"), "Weekly look");
+      return form;
+    }
+
+    it("leaves what was opened since alone, and shows the note after it", async () => {
+      const arrive = holdEnable();
+      const form = await goOn("GitHub, Acme site");
+      arrive();
+      await waitFor(() => expect(routines[0].enabled).toBe(true));
+      await waitFor(() =>
+        expect(
+          form
+            .getByRole("button", { name: "Add routine" })
+            .getAttribute("aria-busy"),
+        ).not.toBe("true"),
+      );
+      expect(form.getByLabelText("Name")).toHaveProperty(
+        "value",
+        "Weekly look",
+      );
+      await userEvent.click(form.getByRole("button", { name: "Cancel" }));
+      const note = await findDialog("“Report” is on");
+      expect(
+        within(note).getByText("It may use Acme site (github)."),
+      ).toBeDefined();
+    });
+
+    it("shows the note on another tab of the page too", async () => {
+      const arrive = holdEnable();
+      routines = [off("Report")];
+      renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const question = within(await findDialog("Switch on “Report”?"));
+      await userEvent.click(
+        await question.findByRole("checkbox", { name: "GitHub, Acme site" }),
+      );
+      await userEvent.click(
+        question.getByRole("button", { name: "Switch it on" }),
+      );
+      await userEvent.click(question.getByRole("button", { name: "Not now" }));
+      await userEvent.click(await screen.findByRole("tab", { name: "Limits" }));
+      await waitFor(() => expect(screen.queryByRole("switch")).toBeNull());
+      arrive();
+      const note = within(await findDialog("“Report” is on"));
+      expect(note.getByText("It may use Acme site (github).")).toBeDefined();
+      await userEvent.click(note.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it.each([
+      ["went through", 200, "“Report” is on"],
+      ["was refused", 409, "That didn't work"],
+    ])(
+      "closes nothing else when it %s, and says so",
+      async (_, status, title) => {
+        const arrive = holdEnable(status);
+        const form = await goOn();
+        arrive();
+        expect(await screen.findByText(title)).toBeDefined();
+        expect(form.getByLabelText("Name")).toHaveProperty(
+          "value",
+          "Weekly look",
+        );
+      },
+    );
+  });
+
+  it("drops a ticked connection that the expert may not use any more", async () => {
+    routines = [off("Report", { connection_ids: ["c1"] })];
+    const readAgain = renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = within(await findDialog("Switch on “Report”?"));
+    await userEvent.click(
+      await dialog.findByRole("checkbox", { name: "GitHub, Acme site" }),
+    );
+    server.use(
+      getListTeamExpertConnectionsMockHandler({
+        connections: [connection("c2", "Acme site", "GitHub")],
+        permissions: MANAGER,
+      }),
+    );
+    await readAgain();
+    expect(
+      await dialog.findByText(
+        "Maria can't use Notion (Design wiki) any more, so it is off this list.",
+      ),
+    ).toBeDefined();
+    await userEvent.click(dialog.getByRole("button", { name: "Switch it on" }));
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { what: "on", body: { version: "v1", connection_ids: ["c2"] } },
+      ]),
+    );
+  });
+
+  it("shows the new note when one went off the list and nothing was ticked", async () => {
+    routines = [off("Report", { connection_ids: ["c1", "c2"] })];
+    const readAgain = renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = within(await findDialog("Switch on “Report”?"));
+    await dialog.findByRole("checkbox", { name: "Notion, Design wiki" });
+    server.use(
+      getListTeamExpertConnectionsMockHandler({
+        connections: [connection("c2", "Acme site", "GitHub")],
+        permissions: MANAGER,
+      }),
+    );
+    await readAgain();
+    await dialog.findByText(/^Maria can't use Notion \(Design wiki\)/);
+    await userEvent.click(dialog.getByRole("button", { name: "Switch it on" }));
+    expect(await findDialog("“Report” is on")).toBeDefined();
+    expect(sent).toEqual([{ what: "on", body: { version: "v1" } }]);
+  });
+
+  it("takes no time that the clocks leave out", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2027-03-22T12:00:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a routine" }),
+    );
+    const form = within(await findDialog("Add a routine"));
+    await userEvent.type(form.getByLabelText("Name"), "Launch");
+    await userEvent.type(
+      form.getByLabelText("What should Maria do?"),
+      "Read the site.",
+    );
+    await userEvent.click(form.getByRole("tab", { name: "Once" }));
+    await userEvent.click(form.getByLabelText("Day and time"));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sunday, March 28th, 2027" }),
+    );
+    await userEvent.click(form.getByLabelText("Day and time"));
+    const time = await screen.findByLabelText("Time");
+    fireEvent.change(time, { target: { value: "01:30" } });
+    expect(
+      await form.findByText(
+        "There is no 1:30 AM on Sun, Mar 28: the clocks go forward then. Pick another time.",
+      ),
+    ).toBeDefined();
+    const add = form.getByRole("button", { name: "Add routine" });
+    expect(add.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(time, { target: { value: "02:30" } });
+    await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("switches one off instead of removing it for good", async () => {
+    routines = [routine("Posts check", { from_roster: true })];
+    renderPage("?tab=routines&routine=Posts%20check");
+    await userEvent.click(
+      within(await findDialog("Posts check")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    const dialog = await findDialog("Remove “Posts check”?");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it off instead" }),
+    );
+    expect(await screen.findByText("“Posts check” is off")).toBeDefined();
+    expect(sent).toEqual([{ what: "off", body: null }]);
+  });
+
+  it("holds only the switch of the routine that a request is about", async () => {
+    let arrive = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    onTestFinished(() => arrive());
+    server.use(
+      http.post(`${ROUTINES_URL}/:id/disable`, async ({ params }) => {
+        await isHeld;
+        return HttpResponse.json(put(params.id, { enabled: false }));
+      }),
+    );
+    routines = [routine("Posts check"), routine("Links")];
+    renderPage();
+    const posts = await findSwitch("Posts check");
+    const links = await findSwitch("Links");
+    await userEvent.click(posts);
+    await waitFor(() => expect(posts.hasAttribute("disabled")).toBe(true));
+    expect(links.hasAttribute("disabled")).toBe(false);
+    arrive();
+    await waitFor(() => expect(posts.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("has no empty list where the server sends no note", async () => {
+    routines = [
+      routine("Links", { responsible_user_id: "nadia", notice: null }),
+    ];
+    renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Change" }),
+    );
+    const form = within(await findDialog("Change “Links”"));
+    await userEvent.type(
+      form.getByLabelText("What should Maria do?"),
+      " And the blog.",
+    );
+    expect(
+      await form.findByText("Saving makes you responsible for it."),
+    ).toBeDefined();
+    expect(form.queryByText(/^This is for how it is now/)).toBeNull();
+    expect(form.queryByRole("list")).toBeNull();
+  });
+
   it("removes one after a warning that it can't come back", async () => {
     routines = [routine("Posts check", { from_roster: true }), routine("Two")];
     renderPage("?tab=routines&routine=Posts%20check");
@@ -602,7 +1000,7 @@ describe("Managing the routines of a team's expert", () => {
     );
     expect(await screen.findByText("“Posts check” was removed")).toBeDefined();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.queryByRole("switch", { name: /Posts check/ })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Posts check" })).toBeNull();
     expect(await findSwitch("Two")).toBeDefined();
   });
 

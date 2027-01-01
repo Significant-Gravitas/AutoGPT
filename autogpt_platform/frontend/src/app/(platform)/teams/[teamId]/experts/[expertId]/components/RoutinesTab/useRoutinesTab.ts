@@ -97,6 +97,8 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     open: find(openID),
     find,
     openRoutine: (id: string) => void setOpenID(id),
-    closeRoutine: () => void setOpenID(null),
+    /** Only that one, if another has been opened since. */
+    closeRoutine: (id: string) =>
+      void setOpenID((open) => (open === id ? null : open)),
   };
 }

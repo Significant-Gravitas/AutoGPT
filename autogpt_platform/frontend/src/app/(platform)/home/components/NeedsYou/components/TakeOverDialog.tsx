@@ -1,3 +1,4 @@
+import { useGetV1GetUserTimezone } from "@/app/api/__generated__/endpoints/auth/auth";
 import { useListTeamExpertRoutines } from "@/app/api/__generated__/endpoints/experts/experts";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import { okData } from "@/app/api/helpers";
@@ -8,11 +9,9 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
-import {
-  describeOnce,
-  hasPassed,
-  proposeNewTime,
-} from "@/services/experts/routine-once";
+import { getViewerTimezone } from "@/lib/timezone-utils";
+import { describeOnce } from "@/services/experts/routine-once";
+import { useNewTime } from "@/services/experts/useNewTime";
 import { useState } from "react";
 import type { TakeOver } from "../useTeamExpertAction";
 
@@ -51,20 +50,23 @@ export function TakeOverDialog({
   const routine = query.data;
   const [refused, setRefused] = useState<string | null>(null);
   const hasChanged = !!refused && !!routine && routine.version !== refused;
-  const [picked, setPicked] = useState<string | null>(null);
+  const zone = useGetV1GetUserTimezone({
+    query: {
+      enabled: isOpen,
+      select: (response) => okData(response)?.timezone,
+    },
+  });
+  const timeZone = getViewerTimezone(zone.data);
   const [isPicking, setIsPicking] = useState(false);
   // As the routine is now: since Home was read its time may have passed, or
   // somebody may have moved it.
   const runAt = routine?.run_at ? new Date(routine.run_at) : null;
-  const needsNewTime = runAt !== null && hasPassed(runAt);
-  const wanted = needsNewTime ? (picked ?? proposeNewTime(runAt)) : "";
-  const newTime = wanted ? new Date(wanted) : undefined;
-  const isTooLate = !!newTime && hasPassed(newTime);
+  const { field, newTime, isReady, reset } = useNewTime(runAt, timeZone);
 
   function handleOpenChange(open: boolean) {
     if (!open) {
       setRefused(null);
-      setPicked(null);
+      reset();
       setIsPicking(false);
     }
     onOpenChange(open);
@@ -108,7 +110,7 @@ export function TakeOverDialog({
                 </Text>
               ) : runAt ? (
                 <Text variant="small" tone="muted">
-                  {describeOnce(runAt)}
+                  {describeOnce(runAt, { timeZone })}
                 </Text>
               ) : null}
               <Text variant="body" weight="medium" className="mt-3">
@@ -123,20 +125,16 @@ export function TakeOverDialog({
               What it does could not be loaded. Close this and try again.
             </Text>
           )}
-          {needsNewTime ? (
+          {field ? (
             <DateTimeInput
               id={`new-time-${action.routine_id}`}
               label="New time"
-              value={wanted}
-              onChange={(value) => setPicked(value ?? "")}
+              value={field.value}
+              onChange={field.onChange}
               onOpenChange={setIsPicking}
               // Its outline stands a pixel outside, where a drawer cuts it off.
               wrapperClassName="mx-px"
-              error={
-                isTooLate && !isPicking
-                  ? "That time has already passed. Give a future one."
-                  : undefined
-              }
+              error={isPicking ? undefined : field.error}
             />
           ) : null}
         </div>
@@ -151,7 +149,7 @@ export function TakeOverDialog({
           <Button
             variant="primary"
             size="small"
-            disabled={!routine || (needsNewTime && (!newTime || isTooLate))}
+            disabled={!routine || !isReady}
             loading={isPending}
             onClick={() => routine && void handleTakeOver(routine.version)}
           >

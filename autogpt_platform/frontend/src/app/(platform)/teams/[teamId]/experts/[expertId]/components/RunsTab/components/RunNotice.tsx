@@ -2,7 +2,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { formatWhen } from "../../../dates";
+import { formatWhen } from "@/services/experts/reader-dates";
 import { describeRun } from "../helpers";
 import type { RunsTabState } from "../useRunsTab";
 
