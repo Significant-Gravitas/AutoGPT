@@ -77,21 +77,22 @@ interface LimitShown {
 export function describeLimits(
   budgets: NonNullable<TeamExpert["budgets"]>,
   used: TeamExpertLimitsUsed | null,
+  readAt: number,
 ): LimitShown[] {
   const { approval_threshold: threshold } = budgets;
   return [
-    describeLimit(budgets.weekly, used?.weekly, {
+    describeLimit(budgets.weekly, used?.weekly, readAt, {
       name: "Weekly budget",
       within: "a week",
       period: "this week",
     }),
-    describeLimit(budgets.daily, used?.daily, {
+    describeLimit(budgets.daily, used?.daily, readAt, {
       name: "Daily limit",
       within: "a day",
       period: "today",
       startsAnewByItself: true,
     }),
-    describeLimit(budgets.five_hour, used?.five_hour, {
+    describeLimit(budgets.five_hour, used?.five_hour, readAt, {
       name: "5-hour limit",
       within: "in 5 hours",
       period: "in this 5-hour window",
@@ -110,6 +111,7 @@ export function describeLimits(
 function describeLimit(
   limit: number | null,
   window: UsedOfALimit | undefined,
+  readAt: number,
   words: {
     name: string;
     within: string;
@@ -131,32 +133,55 @@ function describeLimit(
     meter: { used, limit, period, isReached },
     note:
       words.startsAnewByItself && isReached
-        ? describeFromZero(from_zero_at)
+        ? describeFromZero(from_zero_at, new Date(readAt))
         : undefined,
   };
 }
 
 /** On the reader's clock, and never more than a day ahead. Nothing once that has
  *  passed: the page then still shows what was counted before. */
-function describeFromZero(at: Date | string, now = new Date()) {
+function describeFromZero(at: Date | string, now: Date) {
   const time = formatResetTime(at, now.getTime());
   if (!time) return undefined;
   const isToday = new Date(at).toDateString() === now.toDateString();
   return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
 }
 
-/** How long until the page should read the expert again: when the week is over,
- *  which the cover and the Overview count, or the day or the 5 hours of a limit
- *  that is set. */
-export function msUntilCountsAnew(detail: TeamExpertDetail | null) {
+/** The next moments that change what the page says of an expert read at
+ *  `readAt`: the end of the week, which the cover and the Overview count, that of
+ *  the day or the 5 hours of a limit that is set, and the reader's own midnight,
+ *  which turns "tomorrow" into today. */
+function momentsThatChangeIt(detail: TeamExpertDetail | null, readAt: number) {
   const budgets = detail?.expert.budgets;
   const used = detail?.limits_used;
-  if (!budgets || !used) return false;
-  return msUntilSoonestReset([
+  if (!budgets || !used) return [];
+  const midnight = new Date(readAt);
+  midnight.setHours(24, 0, 0, 0);
+  return [
     used.weekly.from_zero_at,
     budgets.daily === null ? null : used.daily.from_zero_at,
     budgets.five_hour === null ? null : used.five_hour.from_zero_at,
-  ]);
+    midnight,
+  ].flatMap((at) => (at ? [new Date(at)] : []));
+}
+
+/** How long until the page should read the expert again. */
+export function msUntilItChanges(
+  detail: TeamExpertDetail | null,
+  readAt: number,
+) {
+  return msUntilSoonestReset(momentsThatChangeIt(detail, readAt));
+}
+
+/** Whether one of those moments has passed since it was read. */
+export function hasChangedSince(
+  detail: TeamExpertDetail | null,
+  readAt: number,
+  now = Date.now(),
+) {
+  return momentsThatChangeIt(detail, readAt).some(
+    (at) => at.getTime() > readAt && at.getTime() <= now,
+  );
 }
 
 /** The Overview's tile about the week's money. */

@@ -78,6 +78,7 @@ export function TeamExpertView({
     expert,
     permissions,
     limitsUsed,
+    readAt,
     team,
     isTeamHidden,
     isHidden,
@@ -102,6 +103,7 @@ export function TeamExpertView({
         expert={expert}
         permissions={permissions}
         limitsUsed={limitsUsed}
+        readAt={readAt}
         team={team}
       />
     );
@@ -140,10 +142,18 @@ interface ShownProps {
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   limitsUsed: TeamExpertLimitsUsed | null;
+  readAt: number;
   team: TeamResponse;
 }
 
-function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
+function Shown({
+  orgName,
+  expert,
+  permissions,
+  limitsUsed,
+  readAt,
+  team,
+}: ShownProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
@@ -227,7 +237,12 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
               />
             </TabsLineContent>
             <TabsLineContent value="limits">
-              <LimitsTab expert={expert} team={team} used={limitsUsed} />
+              <LimitsTab
+                expert={expert}
+                team={team}
+                used={limitsUsed}
+                readAt={readAt}
+              />
             </TabsLineContent>
           </TabsLine>
         ) : (
