@@ -14,11 +14,12 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { describeSpentTile } from "../../helpers";
 import { useTeamRoutines } from "../../useTeamRoutines";
 import type { useTeamExpertTab } from "../../useTeamExpertTab";
-import { describeRoutineTile } from "../RoutinesTab/helpers";
+import { describeRoutineTile, sayNothingRuns } from "../RoutinesTab/helpers";
 import { LatestRuns, RunsTile } from "./RunsOverview";
 import { useOverviewLine } from "./useOverviewLine";
 import { WorksWith } from "./WorksWith";
@@ -122,11 +123,11 @@ interface TileProps {
 
 function RoutinesTile({ expert, onOpen }: TileProps) {
   const { routines, isError } = useTeamRoutines(expert);
+  const { stoppedPlan, orgName } = useOrgWork(expert.organization_id);
   const { value, detail, isWarning } = routines
     ? describeRoutineTile({
         routines,
-        expertName: expert.name,
-        isPaused: expert.paused_at !== null,
+        nothingRuns: sayNothingRuns(expert, stoppedPlan, orgName),
       })
     : {
         value: null,

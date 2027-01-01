@@ -12,7 +12,7 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD, creditsToUsdLabel } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
-import { formatDay } from "./dates";
+import { formatDay } from "@/services/experts/reader-dates";
 
 interface ArrivalArgs {
   expert: Pick<
