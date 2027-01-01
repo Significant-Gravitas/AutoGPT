@@ -16,11 +16,12 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import {
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { render, screen } from "@/tests/integrations/test-utils";
 
 import ExpertDetailPage from "../page";
 
@@ -107,8 +108,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Opens the page on a tab with the plan in this state, and waits until the plan
- *  was asked for and everything is answered. */
 async function openTab(
   tab: string,
   ...[state, options]: Parameters<typeof servePlan>
@@ -119,11 +118,7 @@ async function openTab(
   });
   render(<ExpertDetailPage />, { queryClient });
   await userEvent.click(await screen.findByRole("tab", { name: tab }));
-  await waitFor(() => {
-    expect(asked).toHaveBeenCalled();
-    expect(queryClient.isFetching()).toBe(0);
-  });
-  return queryClient;
+  await untilPlanDrawn(asked, queryClient);
 }
 
 it.each(STOPPED)(
@@ -131,10 +126,7 @@ it.each(STOPPED)(
   async (state, reason) => {
     await openTab("Overview", state);
 
-    // What the chats run on is asked for only once the plan is known.
-    await waitFor(() =>
-      expect(whatIsOff()).toEqual([...ON_TOP, "Start a chat"]),
-    );
+    expect(whatIsOff()).toEqual([...ON_TOP, "Start a chat"]);
     expect(screen.getAllByRole("button", { name: /^Ask Nina/ })).toHaveLength(
       1,
     );
@@ -176,17 +168,6 @@ it("switches nothing off while the plan runs", async () => {
 });
 
 it("leaves chats on for somebody whose own AI connection runs them", async () => {
-  const queryClient = await openTab("Overview", "none", {
-    hasOwnConnection: true,
-  });
-  await waitFor(() =>
-    expect(
-      queryClient
-        .getQueryCache()
-        .getAll()
-        .filter(({ state }) => state.status === "success")
-        .map(({ queryKey }) => queryKey[0]),
-    ).toContain("/api/chat/connections"),
-  );
+  await openTab("Overview", "none", { hasOwnConnection: true });
   expect(whatIsOff()).toEqual(["Reset weekly spend", "Resume schedules"]);
 });

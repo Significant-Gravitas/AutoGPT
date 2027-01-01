@@ -3,9 +3,13 @@ import { expect } from "vitest";
 import { screen } from "@/tests/integrations/test-utils";
 
 /** Every button that is off, by its name. Each has to say why, but for those in
- *  `anyway`, which the plan has no part in. */
-export function whatIsOff(anyway: string[] = []) {
-  return screen
+ *  `anyway`, which the plan has no part in. `where` is the whole screen unless
+ *  given, such as a drawer. */
+export function whatIsOff(
+  anyway: string[] = [],
+  where: Pick<typeof screen, "queryAllByRole"> = screen,
+) {
+  return where
     .queryAllByRole<HTMLButtonElement>("button")
     .filter((button) => button.disabled)
     .filter((button) => !anyway.includes(nameOf(button)))

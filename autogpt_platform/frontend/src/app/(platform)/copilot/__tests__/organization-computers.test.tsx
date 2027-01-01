@@ -57,6 +57,8 @@ const MACHINE = {
   shim_version: "0.2.0",
   capabilities: ["files", "shell", "computer_use", "recording"],
 };
+// How long an open menu waits before it asks for the computers again.
+const NEXT_LOOK_MS = 3_000;
 const NOT_IN_ACME = "Acme doesn't allow members' own computers.";
 const CHAT_NOT_IN_ACME =
   "Acme doesn't allow members' own computers, so this chat can't reach yours. An owner or admin can change that in the organization's settings.";
@@ -325,6 +327,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   resetChatRuntimes();
   storage.clean(Key.COPILOT_LOCAL_PC_WARNING_ACKED);
@@ -419,11 +422,14 @@ describe("choosing where a new chat runs", () => {
   });
 
   test("a computer chosen before is given up as soon as the menu says why", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = openTheNewChat();
     await chooseTheFolder(user);
     acme = "no computers";
 
     await openTheMenu(user, "Workstation");
+    // The list they chose from is too new to be asked for at once.
+    await act(() => vi.advanceTimersByTimeAsync(NEXT_LOOK_MS));
 
     await waitFor(() =>
       expect(screen.getAllByText(NOT_IN_ACME)).toHaveLength(2),

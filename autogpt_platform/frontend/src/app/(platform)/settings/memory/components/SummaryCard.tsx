@@ -1,17 +1,19 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   scopeExpertID: string | null;
   scopeName: string;
+  offReason: string | null;
   onViewSummary: () => void;
 }
 
 export function SummaryCard({
   scopeExpertID,
   scopeName,
+  offReason,
   onViewSummary,
 }: Props) {
   const isAutoPilot = scopeExpertID === null;
@@ -27,9 +29,14 @@ export function SummaryCard({
             : `Ask ${scopeName} what they know about you and their work. Opens a chat.`}
         </Text>
       </div>
-      <Button variant="primary" size="small" onClick={onViewSummary}>
+      <WorkButton
+        offReason={offReason}
+        variant="primary"
+        size="small"
+        onClick={onViewSummary}
+      >
         {isAutoPilot ? "View my summary" : `View ${scopeName}'s summary`}
-      </Button>
+      </WorkButton>
     </div>
   );
 }
