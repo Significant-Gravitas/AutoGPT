@@ -702,6 +702,26 @@ describe("The Runs tab of a team's expert", () => {
     expect(within(open).queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["code alone", '```json\n{"broken_links": 3}\n```', '{"broken_links": 3}'],
+    ["a page's code", "```html\n<b>Hi</b>\n```", "<b>Hi</b>"],
+    ["code after words", "**Found:**\n```\na_b_c\n```", "Found: a_b_c"],
+    ["code that was cut off", "```\nnpm run build", "npm run build"],
+    ["a fence on one line", "```npm test```", "```npm test```"],
+  ])("keeps %s on the line, for a result and a step", async (_, text, line) => {
+    runs = [run("a", { result: text }), run("b", { result: RESULT })];
+    serveMessages([
+      message(1, { content: text }),
+      message(2, { content: RESULT }),
+    ]);
+    renderPage("?tab=runs&run=b");
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    expect(await within(open).findByTitle(line)).toBeDefined();
+    const tab = screen.getByRole("region", { name: "Runs" });
+    const row = within(tab).getAllByRole("button", { name: /^Posts check/ })[0];
+    expect(row.textContent?.endsWith(line)).toBe(true);
+  });
+
   it("has words for a run that found nothing, and for one that was over at once", async () => {
     runs = [
       run("a", { result: null, ended_at: new Date(NOW.getTime() + 8_000) }),
