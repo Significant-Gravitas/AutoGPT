@@ -31,6 +31,7 @@ export function BuilderChatPanel({ className }: Props) {
     error,
     stop,
     onSend,
+    pendingSend,
     followBackendTurn,
     queuedMessages,
     isTurnSettling,
@@ -160,6 +161,7 @@ export function BuilderChatPanel({ className }: Props) {
                         organizationId={tenantScope.organizationId}
                         teamId={tenantScope.teamId}
                         queuedMessages={queuedMessages}
+                        pendingSend={pendingSend}
                         isTurnSettling={isTurnSettling}
                       />
                     </div>
@@ -179,6 +181,7 @@ export function BuilderChatPanel({ className }: Props) {
                             />
                           ) : null
                         }
+                        isUploadingFiles={!!pendingSend}
                         isStreaming={isStreaming}
                         isTurnStarting={status === "submitted"}
                         onStop={stop}
