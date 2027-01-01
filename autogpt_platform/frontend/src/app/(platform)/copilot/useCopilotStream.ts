@@ -444,6 +444,7 @@ export function useCopilotStream({
     sessionId,
     refetchSession,
     setInitialPrompt,
+    returnAttachments,
     setMessages,
     userId,
   ]);
