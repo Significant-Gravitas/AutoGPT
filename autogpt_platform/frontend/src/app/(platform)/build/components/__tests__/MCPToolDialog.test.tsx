@@ -1,6 +1,9 @@
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
-import { OAUTH_ERROR_WINDOW_CLOSED } from "@/lib/oauth-popup";
+import {
+  OAUTH_ERROR_FLOW_TIMED_OUT,
+  OAUTH_ERROR_WINDOW_CLOSED,
+} from "@/lib/oauth-popup";
 import {
   act,
   fireEvent,
@@ -279,6 +282,43 @@ describe("MCPToolDialog credential binding", () => {
     const message = title.closest("[data-sonner-toast]");
     expect(message).not.toBeNull();
     expect(message?.getAttribute("data-type")).not.toBe("error");
+  });
+
+  it("takes the message away once another try connects", async () => {
+    await discoverAndSignIn(
+      Promise.reject(new Error(OAUTH_ERROR_FLOW_TIMED_OUT)),
+    );
+    const late = /sign-in wasn't finished in time$/;
+    await screen.findByText(late);
+
+    const {
+      postV2DiscoverAvailableToolsOnAnMcpServer,
+      postV2InitiateOauthLoginForAnMcpServer,
+      postV2ExchangeOauthCodeForMcpTokens,
+    } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
+    const { openOAuthPopup } = await import("@/lib/oauth-popup");
+    vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockResolvedValueOnce(
+      apiResponse(200, {
+        login_url: "https://auth.example.com/authorize",
+        state_token: "st",
+      }),
+    );
+    vi.mocked(openOAuthPopup).mockReturnValueOnce({
+      promise: Promise.resolve({ code: "code", state: "st" }),
+      cleanup: { abort: vi.fn(), signal: new AbortController().signal },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    });
+    vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockResolvedValueOnce(
+      apiResponse(200, CREDENTIAL),
+    );
+    vi.mocked(postV2DiscoverAvailableToolsOnAnMcpServer).mockResolvedValueOnce(
+      apiResponse(200, { tools: [PRIVATE_TOOL], server_name: null }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    await screen.findByRole("button", { name: /private-tool/i });
+    await waitFor(() => expect(screen.queryByText(late)).toBeNull());
   });
 
   it("doesn't blame the sign-in for a refusal that comes after it", async () => {

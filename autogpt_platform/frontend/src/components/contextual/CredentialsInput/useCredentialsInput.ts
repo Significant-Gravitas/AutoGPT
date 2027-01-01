@@ -14,6 +14,7 @@ import {
   preOpenOAuthPopup,
 } from "@/lib/oauth-popup";
 import {
+  clearSignInFailure,
   serverNameOf,
   showSignInFailure,
   SIGN_IN_OPENED_IN_TAB,
@@ -311,6 +312,7 @@ export function useCredentialsInput({
 
   async function executeOAuthFlow(credentialID?: string) {
     setOAuthError(null);
+    clearSignInFailure();
 
     // Abort any previous OAuth flow, and close the window of one that was
     // still initiating (its abort wasn't registered yet, so the abort above
@@ -404,6 +406,7 @@ export function useCredentialsInput({
       const credentialResult = isMCP
         ? await mcpOAuthCallback(result.code, state_token, result.iss)
         : await oAuthCallback(result.code, result.state);
+      clearSignInFailure();
 
       // Check if the credential's scopes match the required scopes (skip for MCP)
       if (!isMCP) {

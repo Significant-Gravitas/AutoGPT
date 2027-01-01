@@ -1,3 +1,5 @@
+import { toast as sonnerToast } from "sonner";
+
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
@@ -117,6 +119,12 @@ export function showSignInFailure(
   const failure = signInFailure(error, service);
   if (failure?.variant === "destructive") sayInPage(inOneLine(failure));
   else if (failure) toast(failure);
+}
+
+/** Takes the last one's message away: as somebody signs in again, and once
+ *  they are connected, it no longer says how things are. */
+export function clearSignInFailure() {
+  sonnerToast.dismiss(REPLACE_KEY);
 }
 
 /** The sign-in opened in a tab, because the browser blocked its window. */

@@ -661,6 +661,29 @@ describe("MCPSetupCard", () => {
     expect(screen.queryByText(/Nothing changed/)?.closest("li")).toBe(message);
   });
 
+  it("takes the message away as another try starts", async () => {
+    loginOnce("https://example.com/oauth", "s1");
+    popupOnce(Promise.reject(new Error("OAuth flow timed out")));
+    render(
+      <>
+        <MCPSetupCard output={makeSetupOutput()} />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+    const late = /sign-in wasn't finished in time$/;
+    await screen.findByText(late);
+
+    loginOnce("https://example.com/oauth", "s2");
+    popupOnce(new Promise(() => {}));
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+    await waitFor(() => expect(screen.queryByText(late)).toBeNull());
+  });
+
   it("forwards the authorization response issuer to the credentials provider", async () => {
     loginOnce("https://auth.example.com/authorize", "st");
     popupOnce(

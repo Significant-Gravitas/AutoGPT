@@ -29,7 +29,11 @@ import {
   postV2StoreABearerTokenForAnMcpServer,
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
-import { serverNameOf, showSignInFailure } from "@/lib/sign-in-failure";
+import {
+  clearSignInFailure,
+  serverNameOf,
+  showSignInFailure,
+} from "@/lib/sign-in-failure";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { MCPAuthSchemeField } from "@/components/contextual/MCPAuthSchemeField/MCPAuthSchemeField";
 import {
@@ -283,6 +287,7 @@ export function MCPToolDialog({
     setError(null);
     setOauthLoading(true);
     let isSignedIn = false;
+    clearSignInFailure();
 
     try {
       const credential = await connectMCPOAuth({
@@ -297,6 +302,7 @@ export function MCPToolDialog({
         return;
       }
       isSignedIn = true;
+      clearSignInFailure();
       setLoading(true);
       setOauthLoading(false);
       setCredentials({
