@@ -9,6 +9,7 @@ worth connecting first; anything it hallucinates outside them is dropped.
 
 import logging
 import os
+import re
 
 from backend.api.features.onboarding_dump.models import RecommendedProvider
 from backend.api.features.onboarding_dump.providers import (
@@ -145,10 +146,15 @@ def _parse_recommendations(
 
 def _quotes(words: object, transcript: str) -> bool:
     """Whether *words* stand in *transcript*, whatever their case, spacing
-    and punctuation."""
-    quoted = _letters(words) if isinstance(words, str) else ""
-    return bool(quoted) and quoted in _letters(transcript)
-
-
-def _letters(text: str) -> str:
-    return "".join(char for char in text.casefold() if char.isalnum())
+    and punctuation: "Ship-Rocket" for "ship rocket", but not "Kit" for
+    "kitchen". Only Latin letters mark a word's edge, since a name can stand
+    right against the characters around it in Chinese."""
+    if not isinstance(words, str):
+        return False
+    letters = [re.escape(char) for char in words.casefold() if char.isalnum()]
+    if not letters:
+        return False
+    spelled = r"[\W_]*".join(letters)
+    return bool(
+        re.search(rf"(?<![a-z0-9]){spelled}(?![a-z0-9])", transcript.casefold())
+    )

@@ -3,6 +3,9 @@
 import json
 import re
 
+# A brace that starts an object, rather than one in prose ("the {name} field").
+_OPENS_AN_OBJECT_RE = re.compile(r'\{\s*["}]')
+
 
 def parse_response_json(content: str) -> dict | None:
     """Parse the model's JSON, tolerating markdown fences, preamble and a
@@ -33,13 +36,15 @@ def parse_response_json(content: str) -> dict | None:
 
 def _last_object(text: str, start: int) -> dict | None:
     """The last of the JSON objects in *text* from the brace at *start* on,
-    or ``None`` when the first is cut off or malformed."""
+    or ``None`` when one is cut off or malformed: it may be the correction."""
     decoder = json.JSONDecoder()
     answer = None
     while start != -1:
         try:
             answer, end = decoder.raw_decode(text, start)
         except json.JSONDecodeError:
-            break
+            if _OPENS_AN_OBJECT_RE.match(text, start):
+                return None
+            end = start + 1
         start = text.find("{", end)
     return answer

@@ -67,8 +67,9 @@ async def test_generation_asks_for_no_reasoning(model: AsyncMock):
         ("I ship with Shiprocket every evening.", "Shiprocket"),
         ("we use ship rocket, for courier", "Ship-Rocket"),
         ("मैं शिपरॉकेट से पार्सल भेजता हूँ", "शिपरॉकेट"),
+        ("我用Shiprocket发货", "Shiprocket"),
     ],
-    ids=["as-written", "spaced-out", "in-hindi"],
+    ids=["as-written", "spaced-out", "in-hindi", "amid-chinese"],
 )
 async def test_a_catalog_service_the_person_named_is_picked(
     model: AsyncMock, transcript: str, named_as: str
@@ -97,8 +98,8 @@ async def test_a_catalog_service_the_person_named_is_picked(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "named_as",
-    [None, "", "...", "LawnPro", 7],
-    ids=["null", "empty", "no-letters", "not-in-the-transcript", "not-text"],
+    [None, "", "...", "LawnPro", "car", 7],
+    ids=["null", "empty", "no-letters", "not-said", "inside-a-word", "not-text"],
 )
 async def test_a_catalog_service_that_would_only_suit_the_work_is_dropped(
     model: AsyncMock, named_as: object

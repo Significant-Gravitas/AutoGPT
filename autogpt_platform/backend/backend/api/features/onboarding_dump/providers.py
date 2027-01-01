@@ -92,7 +92,7 @@ def _can_sign_in(server: MCPServerMetadata) -> bool:
     if not server.server_url or server.auth_methods == ["none"]:
         return False
     app = preregistered_client(server.server_url, settings.secrets)
-    return app != ("", "") or "bearer" in server.auth_methods
+    return app is None or all(app) or "bearer" in server.auth_methods
 
 
 def provider_lines(providers: dict[str, str | None]) -> str:

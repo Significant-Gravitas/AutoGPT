@@ -130,18 +130,20 @@ def test_a_service_the_connect_screen_cannot_connect_is_left_out(entry: str):
     assert entry not in providers.catalog_services([])
 
 
-@pytest.mark.parametrize("is_set_up", [True, False])
+@pytest.mark.parametrize(
+    "client_id, client_secret, is_set_up",
+    [("id", "secret", True), ("id", "", False), ("", "secret", False), ("", "", False)],
+)
 def test_a_service_that_takes_only_our_own_app_is_listed_once_it_is_set_up(
-    mocker: MockerFixture, is_set_up: bool
+    mocker: MockerFixture, client_id: str, client_secret: str, is_set_up: bool
 ):
-    app = "set" if is_set_up else ""
     mocker.patch.object(
         providers,
         "settings",
         SimpleNamespace(
             secrets=Secrets(
-                xero_client_id=app,
-                xero_client_secret=app,
+                xero_client_id=client_id,
+                xero_client_secret=client_secret,
                 slack_mcp_client_id="",
                 slack_mcp_client_secret="",
             )

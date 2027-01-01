@@ -19,14 +19,28 @@ def test_the_object_is_read_out_of_what_surrounds_it(content: str):
     assert parse_response_json(content) == {"a": 1}
 
 
-def test_a_corrected_answer_is_the_one_that_counts():
+@pytest.mark.parametrize(
+    "aside",
+    [
+        "Wait, they said Razorpay, which isn't on the list. Corrected:",
+        "The {providers} field was wrong. Corrected:",
+    ],
+)
+def test_a_corrected_answer_is_the_one_that_counts(aside: str):
     content = (
-        '{"providers": [{"provider": "stripe"}]}\n\n'
-        "Wait, they said Razorpay, which isn't on the list. Corrected:\n\n"
-        '{"providers": []}'
+        f'{{"providers": [{{"provider": "stripe"}}]}}\n\n{aside}\n\n{{"providers": []}}'
     )
 
     assert parse_response_json(content) == {"providers": []}
+
+
+def test_an_answer_whose_correction_is_cut_off_is_unreadable():
+    content = (
+        '{"providers": [{"provider": "stripe"}]}\n\nCorrected:\n\n'
+        '{"providers": [{"provider": "slack"}, {"provider": "git'
+    )
+
+    assert parse_response_json(content) is None
 
 
 @pytest.mark.parametrize(
