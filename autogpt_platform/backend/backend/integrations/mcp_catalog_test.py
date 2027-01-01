@@ -682,6 +682,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
+            "mcp_leadsquared",
+            [
+                "https://mcp-server.pulseai-in21.leadsquared.com/mcp/v1",
+                "https://mcp-server.pulseai-us11.leadsquared.com/mcp/v1",
+            ],
+        ),
+        (
             "mcp_lawcus",
             [
                 "https://mcp.us.lawcus.com/mcp",
@@ -716,6 +723,7 @@ def test_every_regional_server_address_finds_its_service(name, urls):
     [
         ("mcp_apicbase", ["Europe", "Australia"]),
         ("mcp_vanta", ["US", "EU", "Australia"]),
+        ("mcp_leadsquared", ["India", "US"]),
     ],
 )
 def test_a_regional_service_asks_for_its_region(name, regions):
@@ -754,6 +762,32 @@ def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
         "https://platform.agpt.co/auth/integrations/mcp_callback"
         in entry.mcp_server.setup_instructions
     )
+
+
+@pytest.mark.parametrize(
+    "name, url",
+    [
+        ("mcp_cashfree", "https://mcp.cashfree.com/mcp"),
+        ("mcp_fleetx", "https://mcp.fleetx.io/mcp"),
+        ("mcp_msg91", "https://mcp.msg91.com/mcp"),
+        ("mcp_refrens", "https://mcp.refrens.com/api/mcp"),
+        ("mcp_salarybox", "https://mcp.salarybox.in/mcp"),
+        ("mcp_shiprocket", "https://mcp.shiprocket.in/mcp"),
+        # Swipe documents this address as Streamable HTTP despite its path.
+        ("mcp_swipe", "https://app.getswipe.in/api/mcp/sse"),
+    ],
+)
+def test_indian_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+def test_shiprocket_setup_says_which_login_its_sign_in_page_takes():
+    # Its sign-in page refuses the seller's usual email and password.
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_shiprocket")
+    assert "API user, not your usual login" in entry.mcp_server.setup_instructions
 
 
 @pytest.mark.parametrize(

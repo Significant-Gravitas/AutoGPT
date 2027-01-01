@@ -603,6 +603,21 @@
     }
   },
   {
+    "name": "mcp_cashfree",
+    "display_name": "Cashfree",
+    "description": "Look up payments, orders, refunds, settlements and disputes in Cashfree, and create payment links, orders and checkout offers.",
+    "mcp_server": {
+      "server_url": "https://mcp.cashfree.com/mcp",
+      "documentation_url": "https://www.cashfree.com/docs/tools-ai/mcp-server",
+      "setup_instructions": "You need a Cashfree merchant account with owner access. On Cashfree's sign-in page, confirm the connection, then sign in. If it won't connect, check the MCP Server card under Settings → General in your Cashfree dashboard. You can turn off Write tools there if you only want to look things up. Otto works on your live account: with write tools on, it can create real orders, refunds, payment links and offers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "cashfree"
+    }
+  },
+  {
     "name": "mcp_chargebee",
     "display_name": "Chargebee",
     "description": "Look up and export billing data through your Chargebee site MCP server.",
@@ -1082,6 +1097,21 @@
         "bearer"
       ],
       "icon_id": "fireflies"
+    }
+  },
+  {
+    "name": "mcp_fleetx",
+    "display_name": "Fleetx",
+    "description": "Check vehicle locations, trips, alarms, fuel, renewals and route profit in Fleetx, and raise tickets, jobs, consignments and reminders.",
+    "mcp_server": {
+      "server_url": "https://mcp.fleetx.io/mcp",
+      "documentation_url": "https://blog.fleetx.ai/fleetx-mcp-bring-your-fleetx-data-into-claude-chatgpt-and-your-own-agents/",
+      "setup_instructions": "For Fleetx customers. Sign in with the Google account whose email matches your Fleetx login; other accounts won't work. Otto has the same permissions you have in Fleetx, and what it can do depends on the modules your company has switched on. Tickets, jobs, consignments and fuel entries it adds are live for your team, and a live tracking link shows a vehicle's location to whoever you send it to.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "fleetx"
     }
   },
   {
@@ -1614,6 +1644,30 @@
     }
   },
   {
+    "name": "mcp_leadsquared",
+    "display_name": "LeadSquared",
+    "description": "Search and update leads, tasks, activities and opportunities in LeadSquared, and look up your team's users.",
+    "mcp_server": {
+      "documentation_url": "https://help.leadsquared.com/connect-leadsquared-crm-to-claude/",
+      "setup_instructions": "Choose the region your LeadSquared account is in. If you're not sure, look at the API host shown with your access keys in LeadSquared: in21 means India and us11 means the US. Accounts in LeadSquared's other regions can't connect here. Then sign in with your LeadSquared email and password. Your LeadSquared role decides what Otto can see and change. It can change many leads at once, and deleting an activity or an opportunity can't be undone.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "India",
+          "url": "https://mcp-server.pulseai-in21.leadsquared.com/mcp/v1"
+        },
+        {
+          "label": "US",
+          "url": "https://mcp-server.pulseai-us11.leadsquared.com/mcp/v1"
+        }
+      ],
+      "icon_id": "leadsquared"
+    }
+  },
+  {
     "name": "mcp_lili",
     "display_name": "Lili",
     "description": "Review business checking balances, transactions, invoices, bills, statements and tax estimates.",
@@ -1868,6 +1922,21 @@
         "bearer"
       ],
       "icon_id": "moz_local"
+    }
+  },
+  {
+    "name": "mcp_msg91",
+    "display_name": "MSG91",
+    "description": "Send SMS, WhatsApp, email, voice and OTP messages through MSG91, manage message templates and read delivery logs.",
+    "mcp_server": {
+      "server_url": "https://mcp.msg91.com/mcp",
+      "documentation_url": "https://github.com/walkover-mcp/msg91",
+      "setup_instructions": "Sign in to MSG91 with Google or your work email and approve access. Otto can call any MSG91 API on your account. Messages it sends reach real people and can be charged to your MSG91 balance, and it can also change or delete account data. Sending SMS in India needs a sender ID and templates already approved under the DLT rules. Don't paste your MSG91 authkey into the chat; you don't need it here.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "msg91"
     }
   },
   {
@@ -2207,6 +2276,21 @@
     }
   },
   {
+    "name": "mcp_refrens",
+    "display_name": "Refrens",
+    "description": "Create invoices, quotations and purchase orders, record payments and expenses, track stock and manage leads in Refrens.",
+    "mcp_server": {
+      "server_url": "https://mcp.refrens.com/api/mcp",
+      "documentation_url": "https://help.refrens.com/en/article/how-to-connect-and-use-refrens-mcp-with-chatgpt-and-claude-vsthoz/",
+      "setup_instructions": "Sign in to Refrens, pick the business to connect and choose what to allow. Leave out anything you don't want Otto to do, such as cancelling or deleting documents. Your role in that business also limits it. Depending on what you allow, Otto can email documents to your clients, record payments, post to your accounts and generate the government's e-invoice number (IRN) for an invoice. To change what's allowed later, disconnect and connect again.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "refrens"
+    }
+  },
+  {
     "name": "mcp_runlayer",
     "display_name": "Runlayer",
     "description": "Discover and access tools through your organization's managed MCP catalog.",
@@ -2218,6 +2302,21 @@
         "oauth"
       ],
       "icon_id": "runlayer"
+    }
+  },
+  {
+    "name": "mcp_salarybox",
+    "display_name": "SalaryBox",
+    "description": "See staff details, attendance, shifts, leave balances and payroll from SalaryBox. Read-only.",
+    "mcp_server": {
+      "server_url": "https://mcp.salarybox.in/mcp",
+      "documentation_url": "https://salarybox.in/resources/help-center/connect-salarybox-to-ai-assistants-using-mcp/",
+      "setup_instructions": "Only a SalaryBox admin can connect. Sign in with your registered mobile number and 4-digit SalaryBox PIN, and pick the company if you manage more than one. Otto can read your staff's contact details, attendance, leave and salaries, but can't add, change or delete anything in SalaryBox.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "salarybox"
     }
   },
   {
@@ -2306,6 +2405,21 @@
         "oauth"
       ],
       "icon_id": "shippo"
+    }
+  },
+  {
+    "name": "mcp_shiprocket",
+    "display_name": "Shiprocket",
+    "description": "Compare courier rates, create and ship orders, schedule pickups, make labels, track parcels and start returns in Shiprocket.",
+    "mcp_server": {
+      "server_url": "https://mcp.shiprocket.in/mcp",
+      "documentation_url": "https://apidocs.shiprocket.in/guides/mcp/",
+      "setup_instructions": "Shiprocket's sign-in page asks for an API user, not your usual login. Create one in Shiprocket under Settings → API, then sign in with its email and password. Untick seller:write if you only want to look things up. Otto works on your live account: orders, pickups, cancellations and returns are real, and shipping an order charges your Shiprocket wallet. If something fails, check the order before trying again, because shipping it twice charges you twice.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "shiprocket"
     }
   },
   {
@@ -2494,6 +2608,21 @@
         "oauth"
       ],
       "icon_id": "superme"
+    }
+  },
+  {
+    "name": "mcp_swipe",
+    "display_name": "Swipe",
+    "description": "Create GST invoices, quotations, e-way bills and expenses in Swipe, check payments and stock, and break down sales and tax.",
+    "mcp_server": {
+      "server_url": "https://app.getswipe.in/api/mcp/sse",
+      "documentation_url": "https://developers.getswipe.in/swipe-mcp",
+      "setup_instructions": "Sign in to Swipe with your email or Google account and choose the company to connect. Your first month is free for up to 1,000 calls. After that, a paid Swipe plan includes 100 calls a month and a free account gets 100 in total; for more you need a Swipe API plan. One question can use several calls. Invoices, e-way bills, customers and stock that Otto adds or changes are real records in your Swipe account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "swipe"
     }
   },
   {
