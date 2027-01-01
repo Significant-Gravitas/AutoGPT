@@ -3,7 +3,8 @@ import { type FormEvent, useState } from "react";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { readZoned } from "../../dates";
+import { readZoned, sayLeftOut } from "../../dates";
+import { useDraft } from "./useDraft";
 import type { RoutineRequests } from "./useRoutineRequests";
 import type { ShownRoutine } from "./useRoutinesTab";
 
@@ -24,43 +25,70 @@ export function useRoutineForm({
   onAdded,
   onNewNotice,
 }: Args) {
+  // As it is now: somebody else may change it while the form is open.
   const routine = shown?.routine ?? null;
-  const [title, setTitle] = useState(routine?.title ?? "");
-  const [prompt, setPrompt] = useState(routine?.prompt ?? "");
+  const [openedOn] = useState(routine?.version);
+  const title = useDraft(routine?.title ?? "");
+  const prompt = useDraft(routine?.prompt ?? "");
   // The picker can't show every time a routine may have, so an existing one
-  // keeps its own until somebody asks for another.
-  const [isTimeOpen, setIsTimeOpen] = useState(routine === null);
+  // keeps its own until somebody asks for another: then it is the time that the
+  // other one is to replace.
+  const [replaces, setReplaces] = useState<string | null>(
+    routine === null ? "" : null,
+  );
   const [isOnce, setIsOnce] = useState(!!routine?.run_at);
   const [cron, setCron] = useState("");
   const [at, setAt] = useState("");
+  const [stops, setStops] = useState(0);
 
+  const isTimeOpen = replaces !== null;
   const runAt = isOnce && at ? readZoned(at, timeZone) : null;
   const hasTime = isOnce ? runAt !== null : cron !== "";
   const time = isOnce ? { run_at: runAt } : { crons: [cron] };
-  const isPromptNew = prompt.trim() !== (routine?.prompt ?? "").trim();
-  const isTitleNew = title.trim() !== (routine?.title ?? "").trim();
-  const doesOther = isPromptNew || (isTimeOpen && hasTime);
+  const doesOther = prompt.isNew() || (isTimeOpen && hasTime);
+  const isTimeBehind =
+    routine !== null && isTimeOpen && hasTime && timeOf(routine) !== replaces;
+
+  /** Whether saving would do something that the form doesn't show yet. */
+  function isNews(latest: TeamExpertRoutine, seen: TeamExpertRoutine) {
+    return (
+      (title.isBehind(latest.title) && latest.title !== seen.title) ||
+      (prompt.isBehind(latest.prompt) && latest.prompt !== seen.prompt) ||
+      (isTimeOpen && hasTime && timeOf(latest) !== timeOf(seen)) ||
+      // It makes them responsible, for what the note says.
+      (doesOther &&
+        latest.enabled &&
+        (!seen.enabled ||
+          latest.responsible_user_id !== seen.responsible_user_id ||
+          latest.notice !== seen.notice))
+    );
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!routine) {
       const added = await requests.add({
-        title: title.trim(),
-        prompt: prompt.trim(),
+        title: title.value.trim(),
+        prompt: prompt.value.trim(),
         ...time,
       });
       if (added) onAdded(added);
       return;
     }
-    const changed = await requests.change(routine, {
-      ...(isTitleNew ? { title: title.trim() } : {}),
-      ...(isPromptNew ? { prompt: prompt.trim() } : {}),
+    // The server takes a change whatever it was written on, so look once more.
+    const latest = await requests.readNow(routine.id);
+    if (!latest) return;
+    if (isNews(latest, routine)) return setStops((count) => count + 1);
+    const isPromptNew = prompt.isNew(latest.prompt);
+    const changed = await requests.change(latest, {
+      ...(title.isNew(latest.title) ? { title: title.value.trim() } : {}),
+      ...(isPromptNew ? { prompt: prompt.value.trim() } : {}),
       ...(isTimeOpen ? time : {}),
     });
     if (!changed) return;
     // They became responsible for one that is on.
-    if (changed.notice) return onNewNotice(routine.id, changed.notice);
-    const isOnlyRenamed = routine.enabled && !doesOther;
+    if (changed.notice) return onNewNotice(latest.id, changed.notice);
+    const isOnlyRenamed = latest.enabled && !isPromptNew && !isTimeOpen;
     toast({
       title: "Saved",
       description: isOnlyRenamed
@@ -72,26 +100,65 @@ export function useRoutineForm({
   }
 
   return {
-    title,
-    setTitle,
-    prompt,
-    setPrompt,
+    title: title.value,
+    setTitle: title.setValue,
+    prompt: prompt.value,
+    setPrompt: prompt.setValue,
+    /** What somebody else has saved in a field that was typed in here. */
+    newerTitle: routine && title.isBehind() ? routine.title : null,
+    newerPrompt: routine && prompt.isBehind() ? routine.prompt : null,
+    /** Over the fields, once somebody else has changed the routine. */
+    change: routine && {
+      line: sayChange({
+        name: routine.title,
+        isOther: routine.version !== openedOn,
+        isTextBehind: title.isBehind() || prompt.isBehind(),
+        isTimeBehind,
+      }),
+      /** How often that kept a save back: it comes into sight then. */
+      stops,
+    },
     isTimeOpen,
-    openTime: () => setIsTimeOpen(true),
-    keepTime: () => setIsTimeOpen(false),
+    openTime: () => setReplaces(routine ? timeOf(routine) : ""),
+    keepTime: () => setReplaces(null),
     isOnce,
     setIsOnce,
     setCron,
     at,
     setAt,
+    timeError: isOnce ? sayLeftOut(at, timeZone) : null,
     save,
     canSave:
-      title.trim() !== "" &&
-      prompt.trim() !== "" &&
+      title.value.trim() !== "" &&
+      prompt.value.trim() !== "" &&
       (!isTimeOpen || hasTime) &&
-      (routine === null || isTitleNew || doesOther),
+      (routine === null || title.isNew() || doesOther),
     /** It runs on somebody else's usage now, and would on theirs. */
     makesResponsible:
       doesOther && routine?.enabled === true && !shown?.isReaders,
   };
+}
+
+function timeOf({ crons, timezone, run_at }: TeamExpertRoutine) {
+  return JSON.stringify([crons, timezone, run_at]);
+}
+
+interface Change {
+  name: string;
+  isOther: boolean;
+  isTextBehind: boolean;
+  isTimeBehind: boolean;
+}
+
+function sayChange({ name, isOther, isTextBehind, isTimeBehind }: Change) {
+  const changed = `“${name}” has changed since you opened this.`;
+  if (isTextBehind) {
+    return `${changed} Saving replaces the newer text with yours. Canceling throws your text away.`;
+  }
+  if (isTimeBehind) {
+    return `${changed} Saving replaces the newer time with yours. Canceling keeps the newer one.`;
+  }
+  return isOther
+    ? "It has changed since you opened this. Here is how it is now."
+    : null;
 }

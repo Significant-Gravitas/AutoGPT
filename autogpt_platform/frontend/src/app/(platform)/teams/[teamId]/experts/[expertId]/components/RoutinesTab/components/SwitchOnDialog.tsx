@@ -8,6 +8,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 
+import { sayRemoved } from "../services";
 import type { RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useSwitchOn } from "../useSwitchOn";
@@ -50,6 +51,7 @@ export function SwitchOnDialog({
     ticked,
     tick,
     isOtherChoice,
+    removed,
     newTime,
     canSwitchOn,
     refusal,
@@ -108,6 +110,16 @@ export function SwitchOnDialog({
                   ))}
                 </ul>
               ) : null}
+              {removed.map((connection) => (
+                <Text
+                  key={connection.id}
+                  variant="small"
+                  tone="warning"
+                  role="status"
+                >
+                  {sayRemoved(connection)}
+                </Text>
+              ))}
               {connections?.length === 0 ? (
                 <Text variant="small" tone="muted">
                   {expertName} can use no connection yet. Choose them on the
@@ -140,11 +152,7 @@ export function SwitchOnDialog({
               onOpenChange={setIsPicking}
               // Its outline stands a pixel outside, where a drawer cuts it off.
               wrapperClassName="mx-px"
-              error={
-                newTime.isTooLate && !isPicking
-                  ? "That time has already passed. Give a future one."
-                  : undefined
-              }
+              error={(!isPicking && newTime.error) || undefined}
             />
           ) : null}
         </div>

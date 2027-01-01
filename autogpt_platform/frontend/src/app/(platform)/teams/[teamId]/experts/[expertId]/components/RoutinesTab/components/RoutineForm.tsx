@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { CronScheduler } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/ScheduleAgentModal/components/CronScheduler/CronScheduler";
 import { Button } from "@/components/atoms/Button/Button";
@@ -62,15 +64,21 @@ export function RoutineForm({
     >
       <Dialog.Content>
         <form onSubmit={form.save} className="flex flex-col gap-4">
-          <Input
-            id="routine-title"
-            label="Name"
-            value={form.title}
-            maxLength={200}
-            required
-            wrapperClassName="mb-0"
-            onChange={(event) => form.setTitle(event.target.value)}
-          />
+          {form.change?.line ? (
+            <ChangeLine line={form.change.line} stops={form.change.stops} />
+          ) : null}
+          <div className="flex flex-col gap-1.5">
+            <Input
+              id="routine-title"
+              label="Name"
+              value={form.title}
+              maxLength={200}
+              required
+              wrapperClassName="mb-0"
+              onChange={(event) => form.setTitle(event.target.value)}
+            />
+            <NewerText text={form.newerTitle} />
+          </div>
           <div className="flex flex-col gap-1.5">
             <Input
               id="routine-prompt"
@@ -83,6 +91,7 @@ export function RoutineForm({
               wrapperClassName="mb-0"
               onChange={(event) => form.setPrompt(event.target.value)}
             />
+            <NewerText text={form.newerPrompt} />
             <Text variant="small" tone="muted">
               Say what to look at and what to give back. A routine reads and
               writes its result. It sends and changes nothing.
@@ -164,6 +173,38 @@ export function RoutineForm({
   );
 }
 
+interface ChangeLineProps {
+  line: string;
+  stops: number;
+}
+
+function ChangeLine({ line, stops }: ChangeLineProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (stops > 0) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [stops]);
+  return (
+    <div ref={ref} role="status">
+      <Text variant="small" tone="warning">
+        {line}
+      </Text>
+    </div>
+  );
+}
+
+/** What somebody else has saved there, under what was typed. */
+function NewerText({ text }: { text: string | null }) {
+  return text === null ? null : (
+    <Text
+      variant="small"
+      tone="secondary"
+      className="break-words whitespace-pre-line"
+    >
+      It now says: {text}
+    </Text>
+  );
+}
+
 function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
   return (
     <TabsLine
@@ -184,6 +225,7 @@ function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
           label="Day and time"
           value={form.at}
           onChange={(value) => form.setAt(value ?? "")}
+          error={form.timeError ?? undefined}
         />
       </TabsLineContent>
     </TabsLine>

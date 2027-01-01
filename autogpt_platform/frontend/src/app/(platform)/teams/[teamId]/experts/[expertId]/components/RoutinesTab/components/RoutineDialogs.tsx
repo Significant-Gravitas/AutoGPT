@@ -13,20 +13,22 @@ interface Props {
 
 /** The one dialog that is open, if any. */
 export function RoutineDialogs({ tab, managing, expertName }: Props) {
-  const { dialog, requests, closeDialog } = managing;
+  const { dialog, requests } = managing;
   if (!dialog) return null;
+  const close = () => managing.closeDialog(dialog);
   const shown = dialog.kind === "add" ? null : tab.find(dialog.id);
 
   if (dialog.kind === "add" || (dialog.kind === "change" && shown)) {
     return (
       <RoutineForm
+        key={shown?.routine.id}
         shown={shown}
         expertName={expertName}
         timeZone={tab.timeZone}
         requests={requests}
-        onClose={closeDialog}
-        onAdded={managing.switchOn}
-        onNewNotice={managing.showNewNotice}
+        onClose={close}
+        onAdded={(routine) => managing.askAfterAdding(dialog, routine)}
+        onNewNotice={(id, notice) => managing.showNewNotice(dialog, id, notice)}
       />
     );
   }
@@ -38,7 +40,7 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
         routine={shown.routine}
         notice={dialog.notice}
         requests={requests}
-        onClose={closeDialog}
+        onClose={close}
       />
     );
   }
@@ -48,10 +50,10 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
         routine={shown.routine}
         expertName={expertName}
         requests={requests}
-        onClose={closeDialog}
+        onClose={close}
         onRemoved={() => {
-          closeDialog();
-          tab.closeRoutine();
+          close();
+          tab.closeRoutine(dialog.id);
         }}
       />
     );
@@ -66,8 +68,10 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
       isTakeOver={dialog.kind === "take-over"}
       timeZone={tab.timeZone}
       requests={requests}
-      onClose={closeDialog}
-      onNewNotice={(notice) => managing.showNewNotice(dialog.id, notice)}
+      onClose={close}
+      onNewNotice={(notice) =>
+        managing.showNewNotice(dialog, dialog.id, notice)
+      }
     />
   );
 }

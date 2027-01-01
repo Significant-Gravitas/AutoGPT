@@ -125,7 +125,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         timeZone={tab.timeZone}
         onRetryConnections={tab.retryConnections}
         manage={manage}
-        onClose={tab.closeRoutine}
+        onClose={() => tab.open && tab.closeRoutine(tab.open.routine.id)}
       />
       {manage ? (
         <RoutineDialogs tab={tab} managing={managing} expertName={name} />

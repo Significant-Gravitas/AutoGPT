@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { hasPassed, proposeNewTime } from "@/services/experts/routine-once";
 
-import { readZoned } from "../../dates";
+import { readZoned, sayLeftOut } from "../../dates";
 import type { RoutineRequests } from "./useRoutineRequests";
 
 interface Args {
@@ -38,12 +38,36 @@ export function useSwitchOn({
   const isTooLate = newTime !== null && hasPassed(newTime);
   // Null until they tick something: until then it is what the routine has.
   const [choice, setChoice] = useState<string[] | null>(null);
+  const [known, setKnown] = useState(connections);
+  const [removed, setRemoved] = useState<TeamExpertConnection[]>([]);
+  // Somebody may take one from the expert while this is open.
+  if (connections !== known) {
+    setKnown(connections);
+    const wasTicked = choice ?? routine.connection_ids ?? [];
+    const gone = connections
+      ? (known ?? []).filter(
+          ({ id }) =>
+            id !== null &&
+            wasTicked.includes(id) &&
+            !connections.some((one) => one.id === id),
+        )
+      : [];
+    if (gone.length > 0) setRemoved([...removed, ...gone]);
+  }
+  // A late answer finds the dialog closed.
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   const [refused, setRefused] = useState<{
     version: string;
     reason: string;
   } | null>(null);
-  const used = listUsed(routine, connections);
-  const ticked = choice ?? used;
+  const used = listThere(routine.connection_ids, connections);
+  const ticked = choice ? listThere(choice, connections) : used;
   const isOtherChoice = !isTakeOver && !isSame(ticked, used);
 
   function tick(id: string) {
@@ -63,7 +87,10 @@ export function useSwitchOn({
         ...(isKept ? {} : { connection_ids: ticked }),
         ...(newTime ? { run_at: newTime } : {}),
       },
-      (reason) => setRefused({ version: routine.version, reason }),
+      (reason) => {
+        setRefused({ version: routine.version, reason });
+        return isOpen.current;
+      },
     );
     if (!on) return;
     if (isOtherChoice) return onNewNotice(on.notice);
@@ -79,12 +106,16 @@ export function useSwitchOn({
     ticked,
     tick,
     isOtherChoice,
+    /** Ticked here, and taken from the expert since. */
+    removed,
     /** The field for it, or null when it needs none. */
     newTime: needsNewTime
       ? {
           value: wanted,
           setValue: (value: string | undefined) => setPicked(value ?? ""),
-          isTooLate,
+          error: isTooLate
+            ? "That time has already passed. Give a future one."
+            : sayLeftOut(wanted, timeZone),
         }
       : null,
     canSwitchOn: !needsNewTime || (newTime !== null && !isTooLate),
@@ -103,12 +134,12 @@ function explainRefusal(
     : "It has changed since you opened this. Here is how it is now.";
 }
 
-function listUsed(
-  { connection_ids }: TeamExpertRoutine,
+function listThere(
+  ids: string[] | null | undefined,
   connections: TeamExpertConnection[] | null,
 ) {
   const has = new Set(connections?.map(({ id }) => id));
-  return (connection_ids ?? []).filter((id) => has.has(id));
+  return (ids ?? []).filter((id) => has.has(id));
 }
 
 function isSame(some: string[], others: string[]) {

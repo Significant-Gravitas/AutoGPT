@@ -2,7 +2,9 @@ import {
   addTeamExpertRoutine,
   disableTeamExpertRoutine,
   enableTeamExpertRoutine,
+  getListTeamExpertConnectionsQueryKey,
   getListTeamExpertRoutinesQueryKey,
+  getListTeamExpertRoutinesQueryOptions,
   removeTeamExpertRoutine,
   updateTeamExpertRoutine,
 } from "@/app/api/__generated__/endpoints/experts/experts";
@@ -23,7 +25,8 @@ import { useState } from "react";
  *  null when it was refused, and says why. */
 export function useRoutineRequests(expert: TeamExpert) {
   const queryClient = useQueryClient();
-  const [isPending, setIsPending] = useState(false);
+  // One may be closed while it runs, and the next begun.
+  const [running, setRunning] = useState(0);
   const place = [expert.organization_id, expert.team_id, expert.id] as const;
   const request = getTenantRequestInit(expert.organization_id, null);
 
@@ -31,7 +34,7 @@ export function useRoutineRequests(expert: TeamExpert) {
     send: () => Promise<Answer>,
     onRefused?: (error: unknown) => boolean,
   ) {
-    setIsPending(true);
+    setRunning((count) => count + 1);
     try {
       return await send();
     } catch (error) {
@@ -49,20 +52,36 @@ export function useRoutineRequests(expert: TeamExpert) {
         queryKey: getListTeamExpertRoutinesQueryKey(...place),
       });
       void queryClient.invalidateQueries({
+        queryKey: getListTeamExpertConnectionsQueryKey(...place),
+      });
+      void queryClient.invalidateQueries({
         queryKey: getGetHomeDashboardQueryKey(),
       });
-      setIsPending(false);
+      setRunning((count) => count - 1);
     }
   }
 
   return {
-    isPending,
+    isPending: running > 0,
+    /** The routine as it is now, read anew. Null when that failed, which it says,
+     *  or when somebody has removed it. */
+    readNow: async (id: string) => {
+      const list = await ask(async () =>
+        okData(
+          await queryClient.fetchQuery({
+            ...getListTeamExpertRoutinesQueryOptions(...place, { request }),
+            staleTime: 0,
+          }),
+        ),
+      );
+      return list?.routines.find((routine) => routine.id === id) ?? null;
+    },
     /** `onConflict`: it isn't the routine they agreed to any more, or it still
-     *  asks something. */
+     *  asks something. It says whether anybody was told. */
     switchOn: (
       { id }: TeamExpertRoutine,
       wanted: SwitchTeamExpertRoutineOnRequest,
-      onConflict: (reason: string) => void,
+      onConflict: (reason: string) => boolean,
     ) =>
       ask(
         async () =>
@@ -70,8 +89,7 @@ export function useRoutineRequests(expert: TeamExpert) {
         (error) => {
           if (!(error instanceof ApiError) || error.status !== 409)
             return false;
-          onConflict(error.message);
-          return true;
+          return onConflict(error.message);
         },
       ),
     switchOff: async ({ id, title }: TeamExpertRoutine) => {
