@@ -587,6 +587,49 @@ def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
 
 
 @pytest.mark.parametrize(
+    "name, url",
+    [
+        # Both Avalara servers are on one host, so only the path tells them apart.
+        ("mcp_avalara_avatax", "https://mcp.avalara.com/avatax"),
+        ("mcp_avalara_exemption_certificates", "https://mcp.avalara.com/ecm"),
+        ("mcp_bigcommerce", "https://api.bigcommerce.com/mcp"),
+        ("mcp_dext", "https://app.dext.com/mcp"),
+        ("mcp_dsers", "https://ai.dsers.com/mcp"),
+        ("mcp_flexport", "https://mcp.flexport.com/mcp"),
+        ("mcp_ottimate", "https://mcp.ottimate.com/mcp"),
+        ("mcp_synder", "https://mcp.synder.com/mcp"),
+        ("mcp_tabs", "https://integrators.prod.api.tabsplatform.com/mcp"),
+        ("mcp_zeffy", "https://api.zeffy.com/mcp"),
+    ],
+)
+def test_money_and_selling_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+def test_avalara_sign_in_asks_for_a_refresh_token():
+    # Its resource lists only avalara_mcp, and its authorization server gives a
+    # refresh token only when offline_access is asked for.
+    for url in ("https://mcp.avalara.com/avatax", "https://mcp.avalara.com/ecm"):
+        entry = get_mcp_catalog_entry_for_url(url)
+        assert entry is not None
+        assert entry.mcp_server.oauth_scopes == ["avalara_mcp", "offline_access"]
+
+
+def test_sellerboard_asks_which_of_its_two_sites_to_connect():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_sellerboard")
+    assert entry.mcp_server.connection_mode == "custom"
+    assert [option.url for option in entry.mcp_server.server_url_options] == [
+        "https://mcp.sellerboard.com/mcp",
+        "https://mcp.sellerboard.io/mcp",
+    ]
+    # Each site lists its own scopes, and only sellerboard.com has a write one.
+    assert entry.mcp_server.oauth_scopes is None
+
+
+@pytest.mark.parametrize(
     "name",
     [
         # Their authorization servers register only named clients or apps made
@@ -603,6 +646,54 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
     entry = next(e for e in get_mcp_catalog() if e.name == name)
     assert entry.mcp_server.auth_methods == ["bearer"]
     assert entry.mcp_server.oauth_scopes is None
+
+
+@pytest.mark.parametrize(
+    "name, url, method",
+    [
+        ("mcp_7shifts", "https://developers.7shifts.com/mcp", "bearer"),
+        ("mcp_cisco_meraki", "https://mcp.meraki.com/mcp", "bearer"),
+        ("mcp_efax", "https://mcp.efax.com/mcp", "bearer"),
+        ("mcp_highergov", "https://www.highergov.com/mcp", "bearer"),
+        # Limble's other documented form is two headers of its own. Basic, with the
+        # Client ID and Secret as the pair, is the one this client can send.
+        ("mcp_limble", "https://mcp.limblecmms.com/mcp", "basic"),
+        ("mcp_stax", "https://docs.staxpayments.com/mcp", "bearer"),
+    ],
+)
+def test_services_that_take_a_key_ask_for_it_at_their_hosted_url(name, url, method):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == [method]
+
+
+@pytest.mark.parametrize(
+    "name, path, method",
+    [
+        ("mcp_odoo", "/mcp", "bearer"),
+        ("mcp_wordpress", "/wp-json/mcp/mcp-adapter-default-server", "basic"),
+    ],
+)
+def test_services_on_the_customers_own_address_say_what_to_enter(name, path, method):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.server_url is None
+    assert entry.mcp_server.auth_methods == [method]
+    assert f"address followed by {path}" in entry.mcp_server.setup_instructions
+
+
+@pytest.mark.parametrize("name", ["mcp_limble", "mcp_wordpress"])
+def test_a_basic_key_is_described_as_the_encoded_pair(name):
+    # A pasted "user:password" pair is refused, so the setup text has to say so.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert "paste the base64 of" in entry.mcp_server.setup_instructions.lower()
+
+
+def test_ergo_next_quotes_without_an_account():
+    entry = get_mcp_catalog_entry_for_url("https://quote-mcp.nextinsurance.com/mcp")
+    assert entry is not None and entry.name == "mcp_ergo_next"
+    assert entry.mcp_server.auth_methods == ["none"]
 
 
 @pytest.mark.parametrize(
@@ -781,6 +872,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
                 "https://mcp.smartsheet.com",
                 "https://mcp.smartsheet.eu",
                 "https://mcp.smartsheet.au",
+            ],
+        ),
+        (
+            "mcp_sellerboard",
+            [
+                "https://mcp.sellerboard.com/mcp",
+                "https://mcp.sellerboard.io/mcp",
             ],
         ),
     ],
@@ -972,6 +1070,62 @@ def test_read_only_sign_ins_request_no_write_scope():
     # offline_access is requested.
     marginedge = next(e for e in get_mcp_catalog() if e.name == "mcp_marginedge")
     assert marginedge.mcp_server.oauth_scopes == ["openid", "offline_access"]
+
+
+def test_servicem8_sign_in_leaves_out_the_scope_it_refuses():
+    # Its resource lists mcp and mcp_client, but its authorization server won't
+    # register a client that asks for mcp_client, so sign-in can't start.
+    entry = get_mcp_catalog_entry_for_url("https://api.servicem8.com/mcp")
+    assert entry is not None and entry.name == "mcp_servicem8"
+    assert entry.mcp_server.oauth_scopes == ["mcp"]
+
+
+def test_buddy_punch_sign_in_requests_the_published_scopes_except_webhooks():
+    # From https://api2.buddypunch.com/.well-known/oauth-protected-resource.
+    # None of the server's tools uses the webhook scopes, and a webhook would
+    # keep sending employee and time data out after a run ends.
+    published = """
+    employees:read employees:write punches:read punches:write locations:read
+    locations:write departmentcodes:read departmentcodes:write positions:read
+    positions:write payperiods:read payperiods:write timecards:read timecards:write
+    groups:read groups:write geofences:read geofences:write pto:read pto:write
+    webhooks:read webhooks:write timeentries:read timeentries:write shifts:read
+    shifts:write compliancerules:read compliancerules:write
+    """.split()
+    left_out = {"webhooks:read", "webhooks:write"}
+    entry = next((e for e in get_mcp_catalog() if e.name == "mcp_buddy_punch"), None)
+    assert entry is not None, "mcp_buddy_punch is missing from the catalog"
+    scopes = set(entry.mcp_server.oauth_scopes or [])
+    assert scopes == (set(published) - left_out) | {"offline_access"}
+
+
+@pytest.mark.parametrize(
+    "name, scopes",
+    [
+        ("mcp_maintainx", ["mcp:read", "offline_access"]),
+        ("mcp_tire_library", ["mcp:tools", "offline_access"]),
+    ],
+)
+def test_sign_in_asks_to_stay_connected_when_only_the_sign_in_server_lists_it(
+    name, scopes
+):
+    # Their resources list one scope and leave out offline_access, which only
+    # the authorization server advertises.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.oauth_scopes == scopes
+
+
+def test_tire_library_is_reached_at_its_streamable_http_address():
+    # The vendor's guide gives /sse, which answers only GET, the older SSE
+    # transport. Our client POSTs, which the address without /sse accepts.
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_tire_library")
+    assert entry.mcp_server.server_url == "https://mcp.tireweblibrary.com"
+
+
+@pytest.mark.parametrize("name", ["mcp_projul", "mcp_trainual"])
+def test_services_that_document_a_token_offer_sign_in_first(name):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
 
 
 def test_basecamp_sign_in_requests_full_access_and_asks_to_stay_connected():
@@ -1434,23 +1588,35 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 
 
 SMALL_BUSINESS_SERVERS = [
+    "mcp_7shifts",
     "mcp_activecampaign",
     "mcp_albi",
+    "mcp_avalara_avatax",
+    "mcp_avalara_exemption_certificates",
+    "mcp_bigcommerce",
     "mcp_basecamp",
     "mcp_billy",
+    "mcp_buddy_punch",
     "mcp_bsport",
     "mcp_buffer",
     "mcp_cal_com",
+    "mcp_cisco_meraki",
     "mcp_databox",
     "mcp_deel",
+    "mcp_detrack",
+    "mcp_dext",
     "mcp_dial",
     "mcp_drata",
+    "mcp_efax",
+    "mcp_ergo_next",
+    "mcp_dsers",
     "mcp_duda",
     "mcp_egnyte",
     "mcp_dubsado",
     "mcp_evernote",
     "mcp_fathom_finance",
     "mcp_fieldcamp",
+    "mcp_flexport",
     "mcp_follow_up_boss",
     "mcp_found",
     "mcp_givebutter",
@@ -1459,6 +1625,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_greenhouse",
     "mcp_gorgias",
     "mcp_harvest",
+    "mcp_highergov",
     "mcp_helium_10",
     "mcp_highlevel",
     "mcp_honeybook",
@@ -1466,40 +1633,54 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_ignition",
     "mcp_imanage",
     "mcp_jibble",
+    "mcp_jobtread",
     "mcp_jotform",
     "mcp_katana",
     "mcp_kit",
     "mcp_lawnpro",
     "mcp_lili",
+    "mcp_limble",
     "mcp_lofty",
     "mcp_loop_returns",
+    "mcp_magicplan",
     "mcp_mailchimp",
+    "mcp_maintainx",
     "mcp_marginedge",
     "mcp_meta_ads",
     "mcp_minut",
+    "mcp_ottimate",
     "mcp_moz_local",
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_projul",
     "mcp_properly",
     "mcp_productive",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_quoteiq",
     "mcp_recharge",
     "mcp_qwilr",
     "mcp_recruit_crm",
     "mcp_samsara",
     "mcp_scalepad",
     "mcp_seekout",
+    "mcp_servicem8",
+    "mcp_sellerboard",
     "mcp_shippo",
     "mcp_slack",
     "mcp_smartsheet",
     "mcp_spectora",
     "mcp_stack",
+    "mcp_stax",
     "mcp_syncro",
+    "mcp_synder",
+    "mcp_tabs",
     "mcp_tax1099",
     "mcp_teamviewer",
     "mcp_tiktok_ads",
+    "mcp_tire_library",
+    "mcp_trainual",
     "mcp_togal_ai",
     "mcp_trello",
     "mcp_tutorcruncher",
@@ -1508,11 +1689,18 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
+    "mcp_zeffy",
     "mcp_zoominfo",
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_properly", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {
+    "mcp_dubsado",
+    "mcp_minut",
+    "mcp_ottimate",
+    "mcp_properly",
+    "mcp_wisk",
+}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1557,6 +1745,7 @@ READ_WORDS = {
 # report feedback to the vendor, start, stop or test the vendor's own assistant
 # on a draft or preview, or only prepare a change that another tool applies.
 RISKY_SOUNDING_SAFE_TOOLS = {
+    ("mcp_7shifts", "send-feedback"),
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
     ("mcp_activecampaign", "create_form_optin_email"),
@@ -1565,6 +1754,11 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "restore_campaign_version"),
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
+    ("mcp_dext", "submit_feedback"),
+    ("mcp_dsers", "create_pre_publish_products"),
+    ("mcp_dsers", "update_pre_publish_product_content"),
+    ("mcp_dsers", "update_pre_publish_product_organization"),
+    ("mcp_dsers", "update_pre_publish_product_price"),
     ("mcp_duda", "conversation_cancel"),
     ("mcp_duda", "conversation_send_message"),
     ("mcp_duda", "marketing_create_email_tmpl"),
@@ -1599,7 +1793,13 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_kit", "bulk_create_subscribers"),
     ("mcp_kit", "bulk_create_tags"),
     ("mcp_kit", "bulk_update_subscriber_custom_field_values"),
+    ("mcp_quoteiq", "automations_email_templates_list"),
+    ("mcp_sellerboard", "bulk_job_add_rows"),
+    ("mcp_sellerboard", "bulk_job_create"),
+    ("mcp_sellerboard", "bulk_job_list"),
+    ("mcp_sellerboard", "bulk_job_status"),
     ("mcp_slack", "slack_send_message_draft"),
+    ("mcp_stax", "Terminal-void-or-refund-routing"),
 }
 
 
@@ -1639,17 +1839,26 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
     [
         "mcp_basecamp",
         "mcp_bsport",
+        "mcp_buddy_punch",
+        "mcp_dext",
         "mcp_egnyte",
         "mcp_fieldcamp",
         "mcp_greenhouse",
         "mcp_jibble",
+        "mcp_magicplan",
+        "mcp_maintainx",
         "mcp_moz_local",
+        "mcp_projul",
         "mcp_qwilr",
         "mcp_recharge",
         "mcp_recruit_crm",
+        "mcp_servicem8",
         "mcp_stack",
+        "mcp_synder",
+        "mcp_trainual",
         "mcp_vanta",
         "mcp_wheelhouse",
+        "mcp_zeffy",
     ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
@@ -1663,6 +1872,16 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     url = server.server_url or server.server_url_options[0].url
     assert needs_review("send_renamed_tool", catalog_server=True, server_url=url)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
+
+
+@pytest.mark.parametrize(
+    "name, tool", [("mcp_cloudflare", "execute"), ("mcp_jobtread", "query")]
+)
+def test_a_catch_all_tool_that_reads_and_writes_is_external(name, tool):
+    # As read, its writes would run unchecked even with the approval gate on; as
+    # irreversible, every read would count as permanent
+    # (docs/engineering/hosted-mcp-catalog.md).
+    assert get_mcp_effect_maps()[name].effect_of(tool) == "external"
 
 
 @pytest.mark.parametrize("tool", ["vibe_edit_rows", "vibe_edit_tables"])

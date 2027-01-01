@@ -1518,6 +1518,77 @@ describe("ExpertDetailPage", () => {
     expect(await within(dialog).findByText("My Private Agent")).toBeDefined();
   });
 
+  test("leaves a picker alone that opened while a workflow's details were being read", async () => {
+    const user = userEvent.setup();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      getListExpertsMockHandler([maria]),
+      getGetV2ListLibraryAgentsMockHandler200(
+        libraryResponse([ownLibraryAgent]),
+      ),
+      http.get("*/api/store/agents", () =>
+        HttpResponse.json({
+          agents: [
+            {
+              slug: "finder",
+              agent_name: "Keyword finder",
+              agent_image: "",
+              creator: "someone",
+              creator_avatar: "",
+              sub_heading: "",
+              description: "",
+              runs: 1,
+              rating: 1,
+              agent_graph_id: "graph-finder",
+            },
+          ],
+          pagination: libraryResponse([]).pagination,
+        }),
+      ),
+      http.get("*/api/store/agents/someone/finder", async () => {
+        await held;
+        return HttpResponse.json({ store_listing_version_id: "slv-finder" });
+      }),
+      getInstallExpertWorkflowMockHandler(() => ({
+        ...maria.workflows[0],
+        already_there: null,
+      })),
+    );
+    try {
+      render(
+        <>
+          <ExpertDetailPage />
+          <Toaster />
+        </>,
+      );
+      await screen.findByRole("heading", { name: "Maria" });
+      await openTab("Workflows");
+      const open = screen.getByRole("button", { name: "Install workflow" });
+      await user.click(open);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "Marketplace" }),
+      );
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: "Install Keyword finder",
+        }),
+      );
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      await user.click(open);
+      await screen.findByRole("dialog");
+      answer();
+      expect(await screen.findByText("Installed on Maria")).toBeDefined();
+      expect(screen.getByRole("dialog")).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
+  });
+
   test("shows the workflow description rather than an unknown creator", async () => {
     const user = userEvent.setup();
     server.use(

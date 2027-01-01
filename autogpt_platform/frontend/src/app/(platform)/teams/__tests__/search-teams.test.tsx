@@ -88,7 +88,7 @@ describe("Searching All teams", () => {
       "Teams you can join 3",
       "Private teams you're not in 1",
     ]);
-    expect(screen.getByText("12 members · 8 teams")).toBeDefined();
+    expect(await screen.findByText("12 members · 8 teams")).toBeDefined();
   });
 
   it("offers someone who can make teams the one they looked for", async () => {

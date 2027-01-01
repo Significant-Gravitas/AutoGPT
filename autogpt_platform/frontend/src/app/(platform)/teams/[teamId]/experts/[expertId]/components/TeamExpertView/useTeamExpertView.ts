@@ -8,7 +8,7 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { retryUnless } from "@/lib/react-query/retry-unless";
 
-import { msUntilCountsAnew } from "../../helpers";
+import { hasChangedSince, msUntilItChanges } from "../../helpers";
 
 interface Args {
   orgID: string;
@@ -30,9 +30,14 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
     query: {
       select: okData,
       retry,
-      // What is used starts from zero when its time ends.
-      refetchInterval: (query) =>
-        msUntilCountsAnew(okData(query.state.data) ?? null),
+      // At the next moment that changes what the page says, or on coming back to
+      // it after that, however fresh the answer is.
+      refetchInterval: ({ state }) =>
+        msUntilItChanges(okData(state.data) ?? null, state.dataUpdatedAt),
+      refetchOnWindowFocus: ({ state }) =>
+        hasChangedSince(okData(state.data) ?? null, state.dataUpdatedAt)
+          ? "always"
+          : true,
     },
     request: getTenantRequestInit(orgID, null),
   });
@@ -50,6 +55,8 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
     expert,
     permissions: expertQuery.data?.permissions ?? null,
     limitsUsed: expertQuery.data?.limits_used ?? null,
+    // Also when that failed: the time moves on, whatever is shown.
+    askedAt: Math.max(expertQuery.dataUpdatedAt, expertQuery.errorUpdatedAt),
     team: teamQuery.data ?? null,
     isTeamHidden,
     isHidden: isExpertHidden,

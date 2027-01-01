@@ -50,11 +50,14 @@ export function useInstallWorkflowPicker({
       sayAlreadyInstalled(expert);
       return;
     }
+    const isStillOpen = startAsking();
     setPendingKey(expert.id);
     try {
-      await install(expert, {
-        store_listing_version_id: storeListingVersionId,
-      });
+      await install(
+        expert,
+        { store_listing_version_id: storeListingVersionId },
+        isStillOpen,
+      );
     } finally {
       setPendingKey(null);
     }
@@ -66,9 +69,10 @@ export function useInstallWorkflowPicker({
       sayAlreadyInstalled(targetExpert);
       return;
     }
+    const isStillOpen = startAsking();
     setPendingKey(agent.id);
     try {
-      await install(targetExpert, { library_agent_id: agent.id });
+      await install(targetExpert, { library_agent_id: agent.id }, isStillOpen);
     } finally {
       setPendingKey(null);
     }
@@ -80,11 +84,14 @@ export function useInstallWorkflowPicker({
       sayAlreadyInstalled(targetExpert);
       return;
     }
+    const isStillOpen = startAsking();
     setPendingKey(agent.agent_graph_id);
     try {
-      await install(targetExpert, {
-        store_listing_version_id: await readListingVersion(agent),
-      });
+      await install(
+        targetExpert,
+        { store_listing_version_id: await readListingVersion(agent) },
+        isStillOpen,
+      );
     } catch {
       toast({
         title: `Couldn't install on ${targetExpert.name}`,
@@ -96,8 +103,11 @@ export function useInstallWorkflowPicker({
     }
   }
 
-  async function install(expert: Expert, data: WorkflowInstallData) {
-    const isStillOpen = startAsking();
+  async function install(
+    expert: Expert,
+    data: WorkflowInstallData,
+    isStillOpen: () => boolean,
+  ) {
     try {
       await installWorkflow({ expertId: expert.id, data });
       // Both: the picker is opened from the team list and from one expert's

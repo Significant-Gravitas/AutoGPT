@@ -5,13 +5,13 @@ import {
   hasNoPlan,
   hasPlanEnded,
 } from "@/services/org-team/plan-status";
+import { renewerRole, whoCanRenew } from "@/services/org-team/who-can-renew";
 
 import {
   BLANK_LINE,
   firstName,
   nameOnRecord,
   signOff,
-  theOwner,
   type Message,
 } from "./message";
 
@@ -24,17 +24,12 @@ interface Args {
   sender: OrgMemberResponse | null;
 }
 
-// The owner first, then the billing managers; without a plan, the owner alone.
+// Without a plan, the owner alone.
 export function whoToAsk(plan: OrgPlanResponse, members: OrgMemberResponse[]) {
   const reachable = members.filter((member) => member.email);
-  const owner = reachable.filter((member) => member.is_owner);
-  if (hasNoPlan(plan)) return owner;
-  return [
-    ...owner,
-    ...reachable.filter(
-      (member) => member.is_billing_manager && !member.is_owner,
-    ),
-  ];
+  return hasNoPlan(plan)
+    ? reachable.filter((member) => member.is_owner)
+    : whoCanRenew(reachable);
 }
 
 export function displayName(member: OrgMemberResponse) {
@@ -43,12 +38,45 @@ export function displayName(member: OrgMemberResponse) {
 
 // "Ask {whom}", on every button and link, and in a sentence beside one.
 export function askedAs(member: OrgMemberResponse) {
-  const name = nameOnRecord(member.name);
-  return member.is_owner ? theOwner(name) : (name ?? "the billing manager");
+  return nameOnRecord(member.name) ?? `the ${roleOf(member)}`;
 }
 
-export function recipientLabel(member: OrgMemberResponse) {
-  return `${displayName(member)}, ${member.is_owner ? "owner" : "billing manager"}`;
+/**
+ * What each of `people`, everybody who can be chosen, is called: the first name
+ * on a pill, the whole name in the menu and on a pill whose first name another
+ * has too, and the address beside it where even that is the same.
+ */
+export function recipientLabels(people: OrgMemberResponse[]) {
+  function isShared(
+    member: OrgMemberResponse,
+    label: (member: OrgMemberResponse) => string,
+  ) {
+    return people.filter((each) => label(each) === label(member)).length > 1;
+  }
+
+  function inMenu(member: OrgMemberResponse) {
+    return isShared(member, wholeLabel)
+      ? `${member.name?.trim()} (${member.email}), ${roleOf(member)}`
+      : wholeLabel(member);
+  }
+
+  function onPill(member: OrgMemberResponse) {
+    return isShared(member, shortLabel) ? inMenu(member) : shortLabel(member);
+  }
+
+  return { onPill, inMenu };
+}
+
+function shortLabel(member: OrgMemberResponse) {
+  return `${displayName(member)}, ${roleOf(member)}`;
+}
+
+function wholeLabel(member: OrgMemberResponse) {
+  return `${member.name?.trim() || member.email}, ${roleOf(member)}`;
+}
+
+function roleOf(member: OrgMemberResponse) {
+  return renewerRole(member).inASentence;
 }
 
 export function askTitle(

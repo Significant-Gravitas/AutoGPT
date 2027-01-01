@@ -40,12 +40,7 @@ export function GroupRow({
   onJoin,
   menu,
 }: Props) {
-  const isClosed = !team.is_member && isPrivate(team);
-  const name = (
-    <Text as="span" variant="body" weight="medium" className="break-words">
-      <bdi>{team.name}</bdi>
-    </Text>
-  );
+  const canJoin = !team.is_member && !isPrivate(team);
 
   const line = describeRow(team, orgName);
 
@@ -63,17 +58,20 @@ export function GroupRow({
         />
         <div className="flex min-w-0 flex-col">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-            {isClosed ? (
-              name
-            ) : (
-              <NextLink
-                href={getTeamHref(team.id)}
-                data-row
-                className="min-w-0 rounded-sm after:absolute after:inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
+            <NextLink
+              href={getTeamHref(team.id)}
+              data-row
+              className="min-w-0 rounded-sm after:absolute after:inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
+            >
+              <Text
+                as="span"
+                variant="body"
+                weight="medium"
+                className="break-words"
               >
-                {name}
-              </NextLink>
-            )}
+                <bdi>{team.name}</bdi>
+              </Text>
+            </NextLink>
             {isPrivate(team) ? (
               <span className="inline-flex shrink-0 items-baseline gap-1 text-foreground-secondary">
                 <Icon
@@ -125,11 +123,7 @@ export function GroupRow({
               Joined
             </Text>
           </span>
-        ) : team.is_member ? (
-          menu ? null : (
-            <Icon icon={ArrowRight01Icon} size={16} tone="subtle" />
-          )
-        ) : isClosed ? null : (
+        ) : canJoin ? (
           <Button
             variant="secondary"
             size="small"
@@ -140,6 +134,8 @@ export function GroupRow({
           >
             Join
           </Button>
+        ) : menu ? null : (
+          <Icon icon={ArrowRight01Icon} size={16} tone="subtle" />
         )}
         {menu ? <span className="relative z-raised">{menu}</span> : null}
       </div>

@@ -25,7 +25,7 @@ interface Props {
   section: TeamSectionState;
   /** The team's experts left after the page's search and filter. */
   visibleExperts: TeamExpert[];
-  isReadOnly: boolean;
+  offReason: string | null;
   isRows: boolean;
   /** The expert whose Soul stands beside the page. */
   openSoulID: string | null;
@@ -42,7 +42,7 @@ export function TeamSection({
   team,
   section,
   visibleExperts,
-  isReadOnly,
+  offReason,
   isRows,
   openSoulID,
   onEditSoul,
@@ -138,7 +138,7 @@ export function TeamSection({
               expert={expert}
               team={team}
               permissions={permissions}
-              isReadOnly={isReadOnly}
+              offReason={offReason}
               isRow={isRows}
               isSoulOpen={openSoulID === expert.id}
               onEditSoul={onEditSoul}
@@ -161,7 +161,7 @@ export function TeamSection({
             <PlanLinkButton
               href={MARKETPLACE_EXPERTS_HREF}
               variant="secondary"
-              isReadOnly={isReadOnly}
+              offReason={offReason}
               onClick={section.chooseHire}
             >
               Hire expert

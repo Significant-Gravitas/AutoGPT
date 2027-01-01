@@ -6,7 +6,7 @@ import { OrgPlanBanner } from "@/app/(platform)/components/OrgPlanBanner/OrgPlan
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AgentVersionChangelog } from "./components/AgentVersionChangelog";
 import { AgentSettingsModal } from "./components/modals/AgentSettingsModal/AgentSettingsModal";
 import { RunAgentModal } from "./components/modals/RunAgentModal/RunAgentModal";
@@ -17,6 +17,7 @@ import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUna
 import { EmptyTemplates } from "./components/other/EmptyTemplates";
 import { EmptyTriggers } from "./components/other/EmptyTriggers";
 import { MarketplaceBanners } from "./components/other/MarketplaceBanners";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { SectionWrap } from "./components/other/SectionWrap";
 import { TriggerNotFound } from "./components/other/TriggerNotFound";
 import { LoadingSelectedContent } from "./components/selected-views/LoadingSelectedContent";
@@ -77,7 +78,6 @@ export function NewAgentLibraryView() {
 
   const [changelogOpen, setChangelogOpen] = useState(false);
   const { offReason } = useOrgWork(agent?.organization_id ?? null);
-  const offReasonID = useId();
 
   // A triggered preset whose webhook was detached is filed under Templates, so
   // its stored inputs can still carry the trigger node's mask. Memoised because
@@ -85,6 +85,25 @@ export function NewAgentLibraryView() {
   const activeTemplateInputs = useMemo(
     () => splitPresetInputs(activeTemplate?.inputs),
     [activeTemplate?.inputs],
+  );
+
+  const newTaskButton = (
+    <Button
+      variant="outline"
+      size="small"
+      className="w-full"
+      disabled={
+        offReason !== null ||
+        isNewAgentTaskDisabled({
+          sidebarLoading,
+          sidebarHasError,
+          isTemplateLoading,
+          activeTab,
+        })
+      }
+    >
+      <Icon icon={PlusSignIcon} size={16} /> New workflow task
+    </Button>
   );
 
   function renderBanners() {
@@ -267,34 +286,15 @@ export function NewAgentLibraryView() {
               "border-b border-separator pb-5",
               AGENT_LIBRARY_SECTION_PADDING_X,
             )}
-            // On the frame, since a button that is off takes no pointer.
-            title={offReason ?? undefined}
           >
             {offReason ? (
-              <span id={offReasonID} className="sr-only">
-                {offReason}
-              </span>
+              <ReadOnlyReasonTooltip reason={offReason} className="w-full">
+                {newTaskButton}
+              </ReadOnlyReasonTooltip>
             ) : null}
+            {/* Kept while the button is off: what is typed in an open form stays. */}
             <RunAgentModal
-              triggerSlot={
-                <Button
-                  variant="outline"
-                  size="small"
-                  className="w-full"
-                  aria-describedby={offReason ? offReasonID : undefined}
-                  disabled={
-                    offReason !== null ||
-                    isNewAgentTaskDisabled({
-                      sidebarLoading,
-                      sidebarHasError,
-                      isTemplateLoading,
-                      activeTab,
-                    })
-                  }
-                >
-                  <Icon icon={PlusSignIcon} size={16} /> New workflow task
-                </Button>
-              }
+              triggerSlot={offReason ? undefined : newTaskButton}
               agent={agent}
               onRunCreated={onRunInitiated}
               onScheduleCreated={onScheduleCreated}

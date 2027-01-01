@@ -5,10 +5,11 @@ import { ConnectServiceDialog } from "../ConnectServiceDialog/ConnectServiceDial
 import { ProviderBox } from "./ProviderBox";
 
 interface Props {
+  offReason: string | null;
   onConnected: () => void;
 }
 
-export function GrokProviderBox({ onConnected }: Props) {
+export function GrokProviderBox({ offReason, onConnected }: Props) {
   const [isOpen, setIsOpen] = useState(false);
 
   return (
@@ -17,6 +18,7 @@ export function GrokProviderBox({ onConnected }: Props) {
         name="Grok"
         logoSrc="/integrations/xai.webp"
         state="available"
+        offReason={offReason}
         onClick={() => setIsOpen(true)}
       />
       {isOpen && (

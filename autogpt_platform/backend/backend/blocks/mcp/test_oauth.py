@@ -200,7 +200,7 @@ class TestMCPClientDiscovery:
             instance = MockRequests.return_value
             instance.get = AsyncMock(return_value=resp)
 
-            result = await client.discover_auth()
+            result, _ = await client.discover_auth()
 
         assert result is not None
         assert result["authorization_servers"] == ["https://auth.example.com"]
@@ -215,7 +215,7 @@ class TestMCPClientDiscovery:
             instance = MockRequests.return_value
             instance.get = AsyncMock(return_value=resp)
 
-            result = await client.discover_auth()
+            result, _ = await client.discover_auth()
 
         assert result is None
 

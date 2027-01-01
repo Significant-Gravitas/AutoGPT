@@ -20,7 +20,7 @@ import { useStickToBottomContext } from "use-stick-to-bottom";
 import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
-import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
+import { ChatReviews } from "../CopilotPendingReviews/ChatReviews";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
@@ -87,6 +87,8 @@ interface Props {
    *  it. Without one, both are the surrounding `CopilotTenantScopeProvider`'s. */
   organizationId?: string | null;
   teamId?: string | null;
+  /** The plan's line is on the page, by its own word (`onShownChange`). */
+  hasPlanLine?: boolean;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
    *  The Queued badge anchors on the latest user message iff this is
    *  ``"queued"``. */
@@ -299,6 +301,7 @@ export function ChatMessagesContainer({
   activeStreamStartedAt,
   sessionID,
   organizationId: ownOrganizationId,
+  hasPlanLine,
   teamId: ownTeamId,
   sessionChatStatus,
   hasMoreMessages,
@@ -675,16 +678,11 @@ export function ChatMessagesContainer({
               </MessageContent>
             </Message>
           )}
-          {!readOnly && reviewTargets.runs.length > 0 && (
-            <CopilotPendingReviews
+          {!readOnly && (
+            <ChatReviews
               runs={reviewTargets.runs}
-              organizationId={organizationId}
-              teamId={teamId}
-            />
-          )}
-          {!readOnly && sessionID && (
-            <CopilotPendingReviews
               chatSessionId={sessionID}
+              hasPlanLine={hasPlanLine}
               organizationId={organizationId}
               teamId={teamId}
               pollWhileEmpty={reviewTargets.chat || isTurnBusy}

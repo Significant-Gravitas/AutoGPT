@@ -1,11 +1,18 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { modeLabel } from "../helpers";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   count: number;
   mode: string | null;
-  approveAll: { label: string; busy: boolean; onClick: () => void } | null;
+  approveAll: {
+    label: string;
+    busy: boolean;
+    // Why nothing can be answered now; it is then off.
+    offReason: string | null;
+    onClick: () => void;
+  } | null;
   onReviewAll: (() => void) | null;
   // Collapsed after Close and continue: the header alone, and a way back.
   onShow: (() => void) | null;
@@ -58,15 +65,17 @@ export function QueueHeader({
               </Button>
             )}
             {approveAll && (
-              <Button
-                size="small"
-                variant="secondary"
-                className="min-w-0"
-                disabled={approveAll.busy}
-                onClick={approveAll.onClick}
-              >
-                {approveAll.label}
-              </Button>
+              <ReadOnlyReasonTooltip reason={approveAll.offReason}>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  className="min-w-0"
+                  disabled={approveAll.busy || approveAll.offReason !== null}
+                  onClick={approveAll.onClick}
+                >
+                  {approveAll.label}
+                </Button>
+              </ReadOnlyReasonTooltip>
             )}
           </>
         )}

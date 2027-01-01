@@ -450,6 +450,17 @@ async def enforce_payment_paywall_to_read(
     )
 
 
+async def enforce_organization_paywall(
+    ctx: RequestContext = fastapi.Security(get_request_context),
+) -> None:
+    """As :func:`enforce_payment_paywall`, for a route that needs no plan in
+    the person's personal organization. There it looks nothing up, so a plan
+    that can't be read, or isn't ready yet, doesn't stop them."""
+    if ctx.org_is_personal:
+        return
+    await enforce_payment_paywall(ctx)
+
+
 async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
     """The organization's snapshot when its plan decides, else None (no
     organization, or a personal one)."""
