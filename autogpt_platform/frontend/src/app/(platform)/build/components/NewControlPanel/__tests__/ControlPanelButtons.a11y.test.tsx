@@ -44,6 +44,7 @@ function mockSaveControl() {
     teamSelection: null,
     isReady: true,
     savedLine: null,
+    offReason: null,
   });
 }
 

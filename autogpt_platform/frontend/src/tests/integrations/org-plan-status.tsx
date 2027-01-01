@@ -49,7 +49,7 @@ export function planStatus(overrides: Partial<OrgPlanStatus>): OrgPlanStatus {
 }
 
 // The plan itself, as the server says it beside *status*.
-function planOf(status: OrgPlanStatus): OrgPlanResponse {
+export function planOf(status: OrgPlanStatus): OrgPlanResponse {
   const hasEnded = status.state === "ended" || status.state === "grace";
   return {
     org_id: status.org_id,

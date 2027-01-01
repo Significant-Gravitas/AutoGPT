@@ -17,7 +17,7 @@ import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUna
 import { EmptyTemplates } from "./components/other/EmptyTemplates";
 import { EmptyTriggers } from "./components/other/EmptyTriggers";
 import { MarketplaceBanners } from "./components/other/MarketplaceBanners";
-import { ReadOnlyReasonTooltip } from "./components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { SectionWrap } from "./components/other/SectionWrap";
 import { TriggerNotFound } from "./components/other/TriggerNotFound";
 import { LoadingSelectedContent } from "./components/selected-views/LoadingSelectedContent";

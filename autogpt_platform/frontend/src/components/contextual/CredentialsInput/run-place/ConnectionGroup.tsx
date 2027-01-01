@@ -21,7 +21,7 @@ import { useWhoConnects } from "./useWhoConnects";
 export interface PickedConnection
   extends Pick<
     CredentialsMetaResponse,
-    "id" | "title" | "username" | "is_system" | "owner_type"
+    "id" | "title" | "username" | "is_system" | "owner_type" | "mcp_auth_scheme"
   > {
   type: string;
 }
@@ -73,7 +73,7 @@ export function ConnectionGroup({
               <Text as="span" variant="body" className="break-words">
                 {getCredentialDisplayName(connection, serviceName)}
               </Text>
-              {connection.type === "oauth2" && connection.owner_type ? (
+              {actsAsAnAccount(connection) ? (
                 <Text as="span" variant="small" tone="secondary">
                   Everyone {everyone} acts as this account
                 </Text>
@@ -93,6 +93,12 @@ export function ConnectionGroup({
       ))}
     </DropdownMenuGroup>
   );
+}
+
+// A key pasted for an MCP server is kept as a sign-in too.
+function actsAsAnAccount(connection: PickedConnection) {
+  const { type, owner_type, mcp_auth_scheme } = connection;
+  return type === "oauth2" && owner_type && !mcp_auth_scheme;
 }
 
 interface TeamHasNoneProps {

@@ -1,5 +1,10 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 import { blockMenuButtonBase } from "./style";
 import { cn } from "@/lib/utils";
 import { formatCount } from "@/lib/pluralize";
@@ -24,6 +29,9 @@ interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
   highlightedText?: string;
   slug: string;
   loading: boolean;
+  // Why it can't be added while the organization's plan has stopped. Its page
+  // still opens, so the row takes the pointer and isn't `disabled`.
+  offReason?: string | null;
 }
 
 interface MarketplaceAgentBlockComponent extends React.FC<Props> {
@@ -39,17 +47,24 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
   loading,
   highlightedText,
   slug,
+  offReason = null,
+  onClick,
   ...rest
 }) => {
   const { showImage, handleImageError } = useImageFallback(image_url);
+  const isOff = Boolean(offReason);
+  const isGrey = isOff || rest.disabled;
 
-  return (
+  const row = (
     <button
       type="button"
+      aria-disabled={isOff || undefined}
+      onClick={isOff ? undefined : onClick}
       className={cn(
         blockMenuButtonBase,
         "group flex h-[4.375rem] w-full min-w-[7.5rem] items-center justify-start gap-3 rounded-xl bg-surface-muted p-2.5 pr-3.5 text-start whitespace-normal",
         "hover:cursor-default hover:bg-surface-hover active:bg-surface-hover active:ring-1 active:ring-border-strong disabled:pointer-events-none",
+        isOff && "hover:bg-surface-muted active:bg-surface-muted active:ring-0",
         className,
       )}
       {...rest}
@@ -62,7 +77,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
             fill
             sizes="5.625rem"
             unoptimized={shouldBypassImageOptimization(image_url)}
-            className="w-full object-contain group-disabled:opacity-50"
+            className="w-full object-contain group-disabled:opacity-50 group-aria-disabled:opacity-50"
             onError={handleImageError}
           />
         )}
@@ -73,7 +88,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
             variant="body"
             weight="medium"
             as="span"
-            tone={rest.disabled ? "subtle" : "emphasis"}
+            tone={isGrey ? "subtle" : "emphasis"}
             className="line-clamp-1"
           >
             {highlightText(title, highlightedText)}
@@ -84,7 +99,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
             variant="small"
             leading="5"
             as="span"
-            tone={rest.disabled ? "subtle" : "muted"}
+            tone={isGrey ? "subtle" : "muted"}
             className="truncate"
           >
             By {creator_name}
@@ -104,7 +119,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
             variant="small"
             leading="5"
             as="span"
-            tone={rest.disabled ? "subtle" : "muted"}
+            tone={isGrey ? "subtle" : "muted"}
             className="truncate"
           >
             {formatCount(number_of_runs ?? 0, "run")}
@@ -144,7 +159,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
       </div>
       <div
         className={cn(
-          "flex h-7 min-w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
+          "flex h-7 min-w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle group-aria-disabled:bg-fill-subtle",
         )}
       >
         {!loading ? (
@@ -159,6 +174,14 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
         )}
       </div>
     </button>
+  );
+
+  if (!isOff) return row;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{row}</TooltipTrigger>
+      <TooltipContent>{offReason}</TooltipContent>
+    </Tooltip>
   );
 };
 

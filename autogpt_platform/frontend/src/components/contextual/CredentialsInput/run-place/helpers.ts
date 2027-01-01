@@ -136,6 +136,7 @@ function toSavedCredential(
     host: shared.host ?? undefined,
     is_system: false,
     is_managed: shared.is_managed,
+    mcp_auth_scheme: shared.mcp_auth_scheme,
     owner_type: shared.owner_type,
   };
 }

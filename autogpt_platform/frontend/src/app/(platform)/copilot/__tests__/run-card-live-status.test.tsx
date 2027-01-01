@@ -161,6 +161,7 @@ function renderBuilderChat(messages: Messages) {
     queuedMessages: [],
     isTurnSettling: false,
     isBootstrapping: false,
+    chatPlan: { isOff: false, offReason: null, hint: null, isLoading: false },
     revertTargetVersion: null,
     handleRevert: vi.fn(),
     bindError: null,
