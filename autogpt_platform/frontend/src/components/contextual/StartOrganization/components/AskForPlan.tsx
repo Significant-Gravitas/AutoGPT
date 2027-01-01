@@ -14,7 +14,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { SALES_ADDRESS } from "@/services/org-team/plan-status";
 
-import { planAskHref, planAskMessage } from "../helpers";
+import { PLAN_WITHDRAWN, planAskHref, planAskMessage } from "../helpers";
 import { PinnedFoot } from "./PinnedFoot";
 
 const STEPS = [
@@ -26,13 +26,13 @@ const STEPS = [
 interface Props {
   /** The name they had typed for an organization that couldn't start. */
   company: string;
-  /** Their organization was refused because no plan waits for them. */
-  isRefused: boolean;
+  /** The plan their organization was to start with is gone. */
+  isWithdrawn: boolean;
   onNotNow: () => void;
 }
 
 /** Nothing is stored or sent from here: the person's own mail app sends it. */
-export function AskForPlan({ company: typed, isRefused, onNotNow }: Props) {
+export function AskForPlan({ company: typed, isWithdrawn, onNotNow }: Props) {
   const { user } = useAuth();
   const { toast } = useToast();
   const [company, setCompany] = useState(typed);
@@ -58,13 +58,7 @@ export function AskForPlan({ company: typed, isRefused, onNotNow }: Props) {
   return (
     <>
       <div className="flex flex-col gap-4">
-        {isRefused ? (
-          <Text variant="body" className="break-words">
-            No team plan is waiting for {ask.email} right now. If you bought
-            one, it may be under another address: reply to the person you bought
-            it from.
-          </Text>
-        ) : null}
+        {isWithdrawn ? <Text variant="body">{PLAN_WITHDRAWN}</Text> : null}
         <Text variant="body" tone="secondary">
           An organization starts with a team plan. AutoGPT sets it up with you:
           plan, seats and credits in one step. Nothing is bought here.

@@ -85,22 +85,32 @@ export function planKey(plan: WaitingPlan | null) {
   ]);
 }
 
-/** What the plan gives, a row for each fact there is. */
-export function planFacts(terms: WaitingPlanTerms, hasCredits: boolean) {
-  const facts = [
-    { name: "Plan", value: `${PLAN_LABEL[terms.tier] ?? "Team"} plan` },
-    { name: "Seats", value: `${terms.seats}, one is yours` },
+type ReadTerm = (terms: WaitingPlanTerms) => string | null;
+
+/** What the plan gives, a row for each fact there is, with what it was in
+ * `before` where that is something else. */
+export function planFacts(
+  terms: WaitingPlanTerms,
+  hasCredits: boolean,
+  before: WaitingPlanTerms | null = null,
+) {
+  function fact(name: string, read: ReadTerm, ending = "") {
+    const now = read(terms);
+    if (now === null) return [];
+    const was = before && read(before);
+    return [{ name, value: now + ending, was: was === now ? null : was }];
+  }
+  return [
+    ...fact("Plan", ({ tier }) => `${PLAN_LABEL[tier] ?? "Team"} plan`),
+    ...fact("Seats", ({ seats }) => String(seats), ", one is yours"),
+    ...fact("Last day", ({ ends_at }) => ends_at && formatPlanDay(ends_at)),
+    ...fact(
+      "Credits",
+      ({ credits }) =>
+        hasCredits && credits > 0 ? formatCredits(credits) : null,
+      ", included",
+    ),
   ];
-  if (terms.ends_at) {
-    facts.push({ name: "Last day", value: formatPlanDay(terms.ends_at) });
-  }
-  if (hasCredits && terms.credits > 0) {
-    facts.push({
-      name: "Credits",
-      value: `${formatCredits(terms.credits)}, included`,
-    });
-  }
-  return facts;
 }
 
 // 100 credits are a dollar.
@@ -153,7 +163,7 @@ export function isSlugTaken(error: unknown) {
 }
 
 /** The plan that was to start can't, or the account may not create one. */
-export function isPlanRefusal(error: unknown) {
+export function isPlanRefusal(error: unknown): error is ApiError {
   return (
     error instanceof ApiError && (error.status === 409 || error.status === 403)
   );
@@ -161,6 +171,9 @@ export function isPlanRefusal(error: unknown) {
 
 export const COULD_NOT_CREATE =
   "We couldn't create it. Check your connection and try again.";
+
+export const PLAN_WITHDRAWN =
+  "Your team plan was withdrawn while this page was open, so nothing was created. If you didn't expect that, reply to the person you bought it from.";
 
 /** With the server's own reason where it gives one the person can act on. An
  * address isn't: they never see the one made for them. */

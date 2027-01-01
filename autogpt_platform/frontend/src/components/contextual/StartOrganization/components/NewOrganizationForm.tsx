@@ -8,6 +8,7 @@ import { createLabel, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
 import { OrganizationFields } from "./OrganizationFields";
 import { PinnedFoot } from "./PinnedFoot";
+import { PlanChangedNote } from "./PlanChangedNote";
 import { PlanFacts } from "./PlanFacts";
 
 interface Props {
@@ -17,7 +18,7 @@ interface Props {
   invitations: UserInvitationResponse[];
   onViewInvitation: (invitation: UserInvitationResponse) => void;
   onBusyChange: (isBusy: boolean) => void;
-  onPlanRefused: (name: string) => Promise<boolean>;
+  readPlanAgain: (name: string) => Promise<WaitingPlan | null | undefined>;
   onCreated: () => void;
   onNotNow: () => void;
 }
@@ -28,20 +29,24 @@ export function NewOrganizationForm({
   invitations,
   onViewInvitation,
   onBusyChange,
-  onPlanRefused,
+  readPlanAgain,
   onCreated,
   onNotNow,
 }: Props) {
   const organization = useNewOrganization({
     plan,
-    onPlanRefused,
+    readPlanAgain,
     onBusyChange,
     onCreated,
   });
-  const { isCreating, lockedName, name } = organization;
+  const { isCreating, name, planBefore } = organization;
 
   return (
-    <form noValidate onSubmit={organization.handleSubmit}>
+    <form
+      noValidate
+      onChange={organization.handleChange}
+      onSubmit={organization.handleSubmit}
+    >
       <div className="flex flex-col gap-5">
         {invitations.length > 0 ? (
           <div className="flex flex-col gap-4">
@@ -57,7 +62,11 @@ export function NewOrganizationForm({
           </div>
         ) : null}
         {plan ? (
-          <PlanFacts terms={plan.terms} isLoading={isLoadingPlan} />
+          <PlanFacts
+            terms={plan.terms}
+            before={planBefore?.terms}
+            isLoading={isLoadingPlan}
+          />
         ) : null}
         <OrganizationFields
           organization={organization}
@@ -65,6 +74,11 @@ export function NewOrganizationForm({
         />
       </div>
       <PinnedFoot>
+        {planBefore ? (
+          <div className="pt-3">
+            <PlanChangedNote />
+          </div>
+        ) : null}
         <Dialog.Footer>
           <Button
             type="button"
@@ -75,7 +89,7 @@ export function NewOrganizationForm({
             {plan ? "Not now" : "Cancel"}
           </Button>
           <Button type="submit" loading={isCreating} disabled={isLoadingPlan}>
-            {createLabel(lockedName ?? name)}
+            {createLabel(name)}
           </Button>
         </Dialog.Footer>
       </PinnedFoot>

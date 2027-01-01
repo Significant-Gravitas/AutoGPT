@@ -9,8 +9,7 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 import { needsPlan, type WaitingPlan } from "./helpers";
 import { useWaitingPlan } from "./useWaitingPlan";
 
-type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
-type View = "ready" | "plain" | "ask" | "changed" | "unknown";
+type View = "ready" | "plain" | "ask" | "unknown";
 
 interface Sent {
   view: View | null;
@@ -32,7 +31,8 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   // While an organization is being created, its form stays the one that was
   // sent, whatever is read about the plan meanwhile.
   const [sent, setSent] = useState<Sent | null>(null);
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  /** The name of the organization whose plan was withdrawn meanwhile. */
+  const [withdrawnFor, setWithdrawnFor] = useState<string | null>(null);
 
   // AutoGPT may have set a plan up, changed it or taken it back since it was
   // last read, so it is asked again before anything says there is none.
@@ -45,7 +45,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     return () => {
       isCurrent = false;
       setIsAsked(false);
-      setRefusal(null);
+      setWithdrawnFor(null);
     };
   }, [open, isOn, refetch]);
 
@@ -55,8 +55,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   function currentView(): View | null {
     if (!isOn) return null;
     if (sent) return sent.view;
-    if (refusal?.kind === "changed") return "changed";
-    if (refusal?.kind === "no-plan") return "ask";
+    if (withdrawnFor !== null) return "ask";
     if (!payment.isResolved) return null;
     const isPlanNeeded = needsPlan(payment);
     if (plan || !isPlanNeeded) {
@@ -74,14 +73,11 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const [shown, setShown] = useState<View | null>(null);
   if (view !== null && shown !== view) setShown(view);
 
-  /** Answers whether the dialog explains it. Otherwise the server's reason
-   * stands in the form, beside the terms the plan has by now. */
-  async function handlePlanRefused(name: string) {
+  async function readPlanAgain(name: string) {
     const { data, isError } = await refetch();
-    if (isError || !data?.isKnown) return false;
-    if (data.plan && data.plan.name === plan?.name) return false;
-    setRefusal(data.plan ? { kind: "changed" } : { kind: "no-plan", name });
-    return true;
+    if (isError || !data?.isKnown) return undefined;
+    if (!data.plan) setWithdrawnFor(name);
+    return data.plan;
   }
 
   function handleBusyChange(isCreating: boolean) {
@@ -110,12 +106,12 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     plan,
     isLoadingPlan: !isAsked && plan?.terms === null,
     invitations,
-    isRefused: refusal?.kind === "no-plan",
-    typedName: refusal?.kind === "no-plan" ? refusal.name : "",
+    isWithdrawn: withdrawnFor !== null,
+    typedName: withdrawnFor ?? "",
     isCheckingAgain: isFetching,
     handleBusyChange,
     handleCheckAgain: () => void refetch(),
-    handlePlanRefused,
+    readPlanAgain,
     handleCreated,
     handleClose,
     handleViewInvitation,

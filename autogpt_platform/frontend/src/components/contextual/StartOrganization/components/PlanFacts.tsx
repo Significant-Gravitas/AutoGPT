@@ -9,6 +9,8 @@ import { planFacts } from "../helpers";
 interface Props {
   /** Null when it couldn't be read. */
   terms: WaitingPlanTerms | null;
+  /** What they were shown before the plan changed. */
+  before?: WaitingPlanTerms | null;
   isLoading: boolean;
   /** The page and the paywall also say what credits come with it. The dialog
    * names no dollar amount: above its button that would read as a price. */
@@ -16,7 +18,12 @@ interface Props {
 }
 
 /** What AutoGPT set up, before the person names their organization. */
-export function PlanFacts({ terms, isLoading, hasCredits = false }: Props) {
+export function PlanFacts({
+  terms,
+  before,
+  isLoading,
+  hasCredits = false,
+}: Props) {
   const { user } = useAuth();
   if (isLoading) return <LoadingFacts />;
   if (!terms) {
@@ -29,7 +36,7 @@ export function PlanFacts({ terms, isLoading, hasCredits = false }: Props) {
   }
   return (
     <dl className="divide-y divide-separator rounded-xl bg-surface-muted px-4">
-      {planFacts(terms, hasCredits).map(({ name, value }) => (
+      {planFacts(terms, hasCredits, before).map(({ name, value, was }) => (
         <div
           key={name}
           className="flex items-baseline justify-between gap-4 py-2.5"
@@ -45,6 +52,11 @@ export function PlanFacts({ terms, isLoading, hasCredits = false }: Props) {
             className="min-w-0 text-right"
           >
             {value}
+            {was ? (
+              <Text variant="small" as="span" tone="muted">
+                {` · was ${was}`}
+              </Text>
+            ) : null}
           </Text>
         </div>
       ))}

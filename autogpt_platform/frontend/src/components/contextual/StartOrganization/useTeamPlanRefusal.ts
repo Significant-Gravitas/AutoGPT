@@ -1,6 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import type { FieldErrors } from "react-hook-form";
 
 import {
   getGetV2GetPersonalOrganizationContextQueryKey,
@@ -9,23 +7,20 @@ import {
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 
-import { creationError, type NewOrganizationValues } from "./helpers";
+import { PLAN_WITHDRAWN, toWaitingPlan } from "./helpers";
 
 // The only trace left of what they tried.
 const READING_TIME_MS = 15_000;
 
 /**
  * Where the plan is on the page itself: read again, the page shows what became
- * of it. Why nothing was created stands under the name, also when that is
- * another one now, or in a message once the form is gone with its plan.
+ * of it. With the plan its form goes too, so a message says why.
  */
 export function useTeamPlanRefusal() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [errors, setErrors] = useState<FieldErrors<NewOrganizationValues>>();
 
-  /** Always explained: here the person sees no plan but this one. */
-  async function handlePlanRefused(_name: string, error: unknown) {
+  async function readPlanAgain() {
     const queryKey = getGetV2GetPersonalOrganizationContextQueryKey();
     await queryClient.invalidateQueries({ queryKey });
     const context = okData(
@@ -33,27 +28,15 @@ export function useTeamPlanRefusal() {
         queryKey,
       ),
     );
-    if (context?.team_plan_waiting !== false) {
-      showFailure(error);
-      return true;
-    }
+    if (typeof context?.team_plan_waiting !== "boolean") return undefined;
+    if (context.team_plan_waiting) return toWaitingPlan(context);
     toast({
-      title: creationError(error),
+      title: PLAN_WITHDRAWN,
       variant: "destructive",
       duration: READING_TIME_MS,
     });
-    return true;
+    return null;
   }
 
-  function showFailure(error: unknown) {
-    setErrors({ name: { type: "server", message: creationError(error) } });
-  }
-
-  return {
-    errors,
-    handlePlanRefused,
-    showFailure,
-    /** They typed or sent again. */
-    forget: () => setErrors(undefined),
-  };
+  return { readPlanAgain };
 }

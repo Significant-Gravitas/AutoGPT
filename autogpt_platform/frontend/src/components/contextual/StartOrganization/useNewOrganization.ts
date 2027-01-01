@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useState } from "react";
-import { type FieldErrors, useForm, useWatch } from "react-hook-form";
+import { type FormEvent, useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 
 import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -14,6 +14,7 @@ import {
   isSlugTaken,
   newOrganizationSchema,
   type NewOrganizationValues,
+  planKey,
   slugsFor,
   type WaitingPlan,
 } from "./helpers";
@@ -22,24 +23,21 @@ interface Args {
   /** The team plan it is created with, and only on the terms shown here; null
    * where an organization needs none. */
   plan: WaitingPlan | null;
-  /** Why the last try was refused, when the page around the form keeps it. */
-  errors?: FieldErrors<NewOrganizationValues>;
-  /** No plan can start with it, so nothing was created. Answers whether it was
-   * explained; otherwise the reason stands under the name. */
-  onPlanRefused: (name: string, error: unknown) => Promise<boolean>;
-  /** Says why it couldn't be created, when the page around the form does. */
-  onFailed?: (error: unknown) => void;
+  /** The plan couldn't start with it, so nothing was created: what became of
+   * the plan, undefined when that can't be read. Null when it was withdrawn,
+   * which is said in place of the form. */
+  readPlanAgain: (name: string) => Promise<WaitingPlan | null | undefined>;
   onBusyChange?: (isBusy: boolean) => void;
   /** It is there, and opens next. */
   onCreated?: () => void;
 }
 
+const REFUSED = "refused";
+
 /** Names an organization, creates it and opens it. */
 export function useNewOrganization({
   plan,
-  errors,
-  onPlanRefused,
-  onFailed,
+  readPlanAgain,
   onBusyChange,
   onCreated,
 }: Args) {
@@ -49,13 +47,14 @@ export function useNewOrganization({
   // A text AutoGPT writes later never takes the place of what is being typed.
   const [about] = useState(plan?.about ?? null);
   const lockedName = plan?.name ?? null;
+  /** The plan as it was shown when it turned out to be another one. */
+  const [planBefore, setPlanBefore] = useState<WaitingPlan | null>(null);
   const form = useForm<NewOrganizationValues>({
     resolver: zodResolver(newOrganizationSchema),
-    errors,
     defaultValues: { name: lockedName ?? "", about: about ?? "" },
     reValidateMode: "onChange",
   });
-  const name = useWatch({ control: form.control, name: "name" }).trim();
+  const typedName = useWatch({ control: form.control, name: "name" }).trim();
 
   function setIsCreating(isBusy: boolean) {
     setIsCreatingState(isBusy);
@@ -97,24 +96,42 @@ export function useNewOrganization({
       onCreated?.();
       await openOrganization(org.id);
     } catch (error) {
-      const isExplained =
-        plan !== null &&
-        isPlanRefusal(error) &&
-        (await onPlanRefused(values.name, error));
-      if (isExplained) return;
-      if (onFailed) onFailed(error);
-      else form.setError("name", { message: creationError(error) });
+      if (plan && isPlanRefusal(error)) {
+        const latest = await readPlanAgain(values.name);
+        if (latest === null) return;
+        const isChanged = latest && planKey(latest) !== planKey(plan);
+        if (isChanged && error.status === 409) {
+          setPlanBefore(plan);
+          return;
+        }
+      }
+      form.setError("name", { type: REFUSED, message: creationError(error) });
     } finally {
       setIsCreating(false);
     }
   }
 
+  function handleSubmit(event: FormEvent) {
+    // A plan can get its name after something else was typed here.
+    if (lockedName) form.setValue("name", lockedName);
+    return form.handleSubmit(handleCreate)(event);
+  }
+
+  /** What was refused isn't what stands there any more. */
+  function handleChange() {
+    if (form.getFieldState("name").error?.type === REFUSED) {
+      form.clearErrors("name");
+    }
+  }
+
   return {
     form,
-    name,
+    name: lockedName ?? typedName,
     lockedName,
+    planBefore,
     isPrefilled: Boolean(about),
     isCreating,
-    handleSubmit: form.handleSubmit(handleCreate),
+    handleChange,
+    handleSubmit,
   };
 }

@@ -28,6 +28,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { focusManager, onlineManager } from "@tanstack/react-query";
@@ -197,6 +198,8 @@ const TERMS = {
   credits: 250_000,
   version: "as-shown",
 } as const;
+const PLAN_CHANGED =
+  "Your team plan changed while this page was open, so nothing was created. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
 const PERSONAL_ORG = "personal-org";
 const COMPANY_ORG = "company-org";
 let readsOfTheAccount = 0;
@@ -625,8 +628,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
       teamPlanWaiting: true,
       teamPlanName: "Globex",
     });
-    const refused = "We couldn't create it. Not ready";
-    expect(await screen.findByText(refused)).toBeDefined();
+    expect(await screen.findByText(PLAN_CHANGED)).toBeDefined();
     const globex = { name: "Create Globex" };
     expect(await screen.findByRole("button", globex)).toBeDefined();
     expect(
@@ -643,18 +645,22 @@ describe("onboarding for someone a team organization's plan covers", () => {
       ),
     );
 
+    const refused = "We couldn't create it. Not ready";
     expect(screen.getByText(refused).closest("form")).not.toBeNull();
 
     refuse(globex.name, { covered: false });
     expect(await screen.findByTestId("step-team")).toBeDefined();
     // The form is gone with its plan, so a message says why.
-    expect(await screen.findByText(refused)).toBeDefined();
+    expect(
+      await screen.findByText(
+        "Your team plan was withdrawn while this page was open, so nothing was created. If you didn't expect that, reply to the person you bought it from.",
+      ),
+    ).toBeDefined();
     expect(screen.queryByText("Your team plan is ready")).toBeNull();
   });
 
   it("creates nothing on terms they weren't shown: shows the new ones, keeps what was typed, and starts on those", async () => {
     const account = { covered: false, teamPlanWaiting: true };
-    const reason = "Your team plan changed while this page was open.";
     const sent: unknown[] = [];
     function answerWith(terms: WaitingPlanTerms | null) {
       server.use(
@@ -662,7 +668,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
           sent.push(await request.json());
           serveAccount({ ...account, teamPlanTerms: terms });
           return HttpResponse.json(
-            { detail: reason, code: "team_plan_changed" },
+            { detail: "Changed.", code: "team_plan_changed" },
             { status: 409 },
           );
         }),
@@ -681,10 +687,20 @@ describe("onboarding for someone a team organization's plan covers", () => {
     const create = screen.getByRole("button", { name: "Create Acme" });
     fireEvent.click(create);
 
-    const refused = `We couldn't create it. ${reason}`;
-    expect(await screen.findByText(refused)).toBeDefined();
-    expect(await screen.findByText("20, one is yours")).toBeDefined();
-    expect(screen.queryByText("15, one is yours")).toBeNull();
+    const note = await screen.findByText(PLAN_CHANGED);
+    expect(
+      within(create.closest("form")!).getByText("Seats").parentElement
+        ?.textContent,
+    ).toBe("Seats20, one is yours · was 15");
+    expect(screen.getAllByText(/^· was /)).toHaveLength(1);
+    // Right above the button, and there until it is created.
+    expect(
+      note.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("About Acme (optional)"), {
+      target: { value: "We bake bread." },
+    });
+    expect(screen.getByText(PLAN_CHANGED)).toBeDefined();
 
     answerWith(null);
     await waitFor(() => expect(create).toHaveProperty("disabled", false));

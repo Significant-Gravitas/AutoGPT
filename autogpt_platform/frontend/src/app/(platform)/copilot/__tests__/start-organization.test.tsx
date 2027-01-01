@@ -95,6 +95,9 @@ const TERMS = {
   version: "as-shown",
 } as const;
 
+const PLAN_CHANGED =
+  "Your team plan changed while this page was open, so nothing was created. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
+
 const NOTHING: DefaultOrgResponse = {
   id: "org-nora",
   name: "Nora",
@@ -551,7 +554,7 @@ describe("starting an organization with the plan that waits", () => {
     ).toBe("Acme");
     expect(
       within(ask).getByText(
-        "No team plan is waiting for nora@acme.com right now. If you bought one, it may be under another address: reply to the person you bought it from.",
+        "Your team plan was withdrawn while this page was open, so nothing was created. If you didn't expect that, reply to the person you bought it from.",
       ),
     ).toBeDefined();
     // Without the first, it would be created with no plan.
@@ -562,7 +565,6 @@ describe("starting an organization with the plan that waits", () => {
   });
 
   it("creates nothing on terms they weren't shown: shows the new ones, keeps what was typed, and starts on those", async () => {
-    const reason = "Your team plan changed while this page was open.";
     mockCreating((body) => {
       if (body.team_plan_version === "changed") return;
       context = {
@@ -570,7 +572,7 @@ describe("starting an organization with the plan that waits", () => {
         team_plan_terms: { ...TERMS, seats: 20, version: "changed" },
       };
       return HttpResponse.json(
-        { detail: reason, code: "team_plan_changed" },
+        { detail: "Changed.", code: "team_plan_changed" },
         { status: 409 },
       );
     });
@@ -583,11 +585,11 @@ describe("starting an organization with the plan that waits", () => {
     );
     await press(dialog, "Create Acme");
 
-    expect(
-      await within(dialog).findByText(`We couldn't create it. ${reason}`),
-    ).toBeDefined();
-    expect(within(dialog).getByText("20, one is yours")).toBeDefined();
-    expect(within(dialog).queryByText("15, one is yours")).toBeNull();
+    expect(await within(dialog).findByText(PLAN_CHANGED)).toBeDefined();
+    expect(normalizeWhitespace(dialog)).toContain(
+      "20, one is yours · was 15Last dayJun 30, 2027Owner",
+    );
+    expect(within(dialog).queryByText(/We couldn't create it/)).toBeNull();
     expect(router.push).not.toHaveBeenCalled();
     expect(router.replace).not.toHaveBeenCalled();
 
@@ -600,26 +602,42 @@ describe("starting an organization with the plan that waits", () => {
     ]);
   });
 
-  it("asks for a reload when the plan became another one", async () => {
-    mockCreating(() => {
+  it("takes the name the plan has by now, and keeps the text about the company", async () => {
+    mockCreating(({ name }) => {
+      if (name === "Acme Holding") return;
       context = { ...READY, team_plan_organization_name: "Acme Holding" };
       return refusal(409, "Your team plan can't start any more");
     });
     const dialog = await openDialog("Your team plan is ready");
     await userEvent.type(nameField(dialog), "Acme");
+    await userEvent.type(
+      within(dialog).getByLabelText("About Acme (optional)"),
+      "We bake bread.",
+    );
     await press(dialog, "Create Acme");
 
-    const changed = await screen.findByRole("dialog", {
-      name: "Your team plan changed",
+    expect(await within(dialog).findByText(PLAN_CHANGED)).toBeDefined();
+    await press(dialog, "Create Acme Holding");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({
+      name: "Acme Holding",
+      description: "We bake bread.",
     });
+  });
+
+  it("says only why the account may not create one, whatever became of the terms", async () => {
+    mockCreating(() => {
+      context = { ...READY, team_plan_terms: { ...TERMS, seats: 20 } };
+      return refusal(403, "Not enabled.");
+    });
+    const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
     expect(
-      within(changed).getByText(
-        "Nothing was created. Reload to see what AutoGPT changed.",
-      ),
+      await within(dialog).findByText("We couldn't create it. Not enabled."),
     ).toBeDefined();
-    expect(
-      within(changed).getByRole("button", { name: "Reload" }),
-    ).toBeDefined();
+    expect(within(dialog).queryByText(PLAN_CHANGED)).toBeNull();
   });
 
   it.each([
@@ -832,7 +850,7 @@ describe("without a plan", () => {
     expect(
       within(dialog).queryByRole("button", { name: /^Create/ }),
     ).toBeNull();
-    expect(within(dialog).queryByText(/No team plan is waiting/)).toBeNull();
+    expect(within(dialog).queryByText(/was withdrawn/)).toBeNull();
 
     await user.type(within(dialog).getByLabelText("Company name"), "Acme");
     const people =
