@@ -729,6 +729,29 @@ describe("Whose connection a run uses", () => {
     expect(screen.queryByText(/deleted/)).toBeNull();
   });
 
+  it("waits for the team's name before it says whose a connection is", async () => {
+    const details = Promise.withResolvers<Response>();
+    openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      shared: [STRIPE],
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId", () => details.promise),
+    );
+    try {
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Your input" }),
+      );
+      await expect(
+        screen.findByText(/Acme payments/, undefined, { timeout: 500 }),
+      ).rejects.toThrow();
+    } finally {
+      details.resolve(HttpResponse.json(DESIGN));
+    }
+    expect(await screen.findByText("Design's · Acme payments")).toBeDefined();
+  });
+
   it("offers the person's own after the first failure, and the team's once they can be read", async () => {
     const second = Promise.withResolvers<Response>();
     const answers = [down, () => second.promise];
