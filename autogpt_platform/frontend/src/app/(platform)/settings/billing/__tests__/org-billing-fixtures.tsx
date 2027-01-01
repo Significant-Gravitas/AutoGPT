@@ -26,6 +26,7 @@ import {
   PERSONAL,
   planStatus,
 } from "@/tests/integrations/org-plan-status";
+import { planOf } from "@/tests/integrations/org-plan";
 import {
   cleanup,
   render,
@@ -38,11 +39,10 @@ import SettingsBillingPage from "../page";
 
 export const TODAY = new Date("2026-12-23T18:00:00Z");
 // The plan counts until the day after its last one begins, in UTC.
-export const LAST_DAY_JUN_30 = new Date("2027-07-01T00:00:00Z");
 export const LAST_DAY_DEC_31 = new Date("2027-01-01T00:00:00Z");
 export const LAST_DAY_DEC_20 = new Date("2026-12-21T00:00:00Z");
 
-function person(
+export function person(
   name: string,
   role: Partial<OrgMemberResponse> = {},
 ): OrgMemberResponse {
@@ -73,23 +73,6 @@ export const JONAS = person("Jonas Weber", {
 export const NADIA = person("Nadia Rahman", { is_admin: true });
 export const SAM = person("Sam Okafor");
 export const PEOPLE = [NICHOLAS, PRIYA, JONAS, NADIA, SAM];
-
-export function planOf(
-  overrides: Partial<OrgPlanResponse> = {},
-): OrgPlanResponse {
-  return {
-    org_id: ACME.id,
-    state: "active",
-    tier: "BUSINESS",
-    ends_at: LAST_DAY_JUN_30,
-    full_access_until: LAST_DAY_JUN_30,
-    seats: 15,
-    seats_in_use: 14,
-    owner_name: "Nicholas Reed",
-    can_renew: true,
-    ...overrides,
-  };
-}
 
 // What the server leaves out for someone who can't renew the plan.
 export function planForMember(

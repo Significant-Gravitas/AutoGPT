@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import { screen, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   closeOrgBilling,
@@ -14,7 +15,6 @@ import {
   NADIA,
   NICHOLAS,
   openOrgBilling,
-  planOf,
   PRIYA,
   TODAY,
 } from "./org-billing-fixtures";

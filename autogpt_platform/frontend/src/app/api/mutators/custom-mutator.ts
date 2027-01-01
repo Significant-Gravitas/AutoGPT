@@ -17,7 +17,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/headers";
-import { handleRefusedScope } from "@/services/org-team/lost-organization";
+import { watchForRefusal } from "@/services/org-team/lost-organization";
 import { transformDates } from "./date-transformer";
 import {
   fetchWithFailureLog,
@@ -160,6 +160,10 @@ export const customMutator = async <
     }
   }
 
+  const handleRefusedScope = watchForRefusal(
+    headers[ORG_HEADER_NAME],
+    headers[TEAM_HEADER_NAME],
+  );
   const response = await fetchWithFailureLog(fullUrl, {
     ...requestOptions,
     method,
@@ -225,12 +229,7 @@ export const customMutator = async <
     } else {
       logClientRequestFailure(failure);
       handleRefusedAccount(response.status, responseData);
-      handleRefusedScope(
-        response.status,
-        responseData,
-        headers[ORG_HEADER_NAME],
-        headers[TEAM_HEADER_NAME],
-      );
+      handleRefusedScope(response.status, responseData);
     }
 
     throw new ApiError(errorMessage, response.status, responseData);

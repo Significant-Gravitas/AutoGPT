@@ -13,6 +13,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import { showCard, SPEND_CARD_ID } from "../components/OrgBilling/helpers";
 import {
@@ -22,7 +23,6 @@ import {
   NICHOLAS,
   openOrgBilling,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   teamOf,

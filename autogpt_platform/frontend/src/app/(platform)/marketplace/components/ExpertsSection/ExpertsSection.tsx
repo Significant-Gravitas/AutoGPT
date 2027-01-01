@@ -1,9 +1,11 @@
 "use client";
 
+import { PlanLinkButton } from "@/app/(platform)/experts/components/PlanLinkButton";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Button } from "@/components/atoms/Button/Button";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { SectionHeader } from "../SectionHeader";
 import { ExpertCard } from "./components/ExpertCard";
 import { useExpertsSection } from "./useExpertsSection";
@@ -18,6 +20,7 @@ export function ExpertsSection({ category }: Props) {
   const { isLoggedIn, templates, hiredTemplateIds, isLoading, isError } =
     useExpertsSection({ category });
   const labels = useExpertsLabels();
+  const { offReason } = useOrgWork();
 
   useTrackFunnelViewOnce(
     "experts_section_viewed",
@@ -36,14 +39,13 @@ export function ExpertsSection({ category }: Props) {
     if (!isLoggedIn) return null;
     return (
       <section id="experts" className="mb-20 scroll-mt-24">
-        <Button
-          as="NextLink"
+        <PlanLinkButton
           href={RAISE_HREF}
           variant="secondary"
-          size="small"
+          offReason={offReason}
         >
           {labels.createExpert}
-        </Button>
+        </PlanLinkButton>
       </section>
     );
   }
@@ -64,9 +66,13 @@ export function ExpertsSection({ category }: Props) {
               >
                 {labels.seeAll}
               </Button>
-              <Button as="NextLink" href={RAISE_HREF} size="small">
+              <PlanLinkButton
+                href={RAISE_HREF}
+                variant="primary"
+                offReason={offReason}
+              >
                 {labels.createExpert}
-              </Button>
+              </PlanLinkButton>
             </div>
           ) : undefined
         }

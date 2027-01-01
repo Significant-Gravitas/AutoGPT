@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { useGetV2GetSpecificAgent } from "@/app/api/__generated__/endpoints/store/store";
 import type { ChangelogEntry } from "@/app/api/__generated__/models/changelogEntry";
@@ -244,6 +245,7 @@ export const AgentInfo = ({
               storeListingVersionId={storeListingVersionId}
             />
           </div>
+          {user ? <PlanLine className="mt-3" /> : null}
 
           {/* Download */}
           <div className="mt-3 flex w-full items-center justify-between gap-2">
