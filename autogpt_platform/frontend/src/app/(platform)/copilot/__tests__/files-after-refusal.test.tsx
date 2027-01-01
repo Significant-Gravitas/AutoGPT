@@ -144,6 +144,13 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
         await waitFor(() => expect(inChat("prices.pdf")).toBeNull());
         await waitFor(() => expect(box().value).toBe(text));
 
+        // At a usage limit a dialog opens over the chat.
+        if (status === 429) {
+          await screen.findByRole("dialog");
+          await userEvent.keyboard("{Escape}");
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        }
+
         // A second try tells whether the file is really there: on its way out
         // of the box, a file can still be seen for a moment.
         refusal = null;

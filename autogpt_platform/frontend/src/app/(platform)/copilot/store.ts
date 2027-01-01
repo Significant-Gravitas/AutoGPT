@@ -1,5 +1,6 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
+import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import {
   clearContentCache,
   forgetArtifactContent,
@@ -245,6 +246,10 @@ interface CopilotUIState {
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
 
+  /** Files of a message the server refused; the composer adds them to its own. */
+  returnedAttachments: WorkspaceAttachment[];
+  returnAttachments: (attachments: WorkspaceAttachment[]) => void;
+
   /**
    * Bumped every time the composer actually sends a message. Chain action
    * cards draft into the input rather than sending themselves, so this is
@@ -416,6 +421,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         : text,
     })),
   clearRecoveredDraft: () => set({ recoveredDraft: null }),
+
+  returnedAttachments: [],
+  returnAttachments: (attachments) => set({ returnedAttachments: attachments }),
 
   sentMessageCount: 0,
   notifyMessageSent: () =>

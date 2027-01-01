@@ -11,11 +11,15 @@ import { useBuilderChatSend } from "../useBuilderChatSend";
 // back with a word.
 
 const uploadFileDirect = vi.hoisted(() => vi.fn());
+const queueFollowUpMessage = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/direct-upload", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/direct-upload")>()),
   uploadFileDirect,
+}));
+vi.mock("@/app/(platform)/copilot/helpers/queueFollowUpMessage", () => ({
+  queueFollowUpMessage,
 }));
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
@@ -139,6 +143,32 @@ it("waits until the last answer has settled", async () => {
   view.update({ isFinishProbing: false });
   await act(() => sent);
   expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it("lets a follow-up that starts first have its turn", async () => {
+  // The server's turn has ended, so the follow-up is held for the next one.
+  queueFollowUpMessage.mockRejectedValue(
+    Object.assign(new Error("no turn"), {
+      name: "QueueFollowUpNotActiveError",
+    }),
+  );
+  const view = renderChat({ status: "streaming" });
+  const sent = view.send("Use these prices", [PRICES]);
+  await waitFor(() => expect(uploadFileDirect).toHaveBeenCalled());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  await act(() => view.send("And be quick"));
+
+  view.update({ status: "ready" });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(sendMessage.mock.calls).toEqual([[{ text: "And be quick" }]]);
+
+  view.update({ status: "streaming" });
+  view.update({ status: "ready" });
+  await act(() => sent);
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+  expect(sendMessage.mock.calls[1][0]).toMatchObject({
+    text: "Use these prices",
+  });
 });
 
 it("fails aloud when nothing could be uploaded, for the composer to put it back", async () => {

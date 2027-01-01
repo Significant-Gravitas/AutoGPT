@@ -270,6 +270,14 @@ export const ChatInput = memo(function ChatInput({
     addAttachments([workspaceItemToAttachment(item)]);
   }
 
+  const returnedAttachments = useCopilotUIStore((s) => s.returnedAttachments);
+  const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
+  useEffect(() => {
+    if (returnedAttachments.length === 0) return;
+    returnAttachments([]);
+    addAttachments(returnedAttachments);
+  }, [returnedAttachments, returnAttachments]);
+
   // Merge files dropped onto the chat window into internal state.
   useEffect(() => {
     if (droppedFiles && droppedFiles.length > 0) {

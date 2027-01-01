@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { handleStreamError } from "./copilotStreamErrorHandlers";
+import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -104,6 +105,7 @@ export function useCopilotRuntimeStream({
 }: Args) {
   const queryClient = useQueryClient();
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   const [platformLimitFailure, setPlatformLimitFailure] =
     useState<ProviderFailure | null>(null);
@@ -160,17 +162,23 @@ export function useCopilotRuntimeStream({
     const clearRecovery = () =>
       useCopilotStreamStore.getState().updateCoord(sessionId, {
         lastSubmittedMessageText: null,
+        lastSubmittedAttachments: [],
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
     // The backend refuses a turn over our cap (429), without a plan (402) or
     // while another reply holds the chat (409) before persisting its prompt:
-    // put the text back in an empty composer and drop the bubble.
+    // put it back in an empty composer, files included, and drop the bubble.
     function restoreUnsentSend() {
-      if (!coord.lastSubmittedMessageText) return;
+      const {
+        lastSubmittedMessageText: text,
+        lastSubmittedAttachments: files,
+      } = coord;
+      if (!text && files.length === 0) return;
       if (kickoffExpertId) clearRecovery();
       else if (isComposerEmpty()) {
-        setInitialPrompt(coord.lastSubmittedMessageText);
+        if (text) setInitialPrompt(text);
+        returnAttachments(files);
         clearRecovery();
       }
       runtime?.dropUnsentUserRow();
@@ -283,13 +291,17 @@ export function useCopilotRuntimeStream({
   );
 
   // What the duplicate-POST guard compares, and what a refused send restores.
-  function recordSubmitted(text: string, metadata: unknown) {
+  function recordSubmitted(text: string, message: SendInput | UIMessage) {
     if (!sessionId) return;
     useCopilotStreamStore.getState().updateCoord(sessionId, {
       lastSubmittedMessageText: text,
-      lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(metadata),
-      lastSubmittedKickoffAttemptToken:
-        getKickoffAttemptTokenFromMetadata(metadata),
+      lastSubmittedAttachments: attachmentsOfMessage(message),
+      lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(
+        message.metadata,
+      ),
+      lastSubmittedKickoffAttemptToken: getKickoffAttemptTokenFromMetadata(
+        message.metadata,
+      ),
     });
   }
 
@@ -298,10 +310,7 @@ export function useCopilotRuntimeStream({
     // Refused before the recovery text changes: it is still the text of the
     // send in flight, which a 429 or 402 puts back in the composer.
     if (runtime.isPostPending()) throw new SendInFlightError();
-    recordSubmitted(
-      "text" in input ? input.text : textOf(input),
-      input.metadata,
-    );
+    recordSubmitted("text" in input ? input.text : textOf(input), input);
     await runtime.send(input, copilotModel);
   }
 
@@ -310,7 +319,7 @@ export function useCopilotRuntimeStream({
     if (!runtime || !sessionId) return false;
     const message = runtime.resendUnconfirmed(copilotModel);
     if (!message) return false;
-    recordSubmitted(textOf(message), message.metadata);
+    recordSubmitted(textOf(message), message);
     return true;
   }
 

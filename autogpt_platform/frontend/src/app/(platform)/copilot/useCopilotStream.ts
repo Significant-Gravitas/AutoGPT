@@ -24,6 +24,7 @@ import {
 } from "./copilotChatRegistry";
 import type { CopilotTenantScope } from "./helpers";
 import { handleStreamError } from "./copilotStreamErrorHandlers";
+import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -131,6 +132,7 @@ export function useCopilotStream({
 }: UseCopilotStreamArgs) {
   const queryClient = useQueryClient();
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   // The envelope behind our own cap, when the backend sent one. It rides
   // along to the plan dialog so that dialog can also offer a linked
@@ -291,7 +293,8 @@ export function useCopilotStream({
       const restoreUnsentSend = () => {
         const coord = useCopilotStreamStore.getState().getCoord(sessionId);
         const unsentText = coord.lastSubmittedMessageText;
-        if (unsentText) {
+        const unsentAttachments = coord.lastSubmittedAttachments;
+        if (unsentText || unsentAttachments.length > 0) {
           // The expert-kickoff control prompt must never surface in the
           // user's composer — drop the recovery slot instead of restoring
           // it. Its bubble below is dropped too; the once-per-expert
@@ -313,9 +316,11 @@ export function useCopilotStream({
             ) as HTMLTextAreaElement | null;
             const composerEmpty = !composer || composer.value.length === 0;
             if (composerEmpty) {
-              setInitialPrompt(unsentText);
+              if (unsentText) setInitialPrompt(unsentText);
+              returnAttachments(unsentAttachments);
               useCopilotStreamStore.getState().updateCoord(sessionId, {
                 lastSubmittedMessageText: null,
+                lastSubmittedAttachments: [],
                 lastSubmittedKickoffExpertId: null,
                 lastSubmittedKickoffAttemptToken: null,
               });
@@ -618,6 +623,7 @@ export function useCopilotStream({
       markCopilotChatRuntimeHealthy(sid);
       useCopilotStreamStore.getState().updateCoord(sid, {
         lastSubmittedMessageText: text,
+        lastSubmittedAttachments: attachmentsOfMessage(args[0]),
         lastSubmittedKickoffExpertId: kickoffExpertId,
         lastSubmittedKickoffAttemptToken: kickoffAttemptToken,
       });

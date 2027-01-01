@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   forgetHeldFollowUp,
   rememberHeldFollowUp,
@@ -33,8 +33,7 @@ describe("heldFollowUps", () => {
     expect(window.sessionStorage.length).toBe(0);
   });
 
-  it("keeps going when storage refuses the write", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("keeps them for as long as the page lives when storage refuses", () => {
     const real = window.sessionStorage;
     const full = {
       getItem: () => null,
@@ -50,15 +49,16 @@ describe("heldFollowUps", () => {
       configurable: true,
     });
     try {
-      expect(() => rememberHeldFollowUp("s1", "text")).not.toThrow();
-      expect(() => takeHeldFollowUps("s1")).not.toThrow();
-      expect(warn).toHaveBeenCalledTimes(2);
+      rememberHeldFollowUp("s1", "first");
+      rememberHeldFollowUp("s1", "second");
+      forgetHeldFollowUp("s1", "first");
+      expect(takeHeldFollowUps("s1")).toEqual(["second"]);
+      expect(takeHeldFollowUps("s1")).toEqual([]);
     } finally {
       Object.defineProperty(window, "sessionStorage", {
         value: real,
         configurable: true,
       });
-      warn.mockRestore();
     }
   });
 

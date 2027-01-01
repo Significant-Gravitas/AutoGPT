@@ -26,7 +26,8 @@ interface Args {
   tenantScope?: UploadTenantScope;
   /** Resolves true once the chat can take a turn, false when it was left. */
   waitForTurn: (sessionId: string) => Promise<boolean>;
-  dispatch: (input: SendInput) => void;
+  /** False when another turn has started or the chat was left. */
+  dispatch: (sessionId: string, input: SendInput) => boolean;
   isShown: (sessionId: string) => boolean;
   /** Keeps the text of a message whose chat was left, and says where. */
   setAside: (sessionId: string, text: string) => KeptIn;
@@ -64,8 +65,9 @@ export function useAttachmentSend({
         scope: tenantScope,
         waitUntilReady: () => waitForTurn(forSessionId),
         async sendMessage(input) {
-          wentOut = true;
-          dispatch(input);
+          // A held follow-up can start a turn between the wait and this.
+          while (!(wentOut = dispatch(forSessionId, input)))
+            if (!(await waitForTurn(forSessionId))) return;
         },
       });
     } catch (error) {
