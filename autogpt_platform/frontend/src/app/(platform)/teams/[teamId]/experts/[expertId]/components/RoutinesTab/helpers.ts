@@ -1,5 +1,7 @@
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import type { StoppedPlan } from "@/services/org-team/plan-status";
 
 import { describeTimes } from "../../routine-times";
 import type { Named } from "../../useReader";
@@ -83,18 +85,28 @@ function sayWhyStopped(
 
 interface TileArgs {
   routines: Pick<TeamExpertRoutine, "enabled" | "stopped_by" | "ran_at">[];
-  expertName: string;
-  isPaused: boolean;
+  /** See `sayNothingRuns`. */
+  nothingRuns: string | null;
+}
+
+/** Why none of the routines runs now, or null. The plan comes first: resuming the
+ *  expert wouldn't help while that is stopped. */
+export function sayNothingRuns(
+  { name, paused_at }: Pick<TeamExpert, "name" | "paused_at">,
+  stoppedPlan: StoppedPlan | null,
+  orgName: string,
+) {
+  if (stoppedPlan?.state === "ended") {
+    return "Nothing runs until the plan is renewed";
+  }
+  if (stoppedPlan) return `Nothing runs until ${orgName} has a plan`;
+  return paused_at === null ? null : `Nothing runs while ${name} is paused`;
 }
 
 /** The Overview's figure: how many are on and would run. One that ran its
  *  single time is done, and neither on nor off. The line under it is the first
  *  that applies. */
-export function describeRoutineTile({
-  routines,
-  expertName,
-  isPaused,
-}: TileArgs) {
+export function describeRoutineTile({ routines, nothingRuns }: TileArgs) {
   const done = routines.filter(({ ran_at }) => ran_at).length;
   const enabled = routines.filter(({ enabled, ran_at }) => enabled && !ran_at);
   const stopped = enabled.filter(({ stopped_by }) => stopped_by).length;
@@ -102,7 +114,7 @@ export function describeRoutineTile({
   const off = routines.length - enabled.length - done;
 
   function getDetail() {
-    if (isPaused) return `Nothing runs while ${expertName} is paused`;
+    if (nothingRuns) return nothingRuns;
     if (routines.length === 0) return "None yet";
     if (stopped > 0) {
       return stopped === 1 ? "1 isn't running" : `${stopped} aren't running`;
@@ -117,6 +129,6 @@ export function describeRoutineTile({
   return {
     value: on === 0 && routines.length > 0 ? "None on" : `${on} on`,
     detail: getDetail(),
-    isWarning: stopped > 0 && !isPaused,
+    isWarning: stopped > 0 && nothingRuns === null,
   };
 }

@@ -44,7 +44,7 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 }));
 
 const work = vi.hoisted(() => ({
-  stoppedPlan: null,
+  stoppedPlan: null as { state: string } | null,
   orgName: "Acme",
   isLoading: false,
   offReason: null as string | null,
@@ -102,6 +102,7 @@ function renderPage(search = "?tab=routines") {
 beforeEach(() => {
   openCompany();
   work.offReason = null;
+  work.stoppedPlan = null;
   routines = [];
   sent = [];
   serveExpert();
@@ -554,6 +555,7 @@ describe("Managing the routines of a team's expert", () => {
 
   it("switches off, but starts nothing once the plan has stopped, and says why", async () => {
     work.offReason = "Acme's plan has ended.";
+    work.stoppedPlan = { state: "ended" };
     routines = [
       routine("Posts check"),
       off("Report"),
@@ -571,6 +573,9 @@ describe("Managing the routines of a team's expert", () => {
     await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
+    expect(
+      screen.getByText("Nothing runs until the plan is renewed."),
+    ).toBeDefined();
     const report = await findSwitch("Report");
     expect(report.hasAttribute("disabled")).toBe(true);
     const add = screen.getByRole("button", { name: "Add a routine" });
