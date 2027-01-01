@@ -934,6 +934,17 @@ describe("a chat on the person's own connection, without a plan", () => {
     expect(await screen.findByText(reason)).toBeDefined();
     expect(screen.queryByText("x.png")).toBeNull();
 
+    await userEvent.type(input, "@");
+    const connect = await screen.findByRole("option", {
+      name: /^Connect an integration/,
+    });
+    expect(connect.textContent).toContain(
+      `Services can be connected ${when} Acme has a plan`,
+    );
+    fireEvent.mouseDown(connect);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.clear(input);
+
     fireEvent.pointerDown(screen.getByTestId("composer-plus-button"), {
       button: 0,
     });

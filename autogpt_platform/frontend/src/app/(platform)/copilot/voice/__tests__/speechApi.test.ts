@@ -54,7 +54,7 @@ describe("synthesizeSpeech", () => {
     },
     {
       status: 402,
-      message: "Voice replies need an active AutoGPT subscription.",
+      message: "Voice replies need an active plan.",
     },
     {
       status: 503,
@@ -70,6 +70,18 @@ describe("synthesizeSpeech", () => {
       ).rejects.toThrow(new Error(message));
     },
   );
+
+  it("repeats what the server says of the plan that is missing", async () => {
+    const detail =
+      "This organization needs an active plan to use this feature.";
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({ detail }, { status: 402 }),
+    );
+
+    await expect(
+      synthesizeSpeech("A reply.", "session-1", "org-acme"),
+    ).rejects.toThrow(new Error(detail));
+  });
 });
 
 describe("transcribeUtterance", () => {

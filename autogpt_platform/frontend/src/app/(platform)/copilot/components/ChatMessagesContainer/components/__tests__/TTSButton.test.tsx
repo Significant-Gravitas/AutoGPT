@@ -31,6 +31,7 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 }));
 
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { VoiceOffReasonContext } from "../../../../VoiceOffReasonContext";
 import { TTSButton } from "../TTSButton";
 
 function render(ui: React.ReactElement) {
@@ -109,6 +110,37 @@ describe("TTSButton", () => {
     render(<TTSButton text="Nothing can speak this." sessionID="s-1" />);
 
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says why the server reads nothing where the chat's organization has no plan", async () => {
+    render(
+      <VoiceOffReasonContext value="Starts when Acme has a plan">
+        <TTSButton text="No local voice reads this." sessionID="s-1" />
+      </VoiceOffReasonContext>,
+    );
+    const button = await screen.findByRole("button", {
+      name: "Read aloud. Starts when Acme has a plan",
+    });
+
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(button);
+    expect(synthesizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it("reads on with a voice of the browser's own, which needs no plan", async () => {
+    const { speak } = stubSpeechSynthesis([
+      { name: "Samantha", lang: "en-US" },
+    ]);
+    render(
+      <VoiceOffReasonContext value="Starts when Acme has a plan">
+        <TTSButton text="A local voice reads this." sessionID="s-1" />
+      </VoiceOffReasonContext>,
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Read aloud" }),
+    );
+    expect(speak).toHaveBeenCalledTimes(1);
   });
 
   it("still offers browser speech when the flag is off but voices exist", async () => {

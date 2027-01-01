@@ -11,9 +11,23 @@ interface Props {
 }
 
 export function TTSButton({ text, sessionID }: Props) {
-  const { canSpeak, isPlaying, toggle } = useTTSButton({ text, sessionID });
+  const { canSpeak, offReason, isPlaying, toggle } = useTTSButton({
+    text,
+    sessionID,
+  });
 
   if (!canSpeak) return null;
+  if (offReason)
+    return (
+      <MessageAction
+        label={`Read aloud. ${offReason}`}
+        tooltip={offReason}
+        aria-disabled
+        className="cursor-not-allowed opacity-50"
+      >
+        <Icon icon={VolumeHighIcon} size={16} />
+      </MessageAction>
+    );
 
   return (
     <MessageAction

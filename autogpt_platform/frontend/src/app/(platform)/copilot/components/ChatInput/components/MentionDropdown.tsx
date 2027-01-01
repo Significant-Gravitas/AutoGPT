@@ -70,6 +70,7 @@ export function MentionDropdown({
     ariaLabel?: string,
   ) {
     const isHighlighted = index === highlightedIndex;
+    const isOff = option.kind === "connect" && Boolean(option.offReason);
     return (
       <button
         key={mentionOptionKey(option)}
@@ -78,6 +79,7 @@ export function MentionDropdown({
         role="option"
         aria-selected={isHighlighted}
         aria-label={ariaLabel}
+        aria-disabled={isOff || undefined}
         // preventDefault on mousedown keeps focus in the textarea so the
         // caret/selection used to strip the @query stays valid.
         onMouseDown={(e) => {
@@ -198,7 +200,10 @@ export function MentionDropdown({
             {renderOption(
               option,
               index,
-              <ConnectOption query={option.query} />,
+              <ConnectOption
+                query={option.query}
+                offReason={option.offReason}
+              />,
             )}
           </div>
         ) : null,
@@ -207,8 +212,32 @@ export function MentionDropdown({
   );
 }
 
-function ConnectOption({ query }: { query: string }) {
+function ConnectOption({
+  query,
+  offReason,
+}: {
+  query: string;
+  offReason?: string;
+}) {
   const search = query.trim();
+  if (offReason)
+    return (
+      <>
+        <Icon
+          icon={PlugSocketIcon}
+          tone="disabled"
+          className="h-4 w-4 shrink-0 self-start"
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <Text as="span" variant="body" weight="medium" tone="disabled">
+            Connect an integration
+          </Text>
+          <Text as="span" variant="small" tone="muted">
+            {offReason}
+          </Text>
+        </span>
+      </>
+    );
   return (
     <>
       <Icon icon={PlugSocketIcon} tone="primary" className="h-4 w-4 shrink-0" />

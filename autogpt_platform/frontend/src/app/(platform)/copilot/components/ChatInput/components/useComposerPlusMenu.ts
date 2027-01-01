@@ -1,9 +1,8 @@
-import { startsWhen } from "@/app/(platform)/components/PlanLine/plan-line-words";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { ChangeEvent, useRef } from "react";
 import { useCopilotModal } from "../../../useCopilotModal";
 import { nameCapturedPhotos } from "../helpers";
+import { useConnectOffReason } from "../useConnectOffReason";
 import { useIsTouchDevice } from "../useIsTouchDevice";
 
 interface Args {
@@ -14,8 +13,7 @@ export function useComposerPlusMenu({ onFilesSelected }: Args) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const { openModal } = useCopilotModal();
-  // The open organization, which connecting goes by whatever chat it starts in.
-  const { stoppedPlan, orgName } = useOrgWork();
+  const connectOffReason = useConnectOffReason();
   const showWorkspaceOption = useGetFlag(Flag.CHAT_WORKSPACE_FILES);
   const showCameraOption = useIsTouchDevice();
 
@@ -45,9 +43,7 @@ export function useComposerPlusMenu({ onFilesSelected }: Args) {
   }
 
   return {
-    connectOffReason:
-      stoppedPlan &&
-      startsWhen("Services can be connected", stoppedPlan, orgName),
+    connectOffReason,
     fileInputRef,
     cameraInputRef,
     openModal,

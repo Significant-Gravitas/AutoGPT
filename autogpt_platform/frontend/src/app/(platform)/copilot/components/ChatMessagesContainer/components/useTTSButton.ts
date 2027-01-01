@@ -1,11 +1,18 @@
 "use client";
 
-import { useEffect, useInsertionEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useInsertionEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useTextToSpeech } from "@/components/contextual/Chat/components/ChatMessage/useTextToSpeech";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
+import { VoiceOffReasonContext } from "../../../VoiceOffReasonContext";
 import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 import { synthesizeSpeech } from "../../../voice/speechApi";
 import { takeSpeakableChunks } from "../../../voice/speechChunker";
@@ -32,9 +39,12 @@ export function useTTSButton({ text, sessionID }: Args) {
   // move Stop to the other path and strand the audio that is already speaking.
   const speaking = server.isPlaying || browser.status === "playing";
   const viaServer = speaking ? server.isPlaying : !browser.hasVoices;
+  const voiceOffReason = useContext(VoiceOffReasonContext);
 
   return {
     canSpeak: Boolean(cleanText) && (browser.hasVoices || canFallBack),
+    // The browser reads without the server, and what plays can be stopped.
+    offReason: viaServer && !speaking ? voiceOffReason : null,
     isPlaying: viaServer ? server.isPlaying : browser.status === "playing",
     toggle: viaServer ? server.toggle : browser.toggle,
   };
