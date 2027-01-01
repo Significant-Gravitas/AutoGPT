@@ -315,9 +315,15 @@ def file_path_to_title(file_path: str) -> str:
         "Tiktok": "TikTok",
         "Youtube": "YouTube",
         "Dataforb2B": "DataForB2B",  # str.title() key across the digit boundary
+        "Sandbox Co In": "Sandbox.co.in",  # a whole folder name, not a word
+        "Gst": "GST",
+        "Gstin": "GSTIN",
+        "Pan": "PAN",
     }
 
     def apply_fixes(text: str) -> str:
+        if text in TITLE_FIXES:
+            return TITLE_FIXES[text]
         # Split into words, fix each word, rejoin
         words = text.split()
         fixed_words = [TITLE_FIXES.get(word, word) for word in words]

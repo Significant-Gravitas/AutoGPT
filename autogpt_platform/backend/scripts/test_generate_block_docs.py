@@ -35,6 +35,9 @@ class TestFilePathToTitle:
             ("allquiet/on_call.md", "All Quiet On Call"),
             ("stripe_link/mpp.md", "Stripe Link MPP"),
             ("stripe/triggers.md", "Stripe Triggers"),
+            ("sandbox_co_in/gst_returns.md", "Sandbox.co.in GST Returns"),
+            ("sandbox_co_in/gstin.md", "Sandbox.co.in GSTIN"),
+            ("sandbox_co_in/pan.md", "Sandbox.co.in PAN"),
         ],
     )
     def test_integration_title(self, file_path: str, expected: str):
