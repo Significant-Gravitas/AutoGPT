@@ -14,30 +14,29 @@ interface TypedField {
 /** What is known of one expert's Soul.
  *
  *  There is one answer to what the server has, the newest: of every read and
- *  every save that went through, as the server gave it. What was sent only tells
- *  one save from another. A read that failed says nothing. And there is
- *  one rule for when typed text goes: no save is on its way, and the server has
- *  it. Otherwise only the person throws it away. */
+ *  every save that went through, as the server gave it. A read that failed says
+ *  nothing. And there is one rule for when typed text goes: no save is on its
+ *  way, and the server has it. Otherwise only the person throws it away. */
 export interface SoulState {
   saved: { soul: ExpertSoulUpdate; at: number } | null;
   /** What was typed and isn't saved: only the fields that were changed. */
   typed: Partial<Record<SoulField, TypedField>>;
   /** The saves on their way, each with what it sent. */
-  sent: ExpertSoulUpdate[];
+  sent: { saveID: number; soul: ExpertSoulUpdate }[];
   /** How many panels show it. */
   panels: number;
 }
 
-/** A save is told from another by the very object it sent: "refused" and
- *  "saved" have to name that one, not a copy. */
+/** A save has a number of its own, which its answer names. */
 export type SoulEvent =
   | { type: "opened" | "closed" | "cancelled" }
   | { type: "read"; soul: ExpertSoulUpdate; at: number }
   | { type: "typed"; field: SoulField; text: string }
-  | { type: "sent" | "refused"; soul: ExpertSoulUpdate }
+  | { type: "sent"; saveID: number; soul: ExpertSoulUpdate }
+  | { type: "refused"; saveID: number }
   | {
       type: "saved";
-      sent: ExpertSoulUpdate;
+      saveID: number;
       /** The server's answer: it saves a field without the spaces around it. */
       soul: ExpertSoulUpdate;
       at: number;
@@ -77,24 +76,24 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
     case "sent":
       return {
         ...state,
-        sent: [...sent, event.soul],
+        sent: [...sent, { saveID: event.saveID, soul: event.soul }],
         typed: mapTyped(typed, (field, kept) => ({
           ...kept,
           isSent: kept.text === event.soul[field],
         })),
       };
     case "refused":
-      return sent.includes(event.soul)
-        ? { ...state, sent: sent.filter((soul) => soul !== event.soul) }
+      return isOnItsWay(state, event.saveID)
+        ? { ...state, sent: without(sent, event.saveID) }
         : state;
     case "saved": {
       // One that isn't known any more, forgotten on sign-out, changes nothing.
-      if (!sent.includes(event.sent)) return state;
+      if (!isOnItsWay(state, event.saveID)) return state;
       const soul = soulOf(event.soul);
       return {
         ...state,
         saved: { soul, at: event.at },
-        sent: sent.filter((other) => other !== event.sent),
+        sent: without(sent, event.saveID),
         typed: mapTyped(typed, (field, kept) => ({
           ...kept,
           basedOn: soul[field],
@@ -102,6 +101,14 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
       };
     }
   }
+}
+
+function isOnItsWay({ sent }: SoulState, saveID: number) {
+  return sent.some((save) => save.saveID === saveID);
+}
+
+function without(sent: SoulState["sent"], saveID: number) {
+  return sent.filter((save) => save.saveID !== saveID);
 }
 
 // The server has a text without the spaces around it. In an open panel the one
@@ -137,7 +144,7 @@ export function isSoulWaiting({ typed }: SoulState) {
 export function hasSoulClash({ saved, typed, sent }: SoulState) {
   if (!saved) return false;
   return entries(typed).some(([field, { text, basedOn }]) =>
-    [text, basedOn, ...sent.map((soul) => soul[field])].every(
+    [text, basedOn, ...sent.map(({ soul }) => soul[field])].every(
       (own) => own.trim() !== saved.soul[field].trim(),
     ),
   );

@@ -35,7 +35,7 @@ function renderSoul() {
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     ),
   });
-  return { ...hook, onClose };
+  return { ...hook, onClose, queryClient };
 }
 
 /** Answers a save only when told to. */
@@ -140,7 +140,9 @@ test("isn't undone by a read that was sent before the save", async () => {
     }),
   );
   const { isAsked, answer } = holdSave(200);
-  const { result } = renderSoul();
+  const { result, queryClient } = renderSoul();
+  const heldRead = queryClient.getQueryCache().getAll()[0].promise;
+  expect(heldRead).toBeInstanceOf(Promise);
   act(() => result.current.updateField("voice_preferences", "Crisp."));
   let saving = Promise.resolve();
   act(() => {
@@ -151,7 +153,11 @@ test("isn't undone by a read that was sent before the save", async () => {
   answer();
   await act(() => saving);
   arrive();
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  // It is over once it was given up or its answer is in, and shown a tick later.
+  await act(async () => {
+    await heldRead?.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 
   expect(reads).toBe(2);
   expect(result.current.soul.voice_preferences).toBe("Friendly.");

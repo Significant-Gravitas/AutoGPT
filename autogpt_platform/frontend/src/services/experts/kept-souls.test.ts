@@ -49,14 +49,18 @@ function run(story: string[]) {
       const soul = { ...OLD, voice_preferences: said.replace("read ", "") };
       tell({ type: "read", soul, at: 0 });
     } else if (what === "send") {
-      tell({ type: "sent", soul: soulToShow(state) ?? OLD });
+      tell({
+        type: "sent",
+        saveID: index,
+        soul: soulToShow(state) ?? OLD,
+      });
     } else if (what === "saved") {
-      const sent = state.sent[said ? Number(said) - 1 : 0];
+      const { saveID, soul: sent } = state.sent[said ? Number(said) - 1 : 0];
       // As the server does.
       server = { ...sent, voice_preferences: sent.voice_preferences.trim() };
-      tell({ type: "saved", sent, soul: server, at });
+      tell({ type: "saved", saveID, soul: server, at });
     } else if (what === "refused") {
-      tell({ type: "refused", soul: state.sent[0] });
+      tell({ type: "refused", saveID: state.sent[0].saveID });
     } else if (what === "open") {
       tell({ type: "opened" });
     } else if (what === "close") {

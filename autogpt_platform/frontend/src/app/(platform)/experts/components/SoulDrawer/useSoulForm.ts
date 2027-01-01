@@ -14,6 +14,9 @@ import { useKeptSoul, useReadSouls } from "./useKeptSoul";
 
 type Expert = ExpertSoulUpdate & { id: string };
 
+// Counted over all panels: two may save the same expert at once.
+let lastSaveID = 0;
+
 interface Args {
   /** As the page has it. */
   expert: Expert;
@@ -61,18 +64,19 @@ export function useSoulForm({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    tellSoul(key, { type: "sent", soul });
+    const saveID = ++lastSaveID;
+    tellSoul(key, { type: "sent", saveID, soul });
     try {
       const answer = await send(soul);
       await dropReads();
       tellSoul(key, {
         type: "saved",
-        sent: soul,
+        saveID,
         soul: answer,
         at: Date.now(),
       });
     } catch {
-      tellSoul(key, { type: "refused", soul });
+      tellSoul(key, { type: "refused", saveID });
       toast({
         title: "Couldn't save Soul",
         description: describeFailure(),
