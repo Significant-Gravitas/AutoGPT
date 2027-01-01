@@ -12,19 +12,19 @@ interface Props {
   team: TeamResponse;
   /** Null when it isn't known. */
   used: TeamExpertLimitsUsed | null;
-  /** When the page read it, which "today" and "tomorrow" go by. */
-  readAt: number;
+  /** When the page last asked for it, which "today" and "tomorrow" go by. */
+  askedAt: number;
 }
 
 /** What the expert may spend. */
-export function LimitsTab({ expert, team, used, readAt }: Props) {
+export function LimitsTab({ expert, team, used, askedAt }: Props) {
   return (
     <section aria-label="Limits" className="flex max-w-[46rem] flex-col gap-2">
       <TabHeading title="Limits" line={`What ${expert.name} may spend`} />
       {expert.budgets ? (
         <>
           <dl className="divide-y divide-separator rounded-2xl bg-surface smooth-shadow-ring-sm">
-            {describeLimits(expert.budgets, used, readAt).map(
+            {describeLimits(expert.budgets, used, askedAt).map(
               ({ name, value, meter, note }) => (
                 <div key={name} className="flex flex-col gap-0.5 px-4 py-3">
                   <Text as="dt" variant="body" weight="medium" tone="primary">

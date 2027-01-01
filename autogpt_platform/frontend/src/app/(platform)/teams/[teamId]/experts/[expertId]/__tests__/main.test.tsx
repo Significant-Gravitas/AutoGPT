@@ -478,7 +478,7 @@ describe("A team's expert's page", () => {
       vi.stubEnv("TZ", zone);
       onTestFinished(() => {
         vi.useRealTimers();
-        vi.stubEnv("TZ", "UTC");
+        vi.unstubAllEnvs();
       });
       if (MARIA.budgets) {
         expert = { ...MARIA, budgets: { ...MARIA.budgets, five_hour: 300 } };
@@ -662,6 +662,30 @@ describe("A team's expert's page", () => {
     });
   });
 
+  it("names no time that has passed when it can't be read again", async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      now: new Date("2026-12-29T17:58:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    limitsUsed = {
+      weekly: { used: 640, from_zero_at: new Date("2027-01-04T00:00:00Z") },
+      daily: { used: 500, from_zero_at: new Date("2026-12-29T18:00:00Z") },
+      five_hour: { used: 0, from_zero_at: new Date("2026-12-29T22:00:00Z") },
+    };
+    search.value = "?tab=limits";
+    renderPage();
+    const daily = () =>
+      screen.getAllByRole("definition")[1].textContent?.replace(/\s/g, " ");
+    await screen.findByRole("region", { name: "Limits" });
+    expect(daily()).toContain("again at 6:00 PM.");
+
+    status = 500;
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
+    // What was read last still stands, without the time.
+    await waitFor(() => expect(daily()).toBe("$5.00 of $5.00 · Reached"));
+  });
+
   it("says no longer tomorrow once the reader's midnight has passed", async () => {
     // Two minutes before midnight in Los Angeles.
     vi.useFakeTimers({
@@ -671,7 +695,7 @@ describe("A team's expert's page", () => {
     vi.stubEnv("TZ", "America/Los_Angeles");
     onTestFinished(() => {
       vi.useRealTimers();
-      vi.stubEnv("TZ", "UTC");
+      vi.unstubAllEnvs();
     });
     limitsUsed = {
       weekly: { used: 640, from_zero_at: new Date("2027-01-04T00:00:00Z") },

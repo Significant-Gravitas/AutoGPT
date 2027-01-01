@@ -77,22 +77,22 @@ interface LimitShown {
 export function describeLimits(
   budgets: NonNullable<TeamExpert["budgets"]>,
   used: TeamExpertLimitsUsed | null,
-  readAt: number,
+  askedAt: number,
 ): LimitShown[] {
   const { approval_threshold: threshold } = budgets;
   return [
-    describeLimit(budgets.weekly, used?.weekly, readAt, {
+    describeLimit(budgets.weekly, used?.weekly, askedAt, {
       name: "Weekly budget",
       within: "a week",
       period: "this week",
     }),
-    describeLimit(budgets.daily, used?.daily, readAt, {
+    describeLimit(budgets.daily, used?.daily, askedAt, {
       name: "Daily limit",
       within: "a day",
       period: "today",
       startsAnewByItself: true,
     }),
-    describeLimit(budgets.five_hour, used?.five_hour, readAt, {
+    describeLimit(budgets.five_hour, used?.five_hour, askedAt, {
       name: "5-hour limit",
       within: "in 5 hours",
       period: "in this 5-hour window",
@@ -111,7 +111,7 @@ export function describeLimits(
 function describeLimit(
   limit: number | null,
   window: UsedOfALimit | undefined,
-  readAt: number,
+  askedAt: number,
   words: {
     name: string;
     within: string;
@@ -133,7 +133,7 @@ function describeLimit(
     meter: { used, limit, period, isReached },
     note:
       words.startsAnewByItself && isReached
-        ? describeFromZero(from_zero_at, new Date(readAt))
+        ? describeFromZero(from_zero_at, new Date(askedAt))
         : undefined,
   };
 }
@@ -149,19 +149,22 @@ function describeFromZero(at: Date | string, now: Date) {
 
 /** The next moments that change what the page says of an expert read at
  *  `readAt`: the end of the week, which the cover and the Overview count, that of
- *  the day or the 5 hours of a limit that is set, and the reader's own midnight,
- *  which turns "tomorrow" into today. */
+ *  the day or the 5 hours of a limit that is set, and, under a limit that is
+ *  reached, the reader's own midnight, which turns "tomorrow" into today. */
 function momentsThatChangeIt(detail: TeamExpertDetail | null, readAt: number) {
   const budgets = detail?.expert.budgets;
   const used = detail?.limits_used;
   if (!budgets || !used) return [];
+  const saysWhen = describeLimits(budgets, used, readAt).some(
+    ({ note }) => note,
+  );
   const midnight = new Date(readAt);
   midnight.setHours(24, 0, 0, 0);
   return [
     used.weekly.from_zero_at,
     budgets.daily === null ? null : used.daily.from_zero_at,
     budgets.five_hour === null ? null : used.five_hour.from_zero_at,
-    midnight,
+    saysWhen ? midnight : null,
   ].flatMap((at) => (at ? [new Date(at)] : []));
 }
 

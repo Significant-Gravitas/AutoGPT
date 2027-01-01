@@ -1524,7 +1524,10 @@ describe("ExpertDetailPage", () => {
         await held;
         return HttpResponse.json({ store_listing_version_id: "slv-finder" });
       }),
-      getInstallExpertWorkflowMockHandler(() => maria.workflows[0]),
+      getInstallExpertWorkflowMockHandler(() => ({
+        ...maria.workflows[0],
+        already_there: null,
+      })),
     );
     try {
       render(

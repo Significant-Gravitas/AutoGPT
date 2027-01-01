@@ -79,7 +79,7 @@ export function TeamExpertView({
     expert,
     permissions,
     limitsUsed,
-    readAt,
+    askedAt,
     team,
     isTeamHidden,
     isHidden,
@@ -104,7 +104,7 @@ export function TeamExpertView({
         expert={expert}
         permissions={permissions}
         limitsUsed={limitsUsed}
-        readAt={readAt}
+        askedAt={askedAt}
         team={team}
       />
     );
@@ -143,7 +143,7 @@ interface ShownProps {
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   limitsUsed: TeamExpertLimitsUsed | null;
-  readAt: number;
+  askedAt: number;
   team: TeamResponse;
 }
 
@@ -152,7 +152,7 @@ function Shown({
   expert,
   permissions,
   limitsUsed,
-  readAt,
+  askedAt,
   team,
 }: ShownProps) {
   const router = useRouter();
@@ -246,7 +246,7 @@ function Shown({
                 expert={expert}
                 team={team}
                 used={limitsUsed}
-                readAt={readAt}
+                askedAt={askedAt}
               />
             </TabsLineContent>
           </TabsLine>
