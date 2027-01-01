@@ -2377,6 +2377,15 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     asana_mcp_client_secret: str = Field(
         default="", description="Client secret of the Asana MCP app"
     )
+    xero_client_id: str = Field(
+        default="",
+        description="Client ID of the Xero app the Xero blocks sign in with, "
+        "which also signs in to Xero's MCP server (api.xero.com). Xero does "
+        "not support dynamic client registration.",
+    )
+    xero_client_secret: str = Field(
+        default="", description="Client secret of the Xero app"
+    )
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
