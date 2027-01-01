@@ -1,4 +1,5 @@
 import type { TeamExpertRun } from "@/app/api/__generated__/models/teamExpertRun";
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -55,7 +56,11 @@ function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
   };
 }
 
+const now = new Date();
 const MISSED = run("missed", {
+  // The server has one entry for it, its start and its end.
+  started_at: now,
+  ended_at: now,
   status: "failed",
   session_id: null,
   result: null,
@@ -252,6 +257,160 @@ describe("The Runs tab of a team's expert", () => {
     ).toBeNull();
   });
 
+  describe("with a link to one run", () => {
+    /** As the server pages them: `count` runs, the first the newest. */
+    function serveMany(count: number, failsFrom = Infinity) {
+      const all = Array.from({ length: count }, (_, i) =>
+        run(`r${i + 1}`, { title: `Check ${i + 1}` }),
+      );
+      server.use(
+        http.get(`${EXPERT_URL}/runs`, ({ request }) => {
+          const params = new URL(request.url).searchParams;
+          asked.push(params);
+          const start =
+            all.findIndex(({ id }) => id === params.get("before")) + 1;
+          const end = start + Number(params.get("limit"));
+          if (start >= failsFrom) return refuse();
+          return HttpResponse.json({
+            runs: all.slice(start, end),
+            has_more: end < count,
+            next_before: end < count ? all[end - 1].id : null,
+          });
+        }),
+      );
+    }
+
+    it.each([
+      ["on a computer", 1440],
+      ["on a phone", 390],
+    ])("opens one beyond the first page, %s", async (_, width) => {
+      setScreenWidth(width);
+      serveMany(50);
+      const opened = new Set<string | null>();
+      const observer = new MutationObserver(() => {
+        for (const open of screen.queryAllByRole("article")) {
+          opened.add(open.getAttribute("aria-label"));
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
+      renderPage("?tab=runs&run=r45");
+      expect(
+        await screen.findByRole("article", { name: "Check 45" }),
+      ).toBeDefined();
+      // Not the newest on the way either.
+      expect([...opened]).toEqual(["Check 45"]);
+    });
+
+    it.each([
+      ["on a computer", 1440],
+      ["on a phone", 390],
+    ])("says that it is gone, and opens no other, %s", async (_, width) => {
+      setScreenWidth(width);
+      serveMany(30);
+      renderPage("?tab=runs&run=never");
+      expect(
+        await screen.findByText("This run isn't here any more."),
+      ).toBeDefined();
+      // Above or beside the list, which stays.
+      expect(screen.getByText("Check 1")).toBeDefined();
+      expect(screen.queryByRole("article")).toBeNull();
+    });
+
+    it("looks no further than a limit by itself", async () => {
+      serveMany(230);
+      renderPage("?tab=runs&run=r215");
+      // By text: with this many rows a search by role takes seconds.
+      const line = "This run isn't among the latest 200 runs.";
+      expect(
+        await screen.findByText(line, {}, { timeout: 8_000 }),
+      ).toBeDefined();
+      expect(asked).toHaveLength(10);
+      expect(document.querySelector("article")).toBeNull();
+
+      await userEvent.click(screen.getByText("Look further back"));
+      await waitFor(
+        () =>
+          expect(
+            document.querySelector("article")?.getAttribute("aria-label"),
+          ).toBe("Check 215"),
+        { timeout: 8_000 },
+      );
+      expect(asked).toHaveLength(11);
+    }, 30_000);
+
+    it("says when it couldn't look further", async () => {
+      serveMany(50, 20);
+      renderPage("?tab=runs&run=r45");
+      expect(await screen.findByText("Couldn't load this run.")).toBeDefined();
+      serveMany(50);
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(
+        await screen.findByRole("article", { name: "Check 45" }),
+      ).toBeDefined();
+    });
+
+    it("says why one that didn't run can't be opened", async () => {
+      runs = [run("a"), { ...MISSED, title: "Links check" }];
+      renderPage("?tab=runs&run=missed");
+      const title = await screen.findByRole("heading", { name: "Links check" });
+      expect(title.parentElement?.textContent).toMatch(
+        /^Links checkToday, .*Didn't run\. The daily limit was used up\.$/,
+      );
+      expect(screen.queryByText("Failed")).toBeNull();
+      expect(screen.queryByRole("article")).toBeNull();
+    });
+  });
+
+  it("offers the earlier steps also when the latest messages hold none", async () => {
+    runs = [run("a")];
+    server.use(
+      http.get(`${EXPERT_URL}/runs/:session/messages`, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const isEarlier = params.has("before_sequence");
+        return HttpResponse.json({
+          messages: isEarlier ? MESSAGES.slice(0, 3) : MESSAGES.slice(3),
+          has_more: !isEarlier,
+          oldest_sequence: isEarlier ? 0 : 3,
+        });
+      }),
+    );
+    renderPage();
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    await userEvent.click(
+      await within(open).findByRole("button", { name: "Show earlier steps" }),
+    );
+    expect(await within(open).findByText(/acme posts/)).toBeDefined();
+  });
+
+  it("says in words that one of the latest is running", async () => {
+    runs = [run("a", { status: "running", ended_at: null })];
+    renderPage("");
+    const latest = await screen.findByRole("region", { name: "Latest runs" });
+    expect(
+      await within(latest).findByRole("button", {
+        name: /^Posts check is running now/,
+      }),
+    ).toBeDefined();
+  });
+
+  it("tells one that never started from one whose chat was deleted", async () => {
+    const reason = "It ran out of time.";
+    const gone = { status: "failed", session_id: null } as const;
+    runs = [run("a", { ...gone, reason }), MISSED, run("b", gone)];
+    renderPage("");
+    const latest = await screen.findByRole("region", { name: "Latest runs" });
+    const [failed, missed, unknown] =
+      await within(latest).findAllByRole("button");
+    expect(failed.textContent).toMatch(/^Posts check · failed/);
+    expect(missed.textContent).toMatch(/^Posts check · didn't run/);
+    expect(unknown.textContent).toMatch(/^Posts check · no record/);
+    await userEvent.click(failed);
+    expect(
+      await screen.findByText("Failed. It ran out of time."),
+    ).toBeDefined();
+  });
+
   it("doesn't say why where the server doesn't", async () => {
     runs = [
       run("a", { session_id: null, result: null }),
@@ -273,7 +432,9 @@ describe("The Runs tab of a team's expert", () => {
     expect(asked.some((params) => params.get("routine_id") === "posts")).toBe(
       true,
     );
-    await waitFor(() => expect(screen.getAllByRole("listitem")).toBeDefined());
+    expect(
+      await screen.findByRole("button", { name: /^Posts check/ }),
+    ).toBeDefined();
     expect(screen.queryByText("Links check")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(await screen.findByText("Links check")).toBeDefined();
@@ -314,7 +475,31 @@ describe("The Runs tab of a team's expert", () => {
     expect(within(tab).queryByRole("article")).toBeNull();
   });
 
-  it("says why a run failed, and that nothing has run yet", async () => {
+  it.each([
+    ["moves to the row of tabs for a run opened on the Overview", "", 1],
+    ["stays at the top of the page for a link", "?tab=runs&run=a", 0],
+  ])("%s, on a phone", async (_, search, times) => {
+    setScreenWidth(390);
+    runs = [run("a")];
+    const moved: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: Element) {
+      moved.push(this);
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    renderPage(search);
+    if (!search) {
+      const latest = await screen.findByRole("region", { name: "Latest runs" });
+      await userEvent.click(await within(latest).findByRole("button"));
+    }
+    await screen.findByRole("article", { name: "Posts check" });
+    expect(moved).toEqual(
+      Array.from({ length: times }, () => screen.getByRole("tablist")),
+    );
+  });
+
+  it("says why a run failed", async () => {
     runs = [run("a", { status: "failed", reason: "It ran out of time." })];
     renderPage();
     const open = await screen.findByRole("article", { name: "Posts check" });
@@ -335,6 +520,8 @@ describe("The Runs tab of a team's expert", () => {
     runs = [run("a"), MISSED];
     const since: string[] = [];
     server.use(
+      // Never the browser's, which is UTC here.
+      getGetV1GetUserTimezoneMockHandler({ timezone: "Asia/Kolkata" }),
       http.get(`${EXPERT_URL}/runs/count`, ({ request }) => {
         since.push(new URL(request.url).searchParams.get("since") ?? "");
         return HttpResponse.json({ runs: 73, did_not_run: 1 });
@@ -345,12 +532,12 @@ describe("The Runs tab of a team's expert", () => {
       name: /^Runs this week\s*73/,
     });
     expect(tile.textContent).toBe("Runs this week731 didn't run");
-    // Since Monday began in London, where Lee is.
+    // Since Monday began where Lee is, and never in the browser's zone.
     expect(new Set(since)).toEqual(
-      new Set([getWeekStart({ timeZone: "Europe/London" }).toISOString()]),
+      new Set([getWeekStart({ timeZone: "Asia/Kolkata" }).toISOString()]),
     );
     const latest = screen.getByRole("region", { name: "Latest runs" });
-    const rows = within(latest).getAllByRole("button");
+    const rows = await within(latest).findAllByRole("button");
     expect(rows[1].textContent).toMatch(/^Posts check · didn't runToday, /);
 
     await userEvent.click(rows[0]);

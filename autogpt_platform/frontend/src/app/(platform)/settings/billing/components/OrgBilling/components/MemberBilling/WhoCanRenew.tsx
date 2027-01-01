@@ -3,8 +3,9 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { whoCanRenew } from "@/services/org-team/who-can-renew";
 
-import { roleName, whoCanRenew } from "../../member-words";
+import { roleName } from "../../member-words";
 
 const HEADING = "Who can renew it";
 

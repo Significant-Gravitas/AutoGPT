@@ -10,32 +10,54 @@ import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { Named } from "../../useReader";
 import type { Run, RunCount } from "../../useTeamRuns";
 
-/** A run without a chat has nothing to open: it never got that far, or its chat
- *  was deleted later. Only a reason tells that it didn't run. */
-export function didNotRun(run: Run) {
+/** One that never started. The server has a single entry for it, which is its
+ *  start and its end; any other run ends later than it starts, also one whose
+ *  chat was deleted since. */
+export function didNotRun({ status, started_at, ended_at }: Run) {
   return (
-    run.status === "failed" && run.session_id === null && run.reason !== null
+    status === "failed" &&
+    ended_at !== null &&
+    new Date(ended_at).getTime() === new Date(started_at).getTime()
+  );
+}
+
+/** Nothing to open and no reason: it may have run, with its chat deleted since. */
+function hasNoRecord(run: Run) {
+  return (
+    run.status === "failed" &&
+    run.session_id === null &&
+    !run.reason &&
+    !didNotRun(run)
   );
 }
 
 /** Under the run's name in the list. */
 export function describeRun(run: Run) {
   if (run.status === "running") return "Running now";
-  if (run.session_id === null) {
-    if (run.status === "succeeded") return "Its record was deleted.";
-    return run.reason ? `Didn't run. ${run.reason}` : "No record of this run.";
+  if (run.status === "succeeded" && run.session_id === null) {
+    return "Its record was deleted.";
   }
-  if (run.status === "failed") {
-    return run.reason ? `Failed. ${run.reason}` : "Failed.";
+  if (run.status === "succeeded") {
+    return run.result ? toPlainText(run.result) : "";
   }
-  return run.result ? toPlainText(run.result) : "";
+  if (didNotRun(run))
+    return ["Didn't run.", run.reason].filter(Boolean).join(" ");
+  if (hasNoRecord(run)) return "No record of this run.";
+  return ["Failed.", run.reason].filter(Boolean).join(" ");
 }
 
 /** On the Overview, where there is no second line. */
 export function nameRun(run: Run) {
   if (run.status !== "failed") return run.title;
   if (didNotRun(run)) return `${run.title} · didn't run`;
-  return `${run.title} · ${run.session_id ? "failed" : "no record"}`;
+  return `${run.title} · ${hasNoRecord(run) ? "no record" : "failed"}`;
+}
+
+/** Of a routine's latest run, `when` it was: "Last ran today at 9:00 AM". */
+export function sayLastRun(run: Run, when: string) {
+  if (run.status === "running") return "Running now";
+  if (didNotRun(run)) return `Didn't run ${when}`;
+  return hasNoRecord(run) ? `No record of its run ${when}` : `Last ran ${when}`;
 }
 
 /** Under the Overview's figure. */

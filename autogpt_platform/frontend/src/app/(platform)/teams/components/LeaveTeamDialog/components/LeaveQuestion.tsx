@@ -38,6 +38,7 @@ export function LeaveQuestion({
     files,
     experts,
     mayHaveKeys,
+    losesOwnWorkflows,
     heir,
     isLoading,
     isLeaving,
@@ -62,7 +63,7 @@ export function LeaveQuestion({
             experts,
             mayHaveKeys,
             orgName,
-            isAlone,
+            losesOwnWorkflows,
             heir,
           })}
         />

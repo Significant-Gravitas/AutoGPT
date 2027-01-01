@@ -7,18 +7,18 @@ export interface ReaderClock {
   now?: Date;
 }
 
-/** "Thu, Dec 31" within two weeks of today, "Nov 12" past that, and with its
- *  year when that is another one. */
+/** "Thu, Dec 31" within two weeks of today, where the year can't be in doubt,
+ *  "Nov 12" past that, and "Nov 12, 2026" when it is of another year. */
 export function formatDay(date: Date, { timeZone, now }: ReaderClock = {}) {
   const today = now ?? new Date();
   const isNear = Math.abs(date.getTime() - today.getTime()) < 14 * DAY_MS;
   const yearOf = (at: Date) => dayKey(at, timeZone).slice(0, 4);
+  const isOtherYear = yearOf(date) !== yearOf(today);
   return date.toLocaleDateString("en-US", {
     timeZone,
-    ...(isNear && { weekday: "short" }),
     month: "short",
     day: "numeric",
-    ...(yearOf(date) !== yearOf(today) && { year: "numeric" }),
+    ...(isNear ? { weekday: "short" } : isOtherYear && { year: "numeric" }),
   });
 }
 

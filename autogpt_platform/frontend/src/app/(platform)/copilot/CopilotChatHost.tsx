@@ -268,6 +268,7 @@ function ChatHostView({
                 onBackendTurn={followBackendTurn}
                 floatingControls={floatingControls}
                 isLocalSession={isLocalSession}
+                hasPlanLine={isToldInBox}
                 onPlanLineShownChange={setIsToldInBox}
               />
             </RoutineRunMedia>

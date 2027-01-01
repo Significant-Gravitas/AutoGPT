@@ -85,6 +85,7 @@ export function TeamExpertView({
     expert,
     permissions,
     limitsUsed,
+    askedAt,
     team,
     isTeamHidden,
     isHidden,
@@ -109,6 +110,7 @@ export function TeamExpertView({
         expert={expert}
         permissions={permissions}
         limitsUsed={limitsUsed}
+        askedAt={askedAt}
         team={team}
       />
     );
@@ -147,13 +149,22 @@ interface ShownProps {
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   limitsUsed: TeamExpertLimitsUsed | null;
+  askedAt: number;
   team: TeamResponse;
 }
 
-function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
+function Shown({
+  orgName,
+  expert,
+  permissions,
+  limitsUsed,
+  askedAt,
+  team,
+}: ShownProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
+  const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
@@ -180,7 +191,14 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
       canManage={permissions.can_manage}
       limitsUsed={limitsUsed}
       onReadSoul={openSoul}
-      onOpenTab={isInTeam ? openTab : undefined}
+      onOpenTab={
+        isInTeam
+          ? (...to) => {
+              setIsTabOpenedHere(true);
+              openTab(...to);
+            }
+          : undefined
+      }
     />
   );
 
@@ -232,7 +250,11 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
               />
             </TabsLineContent>
             <TabsLineContent value="runs">
-              <RunsTab expert={expert} team={team} />
+              <RunsTab
+                expert={expert}
+                team={team}
+                isOpenedHere={isTabOpenedHere}
+              />
             </TabsLineContent>
             <TabsLineContent value="workflows">
               <WorkflowsTab
@@ -250,7 +272,12 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
               />
             </TabsLineContent>
             <TabsLineContent value="limits">
-              <LimitsTab expert={expert} team={team} used={limitsUsed} />
+              <LimitsTab
+                expert={expert}
+                team={team}
+                used={limitsUsed}
+                askedAt={askedAt}
+              />
             </TabsLineContent>
           </TabsLine>
         ) : (

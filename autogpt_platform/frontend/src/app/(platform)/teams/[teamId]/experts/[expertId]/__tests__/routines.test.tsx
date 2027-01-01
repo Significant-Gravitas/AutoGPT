@@ -191,6 +191,53 @@ describe("The Routines tab of a team's expert", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it.each([
+    ["ran", { session_id: "chat" }, /^Its runs\s*Last ran today at /],
+    [
+      "failed, and its chat was deleted",
+      { status: "failed", reason: "It ran out of time." },
+      /^Its runs\s*Last ran today at /,
+    ],
+    ["is still going", { status: "running", ended_at: null }, /Running now$/],
+    [
+      "never started",
+      { status: "failed", ended_at: new Date(0) },
+      /^Its runs\s*Didn't run /,
+    ],
+    [
+      "left nothing to tell by",
+      { status: "failed" },
+      /^Its runs\s*No record of its run today at /,
+    ],
+  ])("says of a routine's latest run that it %s", async (_, over, name) => {
+    const ended = new Date();
+    const started =
+      "ended_at" in over && over.ended_at
+        ? over.ended_at
+        : new Date(ended.getTime() - 1);
+    routines = [routine("Posts check")];
+    runs = [
+      {
+        id: "a",
+        routine_id: "posts",
+        title: "Posts check",
+        status: "succeeded",
+        reason: null,
+        started_at: started,
+        ended_at: ended,
+        responsible_user_id: "nadia",
+        result: null,
+        session_id: null,
+        ...over,
+      },
+    ];
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Posts check/ }),
+    );
+    expect(await screen.findByRole("button", { name })).toBeDefined();
+  });
+
   it("gives the keyboard back to the row it was opened from", async () => {
     routines = [routine("Posts check"), routine("Links check")];
     renderPage();

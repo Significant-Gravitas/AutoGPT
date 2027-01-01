@@ -57,12 +57,12 @@ export function useRuns(expert: Expert, routineID: string | null) {
 }
 
 /** How many there were since then, and how many of them didn't run. */
-export function useRunCount(expert: Expert, since: Date) {
+export function useRunCount(expert: Expert, since: Date, enabled: boolean) {
   return useCountTeamExpertRuns(
     ...placeOf(expert),
     { since },
     {
-      query: { select: okData },
+      query: { enabled, select: okData },
       request: getTenantRequestInit(expert.organization_id, null),
     },
   );
@@ -94,12 +94,19 @@ export function useLastRun(expert: Expert, routineID: string) {
 }
 
 /** What was said and done in one run, oldest first. */
-export function useRunMessages(expert: Expert, sessionID: string) {
+export function useRunMessages(
+  expert: Expert,
+  sessionID: string,
+  isOver: boolean,
+) {
   const query = useInfiniteQuery({
     queryKey: [
       ...getReadTeamExpertRunQueryKey(...placeOf(expert), sessionID),
       "pages",
+      // What was read while it went on isn't all of it.
+      isOver,
     ],
+    staleTime: isOver ? Infinity : undefined,
     queryFn: ({ pageParam }) =>
       readTeamExpertRun(
         ...placeOf(expert),

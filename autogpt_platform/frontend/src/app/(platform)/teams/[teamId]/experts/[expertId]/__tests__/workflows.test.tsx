@@ -378,20 +378,27 @@ describe("Adding a workflow to a team's expert", () => {
         return HttpResponse.json({ expert, permissions });
       }),
     );
-    await openTab();
-    const first = await openPicker();
-    await userEvent.click(
-      await within(first).findByRole("button", { name: "Install SEO report" }),
-    );
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    try {
+      await openTab();
+      const first = await openPicker();
+      await userEvent.click(
+        await within(first).findByRole("button", {
+          name: "Install SEO report",
+        }),
+      );
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    await openPicker();
-    answer();
-    expect(await screen.findByText("Installed on Maria")).toBeDefined();
-    expect(
-      screen.getByRole("dialog", { name: "Install a workflow on Maria" }),
-    ).toBeDefined();
+      await openPicker();
+      answer();
+      expect(await screen.findByText("Installed on Maria")).toBeDefined();
+      expect(
+        screen.getByRole("dialog", { name: "Install a workflow on Maria" }),
+      ).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
   });
 
   it("goes on from the page that failed", async () => {
@@ -603,23 +610,65 @@ describe("Removing a workflow from a team's expert", () => {
           : HttpResponse.json({ detail: "Gone" }, { status });
       }),
     );
-    const tab = await openTab();
-    const first = await askToRemove("Search audit");
-    await userEvent.click(
-      within(first).getByRole("button", { name: "Remove" }),
-    );
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    try {
+      const tab = await openTab();
+      const first = await askToRemove("Search audit");
+      await userEvent.click(
+        within(first).getByRole("button", { name: "Remove" }),
+      );
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    await askToRemove("Content brief");
-    answer();
-    // The list is read again after the answer, so it has come by then.
-    await waitFor(() => expect(tab.textContent).not.toContain("Search audit"));
-    expect(
-      screen.getByRole("dialog", {
-        name: "Remove “Content brief” from Maria?",
+      await askToRemove("Content brief");
+      answer();
+      // The list is read again after the answer, so it has come by then.
+      await waitFor(() =>
+        expect(tab.textContent).not.toContain("Search audit"),
+      );
+      expect(
+        screen.getByRole("dialog", {
+          name: "Remove “Content brief” from Maria?",
+        }),
+      ).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
+  });
+
+  it("leaves a question alone that was asked anew for the same workflow", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      // The list still has it: it is read again only later.
+      http.delete(`${EXPERT_URL}/workflows/w-audit`, async () => {
+        await held;
+        return new HttpResponse(null, { status: 204 });
       }),
-    ).toBeDefined();
+    );
+    try {
+      await openTab();
+      const first = await askToRemove("Search audit");
+      await userEvent.click(
+        within(first).getByRole("button", { name: "Remove" }),
+      );
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      await askToRemove("Search audit");
+      answer();
+      expect(
+        await screen.findByText("“Search audit” was removed"),
+      ).toBeDefined();
+      expect(
+        screen.getByRole("dialog", {
+          name: "Remove “Search audit” from Maria?",
+        }),
+      ).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
   });
 });
 
