@@ -23,7 +23,7 @@ export function ChoicePills<T extends string>({
   children,
 }: Props<T>) {
   return (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset className="flex min-w-0 flex-col gap-2">
       <Text variant="small" tone="muted" as="span" aria-hidden>
         {label}
       </Text>
@@ -32,7 +32,7 @@ export function ChoicePills<T extends string>({
         {options.map((option) => (
           <label
             key={option.value}
-            className="inline-flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-border-base bg-surface px-3.5 text-body leading-5 text-foreground-body transition-colors hover:bg-surface-muted has-[:checked]:border-action has-[:checked]:bg-action has-[:checked]:font-medium has-[:checked]:text-action-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus has-[:focus-visible]:ring-offset-2"
+            className="inline-flex min-h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-border-base bg-surface px-3.5 py-1.5 text-body leading-5 text-foreground-body transition-colors hover:bg-surface-muted has-[:checked]:border-action has-[:checked]:bg-action has-[:checked]:font-medium has-[:checked]:text-action-foreground has-[:checked]:hover:bg-action has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus has-[:focus-visible]:ring-offset-2"
           >
             <input
               type="radio"
@@ -43,9 +43,9 @@ export function ChoicePills<T extends string>({
               className="sr-only"
             />
             {option.value === value ? (
-              <Icon icon={Tick02Icon} size={14} />
+              <Icon icon={Tick02Icon} size={14} className="shrink-0" />
             ) : null}
-            <span className="min-w-0 truncate">{option.label}</span>
+            <span className="min-w-0 break-words">{option.label}</span>
           </label>
         ))}
         {children}

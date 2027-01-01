@@ -6,7 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { hasNoPlan, hasPlanEnded } from "@/services/org-team/plan-status";
 
-import { askTitle, pillLabels, writeToOwner } from "../owner-message";
+import { askTitle, recipientLabels, writeToOwner } from "../owner-message";
 import { ChoicePills } from "./ChoicePills";
 import { MessageActions } from "./MessageActions";
 import { MessagePreview } from "./MessagePreview";
@@ -47,7 +47,7 @@ export function AskOwnerDialog({
     ...first,
     ...recipients.slice(PILLS).filter((member) => member.user_id === extraID),
   ];
-  const labels = pillLabels(shown);
+  const { onPill, inMenu } = recipientLabels(recipients);
   const others = recipients.filter((member) => !shown.includes(member));
 
   const pills = useRef<HTMLDivElement>(null);
@@ -86,16 +86,19 @@ export function AskOwnerDialog({
               <ChoicePills
                 label="Send it to"
                 name="ask-recipient"
-                options={shown.map((member, index) => ({
+                options={shown.map((member) => ({
                   value: member.user_id,
-                  label: labels[index],
+                  label: onPill(member),
                 }))}
                 value={recipient.user_id}
                 onChange={setRecipientID}
               >
                 {others.length > 0 ? (
                   <OtherRecipients
-                    people={others}
+                    people={others.map((member) => ({
+                      id: member.user_id,
+                      label: inMenu(member),
+                    }))}
                     onChoose={chooseAnother}
                     onCloseAutoFocus={focusNewPill}
                   />

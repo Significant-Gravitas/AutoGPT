@@ -1,6 +1,5 @@
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 
-import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import {
@@ -10,10 +9,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 
-import { listedLabel } from "../owner-message";
-
 interface Props {
-  people: OrgMemberResponse[];
+  people: { id: string; label: string }[];
   onChoose: (userID: string) => void;
   onCloseAutoFocus: (event: Event) => void;
 }
@@ -37,12 +34,9 @@ export function OtherRecipients({ people, onChoose, onCloseAutoFocus }: Props) {
         className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] max-w-[calc(100vw-2rem)] overflow-y-auto"
         onCloseAutoFocus={onCloseAutoFocus}
       >
-        {people.map((member) => (
-          <DropdownMenuItem
-            key={member.user_id}
-            onSelect={() => onChoose(member.user_id)}
-          >
-            <span className="min-w-0 break-words">{listedLabel(member)}</span>
+        {people.map(({ id, label }) => (
+          <DropdownMenuItem key={id} onSelect={() => onChoose(id)}>
+            <span className="min-w-0 break-words">{label}</span>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

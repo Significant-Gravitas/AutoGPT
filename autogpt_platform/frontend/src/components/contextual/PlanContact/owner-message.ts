@@ -41,27 +41,37 @@ export function askedAs(member: OrgMemberResponse) {
   return nameOnRecord(member.name) ?? `the ${roleOf(member)}`;
 }
 
-/** Each one's pill: the first name, unless another shown beside it would read
- *  the same. Then the whole name, and the address where that is the same too. */
-export function pillLabels(shown: OrgMemberResponse[]) {
-  const short = shown.map(shortLabel);
-  const listed = shown.map(listedLabel);
-  return shown.map((member, index) => {
-    if (isOnlyOne(short, index)) return short[index];
-    if (isOnlyOne(listed, index)) return listed[index];
-    return `${member.email}, ${roleOf(member)}`;
-  });
-}
+/**
+ * What each of `people`, everybody who can be chosen, is called: the first name
+ * on a pill, the whole name in the menu and on a pill whose first name another
+ * has too, and the address beside it where even that is the same.
+ */
+export function recipientLabels(people: OrgMemberResponse[]) {
+  function isShared(
+    member: OrgMemberResponse,
+    label: (member: OrgMemberResponse) => string,
+  ) {
+    return people.filter((each) => label(each) === label(member)).length > 1;
+  }
 
-function isOnlyOne(labels: string[], index: number) {
-  return labels.filter((label) => label === labels[index]).length === 1;
+  function inMenu(member: OrgMemberResponse) {
+    return isShared(member, wholeLabel)
+      ? `${member.name?.trim()} (${member.email}), ${roleOf(member)}`
+      : wholeLabel(member);
+  }
+
+  function onPill(member: OrgMemberResponse) {
+    return isShared(member, shortLabel) ? inMenu(member) : shortLabel(member);
+  }
+
+  return { onPill, inMenu };
 }
 
 function shortLabel(member: OrgMemberResponse) {
   return `${displayName(member)}, ${roleOf(member)}`;
 }
 
-export function listedLabel(member: OrgMemberResponse) {
+function wholeLabel(member: OrgMemberResponse) {
   return `${member.name?.trim() || member.email}, ${roleOf(member)}`;
 }
 

@@ -568,25 +568,49 @@ describe("Asking the owner about the plan", () => {
     expect(screen.getByRole("button", { name: "and 1 other" })).toBeDefined();
   });
 
-  it("tells people with the same first name apart, by their address if need be", async () => {
-    const rossi = { is_admin: true, name: "Elena Rossi" };
+  it("tells people of the same name apart, among everybody who can be chosen", async () => {
+    const admin = (id: string, name: string) =>
+      person(id, { is_admin: true, name });
     const user = await askAmong([
       NICHOLAS,
-      person("Priya", { is_admin: true }),
-      person("Elena", rossi),
-      person("Elena2", { ...rossi, name: "Elena Marsh" }),
-      person("Elena3", rossi),
+      admin("Priya", "Priya Shah"),
+      admin("Elena", "Elena Rossi"),
+      admin("Elena2", "Elena Marsh"),
+      admin("Tom", "Tom Ashby"),
+      admin("Tom2", "Tom Hale"),
+      admin("Elena3", "Elena Rossi"),
+      admin("Mei", "Mei Tanaka"),
+      admin("Mei2", "Mei Tanaka"),
     ]);
-    expect(pills()).toEqual([
+    const firstFive = [
       "Nicholas, owner",
       "Priya, admin",
-      "elena@acme.com, admin",
+      "Elena Rossi (elena@acme.com), admin",
       "Elena Marsh, admin",
-      "elena3@acme.com, admin",
-    ]);
+      "Tom Ashby, admin",
+    ];
+    expect(pills()).toEqual(firstFive);
 
-    await user.click(screen.getByRole("radio", { name: "Elena Marsh, admin" }));
-    expect(sentEmail().to).toBe("elena2@acme.com");
+    await user.click(screen.getByRole("button", { name: "and 4 others" }));
+    const menu = within(await screen.findByRole("menu"));
+    expect(
+      menu.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual([
+      "Tom Hale, admin",
+      "Elena Rossi (elena3@acme.com), admin",
+      "Mei Tanaka (mei@acme.com), admin",
+      "Mei Tanaka (mei2@acme.com), admin",
+    ]);
+    await user.click(
+      menu.getByRole("menuitem", { name: "Mei Tanaka (mei2@acme.com), admin" }),
+    );
+    await waitFor(() =>
+      expect(pills()).toEqual([
+        ...firstFive,
+        "Mei Tanaka (mei2@acme.com), admin",
+      ]),
+    );
+    expect(sentEmail().to).toBe("mei2@acme.com");
   });
 
   it("keeps the focus in the dialog when the last of the others is chosen", async () => {
