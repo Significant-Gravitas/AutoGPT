@@ -435,7 +435,7 @@
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/mcp-gateway",
       "documentation_url": "https://developer.avalara.com/mcp-servers/mcp-gateway/",
-      "setup_instructions": "Sign in with your Avalara username and approve access. Otto gets the tools for the products your account has, and your Avalara role decides what it can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and asking for an exemption certificate emails your customer. If you already connected Avalara AvaTax or Avalara Exemption Certificates, disconnect them once this works, so the same tools don't show up twice.",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Otto gets the tools for the products your account has, and your Avalara role decides what it can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and asking for an exemption certificate emails your customer. If you already connected Avalara AvaTax or Avalara Exemption Certificates, keep those connections until you've moved your workflows, and the tools selected in them, to this one. Saved workflows don't switch over by themselves.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -450,7 +450,7 @@
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/avatax",
       "documentation_url": "https://developer.avalara.com/mcp-servers/avatax/",
-      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products.",
+      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products. If you already use this one, keep it connected until you've moved your workflows, and the tools selected in them, to Avalara.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -469,7 +469,7 @@
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/ecm",
       "documentation_url": "https://developer.avalara.com/mcp-servers/exemption-certificate-management/",
-      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products.",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products. If you already use this one, keep it connected until you've moved your workflows, and the tools selected in them, to Avalara.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
