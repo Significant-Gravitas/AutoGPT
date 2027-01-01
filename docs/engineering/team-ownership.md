@@ -223,8 +223,11 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   `owner_access_where`.
 - **Hiring.** A team hires each roster template once, by a partial unique index
   (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
-  team. The caps are a person's numbers, counted per team: 20 active, 100
-  raised.
+  team. The caps are counted per team, and are a team's own numbers: 50 active,
+  500 raised.
+- **Its Soul.** Several people may change it, so its name and texts have a version
+  (`soul_version`). A save that sends the version it was written on is refused with
+  409 (`soul_changed`) once somebody saved others.
 - **Workflows.** Those of a team's expert are library entries the team owns, in
   the library of every member. Members open and run them; an entry a team owns
   lets its members read the workflow it names, and nobody else. Only who manages

@@ -149,6 +149,13 @@ class ExpertWorkflowRef(BaseModel):
     # Every integration the graph needs credentials for — NOT the chain's
     # providers, which the three-item display cut can drop one of.
     integration_providers: list[str] = Field(default_factory=list)
+    integration_scopes: dict[str, list[str]] | None = Field(
+        default=None,
+        description="By provider, what a sign-in there has to allow for every step of "
+        "the workflow and of the workflows it runs. A provider is left out when any "
+        "connection to it will do. Null when it wasn't read, which says nothing about "
+        "what is needed: only a team's experts have it.",
+    )
 
 
 AlreadyThere = Literal["this_version", "another_version"]

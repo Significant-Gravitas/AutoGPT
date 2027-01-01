@@ -1,3 +1,4 @@
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -9,10 +10,12 @@ import {
 } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import { QueryClient } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   day,
+  DESIGN,
   GENERAL,
   grant,
   inTeam,
@@ -189,6 +192,45 @@ describe("a member the server lets neither share nor see who has it", () => {
     ]);
   });
 
+  it("leaves out a team admin who is no longer in the organization", async () => {
+    acme.teamMembers = [
+      inTeam("lee", "Lee Chen", true),
+      inTeam("gone", "Gil Ortega", true),
+    ];
+    openBox();
+
+    expect(
+      await screen.findByRole("heading", { name: "Lee can share this" }),
+    ).toBeDefined();
+    expect(people()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the organization's", () => (acme.members = { failsWith: 500 })],
+    ["the team's", () => (acme.teamMembers = { failsWith: 500 })],
+  ])(
+    "names nobody from an older list once %s members can't be read again",
+    async (_whose, fails) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      openBox(WORKFLOW, queryClient);
+      await screen.findByRole("heading", {
+        name: "Lee or Nicholas can share this",
+      });
+
+      fails();
+      await act(() => queryClient.invalidateQueries());
+
+      expect(
+        await screen.findByRole("heading", {
+          name: /^A team admin of Platform/,
+        }),
+      ).toBeDefined();
+      expect(inBox().queryAllByRole("listitem")).toHaveLength(0);
+    },
+  );
+
   it.each([
     [
       "the team's members can't be read",
@@ -205,7 +247,7 @@ describe("a member the server lets neither share nor see who has it", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "A team admin of Platform can share this, and Acme's owner and admins",
+        name: "A team admin of Platform can share this, and Acme's owner and admins in that team",
       }),
     ).toBeDefined();
     expect(inBox().queryAllByRole("listitem")).toHaveLength(0);
@@ -527,12 +569,12 @@ describe("a workflow nobody can share", () => {
     [
       "the person's own",
       FROM_MARKETPLACE,
-      "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
+      "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.",
     ],
     [
       "one a team keeps",
       { ...FROM_MARKETPLACE, owner_type: "TEAM" } as LibraryAgent,
-      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
+      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.",
     ],
     [
       "one kept by a team they don't see",
@@ -541,7 +583,7 @@ describe("a workflow nobody can share", () => {
         owner_type: "TEAM",
         team_id: "legal",
       } as LibraryAgent,
-      "It's a team's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
+      "It's a team's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.",
     ],
   ])("says it came from the Marketplace: %s", async (_whose, agent, words) => {
     acme.listing = { failsWith: 404 };
@@ -551,6 +593,145 @@ describe("a workflow nobody can share", () => {
     expect(await screen.findByText(words)).toBeDefined();
     expect(screen.getByText("From the Marketplace")).toBeDefined();
     offersNoSharing();
+  });
+
+  it("opens the card's dialog to duplicate one from the Marketplace, in place of the box", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    const teams = [GENERAL, DESIGN].map(({ id, name, is_default }) => ({
+      id,
+      name,
+      slug: id,
+      isDefault: is_default,
+      joinPolicy: "OPEN",
+      orgId: "org-1",
+    }));
+    useOrgTeamStore.setState({ teams });
+    const sentTo: (string | null)[] = [];
+    let answer = 500;
+    server.use(
+      http.post("*/api/library/agents/library-1/fork", ({ request }) => {
+        sentTo.push(request.headers.get("X-Team-Id"));
+        return HttpResponse.json(
+          {
+            ...FROM_MARKETPLACE,
+            owner_type: "TEAM",
+            organization_id: "org-1",
+            team_id: GENERAL.id,
+          },
+          { status: answer },
+        );
+      }),
+    );
+    openBox(FROM_MARKETPLACE);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Duplicate workflow" }),
+    );
+    const duplicate = await screen.findByRole("button", {
+      name: "Duplicate to General",
+    });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByText("From the Marketplace")).toBeNull();
+    expect(sentTo).toEqual([]);
+
+    fireEvent.click(duplicate);
+    expect(
+      await screen.findByText("Failed to duplicate workflow"),
+    ).toBeDefined();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+    answer = 200;
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Duplicate to General" }),
+    );
+    expect(await screen.findByText("Duplicated to General")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sentTo).toEqual([GENERAL.id, GENERAL.id]);
+  });
+
+  // A link opens a workflow of any organization of theirs, whichever is open.
+  it.each([
+    [
+      "the person's own",
+      FROM_MARKETPLACE,
+      "It's your own copy of a Marketplace workflow, so it can't be shared.",
+    ],
+    [
+      "one a team keeps",
+      { ...FROM_MARKETPLACE, owner_type: "TEAM", team_id: "elsewhere" },
+      "It's a team's copy of a Marketplace workflow, so it can't be shared.",
+    ],
+  ])(
+    "offers no copy of one in an organization that isn't open: %s",
+    async (_whose, agent, words) => {
+      acme.listing = { failsWith: 404 };
+      acme.versions = { failsWith: 404 };
+      openBox({ ...agent, organization_id: "org-2" } as LibraryAgent);
+
+      expect(await screen.findByText(words)).toBeDefined();
+      expect(
+        screen.queryByRole("button", { name: "Duplicate workflow" }),
+      ).toBeNull();
+    },
+  );
+
+  it("takes one without an organization for one of the open organization", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    openBox({ ...FROM_MARKETPLACE, organization_id: null } as LibraryAgent);
+
+    expect(await screen.findByText(/duplicate it/)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Duplicate workflow" }),
+    ).toBeDefined();
+  });
+
+  it("offers no copy in the person's own organization, which has no teams", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    useOrgTeamStore.setState(({ orgs }) => ({
+      orgs: orgs.map((org) => ({ ...org, isPersonal: true })),
+    }));
+    openBox(FROM_MARKETPLACE);
+
+    expect(
+      await screen.findByText(
+        "It's your own copy of a Marketplace workflow, so it can't be shared.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Duplicate workflow" }),
+    ).toBeNull();
+  });
+
+  it("duplicates nothing once the plan has ended, and says why", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler({
+        org_id: "org-1",
+        state: "ended",
+        tier: "BUSINESS",
+        ends_at: new Date("2026-12-21T00:00:00Z"),
+        full_access_until: new Date("2026-12-21T00:00:00Z"),
+        seats: null,
+        seats_in_use: null,
+        owner_name: "Nicholas",
+        can_renew: false,
+      }),
+    );
+    openBox(FROM_MARKETPLACE);
+
+    const off = await screen.findByTestId("read-only-reason");
+    const button = within(off).getByRole<HTMLButtonElement>("button", {
+      name: "Duplicate workflow",
+    });
+    expect(button.disabled).toBe(true);
+    await userEvent.hover(off);
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Read-only until Acme's plan is renewed",
+    );
   });
 
   it("knows one from the Marketplace by its listing too, as its own page has it", async () => {
