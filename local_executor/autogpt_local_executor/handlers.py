@@ -304,8 +304,11 @@ def _jailed_link_target_mode(link: Path, allowed_root: str | os.PathLike[str]) -
         return None
 
 
-# The least a command that waited out most of its time is still given to run.
-MIN_COMMAND_RUN_SECONDS = 1.0
+# Lets go of the request slot that a command was started in.
+LetGo = Callable[[], None]
+# Runs a command's start in one of the machine's request slots, which it waits
+# for no later than the loop time it is given, or answers that none was free.
+InSlot = Callable[[Callable[[LetGo], Awaitable[Any]], float], Awaitable[Any]]
 
 # How long a command's process group has to exit after SIGTERM before SIGKILL.
 _TERMINATE_GRACE_SECONDS = 2.0
@@ -746,7 +749,7 @@ class CommandHandler:
         self.audit = audit
         self._command_rate = _SlidingWindowRateLimiter(config.max_commands_per_minute)
         self._concurrency = WorkLimits(
-            config.max_concurrent_commands,
+            min(config.max_concurrent_commands, config.max_concurrent),
             wait_seconds=config.command_wait_seconds,
             max_cpu_percent=config.max_cpu_percent,
         )
@@ -755,6 +758,11 @@ class CommandHandler:
         # most _MAX_OUTPUT_DRAINS of them.
         self._output_drains: dict[asyncio.Task[None], asyncio.subprocess.Process] = {}
         self._owns_output_drains = True
+
+    def limit_to(self, requests: int) -> None:
+        """Run no more commands at once than the computer now takes requests
+        (`max_concurrent`, as the owner set it or the platform lowered it)."""
+        self._concurrency.set_limit(min(self.config.max_concurrent_commands, requests))
 
     def share_with(self, other: CommandHandler) -> None:
         """Make `other`, a child session's handler, use this one's command
@@ -811,12 +819,16 @@ class CommandHandler:
         msg: ExecuteCommandMessage,
         *,
         received_at: float | None = None,
-        in_slot: Callable[[Callable[[bool], Awaitable[Any]]], Awaitable[Any]] | None = None,
+        in_slot: InSlot | None = None,
+        starting: Callable[[], None] | None = None,
     ) -> CommandResultMessage | ErrorMessage:
-        """Run a command. `received_at` is when the daemon got it (loop time),
-        where the command's time starts. `in_slot`, if given, runs the work
-        in one of the machine's request slots, taking it only once the command
-        has its place: it calls the work with whether the slot was waited for."""
+        """Run a command, once it has a place among those running. It waits for
+        one from when the daemon got it (`received_at`, loop time), for
+        `command_wait_seconds` at most, and takes a slot (`in_slot`) after
+        that, so that a command in the line holds none. The wait takes
+        nothing off the time it may run: whoever sent it waits for both.
+        `starting` is called just before its process is: a cancel up to then
+        leaves nothing that ran."""
         if not self.config.enable_shell:
             return make_error(
                 msg.id,
@@ -835,19 +847,10 @@ class CommandHandler:
                 ErrorCode.SHIM_OVERLOADED,
                 f"Command rate limit exceeded ({self.config.max_commands_per_minute}/minute).",
             )
-        # A command's timeout runs from when it arrived, so the wait for a
-        # place counts against it: the caller, which waits that long and a
-        # short grace more, is always answered, with the result or the reason.
-        budget = min(
-            msg.payload.timeout_seconds or self.config.command_timeout_seconds,
-            self.config.command_timeout_seconds,
-        )
-        loop = asyncio.get_running_loop()
-        arrived = loop.time() if received_at is None else received_at
-        wait_budget = float(budget)
-        if self._concurrency.wait_seconds > 0:
-            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS - (loop.time() - arrived), 0.0)
-        turned, queued = await self._concurrency.admit(max_wait=wait_budget)
+        now = asyncio.get_running_loop().time()
+        arrived = now if received_at is None else received_at
+        wait_until = arrived + self.config.command_wait_seconds
+        turned = await self._concurrency.acquire(max_wait=wait_until - now)
         if turned is not None:
             await self._audit(
                 msg.id,
@@ -862,39 +865,24 @@ class CommandHandler:
                 details={"reason": f"command_{turned.reason}_limit"},
             )
 
-        async def run(slot_waited: bool) -> CommandResultMessage | ErrorMessage:
-            command = msg
-            # Only a command that waited (for its turn or a slot) has had its
-            # time cut: one that started at once runs for all of it.
-            if self._concurrency.wait_seconds > 0 and (queued or slot_waited):
-                left = budget - (loop.time() - arrived)
-                if left < MIN_COMMAND_RUN_SECONDS:
-                    await self._audit(
-                        command.id,
-                        command.payload,
-                        cwd=command.payload.cwd or str(self.config.allowed_root),
-                        result=_err_result(0, ErrorCode.SHIM_OVERLOADED.value),
-                    )
-                    return make_error(
-                        command.id,
-                        ErrorCode.SHIM_OVERLOADED,
-                        "This computer held the command until too little of its "
-                        "time limit remained to run it. Try again shortly.",
-                        details={"reason": "command_wait_limit"},
-                    )
-                command = command.model_copy(
-                    update={"payload": command.payload.model_copy(update={"timeout_seconds": left})}
-                )
-            return await self._execute(command)
-
         try:
             if in_slot is None:
-                return await run(False)
-            return await in_slot(run)
+                return await self._execute(msg)
+            return await in_slot(
+                lambda let_go: self._execute(msg, starting=starting, started=let_go), wait_until
+            )
         finally:
             self._concurrency.release()
 
-    async def _execute(self, msg: ExecuteCommandMessage) -> CommandResultMessage | ErrorMessage:
+    async def _execute(
+        self,
+        msg: ExecuteCommandMessage,
+        *,
+        starting: Callable[[], None] | None = None,
+        started: LetGo | None = None,
+    ) -> CommandResultMessage | ErrorMessage:
+        """Start the command and wait for its end, with `starting` called just
+        before its process is created and `started` once it runs."""
         payload = msg.payload
         start = time.monotonic()
 
@@ -942,6 +930,8 @@ class CommandHandler:
 
         exit_code = -1
 
+        if starting is not None:
+            starting()
         try:
             if payload.argv is not None:
                 proc = await self._spawn_argv(
@@ -1008,6 +998,8 @@ class CommandHandler:
             )
             return failure
 
+        if started is not None:
+            started()
         try:
             stdout_b, stderr_b, timed_out, output_truncated = await self._collect_process_output(
                 proc,

@@ -306,20 +306,26 @@ class ShimConfig(BaseSettings):
     )
 
     # ── Limits (also negotiated via HELLO_ACK) ─────────────────────────────
-    max_concurrent: int = Field(default=4, gt=0, description="Concurrent in-flight requests.")
-    max_concurrent_commands: int = Field(
-        default=10,
+    max_concurrent: int = Field(
+        default=4,
         gt=0,
-        description="Local ceiling for concurrent EXECUTE_COMMAND requests.",
+        description="Concurrent in-flight requests. Commands have a line of their own "
+        "(`max_concurrent_commands`), of never more than this many at once.",
+    )
+    max_concurrent_commands: int = Field(
+        default=4,
+        gt=0,
+        description="Commands that run at once on this computer, from all its chats together.",
     )
     command_wait_seconds: float = Field(
-        default=0.0,
+        default=30.0,
         ge=0,
         le=300,
         allow_inf_nan=False,
         description="How long a command waits, in the order it came, for a place under "
         "`max_concurrent_commands` and for the processor to be under `max_cpu_percent` "
-        "before it is turned away. 0 turns it away at once.",
+        "before it is turned away. The wait takes nothing off the time it may run. "
+        "0 turns it away at once.",
     )
     max_cpu_percent: int | None = Field(
         default=None,

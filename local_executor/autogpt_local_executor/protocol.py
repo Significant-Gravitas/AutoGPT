@@ -138,6 +138,7 @@ class MessageType(StrEnum):
     SESSION_RESTORED = "SESSION_RESTORED"
     DETACH_SESSION = "DETACH_SESSION"
     EXECUTE_COMMAND = "EXECUTE_COMMAND"
+    CANCEL_COMMAND = "CANCEL_COMMAND"
     COMMAND_RESULT = "COMMAND_RESULT"
     FILE_READ = "FILE_READ"
     FILE_CONTENTS = "FILE_CONTENTS"
@@ -338,6 +339,10 @@ class HelloAckPayload(_Payload):
     max_file_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     command_timeout_seconds: int = Field(default=30, gt=0)
     max_concurrent: int = Field(default=4, gt=0)
+    # How long a command may wait for its turn before it starts: the platform
+    # waits that much longer for its result. Sent only to a shim that
+    # advertised `command_wait`.
+    command_wait_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     # When the access token this connection was made with stops being
     # accepted (Unix seconds). Sent only to a shim that advertised
     # `token_refresh`, which renews the token before then (REAUTH).
@@ -428,6 +433,11 @@ class ExecuteCommandPayload(_Payload):
     cwd: str | None = None
     timeout_seconds: int | None = Field(default=None, gt=0)
     env: dict[str, str] = Field(default_factory=dict)
+
+
+class CancelCommandPayload(_Payload):
+    # The `id` of the EXECUTE_COMMAND that nobody waits for any more.
+    request_id: str
 
 
 class CommandResultPayload(_Payload):
@@ -1035,6 +1045,11 @@ class ExecuteCommandMessage(_Envelope):
     payload: ExecuteCommandPayload
 
 
+class CancelCommandMessage(_Envelope):
+    type: Literal[MessageType.CANCEL_COMMAND] = MessageType.CANCEL_COMMAND
+    payload: CancelCommandPayload
+
+
 class CommandResultMessage(_Envelope):
     type: Literal[MessageType.COMMAND_RESULT] = MessageType.COMMAND_RESULT
     payload: CommandResultPayload
@@ -1229,6 +1244,7 @@ Message = Annotated[
     | SessionRestoredMessage
     | DetachSessionMessage
     | ExecuteCommandMessage
+    | CancelCommandMessage
     | CommandResultMessage
     | FileReadMessage
     | FileContentsMessage
