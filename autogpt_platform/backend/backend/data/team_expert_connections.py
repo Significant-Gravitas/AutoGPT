@@ -12,7 +12,9 @@ it is still in the team, and whether the expert is still at work there. How a
 turn is kept to these connections is in `backend.integrations.expert_connections`.
 """
 
+from collections import Counter
 from collections.abc import Iterable
+from datetime import UTC
 from typing import TYPE_CHECKING
 
 from prisma import Prisma
@@ -25,6 +27,7 @@ from backend.data.db import prisma
 from backend.data.expert_access import team_expert_at_work_where
 from backend.data.shared_credentials import SharedCredential, to_shared_credential
 from backend.integrations.credential_scope import TeamExpertActor
+from backend.integrations.service_identity import provider_name
 from backend.util.exceptions import ExpertNotFoundError
 
 if TYPE_CHECKING:
@@ -169,6 +172,24 @@ async def granted_rows(
         },
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
+
+
+def connection_names(rows: list[IntegrationCredential]) -> dict[str, str]:
+    """What to call each of them in a sentence, by id: its name and its service, and the
+    day it was connected where two would be called the same."""
+    names = {row.id: _called(row) for row in rows}
+    # A sign-in without a title is called after its service, as another one may be.
+    alike = {name for name, times in Counter(names.values()).items() if times > 1}
+    return {row.id: _called(row, with_date=names[row.id] in alike) for row in rows}
+
+
+def _called(row: IntegrationCredential, *, with_date: bool = False) -> str:
+    # The name of one that an MCP server was signed in to says which it is.
+    says = [] if row.provider == "mcp" else [provider_name(row.provider)]
+    if with_date:
+        connected = row.createdAt.astimezone(UTC)
+        says.append(f"connected on {connected:%b} {connected.day}, {connected.year}")
+    return f"{row.displayName} ({', '.join(says)})" if says else row.displayName
 
 
 async def _expert_at_work(user_id: str, expert_id: str) -> Expert:

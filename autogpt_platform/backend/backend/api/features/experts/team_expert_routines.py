@@ -54,9 +54,12 @@ from backend.data.expert_access import (
     manages_team_experts,
     team_experts_where,
 )
-from backend.data.team_expert_connections import ConnectionPlace, granted_rows
+from backend.data.team_expert_connections import (
+    ConnectionPlace,
+    connection_names,
+    granted_rows,
+)
 from backend.data.user import get_user_by_id
-from backend.integrations.service_identity import provider_name
 from backend.util.cron import next_run, validate_cron
 from backend.util.exceptions import (
     NotAuthorizedError,
@@ -635,22 +638,9 @@ async def _given(
     place = ConnectionPlace(
         organization_id=standing.organization_id, team_id=standing.team_id
     )
-    rows = await granted_rows(place, [g.credentialId for g in grants], client)
-    names = {row.id: _called(row) for row in rows}
-    # A sign-in without a title is called after its service, as another one may be.
-    alike = {name for name, times in Counter(names.values()).items() if times > 1}
-    return {row.id: _called(row, with_date=names[row.id] in alike) for row in rows}
-
-
-def _called(
-    row: prisma.models.IntegrationCredential, *, with_date: bool = False
-) -> str:
-    # The name of one that an MCP server was signed in to says which it is.
-    says = [] if row.provider == "mcp" else [provider_name(row.provider)]
-    if with_date:
-        connected = row.createdAt.astimezone(UTC)
-        says.append(f"connected on {connected:%b} {connected.day}, {connected.year}")
-    return f"{row.displayName} ({', '.join(says)})" if says else row.displayName
+    return connection_names(
+        await granted_rows(place, [g.credentialId for g in grants], client)
+    )
 
 
 async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
