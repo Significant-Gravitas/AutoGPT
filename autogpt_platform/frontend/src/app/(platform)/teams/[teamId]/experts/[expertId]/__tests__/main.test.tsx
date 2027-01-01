@@ -19,7 +19,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import { QueryClient } from "@tanstack/react-query";
+import { focusManager, QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -561,6 +561,81 @@ describe("A team's expert's page", () => {
         "$4.99 of $5.00",
         "$0.00 of $3.00",
       ]);
+    });
+  });
+
+  describe("when a limit starts over while the page is open", () => {
+    const START = new Date("2026-12-31T17:58:00Z");
+    const SIX = Date.parse("2026-12-31T18:00:00Z");
+    const WHILE_REACHED =
+      "$3.00 of $3.00 · ReachedCounts from zero again at 6:00 PM.";
+    let reads: number;
+
+    /** The server's answer turns on its own clock alone. */
+    async function openLimits() {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: START });
+      onTestFinished(() => {
+        focusManager.setFocused(undefined);
+        vi.useRealTimers();
+      });
+      reads = 0;
+      server.use(
+        http.get(EXPERT_URL, () => {
+          reads += 1;
+          const isOver = Date.now() >= SIX;
+          return HttpResponse.json({
+            expert: {
+              ...MARIA,
+              budgets: { ...MARIA.budgets, daily: null, five_hour: 300 },
+            },
+            permissions,
+            limits_used: {
+              ...usedOf(640),
+              weekly: { used: 640, from_zero_at: "2027-01-04T00:00:00Z" },
+              five_hour: {
+                used: isOver ? 0 : 300,
+                from_zero_at: isOver
+                  ? "2026-12-31T23:00:00Z"
+                  : "2026-12-31T18:00:00Z",
+              },
+            },
+          });
+        }),
+      );
+      search.value = "?tab=limits";
+      // As in the app, where an answer is fresh for a minute.
+      renderPage(
+        undefined,
+        new QueryClient({
+          defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+        }),
+      );
+      await screen.findByRole("region", { name: "Limits" });
+    }
+
+    const fiveHours = () =>
+      screen.getAllByRole("definition")[2].textContent?.replace(/\s/g, " ");
+
+    it("reads it again just after that, and not before", async () => {
+      await openLimits();
+      expect(fiveHours()).toBe(WHILE_REACHED);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(reads).toBe(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(65_000));
+      await waitFor(() => expect(fiveHours()).toBe("$0.00 of $3.00"));
+      expect(reads).toBe(2);
+    });
+
+    it("leaves a tab in the background alone, and reads it on coming back", async () => {
+      await openLimits();
+      act(() => focusManager.setFocused(false));
+      await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+      expect(reads).toBe(1);
+
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(fiveHours()).toBe("$0.00 of $3.00"));
+      expect(reads).toBe(2);
     });
   });
 

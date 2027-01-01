@@ -1,9 +1,13 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertDetail } from "@/app/api/__generated__/models/teamExpertDetail";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { UsedOfALimit } from "@/app/api/__generated__/models/usedOfALimit";
-import { formatResetTime } from "@/app/(platform)/experts/helpers";
+import {
+  formatResetTime,
+  msUntilSoonestReset,
+} from "@/app/(platform)/experts/helpers";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
@@ -133,6 +137,20 @@ function describeFromZero(at: Date | string, now = new Date()) {
   if (!time) return undefined;
   const isToday = new Date(at).toDateString() === now.toDateString();
   return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
+}
+
+/** How long until the page should read the expert again: when the week is over,
+ *  which the cover and the Overview count, or the day or the 5 hours of a limit
+ *  that is set. */
+export function msUntilCountsAnew(detail: TeamExpertDetail | null) {
+  const budgets = detail?.expert.budgets;
+  const used = detail?.limits_used;
+  if (!budgets || !used) return false;
+  return msUntilSoonestReset([
+    used.weekly.from_zero_at,
+    budgets.daily === null ? null : used.daily.from_zero_at,
+    budgets.five_hour === null ? null : used.five_hour.from_zero_at,
+  ]);
 }
 
 /** The Overview's tile about the week's money. */
