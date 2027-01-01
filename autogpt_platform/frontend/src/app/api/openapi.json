@@ -15296,7 +15296,7 @@
       "post": {
         "tags": ["v2", "mcp", "mcp"],
         "summary": "Initiate OAuth login for an MCP server",
-        "description": "Discover OAuth metadata from the MCP server and return a login URL.\n\n1. Discovers the protected-resource metadata (RFC 9728)\n2. Fetches the authorization server metadata (RFC 8414)\n3. Performs Dynamic Client Registration (RFC 7591) if available\n4. Returns the authorization URL for the frontend to open in a popup",
+        "description": "Discover OAuth metadata from the MCP server and return a login URL.\n\n1. Discovers the protected-resource metadata (RFC 9728)\n2. Fetches the authorization server metadata (RFC 8414)\n3. Chooses the OAuth client: an app registered in advance, Dynamic Client\n   Registration (RFC 7591), or AutoGPT's Client ID Metadata Document\n4. Returns the authorization URL for the frontend to open in a popup",
         "operationId": "postV2Initiate oauth login for an mcp server",
         "requestBody": {
           "content": {

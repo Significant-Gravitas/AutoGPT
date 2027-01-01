@@ -184,18 +184,24 @@ describe("a sign-in that names AutoGPT by its client metadata document", () => {
   }
 
   it.each([
-    ["a window closed on the server's refusal", new Error(OAUTH_ERROR_WINDOW_CLOSED)],
+    [
+      "a window closed on the server's refusal",
+      new Error(OAUTH_ERROR_WINDOW_CLOSED),
+    ],
     ["a window left open", new Error(OAUTH_ERROR_FLOW_TIMED_OUT)],
     ["an error sent back", new OAuthCallbackError("failed", null)],
-  ])("explains %s as the server not having approved AutoGPT", async (_, error) => {
-    const failure = await signInEndingWith(error).catch((e: unknown) => e);
+  ])(
+    "explains %s as the server not having approved AutoGPT",
+    async (_, error) => {
+      const failure = await signInEndingWith(error).catch((e: unknown) => e);
 
-    expect(failure).toBeInstanceOf(OAuthCallbackError);
-    expect(signInFailure(failure, "mcp.vendor.example")).toMatchObject({
-      title: "The mcp.vendor.example sign-in didn't work",
-      description: NOT_APPROVED_YET,
-    });
-  });
+      expect(failure).toBeInstanceOf(OAuthCallbackError);
+      expect(signInFailure(failure, "mcp.vendor.example")).toMatchObject({
+        title: "The mcp.vendor.example sign-in didn't work",
+        description: NOT_APPROVED_YET,
+      });
+    },
+  );
 
   it("leaves a cancel as a cancel", async () => {
     const canceled = new OAuthCallbackError("canceled", null);

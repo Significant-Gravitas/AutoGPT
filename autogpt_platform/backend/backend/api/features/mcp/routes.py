@@ -311,7 +311,8 @@ async def mcp_oauth_login(
 
     1. Discovers the protected-resource metadata (RFC 9728)
     2. Fetches the authorization server metadata (RFC 8414)
-    3. Chooses the OAuth client to sign in with (see ``_sign_in_client``)
+    3. Chooses the OAuth client: an app registered in advance, Dynamic Client
+       Registration (RFC 7591), or AutoGPT's Client ID Metadata Document
     4. Returns the authorization URL for the frontend to open in a popup
     """
     # Validate URL to prevent SSRF — blocks loopback and private IP ranges.
