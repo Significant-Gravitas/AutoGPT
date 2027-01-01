@@ -123,8 +123,9 @@ async def shared(server: SpinTestServer, accounts: Accounts) -> AsyncIterator[Sh
                 await get_scheduler_client().delete_schedule(
                     schedule_id=schedule["schedule_id"], user_id=person.user_id
                 )
-        # A workflow can't be deleted while a grant names it.
+        # A workflow can't be deleted while a grant or a listing names it.
         await prisma.agentgraphgrant.delete_many(where={"organizationId": org_id})
+        await prisma.storelisting.delete_many(where={"owningOrgId": org_id})
 
 
 async def test_it_follows_the_team_when_changes_are_sent_taken_back_and_undone(
