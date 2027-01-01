@@ -49,11 +49,18 @@ export function PlanRequiredDescription({
   organizationId,
 }: PlanRequiredProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { isTeamOrg } = useBillingOrg(organizationId);
-  if (isTeamOrg) return detail ?? TEAM_ORG_PLAN_REQUIRED;
-  return isBillingEnabled
+  const { org, isTeamOrg, isOpen } = useBillingOrg(organizationId);
+  if (org && isTeamOrg) {
+    const reason = detail ?? TEAM_ORG_PLAN_REQUIRED;
+    // "This organization" would be read as the one that is open.
+    return isOpen
+      ? reason
+      : reason.replace(/^This organization/, () => org.name);
+  }
+  if (!isBillingEnabled) return "Ask whoever runs this server to set one up.";
+  return isOpen
     ? "Choose one to continue."
-    : "Ask whoever runs this server to set one up.";
+    : "Choose one for your personal account to continue.";
 }
 
 export function MaxRequiredDescription() {
