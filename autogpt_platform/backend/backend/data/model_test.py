@@ -7,6 +7,7 @@ from pydantic import SecretStr
 from backend.data.credential_scope import ServerTarget
 from backend.data.model import (
     APIKeyCredentials,
+    CredentialsFieldInfo,
     HostScopedCredentials,
     NodeExecutionStats,
     User,
@@ -439,3 +440,26 @@ def test_api_key_expired_error_is_dated_in_the_users_zone(zone: str, expired_on:
     assert str(creds.expired_error(zone)) == (
         f"API key 'Work key' expired on {expired_on}. Add a new key."
     )
+
+
+def test_a_combined_credentials_field_keeps_its_saved_name_when_a_provider_joins():
+    """Saved presets and triggers hold the AI blocks' credentials under the
+    field name their first providers gave it. A provider added to the blocks
+    must keep that name; a field that takes only some of them gets its own."""
+
+    def field(*providers: str) -> CredentialsFieldInfo:
+        return CredentialsFieldInfo(
+            credentials_provider=frozenset(providers),
+            credentials_types=frozenset({"api_key"}),
+        )
+
+    saved_name = "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0"
+    original = saved_name.split("-")
+
+    combined = CredentialsFieldInfo.combine(
+        (field(*original, "xai", "added_later"), "all"),
+    )
+    assert set(combined) == {f"{saved_name}_api_key_credentials"}
+
+    partial = CredentialsFieldInfo.combine((field("openai", "xai"), "partial"))
+    assert set(partial) == {"openai-xai_api_key_credentials"}
