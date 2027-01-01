@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 
@@ -21,20 +21,9 @@ interface Props
  *  for the others. That outlives the block it is opened from: while a new
  *  connection is given away, it is the person's own for a moment. */
 export function RunConnection({ types, ...picker }: Props) {
-  const { place, provider, scopes, connections, selected, onSelect } = picker;
+  const { place, provider, scopes } = picker;
   const [receiver, setReceiver] = useState<ConnectOwner | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [givenID, setGivenID] = useState<string | null>(null);
-  const isListed = connections.some(({ id }) => id === givenID);
-
-  useEffect(
-    function useTheGivenOne() {
-      if (!givenID || !isListed) return;
-      setGivenID(null);
-      if (selected?.id !== givenID) onSelect(givenID);
-    },
-    [givenID, isListed, selected?.id, onSelect],
-  );
 
   return (
     <>
@@ -55,7 +44,6 @@ export function RunConnection({ types, ...picker }: Props) {
           scopes={scopes}
           isOpen={isConnecting}
           onClose={() => setIsConnecting(false)}
-          onServes={setGivenID}
         />
       ) : null}
     </>

@@ -24,8 +24,6 @@ interface Props {
   scopes: string[] | undefined;
   isOpen: boolean;
   onClose: () => void;
-  /** It serves here. */
-  onServes: (credentialID: string) => void;
 }
 
 /** Connects a service a workflow needs for its team or the organization. */
@@ -37,7 +35,6 @@ export function ConnectForOthers({
   scopes,
   isOpen,
   onClose,
-  onServes,
 }: Props) {
   function handleGiven(
     credential: CredentialsMetaResponse,
@@ -76,7 +73,6 @@ export function ConnectForOthers({
       description: "This workflow can run with it.",
       variant: "success",
     });
-    onServes(credential.id);
   }
 
   return (

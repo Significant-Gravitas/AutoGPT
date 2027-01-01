@@ -78,6 +78,8 @@ interface Workflow {
   made?: Partial<SharedCredentialMeta>;
   /** Before the team's list is answered once it was given. */
   beforeGivenIsListed?: () => Promise<void>;
+  /** The same for the person's own list, which has it until then. */
+  beforeGivenIsGone?: () => Promise<void>;
 }
 
 /** The run form of one of the team's workflows, on a server that connects and
@@ -92,6 +94,7 @@ async function openRunForm({
   isTrigger = false,
   made,
   beforeGivenIsListed,
+  beforeGivenIsGone,
 }: Workflow = {}) {
   serveTeam({ team });
   const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
@@ -122,7 +125,10 @@ async function openRunForm({
     http.get("*/api/integrations/providers/system", () =>
       HttpResponse.json([]),
     ),
-    http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
+    http.get("*/api/integrations/credentials", async () => {
+      if (gave.length > 0) await beforeGivenIsGone?.();
+      return HttpResponse.json(mine);
+    }),
     http.get("*/api/integrations/shared-credentials", async () => {
       if (isUnread)
         return HttpResponse.json({ detail: "Down" }, { status: 400 });
@@ -289,6 +295,22 @@ describe("Connecting for the team from a run", () => {
     expect(seen).toEqual([]);
   });
 
+  it("is the team's as soon as it is on the team's list", async () => {
+    let list = () => {};
+    const held = new Promise<void>((resolve) => {
+      list = resolve;
+    });
+    await openRunForm({ beforeGivenIsGone: () => held });
+    await connectKey();
+    expect(
+      await screen.findByRole("button", {
+        name: "Stripe: Design's, Sales pipeline",
+      }),
+    ).toBeDefined();
+    list();
+    await waitFor(() => expect(toastSpy).toHaveBeenCalled());
+  });
+
   it("offers only what the workflow's step can use", async () => {
     await openRunForm();
     const dialog = await openConnecting();
@@ -412,15 +434,18 @@ describe("Connecting for the team from a run", () => {
     ["the team's couldn't be read", { isUnread: true }],
     ["it is an MCP server's", { provider: "mcp", type: "oauth2" }],
     ["its host belongs to the step", { type: "host_scoped" }],
-  ] satisfies [string, Workflow][])("isn't offered where %s", async (_, workflow) => {
-    await openRunForm(workflow);
-    await screen.findByRole("button", { name: /^Connect my own/ });
-    // Until it is known what they may do.
-    await waitFor(() =>
-      expect(screen.queryByText(/Nadia Rahman can/)).toBeNull(),
-    );
-    expect(screen.queryByRole("button", { name: /^Connect for/ })).toBeNull();
-  });
+  ] satisfies [string, Workflow][])(
+    "isn't offered where %s",
+    async (_, workflow) => {
+      await openRunForm(workflow);
+      await screen.findByRole("button", { name: /^Connect my own/ });
+      // Until it is known what they may do.
+      await waitFor(() =>
+        expect(screen.queryByText(/Nadia Rahman can/)).toBeNull(),
+      );
+      expect(screen.queryByRole("button", { name: /^Connect for/ })).toBeNull();
+    },
+  );
 
   it("is off once the plan has stopped", async () => {
     servePlanStopped();
