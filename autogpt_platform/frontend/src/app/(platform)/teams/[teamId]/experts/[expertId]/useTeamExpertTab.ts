@@ -4,25 +4,46 @@ import { parseAsString, parseAsStringLiteral, useQueryStates } from "nuqs";
 export const TEAM_EXPERT_TABS = [
   "basics",
   "routines",
+  "runs",
   "workflows",
   "limits",
 ] as const;
 export type TeamExpertTab = (typeof TEAM_EXPERT_TABS)[number];
 
-const tabParser = parseAsStringLiteral(TEAM_EXPERT_TABS).withDefault("basics");
+const tabParser = parseAsStringLiteral(TEAM_EXPERT_TABS);
 
-/** The open tab, kept in the address: the back button and a copied link keep
- *  it. A tab that isn't there opens the Overview. */
+interface Within {
+  /** On Routines the one that is open, on Runs the one whose runs show. */
+  routine?: string;
+  run?: string;
+}
+
+/** The open tab and what is open in it, kept in the address: the back button
+ *  and a copied link keep them. A tab that isn't there opens the Overview. */
 export function useTeamExpertTab() {
-  const [{ tab }, setAddress] = useQueryStates(
-    { tab: tabParser, routine: parseAsString },
+  const [{ tab, routine, run }, setPlace] = useQueryStates(
+    {
+      tab: tabParser.withDefault("basics"),
+      routine: parseAsString,
+      run: parseAsString,
+    },
     { history: "push" },
   );
 
-  // What was open in a tab doesn't wait there for the next visit.
-  function openTab(value: string) {
-    void setAddress({ tab: tabParser.parse(value) ?? "basics", routine: null });
+  // What was open in one tab means nothing in the next.
+  function openTab(next: string, within: Within = {}) {
+    void setPlace({
+      tab: tabParser.parse(next) ?? "basics",
+      routine: within.routine ?? null,
+      run: within.run ?? null,
+    });
   }
 
-  return { tab, openTab };
+  return {
+    tab,
+    routine,
+    run,
+    openTab,
+    openRun: (id: string | null) => void setPlace({ run: id }),
+  };
 }
