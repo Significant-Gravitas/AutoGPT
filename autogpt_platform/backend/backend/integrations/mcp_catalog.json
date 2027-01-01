@@ -17,6 +17,21 @@
     }
   },
   {
+    "name": "mcp_7shifts",
+    "display_name": "7shifts",
+    "description": "Look up restaurant shifts, time punches, wages, staff and locations in 7shifts.",
+    "mcp_server": {
+      "server_url": "https://developers.7shifts.com/mcp",
+      "documentation_url": "https://developers.7shifts.com/docs/mcp-server",
+      "setup_instructions": "A 7shifts company admin creates an access token under Company Settings > Developer Tools > Access Tokens. Paste it here. The server only reads: it can't change shifts, punches or pay. The token has admin-level access to one company, including employee records and wages, and what it returns depends on your 7shifts plan.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "7shifts"
+    }
+  },
+  {
     "name": "mcp_aave",
     "display_name": "Aave",
     "description": "Inspect lending markets and wallet positions, and prepare unsigned transactions.",
@@ -76,7 +91,40 @@
         "oauth",
         "bearer"
       ],
-      "provider": "aiml_api"
+      "provider": "aiml_api",
+      "aliases": [
+        "aiml",
+        "ai_ml_api"
+      ],
+      "gateway": {
+        "source": "The live server's tools/list and searches, 2026-12-26",
+        "covers": "Web and news search, web page scraping and content extraction, website screenshots. Social media profiles, posts, videos and comments on TikTok, Instagram, YouTube, Reddit, X, Facebook and LinkedIn. Amazon and Walmart product data and reviews, app store reviews, Google Maps places and reviews. SEO keywords and backlinks. Stock prices, market and crypto data, company data, job listings, real estate listings, weather, air quality.",
+        "steps": {
+          "search": {
+            "tool": "jev_tool_search",
+            "arguments": {
+              "query": "<the job in plain words>",
+              "limit": 8
+            }
+          },
+          "inspect": {
+            "tool": "tools_inspect",
+            "arguments": {
+              "tool": "<id from the search>"
+            }
+          },
+          "run": {
+            "tool": "tools_run",
+            "arguments": {
+              "tool": "<id>",
+              "input": {
+                "<per its inputSchema>": "..."
+              }
+            }
+          }
+        },
+        "notes": "Runs are billed to the user's AI/ML API balance, and each jev_tool_search for a fraction of a cent. tools_search is free but matches keywords only, so give it one or two. When requires_max_cost is true, pass max_cost_usd just above the price shown. A reply with run_id is still running: poll tools_run_status. Skip a tool whose health is outage."
+      }
     }
   },
   {
@@ -222,6 +270,30 @@
     }
   },
   {
+    "name": "mcp_apicbase",
+    "display_name": "Apicbase",
+    "description": "Look up and update recipes, ingredients, menus, stock, purchase orders, sales and food safety tasks in Apicbase.",
+    "mcp_server": {
+      "documentation_url": "https://developers.apicbase.com/docs/mcp",
+      "setup_instructions": "Choose Australia if your Apicbase library is in the Australian region, otherwise choose Europe. To check, open Library Settings → API Settings in Apicbase. Then sign in with your Apicbase login and allow access. Otto works in the library you have open in Apicbase, so check it before you ask for a change. Otto can do whatever your Apicbase user can, including changing and deleting live records.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "Europe",
+          "url": "https://mcp.apicbase.com/mcp"
+        },
+        {
+          "label": "Australia",
+          "url": "https://mcp.au1.apicbase.com/mcp"
+        }
+      ],
+      "icon_id": "apicbase"
+    }
+  },
+  {
     "name": "mcp_apify",
     "display_name": "Apify",
     "description": "Discover and run scraping and extraction Actors, and read their results.",
@@ -293,6 +365,22 @@
     }
   },
   {
+    "name": "mcp_asana",
+    "display_name": "Asana",
+    "description": "Search, create and update tasks, projects and portfolios, and post comments and status updates.",
+    "mcp_server": {
+      "server_url": "https://mcp.asana.com/v2/mcp",
+      "documentation_url": "https://developers.asana.com/docs/using-asanas-mcp-server",
+      "setup_instructions": "Sign in to Asana and allow access. The connection can see and change everything your Asana account can, in every workspace you belong to. If an admin of an Enterprise+ or Legacy Enterprise workspace has blocked the app, Asana asks you to request access when you sign in.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "asana",
+      "provider": "asana"
+    }
+  },
+  {
     "name": "mcp_atlan",
     "display_name": "Atlan",
     "description": "Search governed metadata, lineage, glossary terms, and supported catalog actions.",
@@ -356,6 +444,44 @@
     }
   },
   {
+    "name": "mcp_avalara_avatax",
+    "display_name": "Avalara AvaTax",
+    "description": "Calculate sales tax, look up, refund or void recorded sales, check where you need to collect tax, and validate addresses in AvaTax.",
+    "mcp_server": {
+      "server_url": "https://mcp.avalara.com/avatax",
+      "documentation_url": "https://developer.avalara.com/mcp-servers/avatax/",
+      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "avalara_mcp",
+        "offline_access"
+      ],
+      "icon_id": "avalara"
+    }
+  },
+  {
+    "name": "mcp_avalara_exemption_certificates",
+    "display_name": "Avalara Exemption Certificates",
+    "description": "Find, add and update buyers' sales tax exemption certificates, see which have expired, and ask buyers for new ones.",
+    "mcp_server": {
+      "server_url": "https://mcp.avalara.com/ecm",
+      "documentation_url": "https://developer.avalara.com/mcp-servers/exemption-certificate-management/",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "avalara_mcp",
+        "offline_access"
+      ],
+      "icon_id": "avalara"
+    }
+  },
+  {
     "name": "mcp_aws_databases",
     "display_name": "AWS Knowledge",
     "description": "Search AWS documentation and guidance for AWS Agents, AWS Databases, AWS Deployments, and AWS Amplify.",
@@ -382,6 +508,42 @@
       "auth_methods": [
         "bearer"
       ]
+    }
+  },
+  {
+    "name": "mcp_bigcommerce",
+    "display_name": "BigCommerce",
+    "description": "Manage products, prices, stock and promotions, look up orders, and refund orders in your BigCommerce store.",
+    "mcp_server": {
+      "server_url": "https://api.bigcommerce.com/mcp",
+      "documentation_url": "https://docs.bigcommerce.com/developer/api-reference/mcp/store-management",
+      "setup_instructions": "First, the store owner opens Settings → API and MCP → MCP in BigCommerce, turns on Management MCP, accepts its terms, and gives your user access to products, inventory, orders, promotions or store details. Everyone starts with no access. Then sign in and choose your store. Price and stock changes affect your live store. With Orders set to modify, refunds send real money back and can't be undone. BigCommerce offers this as early access.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "bigcommerce"
+    }
+  },
+  {
+    "name": "mcp_basecamp",
+    "display_name": "Basecamp",
+    "description": "Find and update projects, to-dos, messages, cards, calendar events, files and check-ins in Basecamp.",
+    "mcp_server": {
+      "server_url": "https://mcp.basecamp.com/mcp",
+      "documentation_url": "https://basecamp.com/ai",
+      "setup_instructions": "Included with every Basecamp account. Sign in, pick the Basecamp account to connect, and choose Read-only access or Full access. The connection sees only what you can see. With full access, messages, comments and to-dos are posted as you, and people on the project can see them.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp",
+        "read",
+        "full",
+        "offline_access"
+      ],
+      "icon_id": "basecamp"
     }
   },
   {
@@ -443,6 +605,65 @@
         "bearer"
       ],
       "icon_id": "brex"
+    }
+  },
+  {
+    "name": "mcp_buddy_punch",
+    "display_name": "Buddy Punch",
+    "description": "Look up employees, schedules and time cards, punch employees in and out, manage shifts and approve time cards in Buddy Punch.",
+    "mcp_server": {
+      "server_url": "https://api2.buddypunch.com/mcp",
+      "documentation_url": "https://docs.buddypunch.com/en/articles/15925391-how-to-connect-buddy-punch-to-claude-ai-assistant",
+      "setup_instructions": "You need a Buddy Punch administrator account on a Pro, Advanced or Enterprise plan, or an active trial of one. Sign in and choose which permissions to allow. Punches, time entries and approved time cards change your employees' real hours, which can affect their pay.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "employees:read",
+        "employees:write",
+        "punches:read",
+        "punches:write",
+        "locations:read",
+        "locations:write",
+        "departmentcodes:read",
+        "departmentcodes:write",
+        "positions:read",
+        "positions:write",
+        "payperiods:read",
+        "payperiods:write",
+        "timecards:read",
+        "timecards:write",
+        "groups:read",
+        "groups:write",
+        "geofences:read",
+        "geofences:write",
+        "pto:read",
+        "pto:write",
+        "timeentries:read",
+        "timeentries:write",
+        "shifts:read",
+        "shifts:write",
+        "compliancerules:read",
+        "compliancerules:write",
+        "offline_access"
+      ],
+      "icon_id": "buddy_punch"
+    }
+  },
+  {
+    "name": "mcp_bsport",
+    "display_name": "bsport",
+    "description": "Look up classes, bookings, clients, passes and subscriptions for your studio, and book or cancel clients, record attendance and add notes.",
+    "mcp_server": {
+      "server_url": "https://public.production.bsport.io/mcp",
+      "documentation_url": "https://api-docs.production.bsport.io/guides/09-connect-ai-assistants-with-mcp.html",
+      "setup_instructions": "Sign in with a bsport Owner or Admin login. You need the Build, Engage or Elevate plan. Your plan decides whether Otto can only read or can also make changes, and some plans have a monthly limit. Booking changes affect real clients.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "bsport"
     }
   },
   {
@@ -521,6 +742,24 @@
         "bearer"
       ],
       "icon_id": "chargebee"
+    }
+  },
+  {
+    "name": "mcp_cisco_meraki",
+    "display_name": "Cisco Meraki",
+    "description": "Check Meraki networks, devices, clients, uplinks and security events from the Meraki Dashboard.",
+    "mcp_server": {
+      "server_url": "https://mcp.meraki.com/mcp",
+      "documentation_url": "https://developer.cisco.com/meraki/api-v1/mcp-server/",
+      "setup_instructions": "In the Meraki Dashboard, open Organization > API & Webhooks and generate an API key, then paste it here. The server only reads. Cisco recommends a key from an admin account with read-only Dashboard access. It works with accounts on meraki.com, not with federal, GovCloud or localized Meraki dashboards.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "cisco_meraki",
+      "aliases": [
+        "meraki"
+      ]
     }
   },
   {
@@ -619,7 +858,10 @@
       "auth_methods": [
         "oauth"
       ],
-      "icon_id": "composio"
+      "icon_id": "composio",
+      "gateway": {
+        "source": "Composio's docs only, not checked against the live server, 2026-12-26"
+      }
     }
   },
   {
@@ -821,6 +1063,81 @@
     }
   },
   {
+    "name": "mcp_depot",
+    "display_name": "Depot",
+    "description": "Find out why a CI run or container build failed, read its logs, retry CI runs, and check build usage in Depot.",
+    "mcp_server": {
+      "server_url": "https://mcp.depot.dev/mcp",
+      "documentation_url": "https://depot.dev/docs/mcp",
+      "setup_instructions": "Sign in with your Depot account and choose the organization to connect. Otto works in that organization and can also start, cancel, and retry CI runs and change projects.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "depot"
+    }
+  },
+  {
+    "name": "mcp_detrack",
+    "display_name": "Detrack",
+    "description": "Look up and count deliveries, check job statuses, drivers and vehicles in Detrack, and change job, delivery and PDF settings or the company logo if Detrack has turned on changes for your account.",
+    "mcp_server": {
+      "server_url": "https://mcp.detrack.com",
+      "documentation_url": "https://help.detrack.com/en/articles/15250132-how-to-connect-to-the-detrack-mcp-on-claude",
+      "setup_instructions": "You need a Detrack account on the Advanced plan. This connection is in beta, so ask Detrack support to enable it for your account if you can't connect. By default it can only look things up, for up to 30 days of jobs at a time. Detrack support can turn on changes to settings and the company logo, or allow a longer period; disconnect and reconnect after they do.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "detrack"
+    }
+  },
+  {
+    "name": "mcp_dext",
+    "display_name": "Dext",
+    "description": "Ask about your accounting practice's clients: client lists, time spent, money owed, bank balances, financial snapshots and UK tax estimates.",
+    "mcp_server": {
+      "server_url": "https://app.dext.com/mcp",
+      "documentation_url": "https://help.dext.com/en/articles/822443-how-do-i-add-the-dext-ai-connector-to-my-workspace-as-an-it-admin",
+      "setup_instructions": "For accounting and bookkeeping practices. Sign in with your Dext practice login and choose your practice. Dext Business accounts can't connect, and your practice must be eligible for Dext's AI Connector. Dext lets each practice account connect one AI workspace, so disconnect any other AI tool in Dext first. Access is read-only, and some answers are only for practice or client admins.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dext"
+    }
+  },
+  {
+    "name": "mcp_dial",
+    "display_name": "Dial",
+    "description": "Send and read SMS, iMessage and WhatsApp messages, place AI voice calls and read their transcripts, and manage phone numbers, group chats and webhooks.",
+    "mcp_server": {
+      "server_url": "https://getdial.ai/mcp",
+      "documentation_url": "https://docs.getdial.ai/integrations/tools/mcp",
+      "setup_instructions": "Sign in to Dial with your email and approve access, or create an account from the same page. You need a Dial number to send messages or place calls. Numbers, messages and calls are paid from your Dial credit, and texting US numbers by SMS needs carrier (10DLC) registration, which has a fee. Messages and calls reach real people.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dial"
+    }
+  },
+  {
+    "name": "mcp_doorloop",
+    "display_name": "DoorLoop",
+    "description": "Look up tenants, leases, balances and work orders, update records, post charges, and email or text tenants, owners and vendors from DoorLoop.",
+    "mcp_server": {
+      "server_url": "https://app.doorloop.com/mcp",
+      "documentation_url": "https://support.doorloop.com/en/articles/17890343-connect-doorloop-to-your-ai-assistant-mcp",
+      "setup_instructions": "Sign in to DoorLoop and keep every permission selected, because Otto can't use an area you leave out. Your company must have finished business verification in DoorLoop, and your DoorLoop role limits what Otto can do. Each DoorLoop user can connect one AI tool at a time, so connecting here disconnects any other. Reconnect every 30 days. Emails and texts reach real people, texts use your communication credits, and deleting a file can't be undone. Otto can record payments but can't take or send money.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "doorloop"
+    }
+  },
+  {
     "name": "mcp_drata",
     "display_name": "Drata",
     "description": "Review compliance controls, evidence, monitoring tests, policies and personnel, and manage risks, evidence and vendor records.",
@@ -849,6 +1166,108 @@
     }
   },
   {
+    "name": "mcp_efax",
+    "display_name": "eFax",
+    "description": "Send faxes, check their delivery status, and list and download faxes sent or received.",
+    "mcp_server": {
+      "server_url": "https://mcp.efax.com/mcp",
+      "documentation_url": "https://www.efax.com/integrations/fax-api",
+      "setup_instructions": "Requires an eFax Business plan with the eFax API add-on. In the eFax Web Portal, open API Settings, create an API credential and paste it here. The credential expires after 60 to 180 days, so create a new one and reconnect before then. Faxes go to real recipients and bill on your eFax plan. Each request is limited to 1 MiB, documents included.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "efax"
+    }
+  },
+  {
+    "name": "mcp_ergo_next",
+    "display_name": "ERGO NEXT Insurance",
+    "description": "Check whether ERGO NEXT insures a type of US small business and get a starting price for its cover.",
+    "mcp_server": {
+      "server_url": "https://quote-mcp.nextinsurance.com/mcp",
+      "documentation_url": "https://www.nextinsurance.com/mcp/",
+      "setup_instructions": "No account or key is needed. The details you give about the business, such as its trade, ZIP code, staff and revenue, go to ERGO NEXT to price the cover. It quotes general liability, workers' compensation, business owner's, professional liability and tools cover for US businesses. It can't buy a policy or open an existing one: you finish the quote on nextinsurance.com.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "none"
+      ],
+      "icon_id": "ergo_next",
+      "aliases": [
+        "next_insurance"
+      ]
+    }
+  },
+  {
+    "name": "mcp_dsers",
+    "display_name": "DSers",
+    "description": "Find dropshipping products and suppliers, import and price products, publish them to your store, and manage supplier orders and tracking.",
+    "mcp_server": {
+      "server_url": "https://ai.dsers.com/mcp",
+      "documentation_url": "https://www.dsers.com/mcp-server",
+      "setup_instructions": "Sign in to DSers and approve access. You need the Advanced, Pro or Enterprise plan. Each plan has a daily limit, and some AI features use your DSers AI Credits. Publishing products, placing or cancelling supplier orders, and sending tracking updates affect your live store and real customers. DSers calls this a beta.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dsers"
+    }
+  },
+  {
+    "name": "mcp_duda",
+    "display_name": "Duda",
+    "description": "Build and edit Duda websites, blogs, online stores and booking pages, check site visits and form entries, and run email campaigns.",
+    "mcp_server": {
+      "documentation_url": "https://developer.duda.co/docs/duda-mcp-server",
+      "setup_instructions": "Choose the address where you sign in to Duda, then sign in and approve access. If you use neither, choose Custom URL and paste the MCP server URL from your Duda Account Settings. Your Duda plan decides what's available: managing client accounts needs Team, publishing a site needs a Custom plan, and email campaigns need Marketing Automation. Duda calls this feature a beta. Changes can reach live sites, and campaigns go to real contacts.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "my.duda.co",
+          "url": "https://mcp.duda.co/mcp"
+        },
+        {
+          "label": "my.eu.duda.co (EU)",
+          "url": "https://mcp.eu.duda.co/mcp"
+        }
+      ],
+      "icon_id": "duda"
+    }
+  },
+  {
+    "name": "mcp_egnyte",
+    "display_name": "Egnyte",
+    "description": "Search, read and summarize files in Egnyte, upload files, add comments and create share links.",
+    "mcp_server": {
+      "server_url": "https://mcp-server.egnyte.com/mcp",
+      "documentation_url": "https://helpdesk.egnyte.com/hc/en-us/articles/43305899030797-Egnyte-MCP-Server-Overview",
+      "setup_instructions": "You need the Essential, Elite or Ultimate plan, or Platform Enterprise or Enterprise Lite with the AI add-on. An Egnyte admin must first open Settings → AI → MCP Server, allow external LLM clients, and add AutoGPT as an allowed app with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback (on a self-hosted AutoGPT, your own web address followed by /auth/integrations/mcp_callback). Then enter your company's Egnyte domain on Egnyte's sign-in page and sign in. Otto sees only the files you can open in Egnyte. A share link can let people outside your company open a file.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "egnyte"
+    }
+  },
+  {
+    "name": "mcp_dubsado",
+    "display_name": "Dubsado",
+    "description": "Look up leads, projects, clients, contracts, invoices, tasks and appointments in Dubsado. Read-only.",
+    "mcp_server": {
+      "server_url": "https://app.dubsado.com/api/mcp",
+      "documentation_url": "https://help.dubsado.com/en/articles/18440676-connect-dubsado-to-claude-and-chatgpt",
+      "setup_instructions": "You need to be an owner or admin of a Dubsado workspace on a Starter or Premier plan; trials can't connect. Sign in and choose which workspaces to share. Dubsado offers this as a beta, and not every account has it yet: if you see \"Connection request expired\" after signing in, yours isn't included. Nothing in Dubsado can be changed or sent.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dubsado"
+    }
+  },
+  {
     "name": "mcp_evernote",
     "display_name": "Evernote",
     "description": "Search, create and edit notes, and organize notebooks, Spaces, tags, tasks and attachments.",
@@ -861,6 +1280,29 @@
         "oauth"
       ],
       "icon_id": "evernote"
+    }
+  },
+  {
+    "name": "mcp_fathom_finance",
+    "display_name": "Fathom (finance)",
+    "description": "Ask about profit and loss, balance sheets, cash flow and KPIs across the companies you track in Fathom, the financial reporting tool, and queue its reports.",
+    "mcp_server": {
+      "server_url": "https://api.fathom.dev/mcp",
+      "documentation_url": "https://support.fathomhq.com/en/articles/18554804-use-oauth-to-connect-to-fathom-s-mcp-server",
+      "setup_instructions": "This is Fathom from fathomhq.com, not the Fathom meeting recorder. It's included in the Pro and Portfolio plans. Sign in with your Fathom email and password (single sign-on isn't supported) and choose an organization. Admins can connect right away; anyone else needs an admin to turn on their Fathom MCP permission. Or paste a personal access token, which lasts up to 90 days. The connection can't change your financial data.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "oauth_scopes": [
+        "connect-mcp",
+        "offline_access"
+      ],
+      "aliases": [
+        "fathomhq"
+      ],
+      "icon_id": "fathom_finance"
     }
   },
   {
@@ -914,6 +1356,39 @@
     }
   },
   {
+    "name": "mcp_flexport",
+    "display_name": "Flexport",
+    "description": "Track shipments, compare freight rates, ask for quotes and book freight with Flexport.",
+    "mcp_server": {
+      "server_url": "https://mcp.flexport.com/mcp",
+      "documentation_url": "https://github.com/flexport/client-mcp-plugins",
+      "setup_instructions": "A Flexport admin must first turn on MCP for your company at https://app.flexport.com/integrations/mcp-connection. Then sign in with your Flexport account. Your Flexport role decides what you can do. Bookings and rate requests are real and can't be undone from here.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "flexport"
+    }
+  },
+  {
+    "name": "mcp_follow_up_boss",
+    "display_name": "Follow Up Boss",
+    "description": "Look up contacts, deals, tasks and appointments, see which leads need a follow-up, and draft texts and emails in Follow Up Boss.",
+    "mcp_server": {
+      "server_url": "https://fub-mcp.zillow.com",
+      "documentation_url": "https://docs.followupboss.com/docs/fub-mcp-getting-started",
+      "setup_instructions": "First, a Follow Up Boss owner or admin turns on Enable MCP under Admin → MCP Settings. Then sign in with your own Follow Up Boss login. Follow Up Boss asks you to confirm changes on a review card, which AutoGPT doesn't show, so use this to look things up and write drafts, and save changes in Follow Up Boss.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "follow_up_boss",
+      "aliases": [
+        "fub"
+      ]
+    }
+  },
+  {
     "name": "mcp_found",
     "display_name": "Found",
     "description": "Review balances, transactions and bookkeeping records and prepare invoice or contact changes.",
@@ -963,6 +1438,23 @@
     }
   },
   {
+    "name": "mcp_gleantap",
+    "display_name": "Gleantap",
+    "description": "Look up members and leads, build contact lists, send emails, texts and campaigns, answer conversations, and manage follow-ups and appointments for gyms, studios and other local businesses.",
+    "mcp_server": {
+      "server_url": "https://mcp.gleantap.com/mcp",
+      "documentation_url": "https://help.gleantap.com/use-gleantap-with-ai-assistants",
+      "setup_instructions": "Your Gleantap account needs the Agentic MCP Server add-on, which costs extra on every plan. Sign in, choose which workrooms (locations) to share, and approve the permissions you need. Or paste an API Secret from Settings → API, which opens every workroom. There is no practice mode: messages and campaigns reach real customers right away, and sends, deletes and contact merges can't be undone.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "oauth_request_all_scopes": true,
+      "icon_id": "gleantap"
+    }
+  },
+  {
     "name": "mcp_godaddy",
     "display_name": "GoDaddy",
     "description": "Search domains, review store orders, and manage your GoDaddy store's products, inventory and collections.",
@@ -1008,6 +1500,37 @@
     }
   },
   {
+    "name": "mcp_gorilladesk",
+    "display_name": "GorillaDesk",
+    "description": "Look up customers, jobs, schedules, estimates, invoices and payments for a pest control, lawn care or other field service business, and create customers, estimates, jobs and invoices.",
+    "mcp_server": {
+      "server_url": "https://api.gorilladesk.com/mcp/v1",
+      "documentation_url": "https://api.gorilladesk.com/mcp/v1/docs",
+      "setup_instructions": "Sign in as the GorillaDesk account owner or an admin, then choose what can be read and created. Or paste an API key from your GorillaDesk settings, which can only look things up. Nothing can be edited, deleted, refunded or sent. New records are real: a new job makes a lead or inactive customer active, and your GorillaDesk automations, such as customer reminders, apply to it.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "gorilladesk"
+    }
+  },
+  {
+    "name": "mcp_gorgias",
+    "display_name": "Gorgias",
+    "description": "Search and answer customer support tickets, manage macros, rules and help articles, and review response times and satisfaction in Gorgias.",
+    "mcp_server": {
+      "server_url": "https://mcp.gorgias.com/mcp",
+      "documentation_url": "https://helpcenter.gorgias.com/en-US/connect-your-ai-assistant-to-the-gorgias-mcp-6310546",
+      "setup_instructions": "Works on every Gorgias Helpdesk plan. On the sign-in page, enter the first part of your Gorgias web address (for your-brand.gorgias.com, enter your-brand), then sign in and authorize access. Your Gorgias role decides what you can do. Ticket replies and some macros send messages to customers, and turning on a rule or publishing guidance takes effect right away.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "gorgias"
+    }
+  },
+  {
     "name": "mcp_granola",
     "display_name": "Granola",
     "description": "Search meeting notes, transcripts, folders, and related context.",
@@ -1020,6 +1543,21 @@
         "oauth"
       ],
       "icon_id": "granola"
+    }
+  },
+  {
+    "name": "mcp_greenhouse",
+    "display_name": "Greenhouse",
+    "description": "Search candidates, jobs, applications and scorecards in Greenhouse Recruiting, and add notes or move candidates if your admin allows it.",
+    "mcp_server": {
+      "server_url": "https://mcp.greenhouse.io/mcp",
+      "documentation_url": "https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools",
+      "setup_instructions": "You need the Greenhouse Recruiting Core, Plus or Pro plan. A Greenhouse Site Admin must first open Dev Center → MCP Access, add AutoGPT on the Clients tab with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback (on a self-hosted AutoGPT, your own web address followed by /auth/integrations/mcp_callback), and choose what Otto can use. Without that choice, access is read-only. Then sign in with your Greenhouse email. If the admin changes what's allowed later, disconnect and connect again. Changes update real candidates' records. Greenhouse has this in beta, so ask your account team about access and pricing.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "greenhouse"
     }
   },
   {
@@ -1053,6 +1591,24 @@
     }
   },
   {
+    "name": "mcp_helium_10",
+    "display_name": "Helium 10",
+    "description": "Research Amazon products, keywords and competitors, check your profits and ad results, and change ad bids, budgets and campaign status.",
+    "mcp_server": {
+      "server_url": "https://mcp.helium10.com/mcp",
+      "documentation_url": "https://kb.helium10.com/hc/en-us/articles/51580564409883-Getting-Started-with-Helium-10-MCP",
+      "setup_instructions": "You need a Helium 10 Diamond plan or higher, which has a monthly limit on calls. Sign in with your Helium 10 account; if you're a sub-user, the account owner must first turn on your MCP access in Access Management. Ad changes go to your live Amazon and Walmart campaigns and affect what you spend. Helium 10's support team only helps with Claude, ChatGPT and Cursor.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "aliases": [
+        "helium10"
+      ],
+      "icon_id": "helium_10"
+    }
+  },
+  {
     "name": "mcp_higgsfield",
     "display_name": "Higgsfield",
     "description": "Generate images and videos with Higgsfield's AI models.",
@@ -1065,6 +1621,21 @@
         "oauth"
       ],
       "icon_id": "higgsfield"
+    }
+  },
+  {
+    "name": "mcp_highergov",
+    "display_name": "HigherGov",
+    "description": "Search federal, state and local government contract opportunities, awards, grants and contractors.",
+    "mcp_server": {
+      "server_url": "https://www.highergov.com/mcp",
+      "documentation_url": "https://docs.highergov.com/import-and-export/highergov-mcp",
+      "setup_instructions": "Requires a HigherGov subscription. A HigherGov admin selects the gear icon, then API > Generate Key. Copy the key right away, because it's shown once, and paste it here. The server only reads. Each subscription includes 10,000 records a month, shared with the HigherGov API.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "highergov"
     }
   },
   {
@@ -1113,6 +1684,21 @@
     }
   },
   {
+    "name": "mcp_honeybook",
+    "display_name": "HoneyBook",
+    "description": "Look up projects, clients, invoices, contracts and questionnaires, and create projects or update client details in HoneyBook.",
+    "mcp_server": {
+      "server_url": "https://mcp.api.honeybook.com/mcp",
+      "documentation_url": "https://help.honeybook.com/en/articles/16381018-set-up-the-honeybook-connector",
+      "setup_instructions": "Sign in with your HoneyBook login and approve access. Changes happen at once, with no preview or undo, and a file sent to a client can't be pulled back.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "honeybook"
+    }
+  },
+  {
     "name": "mcp_hospitable",
     "display_name": "Hospitable",
     "description": "Check bookings, calendars and payouts, manage reservations and property tasks, and message guests.",
@@ -1157,6 +1743,21 @@
         "oauth"
       ],
       "icon_id": "ignition"
+    }
+  },
+  {
+    "name": "mcp_imanage",
+    "display_name": "iManage",
+    "description": "Search and read documents and workspaces, create workspaces and folders, and upload, move or update documents in iManage Work.",
+    "mcp_server": {
+      "server_url": "https://cloudimanage.com/mcp/work",
+      "documentation_url": "https://docs.imanage.com/ai/mcpserver-admin-help/en-US/Selecting_or_adding_MCP_clients.html",
+      "setup_instructions": "For iManage Work at cloudimanage.com; it isn't available for imanage.work. An iManage administrator must first add your AutoGPT web address (https://platform.agpt.co on AutoGPT Cloud) in iManage Control Center under Extensions → MCP Settings → MCP Clients. Then sign in to iManage and approve access. You can reach only the documents your iManage account can.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "imanage"
     }
   },
   {
@@ -1216,6 +1817,21 @@
         "oauth"
       ],
       "icon_id": "jibble"
+    }
+  },
+  {
+    "name": "mcp_jobtread",
+    "display_name": "JobTread",
+    "description": "Look up jobs, budgets and schedules, draft estimates, and create or update job records in JobTread.",
+    "mcp_server": {
+      "server_url": "https://api.jobtread.com/mcp",
+      "documentation_url": "https://www.jobtread.com/integrations/ai-connector",
+      "setup_instructions": "Sign in to JobTread and approve access. The connection acts as you, with your JobTread permissions. Changes take effect at once and can't be undone, and proposals, invoices and messages can reach your customers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "jobtread"
     }
   },
   {
@@ -1326,6 +1942,30 @@
     }
   },
   {
+    "name": "mcp_lawcus",
+    "display_name": "Lawcus",
+    "description": "Look up matters, contacts, leads, tasks and reports, log time, and create and send invoices in Lawcus.",
+    "mcp_server": {
+      "documentation_url": "https://support.lawcus.com/en/articles/18570547-how-to-connect-lawcus-to-claude-and-chatgpt-using-mcp",
+      "setup_instructions": "You need the Lawcus Elite plan. Choose the region where your Lawcus account is hosted, sign in, select one firm and approve access. If your firm limits sign-in by IP address, an admin must turn on Exempt AI assistants (MCP) from this IP list for your role. The connection has your Lawcus permissions and can send invoices to clients and record account transactions.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "US",
+          "url": "https://mcp.us.lawcus.com/mcp"
+        },
+        {
+          "label": "EU",
+          "url": "https://mcp.eu.lawcus.com/mcp"
+        }
+      ],
+      "icon_id": "lawcus"
+    }
+  },
+  {
     "name": "mcp_lawnpro",
     "display_name": "LawnPro",
     "description": "Look up customers, schedules, estimates and invoices, and request changes to visits or customer communications.",
@@ -1353,6 +1993,21 @@
         "oauth"
       ],
       "icon_id": "lili"
+    }
+  },
+  {
+    "name": "mcp_limble",
+    "display_name": "Limble CMMS",
+    "description": "Review maintenance work orders, assets, schedules and parts inventory in Limble.",
+    "mcp_server": {
+      "server_url": "https://mcp.limblecmms.com/mcp",
+      "documentation_url": "https://help.limblecmms.com/en/articles/12902567-limble-mcp-user-setup-guide",
+      "setup_instructions": "Requires a Limble plan with API access. A Limble Super User opens Settings > Configuration > API Keys, selects Add, and copies the Client ID and Client Secret. The secret is shown once. Paste the Base64 of ClientID:ClientSecret here. The server only reads, and the key covers every location in the account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "basic"
+      ],
+      "icon_id": "limble"
     }
   },
   {
@@ -1407,6 +2062,21 @@
     }
   },
   {
+    "name": "mcp_magicplan",
+    "display_name": "magicplan",
+    "description": "Read floor plans, measurements, moisture readings, photos and estimates, and build scopes of work and contents lists in magicplan.",
+    "mcp_server": {
+      "server_url": "https://cloud.magicplan.app/mcp",
+      "documentation_url": "https://apidocs.magicplan.app/guide/magicplan-mcp",
+      "setup_instructions": "Have your workspace's Customer ID and API key ready; they're in magicplan's workspace settings under API & Integrations, and your workspace administrator can get them for you. Enter both on the magicplan page that opens. The connection covers the whole workspace, not just your own projects, and can change or delete scope and contents items.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "magicplan"
+    }
+  },
+  {
     "name": "mcp_mailchimp",
     "display_name": "Mailchimp",
     "description": "Review campaign reports, audiences and segments, draft campaigns, and send test emails or schedule campaigns in Mailchimp.",
@@ -1419,6 +2089,25 @@
         "oauth"
       ],
       "icon_id": "mailchimp"
+    }
+  },
+  {
+    "name": "mcp_maintainx",
+    "display_name": "MaintainX",
+    "description": "Look up work orders, work requests, maintenance plans, assets, parts, locations, vendors and purchase orders in MaintainX. Read-only.",
+    "mcp_server": {
+      "server_url": "https://mcp.maintainx.com/mcp",
+      "documentation_url": "https://help.getmaintainx.com/build/mcp/connect",
+      "setup_instructions": "Your MaintainX plan must include MaintainX Assist. Sign in and select Allow Access. You can look up only what your MaintainX account can see, and nothing can be changed. The connection lasts 90 days, then you sign in again. MaintainX offers this as a beta.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp:read",
+        "offline_access"
+      ],
+      "icon_id": "maintainx"
     }
   },
   {
@@ -1582,6 +2271,22 @@
     }
   },
   {
+    "name": "mcp_moz_local",
+    "display_name": "Moz Local",
+    "description": "Review and manage your business locations and listings, and report on how they perform, in Moz Local.",
+    "mcp_server": {
+      "server_url": "https://api.moz.com/mcp/v1/local",
+      "documentation_url": "https://moz.com/api/docs/guides/mcp-servers",
+      "setup_instructions": "You need a Moz Local subscription, and while Moz offers this as a beta, only the Moz account owner can connect. Sign in to Moz, or paste the API key from your Moz API dashboard at moz.com/api/dashboard. Moz Local publishes your business details to Google and other directories, so customers can see listing changes.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "moz_local"
+    }
+  },
+  {
     "name": "mcp_neon",
     "display_name": "Neon",
     "description": "Manage Neon Postgres projects: create databases and branches, run SQL, review query performance and apply schema migrations.",
@@ -1634,6 +2339,20 @@
     }
   },
   {
+    "name": "mcp_odoo",
+    "display_name": "Odoo",
+    "description": "Look up and report on sales, invoices, inventory, contacts and other records in your Odoo database.",
+    "mcp_server": {
+      "documentation_url": "https://www.odoo.com/documentation/20.0/applications/productivity/ai/mcp_server.html",
+      "setup_instructions": "Requires Odoo 20. Enter your Odoo address followed by /mcp, such as https://example.odoo.com/mcp. In Odoo, open My Preferences > Security > Create API Key, choose the MCP scope, and paste the key here. The key acts with your Odoo permissions and stops working on the expiry date you pick. Odoo offers only read tools at first. To allow changes, an admin turns on developer mode, opens Settings > Technical > Server Actions and selects Available in MCP on each extra tool.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "odoo"
+    }
+  },
+  {
     "name": "mcp_openseo",
     "display_name": "OpenSEO",
     "description": "Research keywords, SERPs, backlinks and competitor domains, run site audits, track rankings, and build SEO reports.",
@@ -1663,6 +2382,24 @@
         "oauth"
       ],
       "icon_id": "opsera"
+    }
+  },
+  {
+    "name": "mcp_ottimate",
+    "display_name": "Ottimate",
+    "description": "Look up invoices, vendors, spending, price changes and waiting approvals in Ottimate, formerly Plate IQ.",
+    "mcp_server": {
+      "server_url": "https://mcp.ottimate.com/mcp",
+      "documentation_url": "https://support.ottimate.com/support/solutions/articles/14000165414-ottimate-mcp-glossary-faqs",
+      "setup_instructions": "Sign in with your Ottimate login and allow access. The connection is read-only: it can't approve invoices or send payments. You see only the locations, vendors and invoices you can open in Ottimate, and new data can take about 15 minutes to appear. It's free while Ottimate has it in beta. Expect to sign in again every few weeks.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "aliases": [
+        "plate_iq"
+      ],
+      "icon_id": "ottimate"
     }
   },
   {
@@ -1813,6 +2550,52 @@
     }
   },
   {
+    "name": "mcp_projul",
+    "display_name": "Projul",
+    "description": "Look up and update clients, leads, projects, estimates, schedules and tasks in Projul.",
+    "mcp_server": {
+      "server_url": "https://connect.projul.com/mcp",
+      "documentation_url": "https://knowledge.projul.com/projul-ai-connect",
+      "setup_instructions": "A Projul account owner or administrator creates a key under Settings → Projul AI Connect: Read to look things up, or Read-Write to make changes too. Paste the key on the Projul page that opens when you sign in, or paste it here as a token. Deleting a client also deletes its projects, tasks, estimates and invoices. Estimates and client messages can't be sent through this connection.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "projul"
+    }
+  },
+  {
+    "name": "mcp_properly",
+    "display_name": "Properly",
+    "description": "Ask about your rental properties, bookings, cleaning jobs and the problems cleaners report in Properly.",
+    "mcp_server": {
+      "server_url": "https://platform.getproperly.com/mcp",
+      "documentation_url": "https://help.getproperly.com/en/articles/17780972-connect-an-ai-assistant-to-properly",
+      "setup_instructions": "The Properly account owner signs in and chooses whether Otto can read properties, bookings and jobs. You need the Platform Pro or Real-Time Inspection plan. Access is read-only. Answers can include guest names and property addresses, but never access codes or Wi-Fi passwords.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "properly"
+    }
+  },
+  {
+    "name": "mcp_productive",
+    "display_name": "Productive",
+    "description": "Review and update projects, tasks, deals, time entries, bookings, invoices and expenses, and run reports in Productive.",
+    "mcp_server": {
+      "server_url": "https://mcp.productive.io/mcp",
+      "documentation_url": "https://help.productive.io/en/articles/14817386-mcp-server",
+      "setup_instructions": "Sign in to Productive and choose one organization to connect. If you can't connect, ask an admin to check that Allow Productive MCP is on under Settings → AI. The connection uses your own Productive account and works on live data: it can create invoices and payments, and delete time entries and pages.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "productive"
+    }
+  },
+  {
     "name": "mcp_proposify",
     "display_name": "Proposify",
     "description": "Create proposals, manage contacts and work with saved templates.",
@@ -1843,6 +2626,36 @@
     }
   },
   {
+    "name": "mcp_quoteiq",
+    "display_name": "QuoteIQ",
+    "description": "Draft and send estimates and invoices, see what's owed and what's on the schedule, and book jobs in QuoteIQ.",
+    "mcp_server": {
+      "server_url": "https://mcp.myquoteiq.com/quoteiqMcp",
+      "documentation_url": "https://myquoteiq.com/features/mcp/",
+      "setup_instructions": "Only the QuoteIQ account owner can connect. Every plan includes this, and tools for premium features follow your plan. By default, changes also wait for your approval in QuoteIQ under Settings → Automation → MCP. Estimates, invoices, emails and texts you send reach your customers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "quoteiq"
+    }
+  },
+  {
+    "name": "mcp_qwilr",
+    "display_name": "Qwilr",
+    "description": "Find proposals and pages, see who viewed them, create and edit pages, and publish or archive them in Qwilr.",
+    "mcp_server": {
+      "server_url": "https://mcp.qwilr.com",
+      "documentation_url": "https://help.qwilr.com/article/874-qwilr-mcp",
+      "setup_instructions": "Sign in with your Qwilr login; your Qwilr role decides what you can do. Creating pages needs a Starter, Growth or Scale plan and uses your document automation credits. Publishing puts a page live. Marking a page as accepted can't be undone, and deleted pages can be restored for 30 days.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "qwilr"
+    }
+  },
+  {
     "name": "mcp_ramp",
     "display_name": "Ramp",
     "description": "Look up and manage transactions, cards, bills, reimbursements and vendors in your Ramp account, with read-only or full access.",
@@ -1855,6 +2668,21 @@
         "oauth"
       ],
       "icon_id": "ramp"
+    }
+  },
+  {
+    "name": "mcp_recharge",
+    "display_name": "Recharge",
+    "description": "Look up subscribers, orders and subscription results for an online store that uses Recharge, skip or change upcoming orders, update or cancel subscriptions, and manage discounts.",
+    "mcp_server": {
+      "server_url": "https://mcp.rechargeapps.com/mcp",
+      "documentation_url": "https://support.getrecharge.com/hc/en-us/articles/45668908162583-Recharge-Merchant-Admin-MCP",
+      "setup_instructions": "Sign in to Recharge and approve access. Your own Recharge permissions decide what's available: for example, skipping an order needs Orders, cancelling a subscription needs Customers, and store reports need Analytics. The tools that make changes are in early access for all merchants. Changes affect real subscribers and what they are charged.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "recharge"
     }
   },
   {
@@ -1945,6 +2773,30 @@
     }
   },
   {
+    "name": "mcp_sellerboard",
+    "display_name": "Sellerboard",
+    "description": "Review sales, profit, ads, stock and refunds for your online stores, and update costs, purchase orders, ad bids or prices if you allow it.",
+    "mcp_server": {
+      "documentation_url": "https://sellerboard.com/help/connect-sellerboard-to-claude-or-chatgpt",
+      "setup_instructions": "Choose the site you sign in to: sellerboard.com for Amazon, Walmart and eBay, or sellerboard.io for Shopify. The sellerboard.com connection works on paid plans and during the trial, and the account owner must give any added user access. You choose whether to allow changes when you connect, or later in Settings → MCP Connector. Ad and repricer changes affect your live Amazon ads and prices. The sellerboard.io connection is read-only.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "sellerboard.com (Amazon, Walmart, eBay)",
+          "url": "https://mcp.sellerboard.com/mcp"
+        },
+        {
+          "label": "sellerboard.io (Shopify)",
+          "url": "https://mcp.sellerboard.io/mcp"
+        }
+      ],
+      "icon_id": "sellerboard"
+    }
+  },
+  {
     "name": "mcp_sentry",
     "display_name": "Sentry",
     "description": "Investigate errors and performance, triage issues, and inspect project context.",
@@ -1957,6 +2809,24 @@
         "oauth"
       ],
       "icon_id": "sentry"
+    }
+  },
+  {
+    "name": "mcp_servicem8",
+    "display_name": "ServiceM8",
+    "description": "Search clients and jobs, check staff availability, create and schedule jobs, add notes, and email or text clients about a job in ServiceM8.",
+    "mcp_server": {
+      "server_url": "https://api.servicem8.com/mcp",
+      "documentation_url": "https://support.servicem8.com/help-center/tips-trick-more/more/how-to-connect-servicem8-to-chatgpt-with-mcp",
+      "setup_instructions": "Sign in with a ServiceM8 account that has permission to authorize access, and approve it. Bookings and job status changes are live in ServiceM8, and emails and texts sent from a job reach your customers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp"
+      ],
+      "icon_id": "servicem8"
     }
   },
   {
@@ -2094,6 +2964,21 @@
     }
   },
   {
+    "name": "mcp_stax",
+    "display_name": "Stax",
+    "description": "Take and refund payments, and manage customers, invoices and transactions in Stax Pay.",
+    "mcp_server": {
+      "server_url": "https://docs.staxpayments.com/mcp",
+      "documentation_url": "https://docs.staxpayments.com/docs/mcp",
+      "setup_instructions": "In Stax Pay, open Apps > API Keys > Launch, select New Key and give it a role limited to what you need. Copy the key and paste it here. A key from your live account moves real money: it can charge cards and issue refunds. To try it out first, switch to your sandbox account before you create the key.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "stax"
+    }
+  },
+  {
     "name": "mcp_stripe",
     "display_name": "Stripe",
     "description": "Inspect Stripe customers, invoices, subscriptions, and payments, and use permitted account operations.",
@@ -2178,6 +3063,21 @@
     }
   },
   {
+    "name": "mcp_synder",
+    "display_name": "Synder",
+    "description": "Check accounting syncs and failed transactions, reconcile payouts, pull reports, and sync or roll back entries in your books.",
+    "mcp_server": {
+      "server_url": "https://mcp.synder.com/mcp",
+      "documentation_url": "https://synder.com/help/connect-your-ai-assistant-to-synder-mcp/",
+      "setup_instructions": "Sign in to Synder and choose what to allow: read only, full access or your own selection. With write access, syncing, rolling back, importing and settings changes update your accounting books. You can remove access in Synder under API & MCP. If Synder adds tools later, disconnect and connect again to use them.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "synder"
+    }
+  },
+  {
     "name": "mcp_tabnine",
     "display_name": "Tabnine",
     "description": "Search enterprise repositories with the Tabnine Context Engine MCP service.",
@@ -2189,6 +3089,21 @@
         "bearer"
       ],
       "icon_id": "tabnine"
+    }
+  },
+  {
+    "name": "mcp_tabs",
+    "display_name": "Tabs",
+    "description": "Ask about client accounts, contracts, invoices, payments, recurring revenue and cash forecasts in Tabs.",
+    "mcp_server": {
+      "server_url": "https://integrators.prod.api.tabsplatform.com/mcp",
+      "documentation_url": "https://docs.tabs.com/mcp",
+      "setup_instructions": "Sign in with your Tabs account. Access is read-only and follows your Tabs role. If you can open more than one company in Tabs, name the one you mean when you ask.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "tabs"
     }
   },
   {
@@ -2223,6 +3138,21 @@
     }
   },
   {
+    "name": "mcp_teamviewer",
+    "display_name": "TeamViewer",
+    "description": "Look up and manage devices, device groups and contacts, and create remote support sessions in TeamViewer.",
+    "mcp_server": {
+      "server_url": "https://tvone-mcp.azurewebsites.net/mcp",
+      "documentation_url": "https://www.teamviewer.com/en/global/support/knowledge-base/teamviewer-remote/teamviewer-ai/teamviewer-mcp-interface/",
+      "setup_instructions": "Sign in to TeamViewer and approve access. You need a paid TeamViewer license that includes the TeamViewer Web API. Otto can't see or control the screen in a remote session. Editing or deleting devices, groups and contacts changes your live account. The azurewebsites.net address is the one TeamViewer's own help page gives.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "teamviewer"
+    }
+  },
+  {
     "name": "mcp_tiktok_ads",
     "display_name": "TikTok for Business",
     "description": "Review TikTok Ads performance and manage campaigns, audiences, creative and budgets.",
@@ -2235,6 +3165,29 @@
         "oauth"
       ],
       "icon_id": "tiktok_ads"
+    }
+  },
+  {
+    "name": "mcp_tire_library",
+    "display_name": "Tire Library",
+    "description": "Look up tires by vehicle, size or brand, compare specs and find current manufacturer rebates in Tireweb's Tire Library catalog.",
+    "mcp_server": {
+      "server_url": "https://mcp.tireweblibrary.com",
+      "documentation_url": "https://www.tireweb.com/resources/connect-ai-assistant-tire-data",
+      "setup_instructions": "You need an active Tire Library API membership from Tireweb. Sign in with your Tire Library email and password. The connection can only look things up: it has no live stock or dealer prices and can't place orders. After about a week without use, you sign in again.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp:tools",
+        "offline_access"
+      ],
+      "icon_id": "tire_library",
+      "aliases": [
+        "tireweb",
+        "tirelibrary"
+      ]
     }
   },
   {
@@ -2254,6 +3207,40 @@
       ],
       "icon_id": "todoist",
       "provider": "todoist"
+    }
+  },
+  {
+    "name": "mcp_trainual",
+    "display_name": "Trainual",
+    "description": "Search your training content, look up people, groups and responsibilities, and check who has finished their assigned training in Trainual. Read-only.",
+    "mcp_server": {
+      "server_url": "https://mcp.trainual.com",
+      "documentation_url": "https://help.trainual.com/en/the-trainual-mcp-server",
+      "setup_instructions": "You need a Trainual Premium or Enterprise plan. Sign in to Trainual and approve access. Or paste a token: someone with Admin+ permission can create one in Trainual under My settings → MCP authentication tokens, and it works for 365 days. You can look up only what that person can see in Trainual, and nothing can be changed.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "trainual"
+    }
+  },
+  {
+    "name": "mcp_togal_ai",
+    "display_name": "Togal.AI",
+    "description": "Set up construction takeoff projects, organize and rename drawing sheets, run Togal's AI takeoff on the pages you choose, and pull quantities for bids and reports.",
+    "mcp_server": {
+      "server_url": "https://mcp.togal.ai",
+      "documentation_url": "https://help.togal.ai/en/articles/17314056-togalmcp",
+      "setup_instructions": "Sign in with your Togal email and password and approve access. You need a paid Togal license, and your Togal admin may have to set up the connection for your organization first. Togal asks you to sign in again every 7 days. It can edit and delete any project you have permission to change.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "aliases": [
+        "togal"
+      ],
+      "icon_id": "togal_ai"
     }
   },
   {
@@ -2294,6 +3281,51 @@
     }
   },
   {
+    "name": "mcp_tutorcruncher",
+    "display_name": "TutorCruncher",
+    "description": "Look up clients, tutors, students, lessons, invoices and payments for a tutoring business, and add clients, schedule lessons and record payments.",
+    "mcp_server": {
+      "server_url": "https://app.tutorcruncher.com/mcp",
+      "documentation_url": "https://help.tutorcruncher.com/en/articles/16353126-connecting-ai-assistants-to-tutorcruncher",
+      "setup_instructions": "Sign in as a TutorCruncher administrator with the \"Use and configure the API\" permission, then tick Read, and Write to allow changes. It connects the one Branch you're signed in to. Or paste an API key from System → Settings → TutorCruncher API → API Integrations, which opens the whole Branch whatever your own permissions. Most accounts use the server URL shown; if the one under MCP connections in the same settings differs, use that instead. Changes are made in your live account.",
+      "connection_mode": "hosted",
+      "allow_custom_url": true,
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "tutorcruncher"
+    }
+  },
+  {
+    "name": "mcp_vanta",
+    "display_name": "Vanta",
+    "description": "Review compliance tests, controls, vendors, vulnerabilities and policies in Vanta, find gaps, and upload evidence and policy documents.",
+    "mcp_server": {
+      "documentation_url": "https://developer.vanta.com/docs/vanta-mcp",
+      "setup_instructions": "Choose the region your company's Vanta account is in, then sign in and allow access. Any Vanta user can connect, and your Vanta role limits what Otto can see and change. There is no read-only option, so connect with a limited role if you don't want changes. Vanta has this in beta.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "US",
+          "url": "https://mcp.vanta.com/mcp"
+        },
+        {
+          "label": "EU",
+          "url": "https://mcp.eu.vanta.com/mcp"
+        },
+        {
+          "label": "Australia",
+          "url": "https://mcp.aus.vanta.com/mcp"
+        }
+      ],
+      "icon_id": "vanta"
+    }
+  },
+  {
     "name": "mcp_webflow",
     "display_name": "Webflow",
     "description": "Work with site content, CMS collections, pages, and assets through Webflow's API tools.",
@@ -2306,6 +3338,21 @@
         "oauth"
       ],
       "icon_id": "webflow"
+    }
+  },
+  {
+    "name": "mcp_wheelhouse",
+    "display_name": "Wheelhouse",
+    "description": "Review nightly prices, bookings and local market data for your short-term rentals, and change price settings, custom rates and minimum prices.",
+    "mcp_server": {
+      "server_url": "https://mcp.usewheelhouse.com/mcp",
+      "documentation_url": "https://help.usewheelhouse.com/en/articles/15809193-how-do-i-connect-an-ai-assistant-to-wheelhouse-via-mcp",
+      "setup_instructions": "In Wheelhouse, click your name, open MCP under API & MCP, and choose Enable MCP Access. Turn on Read-only there if you don't want changes. Then sign in with your own Wheelhouse login; each teammate connects separately. With changes allowed, Otto can change your live prices and start paid upgrades. The connection uses Wheelhouse's API, which has its own usage-based subscription, so check its pricing first.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "wheelhouse"
     }
   },
   {
@@ -2358,6 +3405,21 @@
     }
   },
   {
+    "name": "mcp_wodify",
+    "display_name": "Wodify",
+    "description": "Ask about your gym's members, leads, revenue, attendance and retention, and make changes in Wodify.",
+    "mcp_server": {
+      "server_url": "https://mcp.wodify.com",
+      "documentation_url": "https://help.wodify.com/hc/en-us/articles/40770982829335-Connect-an-AI-Assistant-with-the-Wodify-MCP-Server",
+      "setup_instructions": "You need a Wodify Accelerate or Ultimate plan; email support@wodify.com if yours doesn't include this. Sign in to Wodify and approve access. Answers come from the data in Wodify's Custom Reporting. The connection can also make changes in your Wodify account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "wodify"
+    }
+  },
+  {
     "name": "mcp_wonder",
     "display_name": "Wonder",
     "description": "Read and edit canvas designs, components, and design documentation.",
@@ -2370,6 +3432,21 @@
         "oauth"
       ],
       "icon_id": "wonder"
+    }
+  },
+  {
+    "name": "mcp_wordpress",
+    "display_name": "WordPress",
+    "description": "Read and manage a self-hosted WordPress site through its MCP Adapter plugin.",
+    "mcp_server": {
+      "documentation_url": "https://wordpress.org/plugins/mcp-adapter/",
+      "setup_instructions": "Install and activate the MCP Adapter plugin from WordPress.org on your site. Enter your site address followed by /wp-json/mcp/mcp-adapter-default-server. In WordPress, open Users > Profile > Application Passwords, add one, and paste the Base64 of username:application password here. What Otto can do depends on that user's role and on which abilities WordPress and your other plugins share, so use an account with only the access you need.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "basic"
+      ],
+      "icon_id": "wordpress",
+      "provider": "wordpress"
     }
   },
   {
@@ -2388,6 +3465,22 @@
     }
   },
   {
+    "name": "mcp_xero",
+    "display_name": "Xero",
+    "description": "Read and record invoices, quotes, contacts, bank transactions, payments and journals, and run accounting reports.",
+    "mcp_server": {
+      "server_url": "https://api.xero.com/mcp/v1",
+      "documentation_url": "https://developer.xero.com/documentation/guides/remote-mcp/overview/",
+      "setup_instructions": "Sign in to Xero, choose the organisations to share and approve access. Each request acts on one organisation, and your Xero user role still limits what can be read or changed. Approving or voiding an invoice follows Xero's usual status rules.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "xero",
+      "provider": "xero"
+    }
+  },
+  {
     "name": "mcp_zapier",
     "display_name": "Zapier",
     "description": "Trigger and run actions across 10,000+ apps Zapier connects to, using natural language through Zapier's official MCP server.",
@@ -2401,6 +3494,21 @@
         "bearer"
       ],
       "icon_id": "zapier"
+    }
+  },
+  {
+    "name": "mcp_zeffy",
+    "display_name": "Zeffy",
+    "description": "Ask about donations, donors, campaigns, events, memberships and payouts, and update contacts or record offline payments if you allow it.",
+    "mcp_server": {
+      "server_url": "https://api.zeffy.com/mcp",
+      "documentation_url": "https://support.zeffy.com/connect-zeffy-to-claude-189ze",
+      "setup_instructions": "Sign in to Zeffy and choose one organization. Anyone on your team can connect with read-only access. Only an organization admin can also allow changes to contacts and manual (offline) payments, and Zeffy can email a donor a confirmation when one is recorded. It can't create, refund or delete online payments. The organization's owner gets an email when someone connects.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "zeffy"
     }
   },
   {

@@ -87,6 +87,20 @@ async def _scheduled_chat_scopes(
     }
 
 
+async def _resumable_scopes(
+    user_id: str, ctx: RequestContext
+) -> dict[str, tuple[str | None, str | None]]:
+    """`_scheduled_chat_scopes`, with the routines of the teams' experts that the caller
+    is responsible for, which have no jobs."""
+    scopes = await _scheduled_chat_scopes(user_id, ctx)
+    if ctx.org_id is None:
+        return scopes
+    team_ids = await _schedule_team_ids(user_id, ctx)
+    return scopes | await scheduled_chats.team_routine_scopes(
+        user_id, ctx.org_id, team_ids
+    )
+
+
 @router.post(
     dependencies=[Depends(enforce_payment_paywall)],
     path="/graphs/{graph_id}/schedules",
@@ -352,7 +366,7 @@ async def list_paused_scheduled_chats(
     failure streak paused are listed here, each once however many fire times
     it has, with why and what Resume takes. Only the chats that run in this
     workspace are listed."""
-    in_scope = await _scheduled_chat_scopes(user_id, ctx)
+    in_scope = await _resumable_scopes(user_id, ctx)
     return [
         chat
         for chat in await scheduled_chats.list_paused_scheduled_chats(user_id)
@@ -377,7 +391,7 @@ async def resume_scheduled_chat(
         ..., description="The routine's id, or the follow-up's schedule id"
     ),
 ) -> ResumeScheduledChatResponse:
-    scope = (await _scheduled_chat_scopes(user_id, ctx)).get(schedule_key)
+    scope = (await _resumable_scopes(user_id, ctx)).get(schedule_key)
     if scope is None:
         raise HTTPException(
             status_code=HTTP_404_NOT_FOUND,

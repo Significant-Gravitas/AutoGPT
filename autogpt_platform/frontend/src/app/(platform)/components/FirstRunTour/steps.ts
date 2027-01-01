@@ -60,7 +60,7 @@ export const TOUR_STEPS: TourStep[] = [
     id: "files",
     icon: Folder01Icon,
     title: "Your results are saved in Files",
-    body: "Reports, drafts and anything else your team makes are kept here. Home sums up what got done.",
+    body: ({ expertsLabels }) => expertsLabels.tourFiles,
     targets: ["files", "workspace"],
     inSidebar: true,
   },

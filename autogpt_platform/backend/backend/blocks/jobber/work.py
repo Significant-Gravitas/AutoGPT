@@ -229,7 +229,7 @@ class JobberListClientInvoicesBlock(Block):
         super().__init__(
             id="b2aa50c3-ae88-4df7-9fd9-faa5812f66a6",
             description=(
-                "List a Jobber client's invoices, most recently issued first, "
+                "List a Jobber client's invoices, most recently created first, "
                 "with status, due date and what is still owed on each: to "
                 "answer billing questions or plan a reminder. The client's "
                 "total balance is on Find Jobber Clients."

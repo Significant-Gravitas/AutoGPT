@@ -42,8 +42,10 @@ export function isSharedPage(pathname: string): boolean {
 }
 
 /** The Content-Security-Policy of a page anyone can open by its link. It names
- *  every place a picture may come from, by its path on this site. The rest is
- *  what `next.config.mjs` sends for every other page. */
+ *  every place a picture, a video or a sound may come from, by its path on this
+ *  site, and keeps styles and fonts to this site. Together that is all a diagram
+ *  in a message can load, however it writes an address. The rest is what
+ *  `next.config.mjs` sends for every other page. */
 export function sharedPagePolicy(requestHost: string | null): string {
   const hosts = ownHosts(requestHost);
   const sources = [
@@ -53,7 +55,16 @@ export function sharedPagePolicy(requestHost: string | null): string {
     ...apiSources(requestHost),
     ...OTHER_SOURCES,
   ];
-  return `frame-ancestors 'self'; img-src ${[...new Set(sources)].join(" ")}`;
+  const places = [...new Set(sources)].join(" ");
+  return [
+    "frame-ancestors 'self'",
+    `img-src ${places}`,
+    `media-src ${places}`,
+    // Next, the cookie banner and a diagram write styles into the page.
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "object-src 'none'",
+  ].join("; ");
 }
 
 function ownSources(host: string): string[] {

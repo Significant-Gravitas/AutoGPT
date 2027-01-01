@@ -96,6 +96,7 @@ async def start_background_subtask(
             origin="automation",
             # The parent receives only the child's final text.
             text_only_result=True,
+            for_workflow=parent.metadata.for_workflow,
             delegated_by_session_id=parent.session_id,
             delegated_by_expert_id=parent.expert_id,
             llm_auth_provider=parent.metadata.llm_auth_provider,

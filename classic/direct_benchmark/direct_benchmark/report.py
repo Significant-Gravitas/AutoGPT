@@ -153,15 +153,12 @@ class ReportGenerator:
             total_cost = sum(r.cost for r in results)
             total_steps = sum(r.n_steps for r in results)
 
-            comparison["results"][config_name] = {
-                "tests_run": total,
-                "tests_passed": passed,
-                "tests_failed": total - passed,
-                "success_rate": (passed / total * 100) if total > 0 else 0,
-                "total_cost": total_cost,
-                "avg_steps": total_steps / total if total > 0 else 0,
-                "test_results": {
-                    r.challenge_name: {
+            # With several attempts, there are several results for each challenge
+            test_results: dict[str, list[dict]] = {}
+            for r in results:
+                test_results.setdefault(r.challenge_name, []).append(
+                    {
+                        "attempt": r.attempt,
                         "success": r.success,
                         "n_steps": r.n_steps,
                         "cost": r.cost,
@@ -182,8 +179,16 @@ class ReportGenerator:
                             for s in r.steps
                         ],
                     }
-                    for r in results
-                },
+                )
+
+            comparison["results"][config_name] = {
+                "tests_run": total,
+                "tests_passed": passed,
+                "tests_failed": total - passed,
+                "success_rate": (passed / total * 100) if total > 0 else 0,
+                "total_cost": total_cost,
+                "avg_steps": total_steps / total if total > 0 else 0,
+                "test_results": test_results,
             }
             test_names.update(r.challenge_name for r in results)
 

@@ -19,6 +19,7 @@ interface Args {
  */
 export function useMemberTeams({ enabled }: Args) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const teamRetries = useOrgTeamStore((state) => state.teamRetries);
 
   useEffect(() => {
     if (!enabled || !activeOrgID) return;
@@ -46,5 +47,5 @@ export function useMemberTeams({ enabled }: Args) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, activeOrgID]);
+  }, [enabled, activeOrgID, teamRetries]);
 }

@@ -1,0 +1,308 @@
+"""An expert of a team keeps the settings it runs a workflow with when two of the
+team's library entries for that workflow become one. End to end through the real app
+and Postgres."""
+
+import uuid
+from collections.abc import AsyncIterator
+
+import httpx
+import prisma.models
+import pytest
+import pytest_asyncio
+from prisma.enums import OwnerType, ResourceVisibility, SubmissionStatus
+from pydantic import BaseModel
+
+from backend.api.features.experts import team_expert_chats, team_expert_workflows
+from backend.api.features.library import db as library_db
+from backend.api.features.library.shared_entries import EXPERT_HAS_IT
+from backend.api.request_path.conftest import Account, Accounts
+from backend.data import graph as graph_db
+from backend.data.db import prisma as db
+from backend.data.profile import ensure_profile
+from backend.util.json import SafeJson
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+ASKS = "human_in_the_loop_safe_mode"
+
+
+class Scene(BaseModel):
+    """A team whose admin manages its experts, a member of it, and a workflow the team
+    owns, in two versions."""
+
+    admin: Account
+    member: Account
+    org_id: str
+    team_id: str
+    graph_id: str
+
+    @property
+    def place(self) -> dict[str, str]:
+        return {"organizationId": self.org_id, "teamId": self.team_id}
+
+    def headers(self, person: Account) -> dict[str, str]:
+        return person.headers(self.org_id, self.team_id)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def scene(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, no_schedules: None
+) -> AsyncIterator[Scene]:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    admin, member = await accounts.personal(), await accounts.personal()
+    org_id, general = await accounts.team_org(admin)
+    await accounts.join(member, org_id, general)
+    team_id = await accounts.team(org_id, admin)
+    await db.teammember.update(
+        where={"teamId_userId": {"teamId": team_id, "userId": admin.user_id}},
+        data={"isAdmin": True},
+    )
+    await db.teammember.create(
+        data={"teamId": team_id, "userId": member.user_id, "status": "ACTIVE"}
+    )
+    made = await accounts.workflow(admin, org_id, team_id)
+    await db.libraryagent.delete(where={"id": made.library_agent_id})
+    scene = Scene(
+        admin=admin,
+        member=member,
+        org_id=org_id,
+        team_id=team_id,
+        graph_id=made.graph_id,
+    )
+    await _save_version(scene, 2)
+    try:
+        yield scene
+    finally:
+        await db.expert.delete_many(where={"organizationId": org_id})
+        await db.libraryagent.delete_many(where={"organizationId": org_id})
+        await db.storelisting.delete_many(where={"owningOrgId": org_id})
+
+
+@pytest.mark.parametrize("asks", [True, False])
+async def test_the_entry_that_stays_takes_the_experts_settings(
+    api: httpx.AsyncClient, scene: Scene, asks: bool
+) -> None:
+    experts = await _entry(scene, 1, asks=asks)
+    other = await _entry(scene, 2, asks=not asks)
+    expert = await _expert(scene, experts)
+
+    moved = await _patch(api, scene, scene.member, other, graph_version=1)
+
+    assert moved.status_code == 200, moved.text
+    assert [entry.id for entry in await _entries(scene)] == [other]
+    assert await _runs_with(scene, expert) == (1, asks)
+
+
+@pytest.mark.parametrize("moving", [True, False])
+@pytest.mark.parametrize("giving_way", [True, False])
+async def test_when_experts_have_both_the_one_that_asks_wins(
+    api: httpx.AsyncClient, scene: Scene, moving: bool, giving_way: bool
+) -> None:
+    first = await _entry(scene, 1, asks=giving_way)
+    second = await _entry(scene, 2, asks=moving)
+    has_first, has_second = await _expert(scene, first), await _expert(scene, second)
+
+    moved = await _patch(api, scene, scene.admin, second, graph_version=1)
+
+    assert moved.status_code == 200, moved.text
+    asks = moving or giving_way
+    assert await _runs_with(scene, has_first) == (1, asks)
+    assert await _runs_with(scene, has_second) == (1, asks)
+
+
+@pytest.mark.parametrize("who", ["member", "admin"])
+async def test_settings_sent_with_the_version_are_for_who_manages_the_experts(
+    api: httpx.AsyncClient, scene: Scene, who: str
+) -> None:
+    experts = await _entry(scene, 1, asks=True)
+    other = await _entry(scene, 2, asks=True)
+    expert = await _expert(scene, experts)
+    person = scene.admin if who == "admin" else scene.member
+
+    moved = await _patch(
+        api, scene, person, other, graph_version=1, settings={ASKS: False}
+    )
+
+    if who == "admin":
+        assert moved.status_code == 200, moved.text
+        assert await _runs_with(scene, expert) == (1, False)
+        return
+    assert moved.status_code == 403, moved.text
+    assert EXPERT_HAS_IT in moved.text
+    assert {entry.id for entry in await _entries(scene)} == {experts, other}
+    assert await _runs_with(scene, expert) == (1, True)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("older", ["the expert's", "the other"])
+@pytest.mark.parametrize("touched_last", ["the expert's", "the other"])
+async def test_setting_the_active_version_keeps_them_whichever_entry_comes_first(
+    api: httpx.AsyncClient, scene: Scene, version: int, older: str, touched_last: str
+) -> None:
+    """It names no entry. Nobody is refused, and the oldest one moves, however the
+    database returns them."""
+    if older == "the expert's":
+        experts, other = await _entry(scene, 1, True), await _entry(scene, 2, False)
+    else:
+        other, experts = await _entry(scene, 2, False), await _entry(scene, 1, True)
+    expert = await _expert(scene, experts)
+    # A row that is written goes to the end of its table.
+    touched = experts if touched_last == "the expert's" else other
+    await db.libraryagent.update(where={"id": touched}, data={"isFavorite": False})
+
+    active = await api.put(
+        f"/api/graphs/{scene.graph_id}/versions/active",
+        json={"active_graph_version": version},
+        headers=scene.headers(scene.member),
+    )
+
+    assert active.status_code == 200, active.text
+    left = [(entry.id, entry.agentGraphVersion) for entry in await _entries(scene)]
+    if older == "the expert's" and version == 2:
+        assert left == [(experts, 2)]
+        runs = 2
+    elif older == "the other" and version == 1:
+        assert left == [(other, 1)]
+        runs = 1
+    else:
+        assert left == [(experts, 1), (other, 2)]
+        runs = 1
+    assert await _runs_with(scene, expert) == (runs, True)
+
+
+async def test_a_deleted_entry_isnt_moved_in_place_of_a_live_one(scene: Scene) -> None:
+    gone = await _entry(scene, 1, asks=True)
+    await db.libraryagent.update(where={"id": gone}, data={"isDeleted": True})
+    live = await _entry(scene, 2, asks=True)
+    await _save_version(scene, 3)
+
+    await library_db.update_agent_version_in_library(
+        scene.member.user_id, scene.graph_id, 3, scene.org_id, scene.team_id
+    )
+
+    versions = {entry.id: entry.agentGraphVersion for entry in await _entries(scene)}
+    assert versions == {gone: 1, live: 3}
+
+
+async def test_an_expert_that_has_the_teams_own_listing_keeps_them_too(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Both entries as the product makes them: the team has published version 1 and
+    works on version 2, and its admin gives the expert the listing."""
+    own = await _entry(scene, 2, asks=True)
+    expert = await _expert(scene)
+    await team_expert_workflows.add_marketplace_workflow(
+        scene.admin.user_id,
+        scene.org_id,
+        scene.team_id,
+        expert,
+        await _publish(scene, 1),
+    )
+    assert await _runs_with(scene, expert) == (1, True)
+
+    changed = await _patch(api, scene, scene.member, own, settings={ASKS: False})
+    assert changed.status_code == 200, changed.text
+    moved = await _patch(api, scene, scene.member, own, graph_version=1)
+
+    assert moved.status_code == 200, moved.text
+    assert [entry.id for entry in await _entries(scene)] == [own]
+    assert await _runs_with(scene, expert) == (1, True)
+
+
+async def _save_version(scene: Scene, version: int) -> None:
+    graph = graph_db.Graph(
+        id=scene.graph_id,
+        version=version,
+        is_active=False,
+        name="Brief",
+        description="",
+    )
+    await graph_db.create_graph(
+        graph_db.make_graph_model(graph, scene.admin.user_id),
+        scene.admin.user_id,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+
+
+async def _entry(scene: Scene, version: int, asks: bool) -> str:
+    """One the team keeps for that version."""
+    entry = await db.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": version,
+            "settings": SafeJson({ASKS: asks}),
+            **scene.place,
+        }
+    )
+    return entry.id
+
+
+async def _expert(scene: Scene, *entries: str) -> str:
+    expert = await db.expert.create(
+        data={
+            "name": "Bo",
+            "role": "",
+            "identity": "You are Bo.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "Workflows": {"create": [{"libraryAgentId": each} for each in entries]},
+            **scene.place,
+        }
+    )
+    return expert.id
+
+
+async def _publish(scene: Scene, version: int) -> str:
+    await ensure_profile(scene.admin.user_id, f"{scene.admin.user_id}@example.com")
+    listing = await db.storelisting.create(
+        data={
+            "slug": f"brief-{uuid.uuid4().hex[:8]}",
+            "agentGraphId": scene.graph_id,
+            "owningUserId": scene.admin.user_id,
+            "owningOrgId": scene.org_id,
+            "hasApprovedVersion": True,
+        }
+    )
+    published = await db.storelistingversion.create(
+        data={
+            "storeListingId": listing.id,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": version,
+            "name": "Brief",
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "submissionStatus": SubmissionStatus.APPROVED,
+            **scene.place,
+        }
+    )
+    return published.id
+
+
+async def _patch(
+    api: httpx.AsyncClient, scene: Scene, person: Account, entry: str, **sent: object
+) -> httpx.Response:
+    return await api.patch(
+        f"/api/library/agents/{entry}", json=sent, headers=scene.headers(person)
+    )
+
+
+async def _entries(scene: Scene) -> list[prisma.models.LibraryAgent]:
+    return await db.libraryagent.find_many(
+        where={"agentGraphId": scene.graph_id, "teamId": scene.team_id},
+        order={"agentGraphVersion": "asc"},
+    )
+
+
+async def _runs_with(scene: Scene, expert_id: str) -> tuple[int, bool]:
+    """The version of the workflow the expert runs for a member, and whether it asks."""
+    [version] = await team_expert_chats.versions_given_to_team_expert(
+        scene.member.user_id, expert_id, scene.graph_id
+    )
+    settings = await graph_db.get_team_expert_graph_settings(
+        expert_id=expert_id, graph_id=scene.graph_id, graph_version=version
+    )
+    return version, settings.human_in_the_loop_safe_mode

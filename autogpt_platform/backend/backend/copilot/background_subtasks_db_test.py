@@ -1752,6 +1752,15 @@ async def test_background_child_starts_in_the_parents_enforced_mode(
     assert recorded["inherited_autopilot_mode"] == "ask_first"
 
 
+async def test_background_child_of_a_workflows_chat_is_one_too(world: World):
+    world.parent.metadata.for_workflow = True
+
+    task = await world.launch()
+
+    child = await model.get_chat_session(task.child_session_id, world.user_id)
+    assert child is not None and child.metadata.for_workflow
+
+
 async def test_queued_child_past_an_inherited_deadline_is_closed_as_timed_out(
     world: World, monkeypatch: pytest.MonkeyPatch
 ):

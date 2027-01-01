@@ -8,7 +8,7 @@ import { resumeScheduledChat } from "@/lib/api/scheduledChats";
 const RUNNING_REFRESH_MS = 10_000;
 const RESUME_FAILED = "Couldn't resume it. Try again.";
 
-export function useRoutineRuns(expertID: string, routineID: string) {
+export function useRoutineRuns(expertID: string | null, routineID: string) {
   const queryClient = useQueryClient();
   const runs = useQuery({
     queryKey: routineKeys.runs(expertID, routineID),

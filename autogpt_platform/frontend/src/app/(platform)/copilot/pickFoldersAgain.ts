@@ -11,10 +11,11 @@ type LocalTarget = Extract<NewChatExecutionTarget, { kind: "local" }>;
 // refused again if it is sent. Null when the first folder can't be found.
 export async function pickFoldersAgain(
   target: LocalTarget,
+  requestInit?: RequestInit,
 ): Promise<LocalTarget | null> {
   const [first, ...extras] = await Promise.all(
     [target, ...(target.extraFolders ?? [])].map((folder) =>
-      findFolder(target, folder.displayPath).catch(() => null),
+      findFolder(target, folder.displayPath, requestInit).catch(() => null),
     ),
   );
   if (!first) return null;
@@ -29,7 +30,11 @@ export async function pickFoldersAgain(
 }
 
 // Down from the computer's top folders to *path*, one listing at a time.
-async function findFolder(target: LocalTarget, path: string | null) {
+async function findFolder(
+  target: LocalTarget,
+  path: string | null,
+  requestInit?: RequestInit,
+) {
   const { machineID, connectionID } = target;
   if (!machineID || !connectionID || !path) return null;
 
@@ -42,6 +47,7 @@ async function findFolder(target: LocalTarget, path: string | null) {
         directory_ref: null,
         ...request,
       },
+      requestInit,
     );
     if (response.status !== 200) throw new Error("Could not list the folders");
     return response.data;

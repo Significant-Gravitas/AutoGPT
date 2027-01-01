@@ -83,12 +83,19 @@ _ALONE = {"owned_rows_where", "OWNED_ROWS_SQL"}
 # The only modules that find an expert by the team that owns it, each write
 # under the tenancy locks its role is read with (`changing_team_experts`).
 _BY_TEAM = {
+    "api/features/experts/team_expert_attention.py",
     "api/features/experts/team_expert_grants.py",
     "api/features/experts/team_expert_hiring.py",
+    # Only counts them.
+    "api/features/experts/team_expert_limits.py",
+    "api/features/experts/team_expert_routines.py",
     "api/features/experts/team_expert_writes.py",
     "api/features/experts/team_experts.py",
+    "api/features/experts/team_routine_reading.py",
     # Archives them as it deletes the team.
     "api/features/orgs/team_db.py",
+    # What their workflows sign in to: a count of steps, and no expert.
+    "api/features/integrations/sign_in_scopes.py",
 }
 # The column, and the relation from each side.
 _OWNER = re.compile(r"\b(ownerUserId|OwnerUser|OwnedExperts)\b")
@@ -137,7 +144,12 @@ def test_only_the_team_expert_modules_find_an_expert_by_its_team():
         for py in _iter_backend_py_files()
         if not _is_test_file(rel := py.relative_to(BACKEND_ROOT))
         and rel.as_posix() != _RULE
-        and _names(_parsed(py)) & {"team_experts_where", "all_team_experts_where"}
+        and _names(_parsed(py))
+        & {
+            "team_experts_where",
+            "all_team_experts_where",
+            "live_teams_experts_where",
+        }
     }
     assert found == _BY_TEAM
 

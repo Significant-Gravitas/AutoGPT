@@ -22,6 +22,7 @@ from claude_agent_sdk import (
 
 from backend.copilot import pending_message_helpers
 from backend.copilot.baseline import service as baseline
+from backend.copilot.constants import COMPACTION_TOOL_NAME
 from backend.copilot.model import ChatSession
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.response_model import (
@@ -33,6 +34,7 @@ from backend.copilot.response_model import (
 from backend.copilot.sdk import service as sdk
 from backend.copilot.stream_checkpoint import turn_checkpoint
 
+from .fold import fold_rows
 from .recording import (
     assert_fold_matches_rows,
     fixture_names,
@@ -125,6 +127,34 @@ def test_no_recorded_checkpoint_sits_inside_a_block_or_a_tool_call(name: str) ->
             assert not open_parts, f"{entry['id']} checkpoints inside {open_parts}"
             checkpoints += 1
     assert checkpoints
+
+
+def test_fold_rows_drops_retired_compaction_rows() -> None:
+    chunks = [
+        {
+            "type": "tool-input-available",
+            "toolCallId": "cmp-1",
+            "toolName": COMPACTION_TOOL_NAME,
+            "input": {},
+        },
+        {
+            "type": "tool-output-available",
+            "toolCallId": "cmp-1",
+            "output": "",
+        },
+        {"type": "text-delta", "id": "t1", "delta": "still answered"},
+        {
+            "type": "tool-input-available",
+            "toolCallId": "bash-1",
+            "toolName": "bash_exec",
+            "input": {},
+        },
+        {"type": "tool-output-available", "toolCallId": "bash-1", "output": ""},
+    ]
+    assert fold_rows(chunks) == [
+        ["assistant", "still answered", [["bash-1", "bash_exec"]]],
+        ["tool", "bash-1", []],
+    ]
 
 
 class Timeline:

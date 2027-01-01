@@ -1,3 +1,4 @@
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { GetV2ListStoreAgentsParams } from "@/app/api/__generated__/models/getV2ListStoreAgentsParams";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -122,6 +123,11 @@ export const MainSearchResultPage = ({
             </div>
             {/* Content section */}
             <div className="min-h-[500px] max-w-[1440px] space-y-8 py-8">
+              {/* Above the first list with a button that is off. */}
+              {(showExperts && expertsCount > 0) ||
+              (showAgents && agentsCount > 0) ? (
+                <PlanLine />
+              ) : null}
               {showExperts && expertsCount > 0 ? (
                 <section aria-labelledby="search-experts-heading">
                   <SectionHeader

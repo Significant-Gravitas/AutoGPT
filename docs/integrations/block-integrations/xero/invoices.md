@@ -61,14 +61,14 @@ Find Xero sales invoices that are unpaid, overdue, paid or still drafts, for one
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Asks Xero for sales invoices filtered by status, customer and due date, soonest due first. With no `status` set it finds unpaid invoices. An invoice number replaces the status filter but still combines with the customer and dates; one containing a comma is refused. It returns at most `limit` (100 by default, up to 1,000), so `total_due`, converted to the organisation's base currency at each invoice's exchange rate, counts only the invoices returned, including any drafts among them.
+Asks Xero for sales invoices filtered by status, customer and due date, soonest due first. With no `status` set it finds unpaid invoices. For `overdue` it first asks Xero for the organisation's time zone, and fails if that lookup fails, because it can't tell what day it is there. An invoice number replaces the status filter but still combines with the customer and dates; one containing a comma is refused. It returns at most `limit` (100 by default, up to 1,000), so `total_due`, converted to the organisation's base currency at each invoice's exchange rate, counts only the invoices returned, including any drafts among them.
 <!-- END MANUAL -->
 
 ### Inputs
 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
-| status | unpaid: approved and still owed; overdue: owed and past its due date (UTC); paid: paid in full; draft: not approved yet (draft or awaiting approval), so not in the books; any: every status, voided and deleted included | "any" \| "unpaid" \| "overdue" \| "paid" \| "draft" | No |
+| status | unpaid: approved and still owed; overdue: owed and past its due date where the organisation is; paid: paid in full; draft: not approved yet (draft or awaiting approval), so not in the books; any: every status, voided and deleted included | "any" \| "unpaid" \| "overdue" \| "paid" \| "draft" | No |
 | contact_id | Only this customer's invoices (from Find Xero Contacts) | str | No |
 | invoice_number | Only the invoice with this number, e.g. 'INV-0042', whatever its status | str | No |
 | due_from | Only invoices due on or after this date | str (date) | No |

@@ -68,16 +68,31 @@ function seedRuntime() {
 }
 
 function delayedSession(kind?: string) {
-  const detail = sessionDetail({
+  return getGetV2GetSessionMockHandler200(async () => {
+    await new Promise((resolve) => setTimeout(resolve, SESSION_DELAY_MS));
+    return detailOf(kind);
+  });
+}
+
+function heldSession() {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const response = getGetV2GetSessionMockHandler200(async () => {
+    await released;
+    return detailOf();
+  });
+  return { response, release: () => release() };
+}
+
+function detailOf(kind?: string) {
+  return sessionDetail({
     messages: [
       { role: "user", content: "Hi, we make candles.", sequence: 1 },
       { role: "assistant", content: REPLY, sequence: 2 },
     ],
     metadata: { dry_run: false, builder_graph_id: null, ...(kind && { kind }) },
-  });
-  return getGetV2GetSessionMockHandler200(async () => {
-    await new Promise((resolve) => setTimeout(resolve, SESSION_DELAY_MS));
-    return detail;
   });
 }
 
@@ -152,15 +167,20 @@ describe("an interview opened on the copilot page from another tab", () => {
 });
 
 describe("an ordinary chat opened on the copilot page from this tab", () => {
-  it("formats its reply from the first paint as before", async () => {
+  it("formats its reply from the first paint, and draws its pictures once it is read", async () => {
     seedRuntime();
     const images = watchForImages();
+    const session = heldSession();
 
-    renderHost({ sessionResponse: delayedSession() });
+    renderHost({ sessionResponse: session.response });
 
-    await vi.waitFor(() => expect(images.seen()).toBe(true), {
-      timeout: SESSION_DELAY_MS - 100,
-    });
+    try {
+      await screen.findByText("our shop", undefined, { timeout: 5000 });
+      expect(images.seen()).toBe(false);
+    } finally {
+      session.release();
+    }
+    await vi.waitFor(() => expect(images.seen()).toBe(true), { timeout: 5000 });
     images.stop();
   });
 });

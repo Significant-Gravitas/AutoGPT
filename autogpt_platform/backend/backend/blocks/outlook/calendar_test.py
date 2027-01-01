@@ -1,6 +1,9 @@
 """Reading a calendar, finding free times, and creating, changing and
 cancelling events."""
 
+import threading
+from unittest.mock import patch
+
 import pytest
 
 from backend.blocks.outlook.change_calendar import (
@@ -16,7 +19,7 @@ from backend.util.exceptions import (
     BlockUnknownError,
 )
 
-from .conftest import FakeGraph, listing, reply, run_block
+from .conftest import FakeGraph, listing, refusal, reply, run_block
 
 VIEW = "/me/calendar/calendarView"
 
@@ -222,6 +225,26 @@ async def test_cancelled_and_declined_events_leave_the_time_free(graph: FakeGrap
     assert [slot.minutes for slot in outputs["free_times"]] == [480]
 
 
+async def test_a_long_description_is_converted_away_from_the_event_loop(
+    graph: FakeGraph,
+):
+    body = {"contentType": "html", "content": "<p>Bring a tape</p>"}
+    graph.on("GET", VIEW, listing(event(body=body)))
+    threads = []
+
+    def convert(body) -> str:
+        threads.append(threading.get_ident())
+        return "Bring a tape"
+
+    with patch("backend.blocks.outlook._events.readable_text", convert):
+        outputs = await run_block(
+            OutlookReadEventsBlock(), start_time="2026-10-05T00:00:00"
+        )
+
+    assert outputs["events"][0].description == "Bring a tape"
+    assert threads and threading.get_ident() not in threads
+
+
 async def test_weekends_and_tentative_events_can_be_offered(graph: FakeGraph):
     # 10 October 2026 is a Saturday.
     graph.on(
@@ -291,6 +314,17 @@ async def test_a_lost_reply_is_asked_for_again_under_the_same_key(graph: FakeGra
     )
     first, second = graph.calls
     assert first.body == second.body and first.body["transactionId"]
+
+
+async def test_an_event_outlook_already_made_is_not_reported_as_new(graph: FakeGraph):
+    graph.on("POST", "/me/calendar/events", refusal(409, "ErrorDuplicateTransactionId"))
+    with pytest.raises(BlockExecutionError, match="already made this event"):
+        await run_block(
+            OutlookCreateEventBlock(),
+            event_title="Wall",
+            start_time="2026-10-05T10:00:00",
+        )
+    assert len(graph.calls) == 1
 
 
 async def test_an_event_that_may_exist_says_to_check_the_calendar(graph: FakeGraph):

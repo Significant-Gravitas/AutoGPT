@@ -2064,6 +2064,14 @@ def _library_row_matches(row: _LibraryRow, where: dict[str, Any]) -> bool:
         elif expected is None or isinstance(expected, (str, int, bool)):
             if getattr(row, key) != expected:
                 return False
+        elif key == "OR" and [set(way) for way in expected] == [
+            {"userId"},
+            {"userId", "ownerType", "Team"},
+        ]:
+            # Every row here names a person, so none is a team's entry
+            # (`team_expert_runs_test.py` asks the database about those).
+            if row.userId != expected[0]["userId"]:
+                return False
         elif key == "organizationId" and set(expected) == {"in"}:
             # With no org context, the person's personal org's rows count.
             if getattr(row, key) not in expected["in"]:
@@ -2196,7 +2204,7 @@ async def test_get_graph_in_library_but_never_submitted_denied() -> None:
     assert result is None, "Library membership without a submission must be denied"
 
     lib_where = lib_prisma.return_value.find_first.await_args.kwargs["where"]
-    assert lib_where["userId"] == requester_id
+    assert lib_where["OR"][0] == {"userId": requester_id}
     assert lib_where["agentGraphId"] == graph_id
     assert lib_where["agentGraphVersion"] == 1
     assert lib_where["isDeleted"] is False
@@ -2281,7 +2289,7 @@ async def test_get_graph_library_member_can_access_submitted_agent() -> None:
     lib_call.assert_awaited_once()
     assert lib_call.await_args is not None
     lib_where = lib_call.await_args.kwargs["where"]
-    assert lib_where["userId"] == requester_id
+    assert lib_where["OR"][0] == {"userId": requester_id}
     assert lib_where["agentGraphId"] == graph_id
     assert lib_where["isDeleted"] is False
     assert "isArchived" not in lib_where
@@ -4542,6 +4550,63 @@ def test_codegen_with_linked_transport_does_not_assume_schema_default():
     }
 
 
+def test_multi_provider_bindings_keep_empty_and_optional_inputs():
+    required = _node("required", CODEX_CODEGEN_BLOCK_ID, {"prompt": "hi"})
+    optional = _node("optional", CODEX_CODEGEN_BLOCK_ID, {"prompt": "hi"})
+    optional.metadata = {"credentials_optional": True}
+    graph = _graph_with([required, optional])
+    graph.links = [
+        Link(
+            source_id="source",
+            sink_id=node.id,
+            source_name="value",
+            sink_name="transport",
+        )
+        for node in graph.nodes
+    ]
+
+    fields = graph.credentials_input_schema["properties"]
+    assert fields["codex-openai_api_key-oauth2_credentials"]["credential_bindings"] == [
+        {"node_id": "optional", "field_name": "credentials", "required": False},
+        {"node_id": "required", "field_name": "credentials", "required": True},
+    ]
+
+
+def test_optional_steps_keep_their_own_keys_when_a_run_leaves_a_field_out():
+    from backend.blocks.tavily.search import TavilySearchBlock
+
+    def key(credentials_id: str) -> dict[str, str]:
+        return {"id": credentials_id, "provider": "tavily", "type": "api_key"}
+
+    tavily = TavilySearchBlock().id
+    required = _node("required", tavily, {"credentials": key("shared")})
+    optional = _node("optional", tavily, {"credentials": key("shared")})
+    optional.metadata = {"credentials_optional": True}
+    unset = _node("unset", tavily, {})
+    unset.metadata = {"credentials_optional": True}
+    graph = _graph_with([required, optional, unset])
+    [field] = graph.credentials_input_schema["required"]
+
+    assert graph.optional_step_credentials_masks({}) == {
+        "optional": {"credentials": key("shared")}
+    }
+    # A key the run sends fills every step, so nothing is added.
+    assert graph.optional_step_credentials_masks({field: key("other")}) == {}
+
+
+def test_optional_only_fields_leave_saved_keys_unread():
+    from backend.blocks.tavily.search import TavilySearchBlock
+
+    optional = _node(
+        "optional",
+        TavilySearchBlock().id,
+        {"credentials": {"id": "stale", "provider": "tavily", "type": "api_key"}},
+    )
+    optional.metadata = {"credentials_optional": True}
+
+    assert _graph_with([optional]).optional_step_credentials_masks({}) == {}
+
+
 def test_codegen_with_explicit_openai_transport_matches_default_case():
     graph = _graph_with(
         [
@@ -4615,6 +4680,22 @@ def test_codex_transport_node_merges_with_autopilot_codex_slot():
     assert slots["codex_oauth2_credentials"] == ({"codex"}, {"oauth2"}, True)
 
 
+def test_unlinked_codex_transport_requires_both_receiving_inputs():
+    graph = _graph_with(
+        [
+            _node("n1", AUTOPILOT_BLOCK_ID, {"transport": "codex_app_server"}),
+            _node("n2", CODEX_CODEGEN_BLOCK_ID, {"transport": "codex_app_server"}),
+        ]
+    )
+    schema = graph.credentials_input_schema
+    assert schema["required"] == ["codex_oauth2_credentials"]
+    field = schema["properties"]["codex_oauth2_credentials"]
+    assert field["credential_bindings"] == [
+        {"node_id": "n1", "field_name": "codex_credentials", "required": True},
+        {"node_id": "n2", "field_name": "credentials", "required": True},
+    ]
+
+
 def test_llm_block_union_is_left_intact_without_model():
     """Remote providers keep their union slot; local Ollama needs no slot."""
     from backend.blocks.llm import AITextGeneratorBlock
@@ -4624,7 +4705,10 @@ def test_llm_block_union_is_left_intact_without_model():
     slots = _slots(graph)
     assert list(slots) == [
         "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0_api_key_credentials"
-    ]
+    ], (
+        "Saved presets and triggers store credentials under this name. When a "
+        "provider joins the AI blocks, map the new name to it in data/model.py."
+    )
     providers, types, required = slots[list(slots)[0]]
     assert providers == {
         "aiml_api",
@@ -4635,9 +4719,39 @@ def test_llm_block_union_is_left_intact_without_model():
         "open_router",
         "openai",
         "v0",
+        "xai",
     }
     assert types == {"api_key"}
     assert required is True
+
+
+def test_an_openai_or_xai_field_does_not_take_the_openai_fields_name():
+    from backend.data.model import CredentialsFieldInfo
+
+    def field(*providers: str) -> CredentialsFieldInfo:
+        return CredentialsFieldInfo(
+            credentials_provider=frozenset(providers),
+            credentials_types=frozenset({"api_key"}),
+        )
+
+    combined = CredentialsFieldInfo.combine(
+        (field("openai"), "one"), (field("openai", "xai"), "either")
+    )
+
+    assert set(combined) == {
+        "openai_api_key_credentials",
+        "openai-xai_api_key_credentials",
+    }
+
+
+def test_a_fixed_xai_model_gets_its_own_slot():
+    from backend.blocks.llm import AITextGeneratorBlock
+
+    node = _node("n1", AITextGeneratorBlock().id, {"prompt": "hi", "model": "grok-4.7"})
+
+    slots = _slots(_graph_with([node]))
+
+    assert slots == {"xai_api_key_credentials": ({"xai"}, {"api_key"}, True)}
 
 
 def test_llm_block_with_model_discriminates_normally():
@@ -4882,6 +4996,10 @@ def test_linked_llm_model_preserves_required_legacy_credential_slot():
         "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0_api_key_credentials"
     ]
     assert next(iter(slots.values()))[2] is True
+    field = graph.credentials_input_schema["properties"][next(iter(slots))]
+    assert field["credential_bindings"] == [
+        {"node_id": "n1", "field_name": "credentials", "required": True}
+    ]
 
 
 @pytest.fixture(autouse=True)

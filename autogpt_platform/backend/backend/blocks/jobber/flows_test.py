@@ -17,6 +17,7 @@ from backend.blocks.jobber.clients import (
     JobberListClientPropertiesBlock,
     JobberSearchClientsBlock,
     _client_input,
+    _same_number,
 )
 from backend.blocks.jobber.work import (
     JobberCreateRequestBlock,
@@ -330,6 +331,32 @@ async def test_the_same_digits_in_another_country_are_another_number(jobber):
     assert (result["client_id"], result["created"]) == ("c", True)
 
 
+@pytest.mark.parametrize(
+    "one, other, same",
+    [
+        ("+1 (555) 010-0100", "555-010-0100", True),
+        ("1 555 010 0100", "+15550100100", True),
+        ("+44 20 7946 0958", "207-946-0958", False),
+        ("+44 20 7946 0958", "+1 207-946-0958", False),
+        ("+44 20 7946 0958", "+442079460958", True),
+        ("+44 20 7946 0958", "020 7946 0958", True),
+        ("+44 (0)20 7946 0958", "020 7946 0958", True),
+        ("0061 412 345 678", "0412 345 678", True),
+        ("+1 207-946-0958", "020 7946 0958", False),
+        ("+1 941 234 5678", "0412 345 678", False),
+        ("541-234-5678", "0412 345 678", False),
+        ("07312 345 678", "0312 345 678", False),
+        ("+44 1245 678910", "02 4567 8910", False),
+        ("+353 1 234 56789", "01 234 56789", True),
+        ("0100", "555 010 0100", False),
+        ("", "", False),
+    ],
+)
+def test_only_a_code_that_can_be_told_apart_may_be_left_out(one, other, same):
+    assert _same_number(one, other) is same
+    assert _same_number(other, one) is same
+
+
 async def test_an_existing_client_at_a_new_address_gets_that_address_added(jobber):
     one_old_place = {
         **EXISTING,
@@ -445,6 +472,31 @@ def test_a_client_needs_a_name_and_a_way_to_reach_them():
         JobberCreateClientBlock.Input(
             credentials=TEST_CREDENTIALS_INPUT, company_name="Acme"
         )
+
+
+async def test_a_new_client_whose_address_did_not_come_back_has_no_property_id(jobber):
+    new_client = {
+        "id": "client-1",
+        "jobberWebUri": CLIENT["jobberWebUri"],
+        "clientProperties": {"nodes": []},
+    }
+    jobber.side_effect = [
+        reply({"clients": {"nodes": []}}),
+        created("clientCreate", client=new_client),
+    ]
+
+    result = await run(
+        JobberCreateClientBlock(),
+        first_name="Sam",
+        email="sam@example.com",
+        street="123 Main St",
+    )
+
+    assert result == {
+        "client_id": "client-1",
+        "client_url": CLIENT["jobberWebUri"],
+        "created": True,
+    }
 
 
 def test_a_new_client_without_a_street_gets_no_property():

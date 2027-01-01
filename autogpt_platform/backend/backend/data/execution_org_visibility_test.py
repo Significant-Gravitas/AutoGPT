@@ -171,16 +171,17 @@ async def test_create_execution_rejects_non_private_expert_before_write(mocker):
             expert_id="shared-expert",
         )
 
-    expert_client.find_first.assert_awaited_once_with(
-        where={
-            "id": "shared-expert",
-            "ownerType": OwnerType.USER,
-            "ownerUserId": "owner",
-            "isTemplate": False,
-            "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
-        }
-    )
+    # Theirs, or one of a team they are in, in that team.
+    asked = expert_client.find_first.await_args.kwargs["where"]
+    theirs, teams = asked.pop("OR")
+    assert asked == {"id": "shared-expert", "isArchived": False}
+    assert theirs == {
+        "ownerType": OwnerType.USER,
+        "ownerUserId": "owner",
+        "isTemplate": False,
+        "visibility": ResourceVisibility.PRIVATE,
+    }
+    assert teams["ownerType"] == OwnerType.TEAM
     execution_client.create.assert_not_awaited()
 
 

@@ -168,20 +168,28 @@ class _Message(BaseModel):
 
 
 class _ErrorExtensions(BaseModel):
-    code: str = ""
+    code: str | None = None
 
 
 class _GraphQLError(_Message):
-    extensions: _ErrorExtensions = Field(default_factory=_ErrorExtensions)
+    extensions: _ErrorExtensions | None = None
+
+    @property
+    def code(self) -> str:
+        return (self.extensions and self.extensions.code) or ""
 
 
 class _ThrottleStatus(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     maximum_available: float = Field(alias="maximumAvailable")
     currently_available: float = Field(alias="currentlyAvailable")
     restore_rate: float = Field(alias="restoreRate", gt=0)
 
 
 class _Cost(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     requested: float = Field(alias="requestedQueryCost")
     throttle_status: _ThrottleStatus = Field(alias="throttleStatus")
 
@@ -216,7 +224,7 @@ class _Reply(BaseModel):
             return None
 
     def throttled(self) -> bool:
-        return any(error.extensions.code == "THROTTLED" for error in self.errors)
+        return any(error.code == "THROTTLED" for error in self.errors)
 
     def throttle_wait(self) -> float | None:
         """Seconds until Jobber restores enough points for this query, or None

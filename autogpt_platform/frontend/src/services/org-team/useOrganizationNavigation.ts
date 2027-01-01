@@ -17,10 +17,11 @@ export function useOrganizationNavigation() {
   const router = useRouter();
 
   /**
-   * Switches to the organization and opens Home. Answers whether it is open:
-   * not when the person went elsewhere first, or when it closed again.
+   * Switches to the organization and opens Home, or `path`, a page of that
+   * organization's. Answers whether it is open: not when the person went
+   * elsewhere first, or when it closed again.
    */
-  async function openOrganization(organizationId: string) {
+  async function openOrganization(organizationId: string, path = HOME_PATH) {
     const isStillWanted = startOpen();
     const refreshed = refreshFlags();
     // Joining an organization is what turns organizations on for many people:
@@ -36,13 +37,15 @@ export function useOrganizationNavigation() {
     const { activeOrgID, setActiveOrg } = useOrgTeamStore.getState();
     if (activeOrgID !== organizationId) {
       const { pathname } = window.location;
-      setActiveOrg(organizationId, pathname === HOME_PATH ? null : pathname);
+      // A page is told from another by its path: a tab of the same one isn't left.
+      const isLeaving = pathname !== path.split("?")[0];
+      setActiveOrg(organizationId, isLeaving ? pathname : null);
       emptyScopedQueries();
     }
-    router.replace(HOME_PATH);
+    router.replace(path);
     insistOnHome({
       isWanted: isStillWanted,
-      goHome: () => router.replace(HOME_PATH),
+      goHome: () => router.replace(path),
     });
 
     await refreshed;

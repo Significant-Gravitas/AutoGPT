@@ -53,7 +53,7 @@ from pydantic.fields import Field
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
-from backend.data.expert_access import owner_access_where
+from backend.data.expert_access import owner_access_where, team_expert_at_work_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
@@ -160,6 +160,12 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
+    # The chat whose files a team's expert may open and add to in the run. It
+    # opens no others: they are the files of the person the run is for.
+    files_session_id: Optional[str] = None
+    # Which of its connections the run may use, where a run of a team expert's
+    # routine started it. None for all it was given.
+    only_connections: Optional[list[str]] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -684,6 +690,7 @@ async def get_graph_executions(
     personal_only: bool = False,
     expert_id: Optional[str] = None,
     deleted: bool = False,
+    trigger_ref: Optional[str] = None,
 ) -> list[GraphExecutionMeta]:
     """
     Get graph executions with optional filters and ordering.
@@ -700,10 +707,13 @@ async def get_graph_executions(
             runs other members shared with the user's team or organization
         deleted: List the executions deleted from history instead of the
             visible ones
+        trigger_ref: Only those started by it, such as a chat
     """
     where_filter: AgentGraphExecutionWhereInput = {
         "isDeleted": deleted,
     }
+    if trigger_ref is not None:
+        where_filter["triggerRef"] = trigger_ref
     if graph_exec_id:
         where_filter["id"] = graph_exec_id
     elif execution_ids:
@@ -1418,8 +1428,17 @@ async def _create_graph_execution_locked(
         expert = await Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                **owner_access_where(user_id),
                 "isArchived": False,
+                # Their own, or one of a team they are in, whose run is in that
+                # team.
+                "OR": [
+                    owner_access_where(user_id),
+                    {
+                        **team_expert_at_work_where(user_id),
+                        "organizationId": organization_id,
+                        "teamId": team_id,
+                    },
+                ],
             }
         )
         if expert is None:
@@ -1726,7 +1745,6 @@ async def update_graph_execution_stats(
     organization_id: str | None = None,
     team_id: str | None = None,
     human_in_the_loop_safe_mode: bool | None = None,
-    only_from: ExecutionStatus | None = None,
 ) -> GraphExecution | None:
     """Update a graph_exec's status and/or stats.
 
@@ -1748,8 +1766,7 @@ async def update_graph_execution_stats(
     speculative writes that will be reconciled separately).
 
     `human_in_the_loop_safe_mode` is what the run is first queued with
-    (`get_started_safe_mode`). With `only_from`, nothing is written unless the
-    run is still in that status.
+    (`get_started_safe_mode`).
     """
     if not await _write_graph_execution_stats(
         graph_exec_id,
@@ -1760,7 +1777,6 @@ async def update_graph_execution_stats(
         organization_id,
         team_id,
         human_in_the_loop_safe_mode,
-        only_from,
     ):
         return None
     graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
@@ -1770,6 +1786,39 @@ async def update_graph_execution_stats(
         ),
     )
     return GraphExecution.from_db(graph_exec)
+
+
+async def end_waiting_run(run: GraphExecution, error: str) -> GraphExecution | None:
+    """End a run that waits for an answer, and its steps with it, or neither. Its other
+    stats stay. None, with nothing written, when it doesn't wait any more.
+
+    ⚠️ No `user_id` check: *run* must come from a read that made one."""
+    stats = run.stats_to_write()
+    stats.error = error
+    terminated = ExecutionStatus.TERMINATED
+    async with transaction() as tx:
+        ended = await AgentGraphExecution.prisma(tx).update_many(
+            where={"id": run.id, "executionStatus": ExecutionStatus.REVIEW},
+            data={
+                "executionStatus": terminated,
+                "endedAt": datetime.now(tz=timezone.utc),
+                "stats": SafeJson(stats.model_dump()),
+            },
+        )
+        if not ended:
+            return None
+        await AgentNodeExecution.prisma(tx).update_many(
+            where={
+                "agentGraphExecutionId": run.id,
+                "executionStatus": {"in": VALID_STATUS_TRANSITIONS[terminated]},
+            },
+            data=_get_update_status_data(terminated),
+        )
+    # As for every other run that ends (`_write_graph_execution_stats`).
+    await score_completed_run(run.id)
+    return await get_graph_execution(
+        user_id=run.user_id, execution_id=run.id, include_node_executions=False
+    )
 
 
 async def update_graph_execution_status(
@@ -1808,7 +1857,6 @@ async def _write_graph_execution_stats(
     organization_id: str | None = None,
     team_id: str | None = None,
     human_in_the_loop_safe_mode: bool | None = None,
-    only_from: ExecutionStatus | None = None,
 ) -> bool:
     if not (
         status or stats or update_tenancy or human_in_the_loop_safe_mode is not None
@@ -1861,8 +1909,6 @@ async def _write_graph_execution_stats(
                 f"Status {status} cannot be set via update for execution {graph_exec_id}. "
                 f"This status can only be set at creation or is not a valid target status."
             )
-    if only_from:
-        where_clause["executionStatus"] = only_from
 
     updated_count = await AgentGraphExecution.prisma().update_many(
         where=where_clause,

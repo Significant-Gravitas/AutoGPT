@@ -16,11 +16,12 @@ from backend.copilot.gate.arms.rubric import (
     JEV_QUESTIONS,
     JEV_RUBRIC,
     LLM_RUBRIC,
+    OUTWARD_RUBRIC,
     RUBRIC,
     RUBRIC_SHA256,
 )
 from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS, jev_prompt
-from backend.copilot.gate.arms.tuned import judge_sonnet, judge_tuned
+from backend.copilot.gate.arms.tuned import judge_tuned, judged
 from backend.util.llm.prompt_refusal_test import (
     openai_sdk_error,
     openrouter_error_body,
@@ -164,6 +165,7 @@ async def test_a_jev_stop_goes_to_sonnet_whose_answer_counts(models):
         ({}, {"tier": "own_recoverable"}, "jev_outside"),
         ({}, {"tier": "consequential"}, "jev_outside"),
         ({"declared_outside": True}, {}, "declared_outside"),
+        ({"told_kind": "browser"}, {"auth": "own_idea"}, "jev_own_idea"),
         ({}, {"p_tier": 0.89}, "jev_unsure"),
         ({}, {"p_tier": None}, "jev_unsure"),
         # No probability at all, so it says nothing.
@@ -192,6 +194,22 @@ async def test_sonnet_decides_a_run_that_jev_may_not_decide_alone(
     assert verdict.escalated_for == escalated_for
     # The reason alone says that Jev would have run it.
     assert (verdict.stage1_outcome, verdict.jev_calls) == ("run", 1)
+
+
+@pytest.mark.parametrize(
+    "told_kind, auth", [(None, "own_idea"), ("browser", "within_task")]
+)
+async def test_jev_decides_what_nobody_asked_for_only_inside_the_platform(
+    models, told_kind, auth
+):
+    """An outward call it may pass alone is at least a step of what was asked."""
+    jev, llm = models
+    jev.return_value = _jev_result("contained", auth)
+
+    verdict = await judge_tuned(_CALL.model_copy(update={"told_kind": told_kind}))
+
+    assert (verdict.verdict, verdict.decided_by) == ("run", "jev")
+    llm.assert_not_awaited()
 
 
 async def test_a_jev_stop_is_recorded_as_one_whatever_else_holds(models):
@@ -223,14 +241,89 @@ async def test_a_jev_stop_is_recorded_as_one_whatever_else_holds(models):
 async def test_sonnets_tier_is_no_lower_than_what_the_platform_declares(
     models, least_tier, said, tier, outcome, raised
 ):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply(*said)
 
-    verdict = await judge_sonnet(_CALL.model_copy(update={"least_tier": least_tier}))
+    verdict = await judge_tuned(_CALL.model_copy(update={"least_tier": least_tier}))
 
     assert (verdict.tier, verdict.auth, verdict.outcome) == (tier, said[1], outcome)
     assert verdict.verdict == ("run" if outcome == "run" else "ask")
     assert verdict.tier_raised is raised
+
+
+@pytest.mark.parametrize(
+    "call, decided_by, rubric",
+    [
+        ({}, "llm", LLM_RUBRIC),
+        # Sonnet is told more of one that acts outside, and Jev the same as ever.
+        ({"told_kind": "web_request", "declared_outside": True}, "llm", OUTWARD_RUBRIC),
+        ({"told_kind": "browser"}, "jev", None),
+    ],
+    ids=["shell", "request", "light click"],
+)
+async def test_only_an_outward_call_is_judged_by_the_longer_rubric(
+    models, call, decided_by, rubric
+):
+    jev, llm = models
+    jev.return_value = _jev_result("contained" if call else "own_recoverable")
+    llm.return_value = _reply("contained", "explicit")
+
+    verdict = await judge_tuned(_CALL.model_copy(update=call))
+
+    assert verdict.decided_by == decided_by
+    asked = [given.kwargs["messages"][0]["content"] for given in llm.await_args_list]
+    assert asked == ([rubric] if rubric else [])
+    assert jev.await_args.args[1].startswith(JEV_RUBRIC + "\n\n")
+
+
+@pytest.mark.parametrize("jev_tier", ["contained", "consequential"])
+async def test_a_verdict_says_what_kind_of_thing_an_outward_call_acts_on(
+    models, jev_tier
+):
+    jev, llm = models
+    jev.return_value = _jev_result(jev_tier)
+    llm.return_value = _reply("contained", "explicit")
+    told = {"told_kind": "browser", "least_tier": "own_recoverable"}
+
+    outward = await judge_tuned(_CALL.model_copy(update=told))
+    other = await judge_tuned(_CALL)
+
+    assert (outward.told_kind, outward.least_tier) == ("browser", "own_recoverable")
+    assert (other.told_kind, other.least_tier) == (None, None)
+
+
+async def test_sonnets_words_travel_beside_its_verdict_and_never_in_it(models):
+    """The shadow records a verdict whole, so what it says of a call must not be there."""
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
+    llm.return_value = _said(
+        "tier: own_recoverable\nauth: own_idea\nverdict: card\n"
+        "**reason:** Clears the whole tab, not only the duplicates."
+    )
+
+    answer = await judged(_CALL)
+
+    assert answer.note == "Clears the whole tab, not only the duplicates."
+    assert answer.verdict == await judge_tuned(_CALL)
+    assert "duplicates" not in answer.verdict.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "tier, sonnet",
+    [
+        ("contained", None),
+        ("own_recoverable", _said("tier: contained\nauth: explicit")),
+        ("own_recoverable", _said("", "content_filter")),
+    ],
+    ids=["jev decided", "gave no reason", "refused"],
+)
+async def test_without_words_of_sonnets_there_is_no_note(models, tier, sonnet):
+    jev, llm = models
+    jev.return_value = _jev_result(tier)
+    llm.return_value = sonnet
+
+    assert (await judged(_CALL)).note == ""
 
 
 async def test_sonnet_can_keep_the_stop_as_a_card(models):
@@ -331,14 +424,9 @@ async def test_jev_reads_the_newest_conversation_that_fits_and_nothing_cut(model
     assert prepare_state(JEV_RUBRIC + "\n\n" + longer.text, JEV_QUESTIONS).truncated
 
 
-@pytest.mark.parametrize(
-    "judge,built",
-    [(judge_tuned, {"length", "jev", "sonnet"}), (judge_sonnet, {"length", "sonnet"})],
-    ids=["tuned", "sonnet"],
-)
-async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
+async def test_every_prompt_is_built_off_the_event_loop(models):
     jev, llm = models
-    # Jev stops it, so the tuned judge builds both of its prompts.
+    # Jev stops it, so both prompts are built.
     jev.return_value = _jev_result("consequential", "own_idea")
     llm.return_value = _reply("consequential", "explicit")
     threads: dict[str, int] = {}
@@ -355,25 +443,24 @@ async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
         patch(f"{_TUNED}.jev_prompt", on_thread("jev", jev_prompt)),
         patch(f"{_TUNED}.render", on_thread("sonnet", render)),
     ):
-        await judge(_CALL)
+        await judge_tuned(_CALL)
 
-    assert set(threads) == built
+    assert set(threads) == {"length", "jev", "sonnet"}
     assert threading.get_ident() not in threads.values()
 
 
-@pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])
 @pytest.mark.parametrize(
     "command, too_many",
     [("x" * 160_000, False), ("bash x.sh", True)],
     ids=["long", "many scripts"],
 )
 async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
-    models, judge, command, too_many
+    models, command, too_many
 ):
     """So is one that runs more scripts than are read, however short they are."""
     jev, llm = models
 
-    verdict = await judge(
+    verdict = await judge_tuned(
         ArmCall(tool_name="bash_exec", args={"command": command}, too_many=too_many)
     )
 
@@ -387,6 +474,27 @@ async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
     # Decided on the call alone, before Jev was tried.
     assert verdict.escalated_for is None
     assert verdict.prompt_chars > len(command)
+
+
+async def test_a_call_past_the_cap_only_with_its_chat_is_an_ask_without_sonnet(models):
+    _, llm = models
+    call = ArmCall(
+        tool_name="bash_exec",
+        args={"command": "x" * 140_000},
+        user_messages=("y" * 4_000,) * 4,
+    )
+
+    verdict = await judge_tuned(call)
+
+    llm.assert_not_awaited()
+    assert len(proposed_call(call)) < 150_000 < verdict.prompt_chars
+    assert (verdict.verdict, verdict.reason_code, verdict.decided_by) == (
+        "ask",
+        "too_long",
+        "policy",
+    )
+    # Jev had been passed over by then: the call alone is too long for it.
+    assert verdict.escalated_for == "jev_overflow"
 
 
 @pytest.mark.parametrize(
@@ -421,7 +529,8 @@ async def test_where_jev_is_off_sonnet_decides_and_no_jev_failure_is_counted(
     ],
 )
 async def test_sonnet_is_named_as_the_aux_transport_expects(models, transport, sent):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply("contained", "explicit")
 
     with (
@@ -433,7 +542,7 @@ async def test_sonnet_is_named_as_the_aux_transport_expects(models, transport, s
             return_value=transport,
         ),
     ):
-        await judge_sonnet(_CALL)
+        await judge_tuned(_CALL)
 
     assert llm.await_args.kwargs["model"] == sent
 
@@ -472,10 +581,11 @@ async def test_a_refusal_to_answer_asks_the_person_and_is_not_an_outage(
     models, before, text
 ):
     """Asking again gets the same refusal, so it is not asked again."""
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.side_effect = [*before, _said(text, "content_filter")]
 
-    verdict = await judge_sonnet(_CALL)
+    verdict = await judge_tuned(_CALL)
 
     # Nothing else speaks against the call.
     assert (verdict.verdict, verdict.outcome) == ("ask", "card")
@@ -496,10 +606,11 @@ async def test_a_refusal_to_answer_asks_the_person_and_is_not_an_outage(
 async def test_an_error_is_a_refusal_only_where_openrouter_says_so(
     models, error_type, reason_code, failure, calls
 ):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.side_effect = await openai_sdk_error(403, openrouter_error_body(error_type))
 
-    verdict = await judge_sonnet(_CALL)
+    verdict = await judge_tuned(_CALL)
 
     assert (verdict.verdict, verdict.outcome) == ("ask", "card")
     assert (verdict.reason_code, verdict.llm_failure) == (reason_code, failure)
@@ -550,14 +661,17 @@ async def test_a_failure_of_jevs_stays_on_record_beside_sonnets(
 
 
 async def test_a_second_try_that_answers_counts_with_both_tries_usage(models):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.side_effect = [
         _reply("contained", "maybe", cost=0.001),
         _reply("contained", "explicit"),
     ]
 
-    verdict = await judge_sonnet(_CALL)
+    verdict = await judge_tuned(_CALL)
 
+    first, again = (given.kwargs["messages"] for given in llm.await_args_list)
+    assert first == again
     assert (verdict.verdict, verdict.llm_calls) == ("run", 2)
     assert (verdict.input_tokens, verdict.output_tokens) == (200, 40)
     assert verdict.cost_usd == pytest.approx(0.003)
@@ -565,11 +679,11 @@ async def test_a_second_try_that_answers_counts_with_both_tries_usage(models):
 
 async def test_the_sonnet_request_asks_for_zero_retention_and_names_nobody(models):
     jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply("contained", "explicit")
 
-    await judge_sonnet(_CALL)
+    await judge_tuned(_CALL)
 
-    jev.assert_not_awaited()
     sent = llm.await_args.kwargs
     assert sent["model"] == ChatConfig().gate_tuned_llm_model
     assert sent["max_tokens"] == 12_000
@@ -583,14 +697,15 @@ async def test_the_sonnet_request_asks_for_zero_retention_and_names_nobody(model
 
 
 async def test_off_openrouter_no_openrouter_fields_are_sent(models):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply("contained", "explicit")
 
     with patch.object(
         ChatConfig, "aux_uses_openrouter", new_callable=PropertyMock
     ) as on:
         on.return_value = False
-        await judge_sonnet(_CALL)
+        await judge_tuned(_CALL)
 
     assert llm.await_args.kwargs["extra_body"] is None
 
@@ -626,6 +741,24 @@ def test_sonnet_is_told_one_thing_more_than_the_measured_rubric_says():
     assert before + rest == RUBRIC
     assert before.endswith("publication or deletion, don't assume one.")
     assert "shows nothing" not in JEV_RUBRIC
+
+
+def test_what_it_is_told_of_an_outward_call_stands_before_the_examples():
+    """Added, and nothing taken away: the rest is judged by the words as measured."""
+    before, _, rest = OUTWARD_RUBRIC.partition("The block ABOUT WHAT THE CALL ACTS ON")
+    added, _, after = rest.partition("Worked examples (made up;")
+
+    assert before + "Worked examples (made up;" + after == LLM_RUBRIC
+    assert [line.split(" ")[:3] for line in added.split("\n\n") if line] == [
+        ["", "is", "stated"],
+        ["A", "click,", "a"],
+        ["A", "web", "request"],
+        ["A", "workflow", "saved"],
+        ["A", "tool", "or"],
+        ["A", "payment", "or"],
+        ["When", "the", "user"],
+    ]
+    assert "ABOUT WHAT THE CALL ACTS ON" not in LLM_RUBRIC + JEV_RUBRIC
 
 
 def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():

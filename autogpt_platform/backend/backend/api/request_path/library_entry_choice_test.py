@@ -883,7 +883,7 @@ async def test_a_run_is_named_and_linked_by_the_nearest_entry(
     teams = await _add(scene, "team")
     place = (scene.org_id, scene.team_id)
 
-    async def named() -> tuple[str, str | None, list[str]]:
+    async def named() -> tuple[str, str | None, list[str | None]]:
         person = scene.ben.user_id
         refs = await library_db.get_library_agent_refs_by_graph_ids(
             person, [scene.graph_id], *place
@@ -905,11 +905,36 @@ async def test_a_run_is_named_and_linked_by_the_nearest_entry(
     assert await named() == (own, own, [own])
 
 
+async def test_an_entry_without_a_name_is_named_by_the_version_it_keeps(
+    scene: Scene,
+) -> None:
+    """An entry saved with no name of its own, as the builder saves one, takes its
+    graph version's name, so a rename in a newer version shows. A name of its own
+    still wins."""
+    await prisma.agentgraph.update_many(
+        where={"id": scene.graph_id, "version": 2}, data={"name": "Weekly digest"}
+    )
+    place = (scene.org_id, scene.team_id)
+
+    async def named() -> list[str]:
+        refs = await library_db.get_library_agent_refs_by_graph_ids(
+            scene.ann.user_id, [scene.graph_id], *place
+        )
+        return [ref.name for ref in refs]
+
+    await _add(scene, "ann", version=1)
+    assert await named() == ["Weekly brief"]
+    newer = await _add(scene, "ann", version=2)
+    assert await named() == ["Weekly digest"]
+    await prisma.libraryagent.update(where={"id": newer}, data={"name": "Ann's brief"})
+    assert await named() == ["Ann's brief"]
+
+
 async def test_a_teammates_setting_is_neither_shown_nor_changed(
     api: httpx.AsyncClient, accounts: Accounts, scene: Scene
 ) -> None:
-    """Ben can open a workflow of Ann's own. What the page says is what counts for
-    him, who has no entry for it."""
+    """Ben can open a workflow of Ann's own by its link, and it isn't in his list.
+    What the page says is what counts for him, who has no entry for it."""
     graph_id = await accounts.own_workflow(scene.ann, scene.org_id, scene.team_id)
     await _save(api, scene, scene.ann, graph_id, False, "builder")
 
@@ -920,9 +945,12 @@ async def test_a_teammates_setting_is_neither_shown_nor_changed(
         assert opened.status_code == 200, opened.text
         listed = await api.get("/api/library/agents", headers=scene.headers(person))
         assert listed.status_code == 200, listed.text
-        [entry] = [e for e in listed.json()["agents"] if e["graph_id"] == graph_id]
-        assert entry["id"] == opened.json()["id"]
-        assert entry["settings"] == opened.json()["settings"]
+        entries = [e for e in listed.json()["agents"] if e["graph_id"] == graph_id]
+        assert [(e["id"], e["settings"]) for e in entries] == (
+            [(opened.json()["id"], opened.json()["settings"])]
+            if person == scene.ann
+            else []
+        )
         return opened.json()
 
     anns, bens = await shown_to(scene.ann), await shown_to(scene.ben)

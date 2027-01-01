@@ -28,7 +28,8 @@ product analytics plan:
                           id; for autopilot targets the session has origin='automation'.
 - ``trigger_fired``       a webhook produced a run (triggerSource='webhook').
 - ``expert_hired``        a user hired an expert from a template (sent from
-                          ``experts_db.hire_expert``, so every surface counts).
+                          ``experts_db.hire_expert``, so every surface counts, and
+                          from ``team_expert_hiring.hire_for_team``).
 - ``integration_connected`` a user connected a credential (OAuth or manual).
                           IntegrationCredential rows by createdByUserId.
 - ``credential_oauth_started`` the backend issued an OAuth login URL.  With

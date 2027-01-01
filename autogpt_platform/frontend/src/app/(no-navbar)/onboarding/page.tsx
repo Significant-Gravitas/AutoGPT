@@ -26,6 +26,7 @@ export default function OnboardingPage() {
   const {
     teamPlanWaiting,
     teamPlanOrganizationName,
+    teamPlanAbout,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -49,7 +50,12 @@ export default function OnboardingPage() {
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
   if (teamPlanWaiting)
-    return <TeamPlanStart organizationName={teamPlanOrganizationName} />;
+    return (
+      <TeamPlanStart
+        organizationName={teamPlanOrganizationName}
+        about={teamPlanAbout}
+      />
+    );
   if (isLoading && paidConfirmation.error)
     return (
       <ErrorCard

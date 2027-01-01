@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 from rank_bm25 import BM25Okapi
 
+from .gateways import select_gateways
 from .models import SKILL_TOOL, CapabilityContext, CapabilityEntry, CapabilityKindName
 from .ordering import rank_hits
 from .ranking import ConnectionState, class_weight, resolve_connected
@@ -66,6 +67,8 @@ class SearchResult(BaseModel):
     # connected, and how many there were before the cap.
     other_kinds: list[SearchHit] = []
     hidden_by_kind: int = 0
+    # Tool gateways beside the hits, which never hold the same one.
+    gateways: list[SearchHit] = []
 
     @property
     def ids(self) -> list[str]:
@@ -195,13 +198,15 @@ class CapabilityIndex:
 
         allowed = self._allowed_indices(context, kind, permissions)
         scores = self._scores(query, allowed)
-        if not scores:
+        gateways = {idx for idx in allowed if self.entries[idx].gateway}
+        if not scores and not gateways:
             return SearchResult(query=query, hits=[])
 
         def to_hit(idx: int, reason: str) -> SearchHit:
             entry = self.entries[idx]
             connected = resolve_connected(entry, connections)
-            score, coverage = scores[idx]
+            # A connected gateway is offered even for words it does not hold.
+            score, coverage = scores.get(idx, (0.0, 0.0))
             if reason == "search":
                 score *= class_weight(entry, connected)
             return SearchHit(
@@ -250,7 +255,7 @@ class CapabilityIndex:
                 ]
                 main += unpinned
         else:
-            main = rest
+            main = [idx for idx in rest if idx not in gateways]
         hits += rank_hits(
             [to_hit(idx, "search") for idx in main],
             lift=service_indices is not None,
@@ -258,8 +263,17 @@ class CapabilityIndex:
             and service_indices is not None
             and any(self.entries[idx].kind == "mcp_server" for idx in main),
         )
+        beside = select_gateways(
+            [to_hit(idx, "search") for idx in gateways - {*exact, *main}],
+            max((hit.coverage for hit in hits), default=0.0),
+            service_named=service_indices is not None,
+        )
         return SearchResult(
-            query=query, hits=hits[:limit], fallback=fallback, service=service
+            query=query,
+            hits=hits[:limit],
+            fallback=fallback,
+            service=service,
+            gateways=beside,
         )
 
     def _add_other_kinds(

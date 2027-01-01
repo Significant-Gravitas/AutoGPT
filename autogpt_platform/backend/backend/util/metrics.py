@@ -20,6 +20,7 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, DEFAULT_PII_DENYLIST
 
 from backend.util.exceptions import get_execution_failure_reason
+from backend.util.request import BlockedHostError
 from backend.util.request_credentials import select_credentials
 from backend.util.security import SENSITIVE_FIELD_NAMES
 from backend.util.settings import BehaveAs, Settings
@@ -130,6 +131,7 @@ _SENTRY_SENSITIVE_FIELDS = sorted(
         "browserbase_api_key",
         "e2b_api_key",
         "explicit_token",
+        "input_token",
         "model_api_key",
         "profile_key",
         "proxy_password",
@@ -148,6 +150,11 @@ _SENTRY_PERSONAL_FIELDS = (
     "ip",
     "ip_address",
     "username",
+    # What staff look a customer up by (``data/org_plan_list.py``).
+    "name_or_email",
+    # A request's body as it came, in the frame FastAPI reads it in. Read, it is a
+    # mapping, whose own names are filtered; other values called a body are kept.
+    "body_bytes",
 )
 # Matched case-insensitively against every key in the event, as sentry's
 # EventScrubber does (with its PII list, since send_default_pii is off).
@@ -631,6 +638,20 @@ def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
 
 
+def _is_blocked_host(exc_value: BaseException | None) -> bool:
+    """A request the URL check refused: the person's URL, not a bug of ours. Also
+    another error that quotes the refusal, as a block's own does. One that only
+    came up while a refusal was being handled is a bug of its own."""
+    text = str(exc_value)
+    seen: set[int] = set()
+    while exc_value is not None and id(exc_value) not in seen:
+        if isinstance(exc_value, BlockedHostError):
+            return str(exc_value) in text
+        seen.add(id(exc_value))
+        exc_value = exc_value.__cause__ or exc_value.__context__
+    return False
+
+
 def _before_send(event, hint):
     """Filter out expected/transient errors from Sentry to reduce noise."""
     internal_auth_error = False
@@ -676,7 +697,7 @@ def _before_send(event, hint):
             return None
 
         # Expected security check — blocked IP access
-        if "access to blocked or private ip" in exc_msg:
+        if _is_blocked_host(exc_value):
             return None
 
         # Discord bot token misconfiguration — not a platform error

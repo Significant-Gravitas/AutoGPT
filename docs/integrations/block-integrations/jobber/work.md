@@ -51,7 +51,7 @@ Creates a request in Jobber with a title of up to 255 characters for the client 
 ## Jobber List Client Invoices
 
 ### What it is
-List a Jobber client's invoices, most recently issued first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder. The client's total balance is on Find Jobber Clients.
+List a Jobber client's invoices, most recently created first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder. The client's total balance is on Find Jobber Clients.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

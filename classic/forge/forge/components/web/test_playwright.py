@@ -1,10 +1,10 @@
 """Tests for the WebPlaywrightComponent."""
 
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+from forge.file_storage.base import FileStorage
 from forge.llm.providers.multi import MultiProvider
 
 from . import BrowsingError, WebPlaywrightComponent
@@ -15,20 +15,20 @@ pytest.importorskip("playwright")
 
 
 @pytest.fixture
-def web_playwright_component(app_data_dir: Path):
+def web_playwright_component(storage: FileStorage):
     """Create a WebPlaywrightComponent for testing."""
-    return WebPlaywrightComponent(MultiProvider(), app_data_dir)
+    return WebPlaywrightComponent(MultiProvider(), storage)
 
 
 @pytest.fixture
-def web_playwright_component_with_config(app_data_dir: Path):
+def web_playwright_component_with_config(storage: FileStorage):
     """Create a WebPlaywrightComponent with custom config for testing."""
     config = WebPlaywrightConfiguration(
         headless=True,
         max_retries=1,
         page_load_timeout=5000,
     )
-    return WebPlaywrightComponent(MultiProvider(), app_data_dir, config=config)
+    return WebPlaywrightComponent(MultiProvider(), storage, config=config)
 
 
 class TestWebPlaywrightConfiguration:
@@ -175,9 +175,9 @@ class TestWebPlaywrightComponentAsync:
             await web_playwright_component.read_webpage(url=url, question=question)
 
     @pytest.mark.asyncio
-    async def test_context_manager_cleanup(self, app_data_dir: Path):
+    async def test_context_manager_cleanup(self, storage: FileStorage):
         """Test that async context manager properly cleans up resources."""
-        component = WebPlaywrightComponent(MultiProvider(), app_data_dir)
+        component = WebPlaywrightComponent(MultiProvider(), storage)
 
         # Mock the cleanup to verify it's called
         component._cleanup = AsyncMock()
@@ -192,9 +192,9 @@ class TestWebPlaywrightComponentMocked:
     """Tests with mocked browser for faster execution."""
 
     @pytest.mark.asyncio
-    async def test_read_webpage_with_mocked_browser(self, app_data_dir: Path):
+    async def test_read_webpage_with_mocked_browser(self, storage: FileStorage):
         """Test read_webpage with mocked browser."""
-        component = WebPlaywrightComponent(MultiProvider(), app_data_dir)
+        component = WebPlaywrightComponent(MultiProvider(), storage)
 
         # Create mocks
         mock_page = AsyncMock()
@@ -233,13 +233,13 @@ class TestWebPlaywrightComponentMocked:
         mock_page.close.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_take_screenshot_with_mocked_browser(self, app_data_dir: Path):
+    async def test_take_screenshot_with_mocked_browser(self, storage: FileStorage):
         """Test take_screenshot with mocked browser."""
-        component = WebPlaywrightComponent(MultiProvider(), app_data_dir)
+        component = WebPlaywrightComponent(MultiProvider(), storage)
 
         # Create mocks
         mock_page = AsyncMock()
-        mock_page.screenshot = AsyncMock()
+        mock_page.screenshot = AsyncMock(return_value=b"image")
         mock_page.close = AsyncMock()
 
         mock_context = AsyncMock()
@@ -260,15 +260,16 @@ class TestWebPlaywrightComponentMocked:
         )
 
         assert "Screenshot saved" in result
-        mock_page.screenshot.assert_called_once()
+        mock_page.screenshot.assert_called_once_with(type="png", full_page=False)
+        assert storage.read_file("test.png", binary=True) == b"image"
         mock_page.close.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_click_element_with_mocked_browser(self, app_data_dir: Path):
+    async def test_click_element_with_mocked_browser(self, storage: FileStorage):
         """Test click_element with mocked browser."""
         from unittest.mock import MagicMock
 
-        component = WebPlaywrightComponent(MultiProvider(), app_data_dir)
+        component = WebPlaywrightComponent(MultiProvider(), storage)
 
         # Create mocks - locator() is synchronous, but click() is async
         mock_locator = MagicMock()
@@ -299,11 +300,11 @@ class TestWebPlaywrightComponentMocked:
         mock_page.close.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_fill_form_with_mocked_browser(self, app_data_dir: Path):
+    async def test_fill_form_with_mocked_browser(self, storage: FileStorage):
         """Test fill_form with mocked browser."""
         from unittest.mock import MagicMock
 
-        component = WebPlaywrightComponent(MultiProvider(), app_data_dir)
+        component = WebPlaywrightComponent(MultiProvider(), storage)
 
         # Create mocks - locator() is synchronous, but fill() is async
         mock_locator = MagicMock()

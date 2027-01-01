@@ -9,14 +9,14 @@ All commands run from the `classic/` directory (parent of this directory):
 ```bash
 # Install (one-time setup)
 cd classic
-poetry install
+uv sync
 
 # Configure
-cp .env.example .env
+cp forge/.env.example .env
 # Edit .env with your OPENAI_API_KEY
 
 # Run
-poetry run python -m forge
+uv run python -m forge
 ```
 
 The agent server runs on `http://localhost:8000` by default.

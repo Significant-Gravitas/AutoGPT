@@ -17,6 +17,7 @@ from backend.blocks.mcp.helpers import (
     server_host,
 )
 from backend.blocks.mcp.protocol import ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND
+from backend.copilot.capabilities.gateways import gateway_note
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.file_ref import (
     FILE_REF_PREFIX,
@@ -33,7 +34,7 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
 )
-from backend.integrations.credential_scope import acting_team_expert
+from backend.integrations.credential_scope import acting_team_expert, usable_here
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
@@ -226,15 +227,9 @@ class RunMCPToolTool(BaseTool):
         try:
             await validate_url_host(server_url)
         except ValueError as e:
-            msg = str(e)
-            if "Unable to resolve" in msg or "No IP addresses" in msg:
-                user_msg = (
-                    f"Hostname not found: {server_host(server_url)}. "
-                    "Please check the URL — the domain may not exist."
-                )
-            else:
-                user_msg = f"Blocked server URL: {msg}"
-            return ErrorResponse(message=user_msg, session_id=session_id).from_outside()
+            return ErrorResponse(
+                message=f"Invalid server URL: {e}", session_id=session_id
+            ).from_outside()
 
         # Fast DB lookup — no network call.
         # Normalize for matching because stored credentials use normalized URLs.
@@ -245,7 +240,7 @@ class RunMCPToolTool(BaseTool):
         # expert that does have usable access to this server.
         allowed_ids: set[str] | None = None
         if session.expert_id is not None:
-            allowed_ids = set(
+            allowed_ids = usable_here(
                 await experts_db().expert_allowed_credential_ids(
                     user_id, session.expert_id
                 )
@@ -536,7 +531,11 @@ class RunMCPToolTool(BaseTool):
                 raise
             logger.warning("MCP client error for %s: %s", server_host(server_url), e)
             hint, listed = await self._build_error_hint(
-                client, tool_name, capability_id, e.code == ERROR_METHOD_NOT_FOUND
+                client,
+                server_url,
+                tool_name,
+                capability_id,
+                e.code == ERROR_METHOD_NOT_FOUND,
             )
             return ErrorResponse(
                 message=f"{e}{hint}", session_id=session_id
@@ -549,7 +548,7 @@ class RunMCPToolTool(BaseTool):
                 if item.get("type") == "text"
             )
             hint, listed = await self._build_error_hint(
-                client, tool_name, capability_id
+                client, server_url, tool_name, capability_id
             )
             return ErrorResponse(
                 message=(
@@ -573,6 +572,7 @@ class RunMCPToolTool(BaseTool):
     async def _build_error_hint(
         self,
         client: MCPClient,
+        server_url: str,
         tool_name: str,
         capability_id: str,
         method_not_found: bool = False,
@@ -597,13 +597,16 @@ class RunMCPToolTool(BaseTool):
                     match.input_schema, ERROR_SCHEMA_MAX_CHARS
                 )
                 return f" Input schema for '{tool_name}': {schema_json}", schema_json
-            return await asyncio.to_thread(
+            hint, listed = await asyncio.to_thread(
                 unknown_tool_hint,
                 tools,
                 tool_name,
                 capability_id,
                 client.tools_list_partial,
             )
+            # A gateway's own list never names the tools behind it, so calling
+            # one of those by its id lands here.
+            return hint + gateway_note(server_url, capability_id), listed
         except Exception:
             # Best-effort — a failed hint lookup must not mask the original
             # tool error.

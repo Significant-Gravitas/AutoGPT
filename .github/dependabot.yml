@@ -275,6 +275,8 @@ updates:
     # "/" covers .github/workflows only; a composite action's pins need its folder.
     directories:
       - "/"
+      - ".github/actions/classic-ci-claude-token"
+      - ".github/actions/classic-setup"
       - ".github/actions/generate-prisma-client"
     schedule:
       interval: "weekly"

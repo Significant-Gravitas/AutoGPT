@@ -193,14 +193,25 @@ class _Redis:
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.strings[key] = value
+        self.expire_in[key] = ttl
+
+    async def get(self, key: str) -> str | None:
+        return self.strings.get(key)
 
     async def mget_nonatomic(self, keys: list[str]) -> list[str | None]:
         return [self.strings.get(key) for key in keys]
+
+    async def hget(self, key: str, field: str) -> str | None:
+        return self.hashes.get(key, {}).get(field)
 
     async def hgetall(self, key: str) -> dict[str, str]:
         found = dict(self.hashes.get(key, {}))
         await self.let_others(key)
         return found
+
+    async def delete(self, key: str) -> int:
+        found = self.strings.pop(key, None), self.hashes.pop(key, None)
+        return int(found != (None, None))
 
     async def hdel(self, key: str, *fields: str) -> int:
         found = self.hashes.get(key, {})
@@ -219,6 +230,7 @@ class _Transaction:
     def __init__(self, redis: _Redis) -> None:
         self.redis = redis
         self.key = ""
+        self.results: list[int] = []
 
     async def __aenter__(self) -> "_Transaction":
         return self
@@ -234,12 +246,19 @@ class _Transaction:
     def hdel(self, key: str, field: str) -> None:
         self.redis.hashes[key].pop(field, None)
 
+    def hincrby(self, key: str, field: str, by: int) -> None:
+        fields = self.redis.hashes.setdefault(key, {})
+        fields[field] = str(int(fields.get(field, 0)) + by)
+        self.results.append(int(fields[field]))
+
     def expire(self, key: str, ttl: int) -> None:
         self.key = key
         self.redis.expire_in[key] = ttl
+        self.results.append(1)
 
-    async def execute(self) -> None:
+    async def execute(self) -> list[int]:
         await self.redis.let_others(self.key)
+        return self.results
 
 
 class _Cards:

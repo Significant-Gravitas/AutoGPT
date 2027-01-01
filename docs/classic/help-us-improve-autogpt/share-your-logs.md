@@ -10,7 +10,7 @@ Activity, Error, and Debug logs are located in `classic/forge/logs`
 To print out debug logs:
 
 ```shell
-poetry run autogpt run --debug     # on Linux / macOS
+uv run autogpt run --debug     # on Linux / macOS
 
 .\autogpt.bat run --debug    # on Windows
 

@@ -4,6 +4,7 @@ import {
   getGetHomeDashboardMockHandler200,
   getGetHomeDashboardResponseMock200,
 } from "@/app/api/__generated__/endpoints/home/home.msw";
+import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
@@ -471,6 +472,28 @@ describe("the folders of a new chat", () => {
     await user.click(screen.getByRole("button", { name: /^submit$/i }));
     await screen.findByText("On it.");
     expect(chatFolders).toEqual(["app", "docs"]);
+  });
+
+  test("a refused start picks its folders again in the organization it was made in", async () => {
+    const user = await startWith("app", "docs");
+    readOnly = ["docs"];
+    const askedIn: (string | null)[] = [];
+    server.use(
+      // They open another one while the chat is being made.
+      http.post(CHATS, () => {
+        useOrgTeamStore.setState({ activeOrgID: "org-2" });
+      }),
+      http.post(`${EXECUTORS}/machine-1/directories`, ({ request }) => {
+        askedIn.push(request.headers.get(ORG_HEADER_NAME));
+      }),
+    );
+
+    await send(user, "Compare these");
+
+    expect(
+      await screen.findByText("One of your folders can't be used"),
+    ).toBeDefined();
+    expect(new Set(askedIn)).toEqual(new Set(["org-1"]));
   });
 
   test("a start refused for the first folder asks for another, and keeps the added ones", async () => {

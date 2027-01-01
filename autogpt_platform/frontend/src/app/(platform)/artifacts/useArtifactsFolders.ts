@@ -2,7 +2,6 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   getListWorkspaceFoldersQueryKey,
@@ -16,6 +15,7 @@ import { okData } from "@/app/api/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ARTIFACTS_LIST_QUERY_KEY } from "./useArtifactsPage";
+import { useFilesScope } from "./useFilesScope";
 
 interface TenantScope {
   organizationId: string | null;
@@ -23,13 +23,9 @@ interface TenantScope {
 }
 
 export function useArtifactsFolders(requestedScope?: TenantScope) {
-  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
-  const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
-  const organizationId = requestedScope
-    ? requestedScope.organizationId
-    : activeOrgID;
-  const teamId = requestedScope ? requestedScope.teamId : activeTeamID;
+  const pageScope = useFilesScope();
+  const { organizationId, teamId } = requestedScope ?? pageScope;
+  const isTenantReady = pageScope.isReady;
   const request = getTenantRequestInit(organizationId, teamId, isTenantReady);
 
   const queryClient = useQueryClient();

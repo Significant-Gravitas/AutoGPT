@@ -13,6 +13,7 @@ import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
 import { ArtifactReactPreview } from "../ArtifactReactPreview";
 import { PreviewsOnOwnPage } from "@/components/contextual/SandboxedHtmlFrame/PreviewsOnOwnPage";
+import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { captureFrameDocuments } from "@/tests/integrations/sandboxed-frame";
 
 // Mock the renderers so we don't pull in the full renderer dependency tree
@@ -1776,4 +1777,34 @@ describe("ArtifactContent", () => {
       vi.mocked(globalRegistry.getRenderer).mockImplementation(originalImpl);
     }
   });
+});
+
+describe("a file of a routine's run", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["html", "react"] as const)(
+    "shows as its source when it is a page: %s",
+    async (type) => {
+      const source = "<img src='https://pictures.example/a.png'>";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(source, { status: 200 })),
+      );
+      const { container } = render(
+        <RoutineRunMedia>
+          <ArtifactContent
+            artifact={makeArtifact({ id: `run-${type}`, title: "page.html" })}
+            isSourceView={false}
+            classification={makeClassification({ type })}
+          />
+        </RoutineRunMedia>,
+      );
+      expect((await screen.findByText(source)).tagName).toBe("PRE");
+      expect(container.querySelector("iframe, img")).toBeNull();
+      expect(screen.queryByTestId("react-preview")).toBeNull();
+    },
+  );
 });

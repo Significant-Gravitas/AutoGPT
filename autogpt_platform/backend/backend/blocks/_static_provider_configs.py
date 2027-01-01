@@ -29,7 +29,7 @@ _STATIC_PROVIDER_CONFIGS: dict[str, tuple[str, tuple[CredentialsType, ...]]] = {
     ),
     "codex": ("Use your ChatGPT plan with Codex App Server", ("oauth2",)),
     "microsoft": (
-        "Mail, calendar, files, Teams chats, Microsoft 365 Copilot and Work IQ",
+        "Outlook mail, calendar, files, Teams chats, Microsoft 365 Copilot and Work IQ",
         ("oauth2", "device_code"),
     ),
     "groq": ("Fast LLM inference", ("api_key",)),
@@ -38,6 +38,7 @@ _STATIC_PROVIDER_CONFIGS: dict[str, tuple[str, tuple[CredentialsType, ...]]] = {
     "open_router": ("One API for every LLM", ("api_key",)),
     "openai": ("GPT models and embeddings", ("api_key",)),
     "v0": ("AI-generated UI components", ("api_key",)),
+    "xai": ("Grok models on your own xAI key", ("api_key",)),
     # Single-file providers (one provider per standalone blocks/*.py file)
     "d_id": ("AI avatar and video generation", ("api_key",)),
     "e2b": ("Sandboxed code execution", ("api_key",)),

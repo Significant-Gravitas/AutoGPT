@@ -1,15 +1,18 @@
 import { Add01Icon } from "@hugeicons/core-free-icons";
 import { Pressable, Text, View } from "react-native";
 
+import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import type { Routine } from "@/lib/api/routines";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
 import type { RoutineRow as Row } from "../routineHelpers";
+import { ActivityRow } from "./ActivityRow";
 import { ActivitySection } from "./ActivitySection";
 import { RoutineRow } from "./RoutineRow";
 
 interface Props {
+  expertName: string;
   isLoading: boolean;
   rows: Row[];
   error: string | null;
@@ -20,6 +23,7 @@ interface Props {
 }
 
 export function RoutinesSection({
+  expertName,
   isLoading,
   rows,
   error,
@@ -29,10 +33,15 @@ export function RoutinesSection({
   onAdd,
 }: Props) {
   const styles = useStyles();
+  const hasRows = rows.length > 0;
 
   return (
     <View style={styles.section}>
-      <ActivitySection title="Routines" isLoading={isLoading}>
+      <ActivitySection
+        title="Routines"
+        isLoading={isLoading}
+        action={!isLoading && hasRows ? <AddRoutineButton onPress={onAdd} /> : null}
+      >
         {rows.map((row) => (
           <RoutineRow
             key={row.routine.id}
@@ -42,7 +51,21 @@ export function RoutinesSection({
             onRemove={onRemove}
           />
         ))}
-        <AddRoutineRow onPress={onAdd} />
+        {hasRows ? null : (
+          <ActivityRow
+            title="No routines yet"
+            detail={`Give ${expertName} work to do on a schedule.`}
+            trailing={
+              <Button
+                label="Add"
+                onPress={onAdd}
+                variant="secondary"
+                size="small"
+                accessibilityLabel="Add routine"
+              />
+            }
+          />
+        )}
       </ActivitySection>
       {error ? (
         <Text accessibilityLiveRegion="polite" style={styles.error}>
@@ -57,18 +80,20 @@ interface AddProps {
   onPress: () => void;
 }
 
-function AddRoutineRow({ onPress }: AddProps) {
+function AddRoutineButton({ onPress }: AddProps) {
   const styles = useStyles();
   const colors = useColors();
 
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel="Add routine"
+      hitSlop={spacing.sm}
       onPress={onPress}
       style={({ pressed }) => [styles.add, pressed && styles.pressed]}
     >
-      <Icon icon={Add01Icon} size={20} color={colors.textSecondary} />
-      <Text style={styles.addLabel}>Add routine</Text>
+      <Icon icon={Add01Icon} size={15} color={colors.text} />
+      <Text style={styles.addLabel}>Add</Text>
     </Pressable>
   );
 }
@@ -78,11 +103,12 @@ const useStyles = createStyles((colors) => ({
   add: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.md,
-    paddingHorizontal: spacing.md,
-    minHeight: 52,
+    gap: spacing.xs,
+    // Room for a finger that the title's line doesn't grow by.
+    paddingVertical: spacing.sm,
+    marginVertical: -spacing.sm,
   },
-  pressed: { backgroundColor: colors.surfacePressed },
-  addLabel: { ...type.label, color: colors.textSecondary },
+  pressed: { opacity: 0.6 },
+  addLabel: { ...type.small, fontWeight: "600", color: colors.text },
   error: { ...type.small, color: colors.error, paddingHorizontal: spacing.md },
 }));

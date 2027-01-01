@@ -158,7 +158,9 @@ export function EmptyTasks({
           About this workflow
         </Text>
         <div className="flex flex-col gap-2">
-          <Text variant="h4">{agent.name}</Text>
+          <Text variant="h4" className="[overflow-wrap:anywhere]">
+            {agent.name}
+          </Text>
           {isPublished ? (
             <Text variant="body">
               by {agent.marketplace_listing?.creator.name}

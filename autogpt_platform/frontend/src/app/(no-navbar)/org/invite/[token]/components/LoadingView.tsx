@@ -1,17 +1,19 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { AuthCard } from "@/components/auth/AuthCard";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
+
+import { InviteCard, InviteHeading } from "./InviteCard";
 
 export function LoadingView() {
   return (
-    <AuthCard title="Opening your invitation">
-      <div className="flex flex-col items-center gap-4" role="status">
-        <Icon icon={Loading03Icon} size={48} spin tone="primary" />
+    <InviteCard>
+      <InviteHeading title="Opening your invitation" />
+      <div className="flex items-center gap-3" role="status">
+        <Icon icon={Loading03Icon} size={24} spin tone="muted" />
         <Text variant="body" weight="medium" tone="muted">
           Loading…
         </Text>
       </div>
-    </AuthCard>
+    </InviteCard>
   );
 }

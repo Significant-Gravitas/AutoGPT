@@ -89,8 +89,7 @@ describe("sharedPagePolicy", () => {
   });
 
   it("names no bucket anyone could have on the storage host", () => {
-    const paths = sharedPagePolicy("app.example.com")
-      .split(" ")
+    const paths = sourcesOf(sharedPagePolicy("app.example.com"), "img-src")
       .filter((source) => URL.canParse(source))
       .map((source) => new URL(source))
       .filter(({ host }) => host === "storage.googleapis.com")
@@ -149,19 +148,54 @@ describe("sharedPagePolicy", () => {
     (host) => {
       const directives = sharedPagePolicy(host).split("; ");
 
-      expect(directives).toHaveLength(2);
+      expect(directives).toHaveLength(6);
       expect(directives[1]).toContain(" 'self' ");
-      expect(directives[1]).not.toMatch(/ \*|a\.example|b\.example/);
+      expect(directives.join(" ")).not.toMatch(/ \*|a\.example|b\.example/);
     },
   );
+
+  // Checked in Chromium with Mermaid 11.17.2: with each of these limited, no
+  // diagram asked another site for anything, and without `media-src` a video did.
+  it("limits all that a diagram can load, however it writes the address", () => {
+    const site = "https://app.example.com";
+    const policy = sharedPagePolicy("app.example.com");
+
+    for (const kind of ["img-src", "media-src", "style-src", "font-src"]) {
+      const outside = "https://pictures.example/a";
+      expect(allows(policy, site, outside, kind), kind).toBe(false);
+      expect(sourcesOf(policy, kind).length, kind).toBeGreaterThan(0);
+      expect(sourcesOf(policy, kind), kind).not.toContain("https:");
+      expect(sourcesOf(policy, kind), kind).not.toContain("*");
+    }
+    expect(sourcesOf(policy, "object-src")).toEqual(["'none'"]);
+    // What the page itself needs of them.
+    expect(allows(policy, site, `${site}${SHARED_FILE}`, "media-src")).toBe(
+      true,
+    );
+    const script = `${site}/_next/static/css/a.css`;
+    expect(allows(policy, site, script, "style-src")).toBe(true);
+    expect(sourcesOf(policy, "style-src")).toContain("'unsafe-inline'");
+    const font = `${site}/_next/static/media/a.woff2`;
+    expect(allows(policy, site, font, "font-src")).toBe(true);
+  });
 });
+
+function sourcesOf(policy: string, kind: string): string[] {
+  const rule = policy.split("; ").find((each) => each.startsWith(`${kind} `));
+  return rule?.split(" ").slice(1) ?? [];
+}
 
 // As a browser matches an address with an image source: the scheme (the page's
 // own when the source has none), the host, and the path, a prefix when it ends
 // in a slash.
-function allows(policy: string, site: string, url: string): boolean {
-  const images = policy.split("; ").find((rule) => rule.startsWith("img-src "));
-  return (images?.split(" ").slice(1) ?? []).some((source) => {
+function allows(
+  policy: string,
+  site: string,
+  url: string,
+  kind = "img-src",
+): boolean {
+  return sourcesOf(policy, kind).some((source) => {
+    if (source === "'unsafe-inline'") return false;
     // A page asked for over https is let in where http is.
     if (source === "http:") return /^https?:/.test(url);
     if (source.endsWith(":")) return url.startsWith(source);

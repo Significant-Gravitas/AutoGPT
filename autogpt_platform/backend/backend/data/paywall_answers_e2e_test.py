@@ -453,7 +453,8 @@ def _signed_in(account: _Account) -> None:
 
 def _paywalled_routes() -> list[tuple[str, str]]:
     """Every route with the paywall among its dependencies, by method and
-    path. Found by the dependency's name, which the change kept."""
+    path. Found by the dependency's name, which the change kept, or that of the
+    one that lets a read-only organization read."""
     found = set()
     for route in app.routes:
         if isinstance(route, APIRoute) and _depends_on_the_paywall(route.dependant):
@@ -463,7 +464,8 @@ def _paywalled_routes() -> list[tuple[str, str]]:
 
 def _depends_on_the_paywall(dependant: Dependant) -> bool:
     return any(
-        getattr(dep.call, "__name__", "") == "enforce_payment_paywall"
+        getattr(dep.call, "__name__", "")
+        in ("enforce_payment_paywall", "enforce_payment_paywall_to_read")
         or _depends_on_the_paywall(dep)
         for dep in dependant.dependencies
     )

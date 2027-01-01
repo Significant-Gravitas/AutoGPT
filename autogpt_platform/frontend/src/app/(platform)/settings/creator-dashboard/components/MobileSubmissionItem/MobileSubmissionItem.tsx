@@ -18,6 +18,7 @@ import {
 
 import type { EditPayload } from "../../helpers";
 import { formatRuns, formatSubmittedAt, getStatusVisual } from "../../helpers";
+import { pluralize } from "@/lib/pluralize";
 import { useSubmissionItem } from "../SubmissionItem/useSubmissionItem";
 import {
   Delete02Icon,
@@ -251,7 +252,8 @@ export function MobileSubmissionItem({
           ·
         </span>
         <span className="text-caption whitespace-nowrap text-foreground-tertiary tabular-nums">
-          {formatRuns(submission.run_count ?? 0)} runs
+          {formatRuns(submission.run_count ?? 0)}{" "}
+          {pluralize(submission.run_count ?? 0, "run")}
         </span>
         {hasRating ? (
           <>

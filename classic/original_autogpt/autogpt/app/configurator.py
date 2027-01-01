@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal, Optional
+from typing import Container, Literal, Optional
 
 import click
-from autogpt.app.config import GPT_3_MODEL, AppConfig
+from autogpt.app.config import GPT_3_MODEL, GPT_4_MODEL, AppConfig
 
-from forge.llm.providers import ModelName, MultiProvider
+from forge.llm.providers import CHAT_MODELS, ModelName, MultiProvider
+from forge.llm.providers.openai import OpenAIModelName
 
 logger = logging.getLogger(__name__)
 
@@ -66,19 +67,34 @@ async def apply_overrides_to_config(
 async def check_models(
     *models: tuple[ModelName, Literal["smart_llm", "fast_llm"]]
 ) -> tuple[ModelName, ...]:
-    """Check if model is available for use. If not, return GPT_3_MODEL."""
+    """Check if models are available for use. Replace the ones that aren't."""
     multi_provider = MultiProvider()
-    available_models = await multi_provider.get_available_chat_models()
+    available = {info.name for info in await multi_provider.get_available_chat_models()}
 
     checked_models: list[ModelName] = []
     for model, model_type in models:
-        if any(model == m.name for m in available_models):
-            checked_models.append(model)
-        else:
+        if model not in available:
+            replacement = _get_replacement(model, available)
             logger.warning(
-                f"You don't have access to {model}. "
-                f"Setting {model_type} to {GPT_3_MODEL}."
+                f"{model} is not available. "
+                f"Setting {model_type} to {replacement.value}."
             )
-            checked_models.append(GPT_3_MODEL)
+            model = replacement
+        checked_models.append(model)
 
     return tuple(checked_models)
+
+
+def _get_replacement(model: ModelName, available: Container[ModelName]) -> ModelName:
+    """Get the best of the current OpenAI models that costs no more than this model."""
+    old = CHAT_MODELS.get(model)
+    for replacement in (GPT_4_MODEL, OpenAIModelName.GPT6_1_TERRA):
+        new = CHAT_MODELS[replacement]
+        if (
+            old  # Not every name is that of a chat model
+            and replacement in available
+            and new.prompt_token_cost <= old.prompt_token_cost
+            and new.completion_token_cost <= old.completion_token_cost
+        ):
+            return replacement
+    return GPT_3_MODEL

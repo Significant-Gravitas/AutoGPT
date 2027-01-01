@@ -9,7 +9,10 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { MapAwarePre } from "@/components/contextual/MapEmbed/MapAwarePre";
-import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
+import {
+  LiveContentContext,
+  OutsidePicturesContext,
+} from "@/providers/known-pictures/known-pictures";
 import { cn } from "@/lib/utils";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@/lib/streamdown-code-plugin";
@@ -386,7 +389,9 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 // KaTeX renders text real LaTeX would reject, such as Bengali in a formula, but
 // its default strict mode console.warns each time, and console capture filed
 // every warning as a Sentry issue (BUILDER-94S). The plugin has no option for
-// strict mode, so its rehype step is rebuilt with it off.
+// strict mode, so its rehype step is rebuilt with it off. It draws after
+// `rehypeMediaSources` has looked, so `trust` stays unset: with it a formula could
+// draw a picture from any address.
 const math: MathPlugin = {
   ...createMathPlugin({ singleDollarTextMath: true }),
   rehypePlugin: [
@@ -434,7 +439,8 @@ function MessageTable({ children, ...tableProps }: ComponentProps<"table">) {
   );
 }
 
-const STREAMDOWN_PLUGINS = { code, mermaid, math, cjk };
+const PLUGINS_WITHOUT_DIAGRAMS = { code, math, cjk };
+const STREAMDOWN_PLUGINS = { ...PLUGINS_WITHOUT_DIAGRAMS, mermaid };
 
 // Streamdown memoises every block on the identity of this list, so it is built
 // once here.
@@ -502,11 +508,13 @@ export const MessageResponse = memo(function MessageResponse({
     withDefaultComponents(components),
   );
   const from = useContext(MessageRoleContext);
-  const plugins = useContext(OutsidePicturesContext)
-    ? REHYPE_PLUGINS
-    : KNOWN_PICTURES_REHYPE_PLUGINS;
+  const allowOutside = useContext(OutsidePicturesContext);
+  const isLive = useContext(LiveContentContext);
+  const plugins = allowOutside ? REHYPE_PLUGINS : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
+      // It keeps what it has drawn when only the plugins change.
+      key={allowOutside ? "outside" : "known"}
       className={cn(
         "size-full [&_pre]:!bg-surface [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         "[&_a]:text-info [&_a]:no-underline [&_a]:hover:underline",
@@ -534,7 +542,7 @@ export const MessageResponse = memo(function MessageResponse({
         className,
       )}
       components={mergedComponents}
-      plugins={STREAMDOWN_PLUGINS}
+      plugins={isLive ? STREAMDOWN_PLUGINS : PLUGINS_WITHOUT_DIAGRAMS}
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={from === "user" ? plugins.user : plugins.reply}
       linkSafety={LINK_SAFETY}

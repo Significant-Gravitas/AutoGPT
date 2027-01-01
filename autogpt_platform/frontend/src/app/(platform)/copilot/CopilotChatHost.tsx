@@ -17,6 +17,8 @@ import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useUsageExperience } from "@/services/usageExperience/useUsageExperience";
+import { useState } from "react";
+import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { useRateLimitRefresh } from "./components/RateLimitResetDialog/useRateLimitRefresh";
 
 interface Props {
@@ -130,6 +132,8 @@ function ChatHostView({
     sessionSentFrom,
     sessionAutopilotMode,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     sessionLlmCredentialId,
     expertIdentity,
@@ -154,6 +158,13 @@ function ChatHostView({
     dismissRateLimit();
   }
 
+  // Home tells of the plan of the organization the new chat runs in, which is
+  // another one than the page's for an expert hired there.
+  const isHomeAboutThisOrganization =
+    isUsageOrganizationPending || chatOrganizationId === sessionOrganizationId;
+  // An open chat's message box says it once the line there is on the page.
+  const [isToldInBox, setIsToldInBox] = useState(false);
+
   return (
     <ChatUsageOrganizationContext value={chatOrganizationId}>
       <CopilotTenantScopeProvider
@@ -165,6 +176,7 @@ function ChatHostView({
           controls, while there are none. */}
         <OrgPlanBanner
           organizationId={sessionOrganizationId}
+          isToldOnPage={sessionId ? isToldInBox : isHomeAboutThisOrganization}
           className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
         />
         <ConversationOrganization organizationId={sessionOrganizationId} />
@@ -198,63 +210,68 @@ function ChatHostView({
         )}
         <div className="min-h-0 flex-1 overflow-hidden">
           <InterviewSurfaceContext value={isInterviewSession}>
-            <ChatContainer
-              isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
-              usageFailure={platformLimitFailure}
-              onDismissUsage={dismissAfterProviderChange}
-              usageRefresh={usageRefresh}
-              usage={usage}
-              isUsageOrganizationPending={isUsageOrganizationPending}
-              chatAuthProvider={chatLlmAuthProvider}
-              chatCredentialId={sessionLlmCredentialId}
-              messages={messages}
-              status={status}
-              error={error}
-              sessionId={sessionId}
-              sessionOrganizationId={sessionOrganizationId}
-              sessionTeamId={sessionTeamId}
-              sessionChatStatus={sessionChatStatus}
-              sessionSentFrom={sessionSentFrom}
-              sessionAutopilotMode={sessionAutopilotMode}
-              isLoadingSession={isLoadingSession}
-              isSessionError={isSessionError}
-              isSessionLoaded={isSessionLoaded}
-              isSessionNotFound={isSessionNotFound}
-              removedChat={removedChat}
-              isCreatingSession={isCreatingSession}
-              isReconnecting={isReconnecting}
-              isFinishProbing={isFinishProbing}
-              isRestoringActiveSession={isRestoringActiveSession}
-              restoreStatusMessage={restoreStatusMessage}
-              activeStreamStartedAt={activeStreamStartedAt}
-              isUserStopping={isUserStopping}
-              onCreateSession={createSession}
-              onSend={onSend}
-              onStartTask={onStartTask}
-              onResendUnconfirmed={onResendUnconfirmed}
-              onStop={stop}
-              onEnqueue={onEnqueue}
-              queuedMessages={queuedMessages}
-              isUploadingFiles={isUploadingFiles}
-              pendingSend={pendingSend}
-              hasMoreMessages={hasMoreMessages}
-              isLoadingMore={isLoadingMore}
-              onLoadMore={loadMore}
-              droppedFiles={droppedFiles}
-              onDroppedFilesConsumed={onDroppedFilesConsumed}
-              turnStats={turnStats}
-              expertIdentity={expertIdentity}
-              isResolvingExpertIdentity={isResolvingExpertIdentity}
-              isAdoptingExpertSession={isAdoptingExpertSession}
-              isKickoffStarting={isKickoffStarting}
-              createTeamId={createTeamId}
-              onCreateTeamChange={setCreateTeamId}
-              isTeamContextReady={isTeamContextReady}
-              canSelectCreateTeam={canSelectCreateTeam}
-              onBackendTurn={followBackendTurn}
-              floatingControls={floatingControls}
-              isLocalSession={isLocalSession}
-            />
+            <RoutineRunMedia isRun={mayBeRoutineRun}>
+              <ChatContainer
+                isRoutineRun={isRoutineRun}
+                isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
+                usageFailure={platformLimitFailure}
+                onDismissUsage={dismissAfterProviderChange}
+                usageRefresh={usageRefresh}
+                usage={usage}
+                isUsageOrganizationPending={isUsageOrganizationPending}
+                chatAuthProvider={chatLlmAuthProvider}
+                chatCredentialId={sessionLlmCredentialId}
+                messages={messages}
+                status={status}
+                error={error}
+                sessionId={sessionId}
+                sessionOrganizationId={sessionOrganizationId}
+                sessionTeamId={sessionTeamId}
+                sessionChatStatus={sessionChatStatus}
+                sessionSentFrom={sessionSentFrom}
+                sessionAutopilotMode={sessionAutopilotMode}
+                isLoadingSession={isLoadingSession}
+                isSessionError={isSessionError}
+                isSessionLoaded={isSessionLoaded}
+                isSessionNotFound={isSessionNotFound}
+                removedChat={removedChat}
+                isCreatingSession={isCreatingSession}
+                isReconnecting={isReconnecting}
+                isFinishProbing={isFinishProbing}
+                isRestoringActiveSession={isRestoringActiveSession}
+                restoreStatusMessage={restoreStatusMessage}
+                activeStreamStartedAt={activeStreamStartedAt}
+                isUserStopping={isUserStopping}
+                onCreateSession={createSession}
+                onSend={onSend}
+                onStartTask={onStartTask}
+                onResendUnconfirmed={onResendUnconfirmed}
+                onStop={stop}
+                onEnqueue={onEnqueue}
+                queuedMessages={queuedMessages}
+                isUploadingFiles={isUploadingFiles}
+                pendingSend={pendingSend}
+                hasMoreMessages={hasMoreMessages}
+                isLoadingMore={isLoadingMore}
+                onLoadMore={loadMore}
+                droppedFiles={droppedFiles}
+                onDroppedFilesConsumed={onDroppedFilesConsumed}
+                turnStats={turnStats}
+                expertIdentity={expertIdentity}
+                isResolvingExpertIdentity={isResolvingExpertIdentity}
+                isAdoptingExpertSession={isAdoptingExpertSession}
+                isKickoffStarting={isKickoffStarting}
+                createTeamId={createTeamId}
+                onCreateTeamChange={setCreateTeamId}
+                isTeamContextReady={isTeamContextReady}
+                canSelectCreateTeam={canSelectCreateTeam}
+                onBackendTurn={followBackendTurn}
+                floatingControls={floatingControls}
+                isLocalSession={isLocalSession}
+                hasPlanLine={isToldInBox}
+                onPlanLineShownChange={setIsToldInBox}
+              />
+            </RoutineRunMedia>
           </InterviewSurfaceContext>
         </div>
         <RateLimitGate

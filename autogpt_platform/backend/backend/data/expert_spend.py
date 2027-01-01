@@ -7,6 +7,9 @@ CreditTransaction joined through AgentGraphExecution.expertId — these
 counters are a cache, safe to lose (a lost key under-counts one window's
 spend, which only ever errs in the user's favor).
 
+A chat turn's cost counts too, except for an expert a team owns: its limits are in
+the organization's credits, which thinking doesn't use.
+
 Every charge lands in three buckets: the ISO week the weekly budget
 enforces, the UTC day, and a 5-hour window. The 5-hour windows run back to
 back from the Unix epoch, so every one is exactly five hours long and their
@@ -18,6 +21,7 @@ the part of it given back later comes off those counters only (see
 ``add_weekly_spend``).
 """
 
+import asyncio
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -43,6 +47,9 @@ _KEY_TTL_SECONDS: dict[SpendWindow, int] = {
     "day": 2 * 24 * 3600,
     "fivehour": 2 * 24 * 3600,
 }
+
+# How long each spend may take that is read alone, once reading all at once failed.
+READ_ALONE_SECONDS = 1.0
 
 # KEYS[1] is a window's counter, KEYS[2] how many times an owner has reset
 # it. ARGV is the credits to add, the counter's TTL, and for a refund the
@@ -200,6 +207,40 @@ async def reset_window_spend(expert_id: str, window: SpendWindow) -> bool:
     return not await _reset(expert_id, (window,))
 
 
+async def approve_spend(expert_id: str, window: SpendWindow) -> bool:
+    """Let an expert a team owns go on past the approval threshold for the rest
+    of the current window, whichever member it works for. False when it could
+    not be kept, so the caller can say to try again."""
+    key = _approved_key(spend_key(expert_id, window))
+    try:
+        redis = await get_redis_async()
+        await redis.set(key, "1", ex=_KEY_TTL_SECONDS[window])
+    except Exception as e:
+        logger.warning(
+            f"Failed to approve spend for expert #{expert_id}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return False
+    return True
+
+
+async def spend_approved(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> bool:
+    """Whether more spend was approved in the window *now* falls in; False when
+    that can't be read, as nobody is known to have said yes."""
+    try:
+        redis = await get_redis_async()
+        key = _approved_key(spend_key(expert_id, window, now))
+        return await redis.get(key) is not None
+    except Exception as e:
+        logger.warning(
+            f"Failed to read the spend approval of expert #{expert_id}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return False
+
+
 async def get_weekly_spend(expert_id: str) -> int:
     return await get_spend(expert_id, "week")
 
@@ -207,9 +248,17 @@ async def get_weekly_spend(expert_id: str) -> int:
 async def get_spend(
     expert_id: str, window: SpendWindow, now: datetime | None = None
 ) -> int:
-    """Current-window spend in whole credits; 0 on any read failure (errs
-    open — a gate must not block runs because Redis hiccuped). Clamped to
-    non-negative, as a guard against any counter left below zero.
+    """:func:`read_spend`, with 0 for one that can't be read (errs open — a gate
+    must not block runs because Redis hiccuped)."""
+    return await read_spend(expert_id, window, now) or 0
+
+
+async def read_spend(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> int | None:
+    """Current-window spend in whole credits; None on any read failure, for
+    whoever shows it. Clamped to non-negative, as a guard against any counter left
+    below zero.
 
     Chat turns add fractions of a credit, and part of a credit counts as a
     whole one, as billing charges it (``credit_billing.credits_for``): 3.6
@@ -222,15 +271,77 @@ async def get_spend(
     """
     try:
         redis = await get_redis_async()
-        value = await redis.get(spend_key(expert_id, window, now))
-        if value is None:
-            return 0
-        return max(0, math.ceil(round(float(value), 6)))
+        return _whole_credits(await redis.get(spend_key(expert_id, window, now)))
     except Exception as e:
         logger.warning(
             f"Failed to read spend for expert #{expert_id}: " f"{type(e).__name__}: {e}"
         )
-        return 0
+        return None
+
+
+class WindowSpend(BaseModel):
+    """What an expert has spent in a window, None when that can't be read, and whether
+    more was approved in it."""
+
+    spent: int | None = None
+    approved: bool = False
+
+
+async def read_spends(
+    expert_ids: list[str], window: SpendWindow, now: datetime | None = None
+) -> dict[str, WindowSpend]:
+    """:func:`read_spend` and :func:`spend_approved` of all of them, read at once."""
+    now = now or spend_now()
+    spent = {expert_id: spend_key(expert_id, window, now) for expert_id in expert_ids}
+    if not spent:
+        return {}
+    kept = await _read_kept([*spent.values(), *map(_approved_key, spent.values())])
+    return {
+        expert_id: WindowSpend(
+            spent=_spent_of(kept[key], expert_id) if key in kept else None,
+            approved=kept.get(_approved_key(key)) is not None,
+        )
+        for expert_id, key in spent.items()
+    }
+
+
+def _spent_of(counter: str | bytes | None, expert_id: str) -> int | None:
+    """None for one that is no number, so that only this expert's spend is unknown."""
+    try:
+        return _whole_credits(counter)
+    except (ValueError, OverflowError) as e:
+        logger.warning(f"The spend kept for expert #{expert_id} is no number: {e}")
+        return None
+
+
+async def _read_kept(keys: list[str]) -> dict[str, str | bytes | None]:
+    """What is kept under each of *keys*, without those that can't be read."""
+    try:
+        redis = await get_redis_async()
+    except Exception as e:
+        logger.warning(f"No spend can be read: {type(e).__name__}: {e}")
+        return {}
+    try:
+        return dict(zip(keys, await redis.mget_nonatomic(keys)))
+    except Exception as e:
+        logger.warning(f"Failed to read spend at once: {type(e).__name__}: {e}")
+    # A part of the cluster that is down fails all of them, so each is asked for alone.
+    # With all of it down none answers, and nobody waits longer for many than for one.
+    alone = await asyncio.gather(
+        *(asyncio.wait_for(redis.get(key), READ_ALONE_SECONDS) for key in keys),
+        return_exceptions=True,
+    )
+    read = {
+        key: value
+        for key, value in zip(keys, alone)
+        if not isinstance(value, BaseException)
+    }
+    logger.warning(f"Read alone, {len(keys) - len(read)} of {len(keys)} gave no answer")
+    return read
+
+
+def _whole_credits(counter: str | bytes | None) -> int:
+    return max(0, math.ceil(round(float(counter or 0), 6)))
 
 
 async def get_reset_count(
@@ -302,6 +413,11 @@ async def _reset(expert_id: str, windows: tuple[SpendWindow, ...]) -> list[Spend
             )
             failed.append(window)
     return failed
+
+
+def _approved_key(counter_key: str) -> str:
+    """Where an approval to spend more in the counter's window lives."""
+    return f"{{{counter_key}}}:approved"
 
 
 def _resets_key(counter_key: str) -> str:

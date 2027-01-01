@@ -36,8 +36,9 @@ import {
   getSubscriptionPlan,
   PLAN_LABEL,
 } from "@/services/billing/subscription-plan";
+import { formatCents } from "@/lib/money";
 
-import { formatCents, formatShortDate } from "../../../helpers";
+import { formatShortDate } from "../../../helpers";
 import { getCheckoutReturnURLs } from "../helpers";
 import { useTierUpgradePreview } from "./useTierUpgradePreview";
 

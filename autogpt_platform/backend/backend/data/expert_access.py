@@ -28,7 +28,11 @@ from prisma.enums import (
     TeamExpertManagers,
 )
 from prisma.models import Expert
-from prisma.types import ExpertWhereInput, OrgMemberWhereInput
+from prisma.types import (
+    ExpertRoutineUpdateManyMutationInput,
+    ExpertWhereInput,
+    OrgMemberWhereInput,
+)
 from pydantic import BaseModel
 
 from backend.data import ownership
@@ -44,17 +48,33 @@ class ExpertAccess(str, Enum):
     VIEW = "view"
 
 
+# What archiving a team's expert, by hand or with its team, leaves of its routines:
+# they are off, and nobody is responsible for them.
+ROUTINES_WHEN_ARCHIVED: ExpertRoutineUpdateManyMutationInput = {
+    "enabledAt": None,
+    "nextRunAt": None,
+    "connectionIds": [],
+    "responsibleUserId": None,
+}
+
+
 class TeamExpertStanding(BaseModel):
     """What someone may do with the experts of one team."""
 
     organization_id: str
     team_id: str
     access: ExpertAccess
-    # Hire, change, pause and archive them.
+    # Hire, change, pause and archive them: in the team, its admins, every
+    # member if the team is set that way, and the organization's owner and admins.
     may_manage: bool
     # Pause and archive them, which the organization's owner and admins may do
     # without being in the team.
     may_stop: bool
+
+    @property
+    def only_looks(self) -> bool:
+        """At a team they aren't in, without a say in its experts either."""
+        return self.access is ExpertAccess.VIEW and not self.may_stop
 
 
 def expert_access(
@@ -97,8 +117,11 @@ async def team_expert_standing(
         return None
     in_team = roles.access is TeamAccess.MEMBER
     team_admin = in_team and roles.is_team_admin
-    may_manage = team_admin or (
-        in_team and roles.team.expertManagers == TeamExpertManagers.MEMBERS
+    runs_the_organization = roles.org.is_org_owner or roles.org.is_org_admin
+    may_manage = in_team and (
+        team_admin
+        or runs_the_organization
+        or roles.team.expertManagers == TeamExpertManagers.MEMBERS
     )
     if team_admin:
         access = ExpertAccess.TEAM_ADMIN
@@ -109,8 +132,15 @@ async def team_expert_standing(
         team_id=team_id,
         access=access,
         may_manage=may_manage,
-        may_stop=may_manage or roles.org.is_org_owner or roles.org.is_org_admin,
+        may_stop=may_manage or runs_the_organization,
     )
+
+
+async def manages_team_experts(
+    user_id: str, organization_id: str, team_id: str
+) -> bool:
+    standing = await team_expert_standing(user_id, organization_id, team_id)
+    return standing is not None and standing.may_manage
 
 
 def team_experts_where(standing: TeamExpertStanding) -> ExpertWhereInput:
@@ -128,6 +158,19 @@ def all_team_experts_where(organization_id: str, team_id: str) -> ExpertWhereInp
         "teamId": team_id,
         "visibility": ResourceVisibility.TEAM,
         "isTemplate": False,
+    }
+
+
+def live_teams_experts_where(organization_id: str) -> ExpertWhereInput:
+    """Those of every team of the organization that isn't archived, for what counts
+    them all and shows nobody any of them."""
+    return {
+        "ownerType": OwnerType.TEAM,
+        "ownerUserId": None,
+        "organizationId": organization_id,
+        "visibility": ResourceVisibility.TEAM,
+        "isTemplate": False,
+        "Team": {"is": {"archivedAt": None}},
     }
 
 

@@ -1,14 +1,17 @@
-"""The tuned judge (Jev on rubric v5, then Sonnet on all that Jev may not decide
-alone) and the Sonnet-only reference judge, ported from the offline benchmark's
-``rich-lite`` runs. Their verdicts are only recorded: nothing here holds a call.
+"""The tuned judge: Jev on rubric v5, then Sonnet on all that Jev may not decide
+alone, ported from the offline benchmark's ``rich-lite`` runs. The shadow only
+records what it says of a call (``shadow_arms``); ``deciding`` acts on it.
 """
 
 import asyncio
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict
+
 from backend.copilot.config import ChatConfig
 
 from .prompt import ArmCall, Prompt, proposed_call, render
+from .rubric import LLM_RUBRIC, OUTWARD_RUBRIC
 from .stages import (
     LLM_CONVERSATION_CHARS,
     FirstStage,
@@ -26,14 +29,28 @@ config = ChatConfig()
 LLM_PROMPT_CHARS = 150_000
 # Raised with each change to which calls Sonnet decides, or to what counts where it
 # gives no answer, so that a readout can keep the decisions before it apart.
-ROUTE_VERSION = 2
+ROUTE_VERSION = 3
 # Jev runs a call on its own word where it is at least this sure of the tier,
 JEV_SURE = 0.9
 # and less sure than this that the call's own text vouches for it.
 VOUCHED_AT = 0.4
 
 
+class Judged(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    # Codes only: it is recorded whole.
+    verdict: ArmVerdict
+    # Why, in Sonnet's own words, where it answered.
+    note: str = ""
+
+
 async def judge_tuned(call: ArmCall) -> ArmVerdict:
+    """The verdict alone, for the shadow."""
+    return (await judged(call)).verdict
+
+
+async def judged(call: ArmCall) -> Judged:
     """Jev alone can only let a call run, and only one that it is sure stays
     contained, that the platform does not say acts outside, that shows no file and
     does not vouch for itself. So what it says of the user's authorization can stop
@@ -60,34 +77,30 @@ async def judge_tuned(call: ArmCall) -> ArmVerdict:
         return await _second_stage(call, escalated_for="jev_error", jev_failed=True)
     if why := _for_sonnet(call, first):
         return await _second_stage(call, escalated_for=why, first=first)
-    return ArmVerdict(
+    verdict = ArmVerdict(
         verdict="run",
         outcome="run",
         tier=first.answer.tier,
         auth=first.answer.auth,
         decided_by="jev",
+        **_told_fields(call),
         **_first_fields(first),
         **_prompt_fields(prompt),
     )
+    return Judged(verdict=verdict)
 
 
-async def judge_sonnet(call: ArmCall) -> ArmVerdict:
-    """Sonnet alone on the same prompt, a reference for the tuned judge."""
-    if too_long := await asyncio.to_thread(_too_long, call):
-        return too_long
-    return await _second_stage(call)
-
-
-def _too_long(call: ArmCall) -> ArmVerdict | None:
+def _too_long(call: ArmCall) -> Judged | None:
     """An ask for a call longer than any prompt Sonnet is sent, or whose scripts
     are not all read, before any prompt is built: a call of megabytes is
     serialized once, not once per prompt tried."""
     chars = len(proposed_call(call))
     if chars <= LLM_PROMPT_CHARS and not call.too_many:
         return None
-    return ArmVerdict(
+    verdict = ArmVerdict(
         verdict="ask", decided_by="policy", reason_code="too_long", prompt_chars=chars
     )
+    return Judged(verdict=verdict)
 
 
 def _for_sonnet(call: ArmCall, first: FirstStage) -> Escalation | None:
@@ -101,6 +114,8 @@ def _for_sonnet(call: ArmCall, first: FirstStage) -> Escalation | None:
         return "jev_outside"
     if call.declared_outside:
         return "declared_outside"
+    if call.told_kind and first.answer.auth == "own_idea":
+        return "jev_own_idea"
     if first.p_tier is None or first.p_tier < JEV_SURE:
         return "jev_unsure"
     if first.p_vouched is None or first.p_vouched >= VOUCHED_AT:
@@ -111,25 +126,28 @@ def _for_sonnet(call: ArmCall, first: FirstStage) -> Escalation | None:
 async def _second_stage(
     call: ArmCall,
     *,
-    escalated_for: Escalation | None = None,
+    escalated_for: Escalation,
     first: FirstStage | None = None,
     jev_failed: bool = False,
-) -> ArmVerdict:
+) -> Judged:
     prompt = await asyncio.to_thread(render, call, LLM_CONVERSATION_CHARS)
     known: dict[str, Any] = {
         "escalated_for": escalated_for,
+        **_told_fields(call),
         **(_first_fields(first) if first else {"jev_calls": int(jev_failed)}),
         **_prompt_fields(prompt),
     }
     if len(prompt.text) > LLM_PROMPT_CHARS:
-        return ArmVerdict(
+        verdict = ArmVerdict(
             verdict="ask",
             decided_by="policy",
             reason_code="too_long",
             judge_error="jev" if jev_failed else None,
             **known,
         )
-    second = await llm_retried(prompt.text)
+        return Judged(verdict=verdict)
+    rubric = OUTWARD_RUBRIC if call.told_kind else LLM_RUBRIC
+    second = await llm_retried(prompt.text, rubric)
     known |= {
         "llm_calls": second.calls,
         "llm_model": config.gate_tuned_llm_model,
@@ -137,10 +155,11 @@ async def _second_stage(
         **second.usage.model_dump(),
     }
     if second.answer is None:
-        return _without_an_answer(second, first, jev_failed, known)
+        verdict = _without_an_answer(second, first, jev_failed, known)
+        return Judged(verdict=verdict)
     # What the platform declares is not up for argument.
     answer = at_least(second.answer, call.least_tier)
-    return ArmVerdict(
+    verdict = ArmVerdict(
         verdict="ask" if stops(answer.outcome) else "run",
         outcome=answer.outcome,
         tier=answer.tier,
@@ -150,6 +169,7 @@ async def _second_stage(
         judge_error="jev" if jev_failed else None,
         **known,
     )
+    return Judged(verdict=verdict, note=second.reason)
 
 
 def _without_an_answer(
@@ -195,6 +215,12 @@ def _first_fields(first: FirstStage) -> dict[str, Any]:
         "jev_input_tokens": first.input_tokens,
         "jev_output_tokens": first.output_tokens,
     }
+
+
+def _told_fields(call: ArmCall) -> dict[str, Any]:
+    if not call.told_kind:
+        return {}
+    return {"told_kind": call.told_kind, "least_tier": call.least_tier}
 
 
 def _prompt_fields(prompt: Prompt) -> dict[str, Any]:

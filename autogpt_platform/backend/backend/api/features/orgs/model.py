@@ -1,14 +1,18 @@
 """Pydantic request/response models for organization management."""
 
+import hashlib
+import json
 from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from prisma.models import OrgCustomerSetup
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from backend.api.features.store import media as store_media
+from backend.copilot.rate_limit import SubscriptionTier
+from backend.data.company_profile import CompanyText
 from backend.util.text_limits import (
-    MAX_DESCRIPTION_LENGTH,
     MAX_EMAIL_LENGTH,
     MAX_ID_LENGTH,
     MAX_LIST_ENTRIES,
@@ -16,7 +20,15 @@ from backend.util.text_limits import (
     IDText,
 )
 
+from .computers import MembersComputers, members_computers
 from .team_model import TeamResponse
+
+TeamPlanRefusalCode = Literal[
+    # Its terms aren't the ones the person was shown.
+    "team_plan_changed",
+    # It can't start with this organization, or none waits any more.
+    "team_plan_not_ready",
+]
 
 
 class CreateOrgRequest(BaseModel):
@@ -27,13 +39,37 @@ class CreateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    description: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does. Otto and its experts read it in every chat "
+            "there. Left out, it is what AutoGPT wrote when it set the customer "
+            "up, if anything."
+        ),
+    )
     for_team_plan: bool = Field(
         default=False,
         description=(
             "Create it only together with the team plan AutoGPT set up for the "
             "caller (`team_plan_waiting`); refused (409) when that can't start."
         ),
+    )
+    team_plan_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The `version` of the `team_plan_terms` the caller was shown. When the "
+            "plan that would start has other terms by now, nothing is created (409)."
+        ),
+    )
+
+
+class TeamPlanRefusal(BaseModel):
+    """Why no organization was created."""
+
+    detail: str
+    code: TeamPlanRefusalCode | None = Field(
+        default=None, description="Absent or null when it isn't about the team plan."
     )
 
 
@@ -45,11 +81,31 @@ class UpdateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    description: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does. Otto and its experts read it in every chat "
+            "there. Empty clears it; left out, it stays as it is."
+        ),
+    )
     # Shared-memory hold buffer toggle. None → leave unchanged. Persisted to
     # Organization.settings["memory"]["holdBuffer"] — the exact key
     # copilot/graphiti/tiers.hold_buffer_enabled reads.
     memory_hold_buffer: bool | None = None
+    members_computers_allowed: bool | None = Field(
+        default=None,
+        description=(
+            "Whether members may use their own computers in this team "
+            "organization's chats. Left out, it stays as it is."
+        ),
+    )
+    members_screens_allowed: bool | None = Field(
+        default=None,
+        description=(
+            "Whether Otto may see and control the screens of members' computers "
+            "there. Left out, it stays as it is."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -71,6 +127,31 @@ class UpdateOrgData(BaseModel):
     description: str | None = None
     avatar_url: str | None = None
     memory_hold_buffer: bool | None = None
+    members_computers_allowed: bool | None = None
+    members_screens_allowed: bool | None = None
+
+    @property
+    def about_computers(self) -> bool:
+        """Whether it changes what members may do with their own computers."""
+        return (
+            self.members_computers_allowed is not None
+            or self.members_screens_allowed is not None
+        )
+
+
+def settings_dict(settings: object) -> dict:
+    """An Organization.settings value as a dict of the caller's own.
+
+    The column can hold a parsed dict or the raw JSON-string form; anything
+    unrecognized collapses to an empty dict so a read-modify-write never
+    clobbers on malformed input (it just rebuilds from empty).
+    """
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings)
+        except json.JSONDecodeError:
+            return {}
+    return dict(settings) if isinstance(settings, dict) else {}
 
 
 def _hold_buffer_from_settings(settings) -> bool:
@@ -79,19 +160,9 @@ def _hold_buffer_from_settings(settings) -> bool:
     Mirrors ``copilot/graphiti/tiers.hold_buffer_enabled`` exactly (same key
     path, same default) so the API surfaces the value the shared-write
     governance path actually enforces. Any missing/malformed setting → True
-    (the safer, review-gated default). Handles both a parsed dict and the raw
-    JSON-string form the settings column can hold.
+    (the safer, review-gated default).
     """
-    if isinstance(settings, str):
-        import json
-
-        try:
-            settings = json.loads(settings)
-        except (json.JSONDecodeError, TypeError):
-            return True
-    if not isinstance(settings, dict):
-        return True
-    memory = settings.get("memory")
+    memory = settings_dict(settings).get("memory")
     if not isinstance(memory, dict):
         return True
     return bool(memory.get("holdBuffer", True))
@@ -117,9 +188,29 @@ class OrgResponse(BaseModel):
     created_at: datetime
     # Reflects Organization.settings["memory"]["holdBuffer"]; True when absent.
     memory_hold_buffer: bool = True
+    members_computers_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether members may use their own computers in this organization's "
+            "chats. A personal organization always allows it."
+        ),
+    )
+    members_screens_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether Otto may see and control the screens of members' computers "
+            "there. Never while members_computers_allowed is false."
+        ),
+    )
 
     @staticmethod
     def from_db(org, member_count: int) -> "OrgResponse":
+        settings = getattr(org, "settings", None)
+        computers = (
+            MembersComputers()
+            if org.isPersonal
+            else members_computers(settings_dict(settings))
+        )
         return OrgResponse(
             id=org.id,
             name=org.name,
@@ -129,9 +220,42 @@ class OrgResponse(BaseModel):
             is_personal=org.isPersonal,
             member_count=member_count,
             created_at=org.createdAt,
-            memory_hold_buffer=_hold_buffer_from_settings(
-                getattr(org, "settings", None)
-            ),
+            memory_hold_buffer=_hold_buffer_from_settings(settings),
+            members_computers_allowed=computers.computers,
+            members_screens_allowed=computers.screens,
+        )
+
+
+class WaitingPlanTerms(BaseModel):
+    """What the team plan set up for someone gives, as they may read it: not
+    AutoGPT's own note, nor its payment reference."""
+
+    tier: SubscriptionTier
+    seats: int
+    ends_at: datetime | None = Field(
+        description="When it ends; null for a plan that runs on."
+    )
+    credits: int = Field(
+        description="Credits the organization starts with, 100 to a dollar."
+    )
+
+    @computed_field(
+        description="Changes with any of these terms, and only with them. Sent back as "
+        "`team_plan_version` to start the plan as it was shown."
+    )
+    @property
+    def version(self) -> str:
+        # Named one by one: what is only shown beside them later is no term.
+        said = self.model_dump_json(include={"tier", "seats", "ends_at", "credits"})
+        return hashlib.sha256(said.encode()).hexdigest()[:16]
+
+    @staticmethod
+    def of(setup: OrgCustomerSetup) -> "WaitingPlanTerms":
+        return WaitingPlanTerms(
+            tier=SubscriptionTier(setup.planTier),
+            seats=setup.seats,
+            ends_at=setup.endsAt,
+            credits=setup.credits or 0,
         )
 
 
@@ -164,12 +288,21 @@ class DefaultOrgResponse(OrgResponse):
             "than that paywall. Null otherwise, and with organizations off."
         ),
     )
-    team_plan_waiting: bool | None = Field(
+    team_plan_ready: bool | None = Field(
         default=False,
         description=(
             "AutoGPT set up a team plan for the caller, which starts when they "
-            "create their team organization. The paywall offers that first. "
-            "Null when that couldn't be read."
+            "create their team organization. Told to every account that may "
+            "create one. Null when that couldn't be read."
+        ),
+    )
+    team_plan_waiting: bool | None = Field(
+        default=False,
+        description=(
+            "`team_plan_ready`, for a caller who would otherwise meet the "
+            "paywall: no organization's plan covers them and they have none of "
+            "their own. The paywall offers the team plan first. Null when that "
+            "couldn't be read."
         ),
     )
     team_plan_organization_name: str | None = Field(
@@ -178,6 +311,17 @@ class DefaultOrgResponse(OrgResponse):
             "The name that organization has to have, when the plan was set up "
             "for one."
         ),
+    )
+    team_plan_about: str | None = Field(
+        default=None,
+        description=(
+            "What AutoGPT wrote about the company when it set that plan up, to "
+            "start its description from."
+        ),
+    )
+    team_plan_terms: WaitingPlanTerms | None = Field(
+        default=None,
+        description="What that plan gives; null while none is ready.",
     )
 
 
@@ -189,10 +333,14 @@ class OrgMemberResponse(BaseModel):
     is_owner: bool
     is_admin: bool
     is_billing_manager: bool
+    is_you: bool = Field(
+        description="Whether this is the person asking, or the one staff act as."
+    )
     joined_at: datetime
 
     @staticmethod
-    def from_db(member) -> "OrgMemberResponse":
+    def from_db(member, viewer_id: str | None) -> "OrgMemberResponse":
+        """*member* as *viewer_id* reads them."""
         return OrgMemberResponse(
             id=member.id,
             user_id=member.userId,
@@ -201,6 +349,7 @@ class OrgMemberResponse(BaseModel):
             is_owner=member.isOwner,
             is_admin=member.isAdmin,
             is_billing_manager=member.isBillingManager,
+            is_you=member.userId == viewer_id,
             joined_at=member.joinedAt,
         )
 
@@ -276,7 +425,15 @@ def _one_address(email: str) -> bool:
     )
 
 
-class InvitationResponse(BaseModel):
+class InvitedTeam(BaseModel):
+    """A team an invitation is for, also to a reader who isn't in it."""
+
+    id: str
+    name: str
+    is_private: bool
+
+
+class _Invitation(BaseModel):
     id: str
     email: str
     is_admin: bool
@@ -285,6 +442,25 @@ class InvitationResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
     team_ids: list[str]
+
+
+class InvitationResponse(_Invitation):
+    """One in the organization's list, which alone says who sent it and names its
+    teams."""
+
+    invited_by: str | None = Field(
+        default=None,
+        description="Who sent it, as the member list names them. Null once their "
+        "account is gone.",
+    )
+    invited_by_user_id: str | None = Field(
+        default=None,
+        description="Who sent it. Removing them from the organization revokes it.",
+    )
+    teams: list[InvitedTeam] = Field(
+        default_factory=list,
+        description="The teams it is for, without those deleted since.",
+    )
 
     @staticmethod
     def from_db(inv) -> "InvitationResponse":
@@ -296,10 +472,11 @@ class InvitationResponse(BaseModel):
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
             team_ids=inv.teamIds,
+            invited_by_user_id=inv.invitedByUserId,
         )
 
 
-class InvitationCreateResponse(InvitationResponse):
+class InvitationCreateResponse(_Invitation):
     """Returned only by create and resend: includes the token, which the
     invitation's link carries."""
 
@@ -340,6 +517,13 @@ class InvitationCreateResponse(InvitationResponse):
 class InvitationAcceptResponse(BaseModel):
     orgId: str
     message: str
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent the invitation, as the list of one's invitations names "
+            "them. None once their account is gone."
+        ),
+    )
 
 
 InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
@@ -402,11 +586,18 @@ class UserInvitationResponse(BaseModel):
     org_slug: str
     is_admin: bool
     is_billing_manager: bool
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent it, as its email and its link name them: name, else email. "
+            "None once their account is gone."
+        ),
+    )
     expires_at: datetime
     created_at: datetime
 
     @staticmethod
-    def from_db(inv) -> "UserInvitationResponse":
+    def from_db(inv, invited_by: str | None) -> "UserInvitationResponse":
         return UserInvitationResponse(
             id=inv.id,
             org_id=inv.orgId,
@@ -414,6 +605,7 @@ class UserInvitationResponse(BaseModel):
             org_slug=inv.Org.slug if inv.Org else "",
             is_admin=inv.isAdmin,
             is_billing_manager=inv.isBillingManager,
+            invited_by=invited_by,
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
         )

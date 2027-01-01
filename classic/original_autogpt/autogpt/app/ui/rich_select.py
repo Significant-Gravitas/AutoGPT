@@ -143,7 +143,8 @@ class RichSelect:
         else:
             lines.append(
                 "  \033[1;36m↑↓\033[0;2m move  \033[1;36mEnter\033[0;2m select  "
-                "\033[1;36mTab\033[0;2m +context  \033[1;36m1-5\033[0;2m quick\033[0m"
+                "\033[1;36mTab\033[0;2m +context  "
+                f"\033[1;36m1-{min(5, self._total_options)}\033[0;2m quick\033[0m"
             )
 
         return "\n".join(lines)

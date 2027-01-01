@@ -143,7 +143,8 @@ async def generate_embedding(text: str) -> list[float]:
 
     # Truncate text to token limit using tiktoken
     # Character-based truncation is insufficient because token ratios vary by content type
-    encoder = _get_encoder()
+    # On a worker thread: the first use in a process may download the encoding.
+    encoder = await asyncio.to_thread(_get_encoder)
     tokens = encoder.encode(text)
     original_token_count = len(tokens)
     if original_token_count > EMBEDDING_MAX_TOKENS:

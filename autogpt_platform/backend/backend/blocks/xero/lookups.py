@@ -104,6 +104,10 @@ class XeroFindContactsBlock(Block):
         contacts: list[XeroContact] = SchemaField(
             description="Matching active contacts, by name", default_factory=list
         )
+        has_more: bool = SchemaField(
+            description="True when the list is full, so there may be more contacts; "
+            "raise limit or search for part of a name"
+        )
 
     def __init__(self):
         super().__init__(
@@ -118,7 +122,7 @@ class XeroFindContactsBlock(Block):
             output_schema=XeroFindContactsBlock.Output,
             test_credentials=TEST_CREDENTIALS,
             test_input={"credentials": TEST_CREDENTIALS_INPUT, "search": "City"},
-            test_output=[("contacts", [_TEST_CONTACT])],
+            test_output=[("contacts", [_TEST_CONTACT]), ("has_more", False)],
             test_mock={"find_contacts": lambda credentials, params: [_TEST_CONTACT]},
             effect=BlockEffect.READ,
             display_name="Find Xero Contacts",
@@ -134,9 +138,9 @@ class XeroFindContactsBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: XeroCredentials, **kwargs
     ) -> BlockOutput:
-        yield "contacts", await self.find_contacts(
-            credentials, contact_params(input_data)
-        )
+        contacts = await self.find_contacts(credentials, contact_params(input_data))
+        yield "contacts", contacts
+        yield "has_more", len(contacts) >= input_data.limit
 
 
 def contact_params(data: XeroFindContactsBlock.Input) -> dict[str, str]:
@@ -180,6 +184,9 @@ class XeroFindItemsBlock(Block):
             description="Matching products and services, by name",
             default_factory=list,
         )
+        has_more: bool = SchemaField(
+            description="True when more of them match than limit let through"
+        )
 
     def __init__(self):
         super().__init__(
@@ -193,7 +200,7 @@ class XeroFindItemsBlock(Block):
             output_schema=XeroFindItemsBlock.Output,
             test_credentials=TEST_CREDENTIALS,
             test_input={"credentials": TEST_CREDENTIALS_INPUT, "name": "project"},
-            test_output=[("items", [_TEST_ITEM])],
+            test_output=[("items", [_TEST_ITEM]), ("has_more", False)],
             test_mock={"list_items": lambda credentials: [_TEST_ITEM]},
             effect=BlockEffect.READ,
             display_name="Find Xero Products and Services",
@@ -211,8 +218,9 @@ class XeroFindItemsBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: XeroCredentials, **kwargs
     ) -> BlockOutput:
-        items = await self.list_items(credentials)
-        yield "items", matching(items, input_data.name)[: input_data.limit]
+        items = matching(await self.list_items(credentials), input_data.name)
+        yield "items", items[: input_data.limit]
+        yield "has_more", len(items) > input_data.limit
 
 
 class XeroFindAccountsBlock(Block):

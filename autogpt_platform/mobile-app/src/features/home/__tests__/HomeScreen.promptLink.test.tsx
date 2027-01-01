@@ -52,6 +52,8 @@ jest.mock("@/features/chat/useAttachments", () => ({
     readyFiles: [],
     message: null,
     clear: mockClearAttachments,
+    clearSubmitted: jest.fn(),
+    replace: jest.fn(),
     attach: jest.fn(),
     remove: jest.fn(),
     retry: jest.fn(),

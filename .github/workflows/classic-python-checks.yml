@@ -5,22 +5,24 @@ on:
     branches: [ master, dev, ci-test* ]
     paths:
       - '.github/workflows/classic-python-checks.yml'
+      - '.github/actions/classic-setup/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - 'classic/direct_benchmark/**'
       - 'classic/pyproject.toml'
-      - 'classic/poetry.lock'
+      - 'classic/uv.lock'
       - 'classic/**.py'
       - '!classic/forge/tests/vcr_cassettes'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
       - '.github/workflows/classic-python-checks.yml'
+      - '.github/actions/classic-setup/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - 'classic/direct_benchmark/**'
       - 'classic/pyproject.toml'
-      - 'classic/poetry.lock'
+      - 'classic/uv.lock'
       - 'classic/**.py'
       - '!classic/forge/tests/vcr_cassettes'
   workflow_dispatch:
@@ -40,8 +42,6 @@ defaults:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    env:
-      min-python-version: "3.12"
 
     steps:
       - name: Checkout repository
@@ -50,40 +50,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python ${{ env.min-python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ env.min-python-version }}
-
-      - name: Set up Python dependency cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pypoetry
-          key: ${{ runner.os }}-poetry-${{ hashFiles('classic/poetry.lock') }}
-
-      - name: Install Poetry
-        run: curl -sSL https://install.python-poetry.org | python3 -
-
-      - name: Install Python dependencies
-        run: poetry install
+      - name: Set up uv, Python and the dependencies
+        uses: $/.github/actions/classic-setup
 
       # Lint
 
       - name: Lint (isort)
-        run: poetry run isort --check .
+        run: uv run isort --check .
 
       - name: Lint (Black)
         if: success() || failure()
-        run: poetry run black --check .
+        run: uv run black --check .
 
       - name: Lint (Flake8)
         if: success() || failure()
-        run: poetry run flake8 .
+        run: uv run flake8 .
 
   types:
     runs-on: ubuntu-latest
-    env:
-      min-python-version: "3.12"
 
     steps:
       - name: Checkout repository
@@ -92,25 +76,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python ${{ env.min-python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ env.min-python-version }}
-
-      - name: Set up Python dependency cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pypoetry
-          key: ${{ runner.os }}-poetry-${{ hashFiles('classic/poetry.lock') }}
-
-      - name: Install Poetry
-        run: curl -sSL https://install.python-poetry.org | python3 -
-
-      - name: Install Python dependencies
-        run: poetry install
+      - name: Set up uv, Python and the dependencies
+        uses: $/.github/actions/classic-setup
 
       # Typecheck
 
       - name: Typecheck
         if: success() || failure()
-        run: poetry run pyright
+        run: uv run pyright

@@ -12,6 +12,7 @@ export interface UsageWindowView {
   percent: number;
   prefix: string;
   value: string;
+  resetsAt: Date | string | null | undefined;
 }
 
 export function useAutopilotUsageCard() {
@@ -22,6 +23,7 @@ export function useAutopilotUsageCard() {
         label: "Today",
         percent: usage.daily.percent_used,
         ...formatRelativeReset(usage.daily.resets_at),
+        resetsAt: usage.daily.resets_at,
       }
     : null;
   const week: UsageWindowView | null = usage?.weekly
@@ -29,6 +31,7 @@ export function useAutopilotUsageCard() {
         label: "This week",
         percent: usage.weekly.percent_used,
         ...formatRelativeReset(usage.weekly.resets_at),
+        resetsAt: usage.weekly.resets_at,
       }
     : null;
   const showTrialWindow =
@@ -41,6 +44,7 @@ export function useAutopilotUsageCard() {
           percent: experience.trialPercent,
           prefix: "Trial ends",
           value: formatShortDate(trial?.ends_at),
+          resetsAt: trial?.ends_at,
         }
       : null;
   const featured = showTrialWindow

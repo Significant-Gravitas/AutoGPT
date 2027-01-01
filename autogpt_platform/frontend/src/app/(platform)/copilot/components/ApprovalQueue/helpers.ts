@@ -10,6 +10,13 @@ import {
 } from "@/components/organisms/ApprovalFields/helpers";
 import { beautifyString } from "@/lib/utils";
 import { asObject, str } from "../ToolChain/resultHelpers";
+import {
+  type Folded,
+  type PlainWords,
+  summaryLine,
+  texts,
+  toPlainWords,
+} from "./plainWords";
 
 export type ReasonKind =
   | "mode"
@@ -67,6 +74,12 @@ export interface ApprovalItem {
   blockId: string | null;
   reason: string;
   reasonKind: ReasonKind;
+  // Lines under the reason: the check's note, and the files the call runs.
+  details: string[];
+  // Null for a call that runs no code, and where nothing could say what it does.
+  plainWords: PlainWords | null;
+  plainWordsMissing: boolean;
+  folded: Folded;
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -76,6 +89,8 @@ export interface ApprovalItem {
   unjudged: boolean;
   // Who a held read's bytes reach: the chat's Expert, or Otto.
   reader: string;
+  // Who asks: the chat's Expert or Otto, null for an Expert without a name.
+  asker: string | null;
   chatRulesAllowed: ChatRule[];
   // The main button is a yes for the rest of the chat, not for this one call.
   approveCoversChat: boolean;
@@ -122,11 +137,14 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
+    details: texts(payload.details),
+    ...toPlainWords(payload),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? AUTOPILOT_NAME,
+    asker: review.expert_name || (review.expert_id ? null : AUTOPILOT_NAME),
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (r): r is ChatRule => r === "allow" || r === "judge",
     ),
@@ -219,15 +237,22 @@ export function reasonLine(item: ApprovalItem): string | null {
   return null;
 }
 
-// Home and an expert's page say a held call's reason in its card's words.
+// The one line a row has room for: what the call does, or else why it asks.
+export function rowLine(item: ApprovalItem) {
+  return item.plainWords ? summaryLine(item.plainWords) : reasonLine(item);
+}
+
+// Home and an expert's page say a held call's line in its card's words.
 export function attentionReason(
   review: PendingHumanReviewModel | null | undefined,
 ) {
   if (!review || !isGateReview(review)) return null;
   const item = toApprovalItem(review);
   return {
-    line: reasonLine(item),
+    line: rowLine(item),
     passage: isHeldRead(item) ? item.passage : null,
+    // A summary says neither why the call asks nor what it is: the card does.
+    needsCard: !!item.plainWords,
   };
 }
 
@@ -238,10 +263,15 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-export function modeLine(mode: string | null) {
+// `asker` is the chat's expert or Otto; null for an expert whose name isn't known.
+export function modeLine(mode: string | null, asker: string | null) {
   if (mode === "ask_first")
-    return `Ask First is on, so ${AUTOPILOT_NAME} asks before he changes anything outside his workspace.`;
-  return `${AUTOPILOT_NAME} asks before anything that reaches outside the platform.`;
+    return asker
+      ? `Ask First is on, so ${asker} asks before changing anything outside the workspace.`
+      : "Ask First is on, so you're asked before anything outside the workspace changes.";
+  return asker
+    ? `${asker} asks before anything that reaches outside the platform.`
+    : "You're asked before anything that reaches outside the platform.";
 }
 
 export function shownFieldKeys(item: ApprovalItem) {
@@ -266,6 +296,7 @@ export function isBare(item: ApprovalItem) {
   return (
     shownFieldKeys(item).length === 0 &&
     !item.preview?.tables.length &&
+    !item.plainWords &&
     !reasonLine(item) &&
     !item.subject.irreversible &&
     !item.spend

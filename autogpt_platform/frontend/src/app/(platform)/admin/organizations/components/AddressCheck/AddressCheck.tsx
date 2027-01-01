@@ -1,0 +1,112 @@
+"use client";
+
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import { Mail01Icon } from "@hugeicons/core-free-icons";
+import { useRef } from "react";
+import { AccountCard, getCheckedFacts } from "./AccountCard";
+import { AccountQuestion } from "./AccountQuestion";
+import { AddressField, CheckFailed } from "./AddressField";
+import { AlreadyWaiting } from "./AlreadyWaiting";
+import { describeBlocked } from "./timing";
+import type { AddressCheckState } from "./useAddressCheck";
+
+interface Props {
+  id: string;
+  label: string;
+  check: AddressCheckState;
+  disabled?: boolean;
+  /** In the question whose account it is. */
+  nothingYet?: string;
+  /** After the check itself keeps that it is theirs. */
+  onConfirm?: () => void;
+  /** Opens the setup that waits for the address already. */
+  onShowWaiting?: (setupID: string) => void;
+}
+
+export function AddressCheck({
+  id,
+  label,
+  check,
+  disabled = false,
+  nothingYet,
+  onConfirm,
+  onShowWaiting,
+}: Props) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { waiting } = check;
+
+  function changeAddress() {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <AddressField
+        ref={inputRef}
+        id={id}
+        label={label}
+        check={check}
+        disabled={disabled}
+      />
+      <div aria-live="polite" className="flex flex-col gap-3">
+        {check.isFailed ? (
+          <CheckFailed
+            onRetry={check.isRefused ? undefined : check.check}
+            disabled={disabled}
+          >
+            {check.failure}
+          </CheckFailed>
+        ) : null}
+        {check.isKnown && !check.account ? (
+          <NoAccount address={check.checked ?? ""} />
+        ) : null}
+        {check.isKnown && check.account ? (
+          <AccountCard
+            email={check.account.user.email}
+            name={check.account.user.name}
+            image={check.account.user.image}
+            blocked={describeBlocked(check.account)}
+            facts={getCheckedFacts(check.account)}
+          />
+        ) : null}
+        {waiting ? (
+          <AlreadyWaiting setup={waiting} onShow={onShowWaiting} />
+        ) : null}
+        {check.isKnown && check.account && !waiting && !check.isConfirmed ? (
+          <AccountQuestion
+            disabled={disabled}
+            nothingYet={nothingYet}
+            onConfirm={() => {
+              check.confirm();
+              onConfirm?.();
+            }}
+            onChangeAddress={changeAddress}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function NoAccount({ address }: { address: string }) {
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-border-base px-4 py-3">
+      <span
+        aria-hidden="true"
+        className="flex size-10 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong"
+      >
+        <Icon icon={Mail01Icon} size={18} tone="muted" />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <Text variant="body" weight="medium" className="break-words">
+          {`No account uses ${address} yet`}
+        </Text>
+        <Text variant="body" tone="secondary">
+          The setup waits for exactly this address. Check the spelling.
+        </Text>
+      </div>
+    </div>
+  );
+}

@@ -42,6 +42,7 @@ from backend.copilot.tree import (
     root_envelope,
 )
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.copilot.unwatched_run import LastResult
 from backend.data.db_accessors import chat_db
 from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
 from backend.data.tenancy import live_resource_access_barrier
@@ -112,6 +113,13 @@ COPILOT_EXECUTION_EXCHANGE = Exchange(
 COPILOT_EXECUTION_QUEUE_NAME = "copilot_execution_queue_v2"
 COPILOT_EXECUTION_ROUTING_KEY = "copilot.run"
 
+# Turns that found their chat locked; see ``lock_wait``. Nothing consumes it.
+COPILOT_LOCK_WAIT_QUEUE_NAME = "copilot_execution_lock_wait_v1"
+COPILOT_LOCK_WAIT_ROUTING_KEY = "copilot.run.lock_wait"
+# The queue's TTL. A new value needs a new queue name: the broker refuses to
+# declare an existing queue with another one.
+LOCK_WAIT_SECONDS = 10
+
 COPILOT_CANCEL_EXCHANGE = Exchange(
     name="copilot_cancel",
     type=ExchangeType.FANOUT,
@@ -153,7 +161,7 @@ GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = COPILOT_CONSUMER_TIMEOUT_SECONDS
 
 
 def create_copilot_queue_config() -> RabbitMQConfig:
-    """Declare both exchanges and the shared run queue.
+    """Declare both exchanges, the shared run queue and its lock-wait queue.
 
     The cancel queue is deliberately absent; see the comment below.
     """
@@ -191,6 +199,23 @@ def create_copilot_queue_config() -> RabbitMQConfig:
             "x-consumer-timeout": COPILOT_CONSUMER_TIMEOUT_SECONDS * 1000,
         },
     )
+    lock_wait_queue = Queue(
+        name=COPILOT_LOCK_WAIT_QUEUE_NAME,
+        exchange=COPILOT_EXECUTION_EXCHANGE,
+        routing_key=COPILOT_LOCK_WAIT_ROUTING_KEY,
+        durable=True,
+        auto_delete=False,
+        arguments={
+            "x-queue-type": "quorum",
+            "x-dead-letter-exchange": COPILOT_EXECUTION_EXCHANGE.name,
+            "x-dead-letter-routing-key": COPILOT_EXECUTION_ROUTING_KEY,
+            # A quorum queue may drop a message dead-lettered at-most-once,
+            # its default; at-least-once requires reject-publish overflow.
+            "x-dead-letter-strategy": "at-least-once",
+            "x-overflow": "reject-publish",
+            "x-message-ttl": LOCK_WAIT_SECONDS * 1000,
+        },
+    )
     # No cancel queue here: it is per-pod, exclusive to the consuming
     # connection, and declared by the consumer itself in
     # ``declare_broadcast_queue``. Declaring it in the shared config would
@@ -199,7 +224,7 @@ def create_copilot_queue_config() -> RabbitMQConfig:
     return RabbitMQConfig(
         vhost=Config().rabbitmq_vhost,
         exchanges=[COPILOT_EXECUTION_EXCHANGE, COPILOT_CANCEL_EXCHANGE],
-        queues=[run_queue],
+        queues=[run_queue, lock_wait_queue],
     )
 
 
@@ -212,6 +237,11 @@ class ScheduledTurnOrigin(BaseModel):
 
     schedule_id: str | None = None
     routine_id: str | None = None
+    # The team's expert whose routine it is; its runs have a chat each. None for a
+    # person's own.
+    team_expert_id: str | None = None
+    # What such a routine's last run found, which this one is handed.
+    last_result: LastResult | None = None
     cron: str | None = None
     # A scheduled chat its owner set up, or a chat's own turn resumed or
     # sent at its budget reset. Both alert; only a scheduled chat has a

@@ -17,7 +17,7 @@ from prisma import Prisma
 from prisma.types import ExpertUpdateManyMutationInput
 
 from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
-from backend.data.db import transaction
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
     ExpertAccess,
     TeamExpertStanding,
@@ -32,11 +32,13 @@ TEAM_NOT_FOUND = "Team not found"
 EXPERT_NOT_FOUND = "Expert not found"
 JOIN_FIRST = "Join this team to manage its experts."
 ROLE_REFUSES = (
-    "Your role in this team doesn't let you manage its experts. Ask one of its admins."
+    "Your role in this team doesn't let you manage its experts. Ask one of its "
+    "admins, or an owner or admin of your organization who is in the team."
 )
 
-# "stop" is pausing or archiving one, which the organization's owner and
-# admins may do from outside the team; "manage" is everything else.
+# "stop" is pausing or archiving one, or switching a routine of its off, which
+# the organization's owner and admins may do from outside the team; "manage" is
+# everything else.
 Need = Literal["manage", "stop"]
 Action = Literal[
     "TEAM_EXPERT_HIRED",
@@ -48,6 +50,13 @@ Action = Literal[
     "TEAM_EXPERT_PAUSED",
     "TEAM_EXPERT_RESUMED",
     "TEAM_EXPERT_ARCHIVED",
+    "TEAM_EXPERT_BUDGET_RESET",
+    "TEAM_EXPERT_SPENDING_APPROVED",
+    "TEAM_EXPERT_ROUTINE_ADDED",
+    "TEAM_EXPERT_ROUTINE_CHANGED",
+    "TEAM_EXPERT_ROUTINE_SWITCHED_ON",
+    "TEAM_EXPERT_ROUTINE_SWITCHED_OFF",
+    "TEAM_EXPERT_ROUTINE_REMOVED",
 ]
 
 
@@ -61,8 +70,9 @@ class TeamExpertChange:
 
     async def lock_team(self) -> None:
         """One hire, workflow added, connection given or taken away, or expert
-        archived at a time in this team, so two can't both find the template unhired or the last
-        place free, and no connection is given to an expert being archived."""
+        archived at a time in this team, so two can't both find the template unhired
+        or the last place free, and no connection is given to an expert being
+        archived."""
         await self.tx.execute_raw(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             f"team-experts:{self.standing.team_id}",
@@ -85,6 +95,20 @@ class TeamExpertChange:
         if row is None:
             raise NotFoundError(EXPERT_NOT_FOUND)
         return row
+
+    async def lock_expert(self, expert_id: str) -> prisma.models.Expert:
+        """The team's expert, whose pause stays as it is read from here on: every
+        pause and its end write its row, so they wait for this change.
+
+        Raises:
+            NotFoundError: the team has no such expert, or it's archived.
+        """
+        await query_raw_with_schema(
+            'SELECT 1 FROM {schema_prefix}"Expert" WHERE "id" = $1 FOR UPDATE',
+            expert_id,
+            client=self.tx,
+        )
+        return await self.expert(expert_id)
 
     async def update(
         self, expert_id: str, data: ExpertUpdateManyMutationInput
@@ -140,9 +164,9 @@ class TeamExpertChange:
         return resumed
 
     async def record(
-        self, action: Action, expert_id: str, **details: str | list[str]
+        self, action: Action, expert_id: str, **details: str | list[str] | int | None
     ) -> None:
-        after: dict[str, str | list[str] | bool] = {**details}
+        after: dict[str, str | list[str] | int | None] = {**details}
         if self.standing.access is ExpertAccess.VIEW:
             after["fromOutsideTheTeam"] = True
         await self.tx.auditlog.create(

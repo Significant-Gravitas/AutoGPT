@@ -242,7 +242,7 @@ test.describe("experts journey", () => {
     });
     const drawerCard = onboardingCard(drawer);
     await test.step("on Team, Chat opens its chat at the waiting card, and a new chat finds it again", async () => {
-      await page.goto("/team");
+      await page.goto("/experts");
       await teamCard(page, expert.name)
         .getByRole("button", { name: "Chat", exact: true })
         .click();
@@ -345,7 +345,7 @@ test.describe("experts journey", () => {
 
     const section = page.getByTestId("expert-integrations-section");
     await test.step("each expert's Integrations start empty", async () => {
-      await page.goto(`/team/${teammate.id}?tab=integrations`);
+      await page.goto(`/experts/${teammate.id}?tab=integrations`);
       await expect(section.getByText("No integrations yet")).toBeVisible();
       await expect(
         section.getByRole("button", { name: "Use existing" }).first(),
@@ -467,7 +467,7 @@ test.describe("experts journey", () => {
 
     try {
       await test.step("the expert's page schedules a workflow only once its input is given", async () => {
-        await page.goto(`/team/${expert.id}?tab=schedules`);
+        await page.goto(`/experts/${expert.id}?tab=schedules`);
         await page
           .getByRole("button", { name: "Create schedule" })
           .first()
@@ -538,7 +538,7 @@ test.describe("experts journey", () => {
       });
 
       await test.step("letting it go archives it and pauses what was still running", async () => {
-        await page.goto("/team");
+        await page.goto("/experts");
         await teamCard(page, expert.name)
           .getByTestId("expert-card-actions")
           .click();
@@ -664,7 +664,7 @@ async function sendInChat(page: Page, scope: Page | Locator, message: string) {
 
 async function backToTeam(page: Page) {
   await page.getByTestId("expert-back-to-team").click();
-  await page.waitForURL((url) => url.pathname === "/team");
+  await page.waitForURL((url) => url.pathname === "/experts");
 }
 
 /** From Team, an expert's Integrations tab, in-app. */
@@ -672,7 +672,7 @@ async function openIntegrations(page: Page, expertName: string) {
   await page
     .getByRole("link", { name: `View ${expertName}`, exact: true })
     .click();
-  await page.waitForURL(/\/team\/[^/?]+/);
+  await page.waitForURL(/\/experts\/[^/?]+/);
   await page.getByRole("tab", { name: "Integrations" }).click();
 }
 

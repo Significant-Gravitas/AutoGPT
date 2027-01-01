@@ -35,6 +35,7 @@ import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
 import { useShareChatExpert } from "../ContextPanel/useShareChatExpert";
 import { ArchivedExpertNotice } from "./components/ArchivedExpertNotice";
+import { RoutineRunNotice } from "./components/RoutineRunNotice";
 import { SessionNotFound } from "./components/SessionNotFound";
 import type { RemovedChat } from "../../helpers/removedChat";
 import { cn } from "@/lib/utils";
@@ -61,7 +62,8 @@ import type { SentFrom } from "../../sentFrom";
 import type { AutopilotMode } from "../../autopilotModeStore";
 import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSelector/AutopilotModeSelector";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatPlan } from "../../useChatPlan";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
   getKickoffAttemptToken,
@@ -170,6 +172,12 @@ export interface ChatContainerProps {
   floatingControls?: FloatingControls;
   /** The chat runs on the user's Local PC, so it has no cloud computer. */
   isLocalSession?: boolean;
+  /** The chat is a run of a team expert's routine, which nobody writes in. */
+  isRoutineRun?: boolean;
+  /** What `onPlanLineShownChange` last told: the cards then needn't say it. */
+  hasPlanLine?: boolean;
+  /** Told whether the message box says that the organization's plan stopped. */
+  onPlanLineShownChange?: (isShown: boolean) => void;
 }
 
 const NO_OP_SEND = () => undefined;
@@ -231,6 +239,9 @@ export const ChatContainer = ({
   onBackendTurn,
   floatingControls,
   isLocalSession = false,
+  isRoutineRun = false,
+  hasPlanLine,
+  onPlanLineShownChange,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
   useAutoOpenArtifacts({
@@ -260,23 +271,29 @@ export const ChatContainer = ({
   // read, and the composer says why it takes nothing new. The chat's own
   // organization decides, not the one open in the navigation. Its members'
   // usage runs out with the plan, but that isn't the reason, so the usage
-  // card, which would offer a plan to choose, stays away.
-  const { readOnlyReason, isLoading: isPlanStatusLoading } = useOrgPlanStatus(
-    sessionOrganizationId,
-  );
+  // card, which would offer a plan to choose, stays away. Without a plan, Home
+  // has a card of its own.
+  const isOutOfUsage = isUsageExhausted || isUsageRefused;
+  const chatPlan = useChatPlan({
+    organizationID: sessionOrganizationId ?? null,
+    isBlockedWithoutPlan:
+      Boolean(sessionId) &&
+      isOutOfUsage &&
+      usage?.experience.needsTeamPlan === true,
+  });
   // A read-only organization's members have no usage either, which isn't
   // why they can't send: the usage card waits until the plan's state is in.
   const isLimitReached =
-    (isUsageExhausted || isUsageRefused) &&
-    readOnlyReason === null &&
-    !isPlanStatusLoading &&
+    isOutOfUsage &&
+    !chatPlan.isOff &&
+    !chatPlan.isLoading &&
     !isUsageOrganizationPending;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
     isSessionUnavailable ||
     !!isResolvingExpertIdentity ||
     !!isKickoffStarting ||
-    readOnlyReason !== null;
+    chatPlan.isOff;
   // A fired (archived) expert's threads stay as read-only history — the
   // composer is replaced by a quiet notice so no new turns can be sent.
   const archivedExpertIdentity = expertIdentity?.isArchived
@@ -288,7 +305,8 @@ export const ChatContainer = ({
       ? { id: expertIdentity.id, name: expertIdentity.name }
       : null;
   useShareChatExpert(chatExpert);
-  const isTurnLocked = isExpertArchived || !!isResolvingExpertIdentity;
+  const isTurnLocked =
+    isExpertArchived || isRoutineRun || !!isResolvingExpertIdentity;
   const isSendLocked = isTurnLocked || isLimitReached;
   // The usage limit pauses the composer only. A card's answers, a review
   // approval, a retry or a voice turn still go to the server, which refuses
@@ -607,6 +625,7 @@ export const ChatContainer = ({
                     sessionID={sessionId}
                     organizationId={sessionOrganizationId}
                     teamId={sessionTeamId}
+                    hasPlanLine={hasPlanLine}
                     sessionChatStatus={sessionChatStatus}
                     sessionSentFrom={sessionSentFrom}
                     hasMoreMessages={hasMoreMessages}
@@ -622,19 +641,28 @@ export const ChatContainer = ({
                     isResolvingExpertIdentity={isResolvingExpertIdentity}
                     floatingControls={floatingControls}
                   />
-                  {archivedExpertIdentity ? (
+                  {isRoutineRun || archivedExpertIdentity ? (
                     <>
                       {hasComposerTab && (
                         <div className="mx-auto w-full max-w-3xl px-3">
                           <ComposerPanelTab expert={null} />
                         </div>
                       )}
-                      <ArchivedExpertNotice
-                        expertName={archivedExpertIdentity.name}
-                        reason={
-                          archivedExpertIdentity.readOnlyReason ?? "fired"
-                        }
-                      />
+                      {isRoutineRun ? (
+                        <RoutineRunNotice
+                          isRunning={isStreaming}
+                          onStop={handleStop}
+                        />
+                      ) : (
+                        archivedExpertIdentity && (
+                          <ArchivedExpertNotice
+                            expertName={archivedExpertIdentity.name}
+                            reason={
+                              archivedExpertIdentity.readOnlyReason ?? "fired"
+                            }
+                          />
+                        )
+                      )}
                     </>
                   ) : (
                     <ChatComposerFrame
@@ -696,6 +724,19 @@ export const ChatContainer = ({
                               onSend={guardedOnSend}
                               disabled={isInputDisabled}
                               sendDisabled={isLimitReached && !atReset}
+                              // The strip is the top of the card's box.
+                              stacked={chatPlan.isOff}
+                              topStrip={
+                                chatPlan.isOff ? (
+                                  <PlanLine
+                                    organizationID={sessionOrganizationId}
+                                    place="chat"
+                                    isJoined
+                                    isFrameless
+                                    onShownChange={onPlanLineShownChange}
+                                  />
+                                ) : null
+                              }
                               atReset={atReset}
                               isStreaming={isStreaming}
                               isTurnStarting={status === "submitted"}
@@ -703,7 +744,7 @@ export const ChatContainer = ({
                               onStop={handleStop}
                               onEnqueue={onEnqueue ? handleEnqueue : undefined}
                               placeholder={
-                                readOnlyReason ??
+                                chatPlan.hint ??
                                 ((atReset && composer.placeholder) ||
                                   "What else can I help with?")
                               }
@@ -753,6 +794,7 @@ export const ChatContainer = ({
                           disabled:
                             isInputDisabled ||
                             isSendLocked ||
+                            !isTeamContextReady ||
                             isCreatingSession,
                         }
                       : undefined
@@ -764,6 +806,12 @@ export const ChatContainer = ({
                     isTurnLocked || !!isAdoptingExpertSession
                   }
                   isSendPaused={isLimitReached && !composer.atReset}
+                  needsTeamPlan={
+                    isLimitReached && usage?.experience.needsTeamPlan === true
+                  }
+                  isUsageLoading={
+                    isUsageOrganizationPending || usage?.isLoading
+                  }
                   atReset={composer.atReset}
                   usageNotice={
                     isLimitReached ? (

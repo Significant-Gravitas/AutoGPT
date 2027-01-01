@@ -338,6 +338,93 @@ describe("stripReplayPrefix", () => {
     expect(result[2]).toBe(next);
   });
 
+  describe("with cards", () => {
+    const CARD = "[__COPILOT_RETRYABLE_ERROR_a9c2__] Please try again.";
+    const NOTE = "[__COPILOT_SYSTEM_e3b0__] Otto stopped here.";
+    const PAUSED = { type: "data-turn-paused", data: { reason: "task" } };
+
+    it.each([
+      ["repeats", "Let me check.", "Let me check."],
+      ["opens", "Let me check your files.", "Let me check"],
+    ])(
+      "keeps the card of a failed reply whose text %s an earlier answer",
+      (_, earlier, partial) => {
+        const result = stripReplayPrefix([
+          user("u1", "go"),
+          assistant("a1", earlier),
+          user("u2", "again"),
+          assistant("a2", partial, CARD),
+        ]);
+
+        expect(result.map((m) => m.id)).toEqual(["u1", "a1", "u2", "a2"]);
+        expect(result[3].parts).toEqual([
+          { type: "text", text: CARD, state: "done" },
+        ]);
+      },
+    );
+
+    it("keeps a Paused card the same way", () => {
+      const paused = {
+        id: "a2",
+        role: "assistant",
+        parts: [{ type: "text", text: "Let me check", state: "done" }, PAUSED],
+      } as UIMessage;
+
+      const result = stripReplayPrefix([
+        user("u1", "go"),
+        assistant("a1", "Let me check your files."),
+        user("u2", "again"),
+        paused,
+      ]);
+
+      expect(result[3].parts).toEqual([PAUSED]);
+    });
+
+    it.each([
+      ["an error", CARD],
+      ["a note", NOTE],
+    ])(
+      "never strips a later answer by the text of a reply that ended on %s",
+      (_, card) => {
+        const msgs = [
+          user("u1", "go"),
+          assistant("a1", "Let me check", card),
+          user("u2", "again"),
+          assistant("a2", "Let me check your files."),
+        ];
+
+        expect(stripReplayPrefix(msgs)).toBe(msgs);
+      },
+    );
+
+    it("keeps both failed replies when a retry fails the same way", () => {
+      for (const failed of [[CARD], ["Let me check", CARD]]) {
+        const msgs = [
+          user("u1", "go"),
+          assistant("a1", ...failed),
+          user("u2", "again"),
+          assistant("a2", ...failed),
+        ];
+
+        expect(stripReplayPrefix(msgs)).toBe(msgs);
+      }
+    });
+
+    it("still strips replayed text from a reply that ends on a card", () => {
+      const result = stripReplayPrefix([
+        user("u1", "go"),
+        assistant("a1", "hello"),
+        user("u2", "again"),
+        assistant("a2", "hello world", CARD),
+      ]);
+
+      expect(result[3].parts).toEqual([
+        { type: "text", text: " world", state: "done" },
+        { type: "text", text: CARD, state: "done" },
+      ]);
+    });
+  });
+
   it("handles the longest matching earlier assistant as the strip anchor", () => {
     // a3 matches a2's full text (which is longer than a1's). Should strip a2's
     // length, not a1's.

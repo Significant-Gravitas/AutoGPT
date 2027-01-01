@@ -33,6 +33,7 @@ from backend.copilot.background_execution import (
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.baseline import stream_chat_completion_baseline
 from backend.copilot.budget_gate import record_refusal, refusal_for
+from backend.copilot.chats.sessions import A_ROUTINES_RUN
 from backend.copilot.config import ChatConfig
 from backend.copilot.context import set_current_turn_id, set_turn_unattended
 from backend.copilot.credential_selection import set_turn_credential_pins
@@ -81,6 +82,10 @@ from backend.copilot.response_model import (
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
+from backend.copilot.session_permissions import (
+    is_unwatched_run,
+    resolve_session_permissions,
+)
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
@@ -95,6 +100,7 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
+from backend.copilot.unwatched_run import UnwatchedRun, running_unwatched
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -114,6 +120,7 @@ from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_services import (
     is_microsoft_365_copilot_credential,
 )
+from backend.notifications.push.live_activity_feed import LiveActivityFeed
 from backend.util.decorator import error_logged
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -305,6 +312,8 @@ def taint_for_source_platform(
 
 # Thread-local storage for processor instances
 _tls = threading.local()
+# The processor of each turn running in this process, by turn, for ``halt_turn``.
+_running: dict[str, "CoPilotProcessor"] = {}
 
 
 def _pin_local_pc_to_sdk(
@@ -350,6 +359,15 @@ async def _as_stored(session: "ChatSession") -> "ChatSession":
     if stored is None:
         return session
     return session.model_copy(update={"metadata": stored.metadata})
+
+
+def _may_run_in(session: "ChatSession", entry: CoPilotExecutionEntry) -> bool:
+    """A chat that is a run of a team expert's routine takes that routine's turn and
+    no other, whatever queued it, and that turn runs in no chat that doesn't say so."""
+    routine_id, scheduled = session.metadata.team_routine_id, entry.scheduled
+    if routine_id is None:
+        return scheduled is None or scheduled.team_expert_id is None
+    return scheduled is not None and scheduled.routine_id == routine_id
 
 
 async def _normalize_private_expert_session_tenancy(
@@ -595,7 +613,23 @@ def execute_copilot_turn(
         cluster_lock: Distributed lock for this execution
     """
     processor: CoPilotProcessor = _tls.processor
-    return processor.execute(entry, cancel, cluster_lock)
+    _running[entry.turn_id] = processor
+    try:
+        return processor.execute(entry, cancel, cluster_lock)
+    finally:
+        _running.pop(entry.turn_id, None)
+
+
+def halt_turn(turn_id: str) -> None:
+    """Stop a turn of this process where it stands, for another pod to run again.
+
+    Not by its cancel event: a cancelled turn saves its reply as stopped and
+    ends the turn, which would close or drop the one that runs again. This
+    leaves what the pod's kill leaves, a turn cut off in the middle.
+    """
+    processor = _running.get(turn_id)
+    if processor is not None:
+        processor.halt()
 
 
 def init_worker():
@@ -722,10 +756,13 @@ class CoPilotProcessor:
             error_msg = str(e) or type(e).__name__
             logger.warning(f"Worker {self.tid} cleanup error: {error_msg}")
 
-        # Stop the event loop
+        self.halt()
+        logger.info(f"Worker {self.tid} cleaned up")
+
+    def halt(self) -> None:
+        """Stop the event loop, and with it whatever still runs on it."""
         self.execution_loop.call_soon_threadsafe(self.execution_loop.stop)
         self.execution_thread.join(timeout=5)
-        logger.info(f"Worker {self.tid} cleaned up")
 
     @error_logged(swallow=False)
     def execute(
@@ -1016,6 +1053,11 @@ class CoPilotProcessor:
                 ),
             )
 
+            if not _may_run_in(session, entry):
+                log.warning("Turn not started: the chat is a run of a routine")
+                error_msg = A_ROUTINES_RUN
+                return
+
             session = await _normalize_private_expert_session_tenancy(session)
             # An onboarding interview runs before the plan step, on bounds of
             # its own (``onboarding_dump.interview``) instead of the
@@ -1058,9 +1100,32 @@ class CoPilotProcessor:
             cost_context_stack.enter_context(credential_scope(session.organization_id))
             cost_context_stack.enter_context(
                 acting_only_as(
-                    await team_expert_actor(session.user_id, session.expert_id)
+                    await team_expert_actor(
+                        session.user_id,
+                        session.expert_id,
+                        only=session.metadata.run_connection_ids,
+                    )
                 )
             )
+            if is_unwatched_run(session):
+                if entry.scheduled is None:
+                    # `_may_run_in` lets no turn but the routine's own get here.
+                    raise RuntimeError("team_routine_without_its_schedule")
+                from backend.copilot.model import get_chat_session_metadata
+
+                # As stored: a turn that is started again goes on where it was.
+                stored = await get_chat_session_metadata(
+                    session.session_id, session.user_id
+                )
+                run = UnwatchedRun(
+                    session.session_id,
+                    entry.message,
+                    entry.scheduled.last_result,
+                    # What can't be read there counts as read.
+                    has_read=stored is None
+                    or stored.metadata.team_routine_has_read is not False,
+                )
+                cost_context_stack.enter_context(running_unwatched(run))
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.
@@ -1214,6 +1279,33 @@ class CoPilotProcessor:
                 stream_fn = cast(Callable, stream_chat_completion_microsoft_365)
                 engine = "microsoft_365_copilot"
                 log.info("Using Microsoft 365 Copilot Chat API transport")
+            elif entry.llm_auth_provider == "xai" and (
+                config.test_mode or load_test is not None
+            ):
+                # A test or load-test turn reaches no real model.
+                stream_fn = stream_chat_completion_dummy
+                engine = "dummy"
+                log.info("Using DUMMY service: test turn on an xAI chat")
+            elif entry.llm_auth_provider == "xai":
+                if entry.user_id is None:
+                    raise RuntimeError("xai_user_required")
+                if entry.llm_credential_id is None:
+                    raise RuntimeError("xai_credential_required")
+                # Read, not leased: nothing rotates an API key, and a lease
+                # would hold up every other chat and run that uses it.
+                try:
+                    xai_key = await IntegrationCredentialsManager().get(
+                        entry.user_id, entry.llm_credential_id
+                    )
+                except Exception as error:
+                    raise RuntimeError("xai_credential_unavailable") from error
+                # A deleted or expired key arrives as None or unusable: the
+                # engine says so in words and calls no model.
+                stream_fn = functools.partial(
+                    stream_chat_completion_baseline, xai_credentials=xai_key
+                )
+                engine = "baseline"
+                log.info("Using baseline service on the user's xAI key")
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
@@ -1304,7 +1396,8 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
-            raw_stream = stream_fn(
+            # The engines take different keyword arguments, so no one type fits.
+            raw_stream = cast(Callable, stream_fn)(
                 session_id=entry.session_id,
                 message=entry.message or None,
                 is_user_message=entry.is_user_message,
@@ -1313,7 +1406,12 @@ class CoPilotProcessor:
                 file_ids=entry.file_ids,
                 message_metadata=entry.message_metadata,
                 model=entry.model,
-                permissions=entry.permissions,
+                permissions=(
+                    # Its chat says what a run has, whatever queued the turn.
+                    resolve_session_permissions(session)
+                    if is_unwatched_run(session)
+                    else entry.permissions
+                ),
                 envelope=envelope,
                 request_arrival_at=entry.request_arrival_at,
                 organization_id=session.organization_id,
@@ -1347,6 +1445,10 @@ class CoPilotProcessor:
             # stream_chat_completion_sdk, leaving its stream lock held
             # until GC eventually runs.
             paused_on: set[str] = set()
+            # The iPhone lock screen follows a turn the person started there.
+            activity_feed = LiveActivityFeed.for_turn(
+                entry.user_id, entry.session_id, origin
+            )
             try:
                 while True:
                     try:
@@ -1354,6 +1456,8 @@ class CoPilotProcessor:
                     except StopAsyncIteration:
                         break
                     turn.observe(chunk)
+                    if activity_feed is not None:
+                        activity_feed.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)
                     if cancel.is_set():
@@ -1378,6 +1482,8 @@ class CoPilotProcessor:
                         last_refresh = current_time
             finally:
                 await published_stream.aclose()
+                if activity_feed is not None:
+                    await activity_feed.aclose()
 
             # Stream loop completed
             if cancel.is_set():

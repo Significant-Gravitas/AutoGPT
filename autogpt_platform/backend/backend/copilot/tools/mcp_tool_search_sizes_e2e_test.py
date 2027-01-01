@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from backend.blocks.mcp import tool_pages
 from backend.copilot.tools.test.mcp_tool_search_catalog import (
     HIGGSFIELD_DESCRIPTIONS,
     catalog,
@@ -142,6 +143,33 @@ async def test_run_lists_names_up_to_its_budget_as_sent(
     )
 
 
+@pytest.mark.parametrize("page_size", [None], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("field", ["description", "inputSchema"])
+async def test_a_tool_with_a_field_that_cannot_be_read_is_counted_and_reached(
+    account: Account, page_size: None, era: str, field: str
+):
+    """Beside a name listed twice, which is one tool to call, and an entry
+    without a name, which is none."""
+    first, odd = numbered_tools(2)
+    nameless = {key: value for key, value in first.items() if key != "name"}
+    server = account.servers[era]
+    server.serve([first, first, nameless, odd | {field: 5}])
+    name = odd["name"]
+
+    listed = json.loads(await _look_up(account, server, "describe", {}))
+    described = json.loads(await _look_up(account, server, "tool", {"tool": name}))
+    missing = json.loads(await _look_up(account, server, "tool", {"tool": MISSING}))
+
+    tools = [first, odd]
+    assert _seen(listed) == _expected(tools, "describe", server.url)
+    assert _seen(described) == _expected(tools, "tool", server.url, tool=name)
+    assert _seen(missing) == _expected(tools, "tool", server.url, tool=MISSING)
+    server.serve([first, odd | {field: 5}])
+    ran = json.loads(await _run(account, server, name))
+    assert (ran["type"], ran["result"]) == ("mcp_tool_output", f"ran {name}")
+
+
 @pytest.mark.parametrize("page_size", [50], scope="module")
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("how", ["describe", "run"])
@@ -173,6 +201,22 @@ async def test_a_listing_cut_short_says_the_list_goes_on(
     expected = _expected(tools[:page_size], how, server.url, partial=True)
     assert _seen(json.loads(received)) == expected
     assert server.calls == []
+
+
+@pytest.mark.parametrize("page_size", [50], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+async def test_a_first_page_that_uses_up_the_time_is_a_list_cut_short(
+    account: Account, page_size: int, era: str, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0)
+    tools = numbered_tools(80)
+    server = account.servers[era]
+    server.serve(tools)
+
+    received = await _look_up(account, server, "describe", {})
+
+    expected = _expected(tools[:page_size], "describe", server.url, partial=True)
+    assert _seen(json.loads(received)) == expected
 
 
 @pytest.mark.parametrize("page_size", [120], scope="module")

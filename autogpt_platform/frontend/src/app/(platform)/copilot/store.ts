@@ -114,7 +114,8 @@ export type CopilotLlmModel = "standard" | "advanced";
 export type CopilotLlmAuthSelection =
   | { authProvider: "platform"; credentialId: null }
   | { authProvider: "codex"; credentialId: string }
-  | { authProvider: "microsoft_365_copilot"; credentialId: string };
+  | { authProvider: "microsoft_365_copilot"; credentialId: string }
+  | { authProvider: "xai"; credentialId: string };
 
 /** Context panel tab, each docked on the right: the chat's files, the
  *  artifacts library, or the chat's expert's integrations. */
@@ -355,6 +356,16 @@ interface CopilotUIState {
   isDryRun: boolean;
   setIsDryRun: (enabled: boolean) => void;
 
+  /** The chat begun last in this tab. Here, as the chat's host is mounted anew
+   *  once its chat has an id. */
+  chatBegunHere: string | null;
+  setChatBegunHere: (sessionId: string) => void;
+
+  /** The open chat, once it is known to be no run of a routine. What stands
+   *  beside the chat's host asks (`useMayBeRoutineRun`). */
+  chatThatIsNoRun: string | null;
+  setChatThatIsNoRun: (sessionId: string | null) => void;
+
   newChatExecutionTarget: NewChatExecutionTarget;
   setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
   resetNewChatExecutionTarget: () => void;
@@ -409,6 +420,12 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   sentMessageCount: 0,
   notifyMessageSent: () =>
     set((state) => ({ sentMessageCount: state.sentMessageCount + 1 })),
+
+  chatBegunHere: null,
+  setChatBegunHere: (sessionId) => set({ chatBegunHere: sessionId }),
+
+  chatThatIsNoRun: null,
+  setChatThatIsNoRun: (sessionId) => set({ chatThatIsNoRun: sessionId }),
 
   adoptedExpertThreads: new Set<string>(),
   markExpertThreadAdopted: (expertId) =>

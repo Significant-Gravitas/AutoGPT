@@ -139,6 +139,7 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team A",
+                    AgentGraph=None,
                     imageUrl=None,
                     isDeleted=False,
                     organizationId="org-1",
@@ -151,6 +152,7 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team B",
+                    AgentGraph=None,
                     imageUrl=None,
                     isDeleted=False,
                     organizationId="org-1",
@@ -565,6 +567,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": ["graph-2"]}}]},
             ],
         ),
@@ -578,6 +581,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"organizationId": "org-1", "teamId": None},
             ],
         ),
@@ -1098,7 +1102,8 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
             "userId": "user-1",
             "agentGraphId": "graph-1",
             "scopeKey": scope_key,
-        }
+        },
+        order=[{"isDeleted": "asc"}, {"createdAt": "asc"}, {"id": "asc"}],
     )
     # Only an entry on the target version in the same scope gives way.
     client.find_many.assert_awaited_once_with(
@@ -1297,6 +1302,7 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
         side_effect=[granted_agent, granted_agent]
     )
     grant = MagicMock(
+        agentGraphId="agent1",
         organizationId="org-1",
         followLatest=False,
         agentGraphVersion=7,

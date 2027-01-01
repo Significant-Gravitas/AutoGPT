@@ -25,7 +25,7 @@ describe("skill-learning helpers", () => {
   it("builds detail links per scope", () => {
     expect(
       skillDetailHref({ expertId: "e1", skillName: "csv", versionId: "v1" }),
-    ).toBe("/team/e1?tab=skills&skill=csv&version=v1");
+    ).toBe("/experts/e1?tab=skills&skill=csv&version=v1");
     expect(
       skillDetailHref({ expertId: null, skillName: "csv", versionId: "v2" }),
     ).toBe("/settings/memory?skill=csv&version=v2");

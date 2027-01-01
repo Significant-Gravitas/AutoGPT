@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import prisma.models
 import pytest
-from prisma.enums import ResourceVisibility
+from prisma.enums import OwnerType, ResourceVisibility
 
 from backend.api.features.experts import scheduling
 from backend.util.exceptions import (
@@ -265,9 +265,10 @@ async def test_budget_gate_fails_closed_for_non_private_expert(mocker) -> None:
     with pytest.raises(ExpertRunPausedError, match="unavailable"):
         await scheduling.enforce_expert_run_budget("owner", "shared-expert")
 
-    where = expert_client.find_first.call_args.kwargs["where"]
-    assert where["ownerUserId"] == "owner"
-    assert where["visibility"] == ResourceVisibility.PRIVATE
+    theirs, teams = expert_client.find_first.call_args.kwargs["where"]["OR"]
+    assert theirs["ownerUserId"] == "owner"
+    assert theirs["visibility"] == ResourceVisibility.PRIVATE
+    assert teams["ownerType"] == OwnerType.TEAM
     spend.assert_not_awaited()
 
 
@@ -605,6 +606,7 @@ def _budget_row(**overrides):
         "name": "Maria",
         "organizationId": "org-1",
         "teamId": None,
+        "ownerType": OwnerType.USER,
         "isArchived": False,
         "schedulesPausedAt": None,
         "weeklyBudget": None,

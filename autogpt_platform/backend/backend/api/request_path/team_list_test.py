@@ -226,7 +226,15 @@ async def test_a_count_follows_the_row_rule_for_someone_looking_from_outside(
     yet, refusing them the team's ``X-Team-Id``, until view-only team
     contexts land."""
     person, team_id = getattr(company, who), getattr(company, place)
-    await accounts.workflow(getattr(company, maker), company.org_id, team_id)
+    kept, _ = [
+        await accounts.workflow(getattr(company, maker), company.org_id, team_id)
+        for _ in range(2)
+    ]
+    # One the team keeps, and one its member added for themselves, which isn't counted.
+    await prisma.libraryagent.update(
+        where={"id": kept.library_agent_id},
+        data={"userId": None, "ownerType": "TEAM"},
+    )
 
     teams = await _teams(api, company, person, detail=True)
     library = await api.get(

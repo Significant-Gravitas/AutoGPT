@@ -49,11 +49,33 @@ def _no_ended_org_plans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_company_text(mocker):
+    """No company says anything about itself unless a test says so, for the same
+    reason: a first message with an organization would ask a DatabaseManager
+    these tests don't run. The real read is in
+    ``api/request_path/company_context_test.py``."""
+    mocker.patch(
+        "backend.copilot.company_context._read_profile",
+        new=mocker.AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_shadow_judges(mocker):
     """No judge runs beside the action gate's shadow unless a test says so:
     they call real models in the background, past the test's end. Tests of
     them patch ``shadow_arms.rates`` back themselves."""
     mocker.patch("backend.copilot.gate.shadow_arms.rates", return_value={})
+
+
+@pytest.fixture(autouse=True)
+def _no_plain_words(mocker):
+    """No approval card has what its command does put in plain words unless a test
+    says so: that asks a real model. Tests of it patch ``_in_plain_words`` back
+    themselves."""
+    mocker.patch(
+        "backend.copilot.gate._in_plain_words", new=mocker.AsyncMock(return_value=None)
+    )
 
 
 @pytest.fixture(autouse=True)

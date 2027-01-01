@@ -14,7 +14,7 @@ from backend.blocks._base import (
 )
 from backend.data.model import SchemaField
 
-from ._api import get_api, get_paginated
+from ._api import MAX_BLOCK_OUTPUT_BYTES, encoded_size, get_api, get_paginated
 from ._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -637,6 +637,27 @@ class GithubResolveReviewDiscussionBlock(Block):
             yield "error", str(e)
 
 
+# Bounds how many review comments one run fetches, so a very busy pull
+# request can't turn a single block run into an unbounded number of requests.
+MAX_REVIEW_COMMENTS = 1000
+
+
+def _comments_that_fit(comments: list[Any]) -> list[Any]:
+    """The leading `comments` whose outputs fit in a block's output limit.
+
+    The block sends each comment twice, in the list and on its own, and the
+    limit applies to all of its outputs JSON-encoded."""
+    size = encoded_size(
+        {"comments": [[]], "comment": [], "comments_truncated": [False]}
+    )
+    for count, comment in enumerate(comments):
+        # Each one is added to both lists, after a comma unless it is first.
+        size += 2 * encoded_size(comment) + (2 if count else 0)
+        if size > MAX_BLOCK_OUTPUT_BYTES:
+            return comments[:count]
+    return comments
+
+
 class GithubGetPRReviewCommentsBlock(Block):
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -673,13 +694,25 @@ class GithubGetPRReviewCommentsBlock(Block):
             description="Individual review comment with details",
         )
         comments: list[CommentItem] = SchemaField(
-            description="List of all review comments on the pull request"
+            description="List of the review comments on the pull request, "
+            f"up to the first {MAX_REVIEW_COMMENTS:,}. GitHub lists them in "
+            "pages, so this is not a snapshot: a comment deleted during the "
+            "read can make a later one be skipped."
+        )
+        comments_truncated: bool = SchemaField(
+            description="True when the list stops short: the pull request or "
+            f"review has more than {MAX_REVIEW_COMMENTS:,} review comments, or "
+            f"the comments would pass the block's {MAX_BLOCK_OUTPUT_BYTES // 2**20} "
+            "MiB output limit"
         )
 
     def __init__(self):
         super().__init__(
             id="1d34db7f-10c1-45c1-9d43-749f743c8bd4",
-            description="This block gets all review comments from a GitHub pull request or from a specific review.",
+            description=(
+                f"This block gets up to the first {MAX_REVIEW_COMMENTS:,} review "
+                "comments from a GitHub pull request or from a specific review."
+            ),
             categories={BlockCategory.DEVELOPER_TOOLS},
             input_schema=GithubGetPRReviewCommentsBlock.Input,
             output_schema=GithubGetPRReviewCommentsBlock.Output,
@@ -707,6 +740,7 @@ class GithubGetPRReviewCommentsBlock(Block):
                         }
                     ],
                 ),
+                ("comments_truncated", False),
                 (
                     "comment",
                     {
@@ -724,20 +758,23 @@ class GithubGetPRReviewCommentsBlock(Block):
                 ),
             ],
             test_mock={
-                "get_comments": lambda *args, **kwargs: [
-                    {
-                        "id": 123456,
-                        "user": "reviewer1",
-                        "body": "This needs improvement",
-                        "path": "src/main.py",
-                        "line": 42,
-                        "side": "RIGHT",
-                        "created_at": "2024-01-01T00:00:00Z",
-                        "updated_at": "2024-01-01T00:00:00Z",
-                        "in_reply_to_id": None,
-                        "html_url": "https://github.com/owner/repo/pull/1#discussion_r123456",
-                    }
-                ]
+                "get_comments": lambda *args, **kwargs: (
+                    [
+                        {
+                            "id": 123456,
+                            "user": "reviewer1",
+                            "body": "This needs improvement",
+                            "path": "src/main.py",
+                            "line": 42,
+                            "side": "RIGHT",
+                            "created_at": "2024-01-01T00:00:00Z",
+                            "updated_at": "2024-01-01T00:00:00Z",
+                            "in_reply_to_id": None,
+                            "html_url": "https://github.com/owner/repo/pull/1#discussion_r123456",
+                        }
+                    ],
+                    False,
+                )
             },
             effect=BlockEffect.READ,
         )
@@ -748,7 +785,10 @@ class GithubGetPRReviewCommentsBlock(Block):
         repo: str,
         pr_number: int,
         review_id: Optional[int] = None,
-    ) -> list[Output.CommentItem]:
+    ) -> tuple[list[Output.CommentItem], bool]:
+        """The first MAX_REVIEW_COMMENTS review comments, or fewer if they
+        would not fit in the block's output, and whether more exist beyond
+        them."""
         api = get_api(credentials, convert_urls=False)
 
         # Determine the endpoint based on whether we want comments from a specific review
@@ -761,8 +801,16 @@ class GithubGetPRReviewCommentsBlock(Block):
                 f"https://api.github.com/repos/{repo}/pulls/{pr_number}/comments"
             )
 
-        response = await api.get(comments_url)
-        data = response.json()
+        # Ask for one comment past the cap, so a list of exactly
+        # MAX_REVIEW_COMMENTS is not mistaken for a truncated one.
+        data = await get_paginated(api, comments_url, limit=MAX_REVIEW_COMMENTS + 1)
+        truncated = len(data) > MAX_REVIEW_COMMENTS
+        if truncated:
+            data = data[:MAX_REVIEW_COMMENTS]
+            logger.warning(
+                "More than %d pull request review comments; the rest were not read.",
+                MAX_REVIEW_COMMENTS,
+            )
 
         comments: list[GithubGetPRReviewCommentsBlock.Output.CommentItem] = [
             {
@@ -779,7 +827,15 @@ class GithubGetPRReviewCommentsBlock(Block):
             }
             for comment in data
         ]
-        return comments
+        fitting = _comments_that_fit(comments)
+        if len(fitting) < len(comments):
+            logger.warning(
+                "Only %d of the pull request review comments fit in the "
+                "block's output; the rest were left out.",
+                len(fitting),
+            )
+            return fitting, True
+        return comments, truncated
 
     async def run(
         self,
@@ -789,13 +845,17 @@ class GithubGetPRReviewCommentsBlock(Block):
         **kwargs,
     ) -> BlockOutput:
         try:
-            comments = await self.get_comments(
+            comments, truncated = await self.get_comments(
                 credentials,
                 input_data.repo,
                 input_data.pr_number,
                 input_data.review_id,
             )
             yield "comments", comments
+            # A run's history reads back only its first
+            # MAX_NODE_INPUT_OUTPUT_FETCH output rows, so the flag goes before
+            # the per-comment rows to be kept alongside the list.
+            yield "comments_truncated", truncated
             for comment in comments:
                 yield "comment", comment
         except Exception as e:

@@ -23,6 +23,18 @@ class TestGetSdkSupplementStaticPlaceholder:
         result = prompting.get_sdk_supplement(use_e2b=False)
         assert "/tmp/copilot-<session-id>" in result
 
+    def test_github_instructions_match_the_shell(self):
+        offline = prompting.get_sdk_supplement(use_e2b=False)
+        assert "gh auth status" not in offline
+        assert "This shell has no network access" in offline
+        assert "Local PC" in offline
+        assert "enable a cloud sandbox" in offline
+        assert "E2B_API_KEY" not in offline
+        cloud = prompting.get_sdk_supplement(use_e2b=True)
+        assert "gh auth status" in cloud
+        for attached in (cloud, prompting.get_local_pc_sdk_supplement()):
+            assert "This shell has no network access" not in attached
+
     def test_local_mode_is_idempotent(self):
         first = prompting.get_sdk_supplement(use_e2b=False)
         second = prompting.get_sdk_supplement(use_e2b=False)
@@ -592,6 +604,14 @@ class TestApprovalModeSupplement:
         unsupervised = prompting.approval_mode_supplement("unsupervised")
         assert "## Unsupervised mode" in unsupervised
         assert "without asking in chat first" in unsupervised
+
+    def test_auto_says_that_a_call_may_run_and_takes_the_promise_of_a_card_back(self):
+        """The prompt every chat shares says that a card asks before each of these."""
+        section = prompting.approval_mode_supplement("auto")
+        assert "just make the call and let the card ask" in CACHEABLE_SYSTEM_PROMPT
+        assert "let the card ask, this section replaces it." in section
+        assert "may run the moment you make it" in section
+        assert "let the card ask" not in prompting.approval_mode_supplement("ask_first")
 
     def test_a_watched_chat_with_no_gate_asks_in_chat(self):
         section = prompting.approval_mode_supplement(None, interactive=True)

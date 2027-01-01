@@ -41,6 +41,7 @@ from backend.api.features.experts.roster import (
     EXPERTS_DIR,
     RosterError,
     expert_file,
+    load_roster,
     parse_expert,
 )
 from backend.api.features.experts.roster_types import RosterEntry
@@ -72,6 +73,7 @@ CATALOG_FILE = "catalog.yml"
 RELEASE_FILE = "release.json"
 SKILLS_DIR = "skills"
 RELEASE_SCHEMA_VERSION = 2
+UNHASHED_SCHEMA_VERSION = 3
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # A commit as a build names it, in full or abbreviated.
@@ -138,6 +140,9 @@ class CatalogSource(BaseModel):
 def load_release(root: Path) -> LoadedRelease:
     manifest_bytes = _read_bytes(root / RELEASE_FILE)
     manifest = _parse_manifest(manifest_bytes)
+    if manifest["schema_version"] == UNHASHED_SCHEMA_VERSION:
+        manifest = _with_hashes(root, manifest)
+        manifest_bytes = json.dumps(manifest, sort_keys=True).encode()
     release_key = _require_str(manifest, "release_key")
 
     catalog_bytes = _read_bytes(root / CATALOG_FILE)
@@ -185,14 +190,71 @@ def _parse_manifest(manifest_bytes: bytes) -> dict:
         raise CatalogError(f"{RELEASE_FILE}: not valid JSON: {exc}") from exc
     if not isinstance(manifest, dict):
         raise CatalogError(f"{RELEASE_FILE} must contain an object")
-    if manifest.get("schema_version") != RELEASE_SCHEMA_VERSION:
+    supported = (RELEASE_SCHEMA_VERSION, UNHASHED_SCHEMA_VERSION)
+    if manifest.get("schema_version") not in supported:
         raise CatalogError(
             f"{RELEASE_FILE}: schema_version {manifest.get('schema_version')!r} "
-            f"is not {RELEASE_SCHEMA_VERSION}, the only schema this backend publishes"
+            f"is not one this backend publishes: {supported}"
         )
     if manifest.get("system_packages"):
         raise CatalogError("system_packages are not supported")
     return manifest
+
+
+def _with_hashes(root: Path, manifest: dict) -> dict:
+    """*manifest* with the schema 2 fields it leaves out, computed from the
+    files. ``executable_files`` lists each executable as ``<slug>/<path>``:
+    file modes are lost on Windows and in images built there."""
+    if "executable_files" not in manifest:
+        raise CatalogError(f"{RELEASE_FILE}: 'executable_files' is missing")
+    executable = set(_require_slug_list(manifest, "executable_files"))
+    if (root / SKILLS_DIR).is_symlink():
+        raise CatalogError(f"{SKILLS_DIR}/ is missing")
+    packages = []
+    for slug in sorted(entry["slug"] for entry in load_catalog(root)):
+        directory = root / SKILLS_DIR / slug
+        if directory.is_symlink() or not directory.is_dir():
+            raise CatalogError(f"{SKILLS_DIR}/{slug}/ is missing")
+        files = [
+            (path, file_sha256(content), f"{slug}/{path}" in executable)
+            for path, content in _walk_package(directory, slug).items()
+        ]
+        executable -= {f"{slug}/{path}" for path, _, _ in files}
+        packages.append(
+            {
+                "slug": slug,
+                "tree_sha256": package_tree_sha256(files),
+                "files": [
+                    {"path": path, "sha256": digest, "executable": flag}
+                    for path, digest, flag in files
+                ],
+            }
+        )
+    if executable:
+        raise CatalogError(f"executable_files not found: {sorted(executable)}")
+    experts_dir = root / EXPERTS_DIR
+    if experts_dir.is_symlink():
+        raise CatalogError(f"{EXPERTS_DIR}/ is missing")
+    for path in experts_dir.glob(f"*{EXPERT_FILE_SUFFIX}"):
+        if path.is_symlink() or not path.is_file():
+            raise CatalogError(f"{EXPERTS_DIR}/{path.name} is missing")
+    try:
+        roster = load_roster(root) if experts_dir.is_dir() else []
+    except (RosterError, UnicodeDecodeError) as exc:
+        raise CatalogError(str(exc)) from exc
+    return {
+        **manifest,
+        "catalog_sha256": file_sha256(_read_bytes(root / CATALOG_FILE)),
+        "packages": packages,
+        "experts": [
+            {
+                "key": entry["key"],
+                "sha256": file_sha256(_read_bytes(expert_file(root, entry["key"]))),
+                "skills": entry["bundled_skills"],
+            }
+            for entry in roster
+        ],
+    }
 
 
 def load_catalog(root: Path) -> list[CatalogEntry]:

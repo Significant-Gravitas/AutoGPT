@@ -1,11 +1,13 @@
-"""What a shadow judge decided about one call, in codes only: no arguments,
+"""What the tuned judge decided about one call, in codes only: no arguments,
 messages, file contents or reason text."""
 
 from typing import Literal
 
 from pydantic import BaseModel
 
-from .table import Outcome
+from backend.copilot.gate.told import Kind
+
+from .table import Outcome, Tier
 
 Escalation = Literal[
     "jev_stop",
@@ -18,6 +20,7 @@ Escalation = Literal[
     "files_shown",
     "jev_outside",
     "declared_outside",
+    "jev_own_idea",
     "jev_unsure",
     "vouched_for",
 ]
@@ -41,8 +44,12 @@ class ArmVerdict(BaseModel):
     reason_code: (
         Literal["table", "too_long", "judge_refused", "judge_outage"] | FailureReason
     ) = "table"
-    # The platform declares more of the call's block or workflow than Sonnet saw in it.
+    # What was declared or checked of the thing it acts on is more than Sonnet saw in it.
     tier_raised: bool = False
+    # What kind of thing an outward call acts on (``gate/told.py``), and the least that the
+    # judge may make of it.
+    told_kind: Kind | None = None
+    least_tier: Tier | None = None
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None
     stage1_outcome: Outcome | None = None

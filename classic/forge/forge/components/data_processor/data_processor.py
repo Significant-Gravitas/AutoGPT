@@ -1,8 +1,11 @@
+import contextlib
 import csv
 import io
 import json
 import logging
-from typing import Any, Iterator, Literal, Optional
+import operator as op
+import re
+from typing import Any, Callable, Iterator, Optional
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +16,23 @@ from forge.models.json_schema import JSONSchema
 from forge.utils.exceptions import DataProcessingError
 
 logger = logging.getLogger(__name__)
+
+COMPARISONS: dict[str, Callable[[Any, Any], bool]] = {
+    "eq": op.eq,
+    "ne": op.ne,
+    "gt": op.gt,
+    "lt": op.lt,
+    "gte": op.ge,
+    "lte": op.le,
+    "contains": op.contains,
+}
+AGGREGATIONS: dict[str, Callable[[list[float]], float]] = {
+    "sum": sum,
+    "avg": lambda numbers: sum(numbers) / len(numbers),
+    "min": min,
+    "max": max,
+    "count": len,
+}
 
 
 class DataProcessorConfiguration(BaseModel):
@@ -139,39 +159,24 @@ class DataProcessorComponent(
         Returns:
             The value at the path
         """
-        import re
-
-        if not path:
-            return data
-
-        # Split path into segments, handling array notation
-        segments = []
-        for part in path.split("."):
-            # Handle array notation like "users[0]"
-            array_match = re.match(r"^(\w+)\[(\d+)\]$", part)
-            if array_match:
-                segments.append(array_match.group(1))
-                segments.append(int(array_match.group(2)))
-            elif part.isdigit():
-                segments.append(int(part))
-            else:
-                segments.append(part)
-
         result = data
-        for segment in segments:
+        path = re.sub(r"^\$(?=[.\[]|$)", "", path)  # stands for the whole document
+        if not re.fullmatch(r"((^|\.)[^.\[\]]+|\[-?\d+\])*", path):
+            raise DataProcessingError(f"Invalid path '{path}'")
+        # "users[0].name" consists of "users", "[0]" and "name"
+        for segment in re.findall(r"\[-?\d+\]|[^.\[\]]+", path):
+            key = segment.strip("[]")
             try:
-                if isinstance(segment, int):
-                    result = result[segment]
-                elif isinstance(result, dict):
-                    result = result[segment]
-                elif isinstance(result, list) and segment.isdigit():
-                    result = result[int(segment)]
+                if isinstance(result, dict):
+                    result = result[key]
+                elif isinstance(result, list):
+                    result = result[int(key)]
                 else:
                     raise DataProcessingError(
-                        f"Cannot access '{segment}' on {type(result).__name__}"
+                        f"Cannot access '{key}' on {type(result).__name__}"
                     )
-            except (KeyError, IndexError, TypeError) as e:
-                raise DataProcessingError(f"Path query failed at '{segment}': {e}")
+            except (KeyError, IndexError, ValueError) as e:
+                raise DataProcessingError(f"Path query failed at '{key}': {e}")
 
         return result
 
@@ -281,7 +286,8 @@ class DataProcessorComponent(
             ),
             "operator": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Comparison operator (eq, ne, gt, lt, gte, lte, contains)",
+                description="Comparison operator",
+                enum=list(COMPARISONS),
                 required=True,
             ),
             "value": JSONSchema(
@@ -295,7 +301,7 @@ class DataProcessorComponent(
         self,
         csv_string: str,
         column: str,
-        operator: Literal["eq", "ne", "gt", "lt", "gte", "lte", "contains"],
+        operator: str,
         value: str,
     ) -> str:
         """Filter CSV rows based on a column condition.
@@ -309,71 +315,38 @@ class DataProcessorComponent(
         Returns:
             str: Filtered CSV as JSON
         """
-        # Parse CSV
-        data = json.loads(self.parse_csv(csv_string))
+        if operator not in COMPARISONS:
+            raise DataProcessingError(
+                f"Unknown operator '{operator}'. Use one of: {', '.join(COMPARISONS)}"
+            )
+        compare = COMPARISONS[operator]
+        column = self._find_column(csv_string, column)
 
-        if not data:
-            return json.dumps([])
-
-        def compare(row_value: Any, op: str, comp_value: str) -> bool:
-            # Try numeric comparison
-            try:
-                row_num = float(row_value)
-                comp_num = float(comp_value)
-                if op == "eq":
-                    return row_num == comp_num
-                elif op == "ne":
-                    return row_num != comp_num
-                elif op == "gt":
-                    return row_num > comp_num
-                elif op == "lt":
-                    return row_num < comp_num
-                elif op == "gte":
-                    return row_num >= comp_num
-                elif op == "lte":
-                    return row_num <= comp_num
-            except (ValueError, TypeError):
-                pass
-
-            # String comparison
-            row_str = str(row_value).lower()
-            comp_str = comp_value.lower()
-
-            if op == "eq":
-                return row_str == comp_str
-            elif op == "ne":
-                return row_str != comp_str
-            elif op == "contains":
-                return comp_str in row_str
-            elif op in ("gt", "lt", "gte", "lte"):
-                # String comparison for non-numeric
-                if op == "gt":
-                    return row_str > comp_str
-                elif op == "lt":
-                    return row_str < comp_str
-                elif op == "gte":
-                    return row_str >= comp_str
-                elif op == "lte":
-                    return row_str <= comp_str
-
-            return False
-
-        filtered = []
-        for row in data:
-            if isinstance(row, dict):
-                if column in row:
-                    if compare(row[column], operator, value):
-                        filtered.append(row)
-            elif isinstance(row, list):
+        def matches(cell: str) -> bool:
+            if operator != "contains":
                 try:
-                    col_idx = int(column)
-                    if col_idx < len(row):
-                        if compare(row[col_idx], operator, value):
-                            filtered.append(row)
+                    return compare(float(cell), float(value))
                 except ValueError:
                     pass
+            return compare(cell.lower(), value.lower())
 
+        rows = json.loads(self.parse_csv(csv_string))
+        filtered = [row for row in rows if column in row and matches(row[column])]
         return json.dumps(filtered, indent=2)
+
+    def _find_column(self, csv_string: str, column: str) -> str:
+        """Get the name of a column from its name or index."""
+        try:
+            columns = next(csv.reader(io.StringIO(csv_string)), [])
+        except csv.Error as e:
+            raise DataProcessingError(f"CSV parsing error: {e}")
+        if column in columns or not columns:
+            return column
+        if column.isdecimal() and int(column) < len(columns):
+            return columns[int(column)]
+        raise DataProcessingError(
+            f"There is no column '{column}'. The columns are: {', '.join(columns)}"
+        )
 
     @command(
         ["aggregate_csv", "csv_aggregate"],
@@ -391,7 +364,8 @@ class DataProcessorComponent(
             ),
             "operation": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Aggregation operation (sum, avg, min, max, count)",
+                description="Aggregation operation",
+                enum=list(AGGREGATIONS),
                 required=True,
             ),
             "group_by": JSONSchema(
@@ -405,7 +379,7 @@ class DataProcessorComponent(
         self,
         csv_string: str,
         column: str,
-        operation: Literal["sum", "avg", "min", "max", "count"],
+        operation: str,
         group_by: str | None = None,
     ) -> str:
         """Aggregate data in a CSV column.
@@ -419,58 +393,37 @@ class DataProcessorComponent(
         Returns:
             str: Aggregation result as JSON
         """
-        data = json.loads(self.parse_csv(csv_string))
+        if operation not in AGGREGATIONS:
+            raise DataProcessingError(
+                f"Unknown operation '{operation}'. "
+                f"Use one of: {', '.join(AGGREGATIONS)}"
+            )
+        column = self._find_column(csv_string, column)
 
-        if not data:
+        def aggregate(cells: list[str | None]) -> float | None:
+            if operation == "count":
+                return len(cells)
+            numbers = []
+            for cell in cells:
+                with contextlib.suppress(ValueError):
+                    numbers.append(float(cell or ""))
+            return AGGREGATIONS[operation](numbers) if numbers else None
+
+        rows = json.loads(self.parse_csv(csv_string))
+        if not rows:
             return json.dumps({"result": None, "error": "No data"})
 
-        def aggregate(values: list) -> float | int | None:
-            # Filter to numeric values
-            numeric = []
-            for v in values:
-                try:
-                    numeric.append(float(v))
-                except (ValueError, TypeError):
-                    continue
-
-            if not numeric:
-                if operation == "count":
-                    return len(values)
-                return None
-
-            if operation == "sum":
-                return sum(numeric)
-            elif operation == "avg":
-                return sum(numeric) / len(numeric)
-            elif operation == "min":
-                return min(numeric)
-            elif operation == "max":
-                return max(numeric)
-            elif operation == "count":
-                return len(values)
-            return None
-
         if group_by:
-            # Group by operation
-            groups: dict[str, list] = {}
-            for row in data:
-                if isinstance(row, dict):
-                    key = str(row.get(group_by, ""))
-                    value = row.get(column)
-                    if key not in groups:
-                        groups[key] = []
-                    groups[key].append(value)
+            group_by = self._find_column(csv_string, group_by)
+            groups: dict[str, list[str | None]] = {}
+            for row in rows:
+                groups.setdefault(row.get(group_by, ""), []).append(row.get(column))
+            results = {key: aggregate(cells) for key, cells in groups.items()}
+            return json.dumps({"grouped_by": group_by, "results": results}, indent=2)
 
-            result = {key: aggregate(values) for key, values in groups.items()}
-            return json.dumps({"grouped_by": group_by, "results": result}, indent=2)
-        else:
-            # Simple aggregation
-            values = []
-            for row in data:
-                if isinstance(row, dict):
-                    values.append(row.get(column))
-
-            return json.dumps(
-                {"column": column, "operation": operation, "result": aggregate(values)},
-                indent=2,
-            )
+        result = aggregate([row.get(column) for row in rows])
+        if result is None:
+            raise DataProcessingError(f"The column '{column}' has no numbers")
+        return json.dumps(
+            {"column": column, "operation": operation, "result": result}, indent=2
+        )
