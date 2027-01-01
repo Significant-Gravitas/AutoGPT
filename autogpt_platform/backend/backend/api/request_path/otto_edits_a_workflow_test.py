@@ -192,18 +192,21 @@ async def test_one_that_was_disconnected_doesnt_come_back(
     assert await _connections(api, scene) == []
 
 
-async def test_a_file_that_is_sent_stays_as_sent(
-    api: httpx.AsyncClient, scene: Scene
+@pytest.mark.parametrize("usable", [True, False])
+async def test_a_file_that_is_sent_isnt_replaced(
+    api: httpx.AsyncClient, scene: Scene, usable: bool
 ) -> None:
+    """Also not one that the save takes out, as its connection is gone."""
     written = _as_otto_reads_it(scene.graph)
-    another = {"id": "another", "name": "Budget", "_credentials_id": scene.picker}
+    picker = scene.picker if usable else "gone"
+    another = {"id": "another", "name": "Budget", "_credentials_id": picker}
     _step(written, "sheet")["input_default"]["spreadsheet"] = another
 
     said = await _edits(scene, written)
 
     assert said["type"] == "agent_builder_saved", said
     sheet = _step(await _reads(api, scene, 2), "sheet")["input_default"]
-    assert sheet["spreadsheet"]["id"] == "another"
+    assert (sheet["spreadsheet"] or {}).get("id") == ("another" if usable else None)
 
 
 def _node(name: str, block_id: str, values: dict[str, Any]) -> dict[str, Any]:

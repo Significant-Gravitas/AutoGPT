@@ -9,49 +9,63 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from prisma.models import AgentNode
+from pydantic import BaseModel
 
 from backend.blocks import get_block_definition
 from backend.data.graph import GraphModel, Node, auto_credentials_field_names
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 
 
-async def keep_own_connections(
+class LeftOut(BaseModel):
+    """An input of a step, and its value as it is stored."""
+
+    step_id: str
+    name: str
+    value: dict[str, Any]
+
+
+async def own_connections_left_out(
     graph: GraphModel,
     stored_ids: Mapping[str, str],
     user_id: str,
     organization_id: str | None,
-) -> None:
-    """Give each step of *graph* that has none the connection, or the file picked with
-    one, that it has as it is stored, if it is *user_id*'s own in *organization_id*.
-    *stored_ids* says under which id each step is stored (`reassign_ids`).
+) -> list[LeftOut]:
+    """What each step of *graph* that was sent without its connection, or without the
+    file picked with one, has as it is stored, if the connection is *user_id*'s own in
+    *organization_id*. *stored_ids* says under which id each step is stored
+    (`reassign_ids`).
 
-    For a graph whose connections were checked already: one that has to be reconnected
-    stays too, and a run says so."""
+    Read before the connections are checked, which can empty what was sent, and put
+    back after: one that has to be reconnected stays too, and a run says so."""
     if not graph.nodes:
-        return
+        return []
     ids = [stored_ids[step.id] for step in graph.nodes]
     rows = await AgentNode.prisma().find_many(
         where={"id": {"in": ids}, "agentGraphId": graph.id}
     )
     stored = {row.id: row for row in rows}
-    lost: list[tuple[Node, str, Any, str]] = []
+    left_out: list[tuple[str, LeftOut]] = []
     for step in graph.nodes:
         row = stored.get(stored_ids[step.id])
         if row is None or row.agentBlockId != step.block_id:
             continue
         values = cast(dict[str, Any], row.constantInput)
-        lost += [
-            (step, name, values[name], connection)
+        left_out += [
+            (connection, LeftOut(step_id=step.id, name=name, value=values[name]))
             for name, connection in _connections(step.block_id, values).items()
             if not step.input_default.get(name)
         ]
-    if not lost:
-        return
+    if not left_out:
+        return []
     store = IntegrationCredentialsManager().scoped(organization_id).store
     own = {credentials.id for credentials in await store.get_all_creds(user_id)}
-    for step, name, value, connection in lost:
-        if connection in own:
-            step.input_default[name] = value
+    return [each for connection, each in left_out if connection in own]
+
+
+def put_back(graph: GraphModel, left_out: list[LeftOut]) -> None:
+    steps = {step.id: step for step in graph.nodes}
+    for each in left_out:
+        steps[each.step_id].input_default[each.name] = each.value
 
 
 def _connections(block_id: str, values: dict[str, Any]) -> dict[str, str]:
