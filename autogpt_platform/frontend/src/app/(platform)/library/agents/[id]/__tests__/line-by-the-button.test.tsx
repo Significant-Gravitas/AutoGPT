@@ -13,7 +13,7 @@ import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generate
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
 
@@ -77,11 +77,17 @@ const SCHEDULE = {
 const RUN_URL = "*/api/graphs/graph-1/executions/run-1";
 const SCHEDULES_URL = "*/api/graphs/graph-1/schedules";
 const PRESETS_URL = "*/api/library/presets";
+// The page asks again, seconds apart, after a 500; a 400 has failed at once.
 const fails = (status: number) => () =>
   HttpResponse.json({ detail: "no" }, { status });
-const neverAnswers = () => new Promise<Response>(() => undefined);
+let letGo = () => {};
+const holds = () =>
+  new Promise<Response>((resolve) => {
+    letGo = () => resolve(fails(400)());
+  });
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   openCompany();
   servePlan("ended");
   const pagination = { total_pages: 1, current_page: 1, page_size: 100 };
@@ -131,31 +137,40 @@ beforeEach(() => {
   );
 });
 
-afterEach(leaveCompany);
+afterEach(() => {
+  letGo();
+  vi.useRealTimers();
+  leaveCompany();
+});
 
 function open(tab: string, item?: string) {
   const search = `activeTab=${tab}${item ? `&activeItem=${item}` : ""}`;
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <NuqsTestingAdapter searchParams={`?${search}`} hasMemory>
       <NewAgentLibraryView />
     </NuqsTestingAdapter>,
-    {
-      queryClient: new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      }),
-    },
+    { queryClient },
   );
+  return queryClient;
 }
 
-/** The one line on the page stands under the button, in the list's column. */
-async function expectLineByButton() {
-  await waitFor(() => expect(screen.getAllByText(LINE)).toHaveLength(1));
+/** Where the line stands, once the page has it a single time. */
+function placeOfLine() {
+  const line = screen.getByText(LINE);
   const button = screen.getByRole("button", { name: "New workflow task" });
   expect(button).toHaveProperty("disabled", true);
   const column = button.closest(
     '[data-testid="read-only-reason"]',
   )!.parentElement!;
-  expect(column.contains(screen.getByText(LINE))).toBe(true);
+  return column.contains(line) ? "by the button" : "in the view";
+}
+
+/** Past the second the page waits for a view that has none. */
+async function passTheWait() {
+  await act(() => vi.advanceTimersByTimeAsync(2_000));
 }
 
 test.each([
@@ -165,29 +180,20 @@ test.each([
   ["a trigger", "triggers", "trigger-1"],
 ])("%s that is shown has the line itself", async (_, tab, item) => {
   open(tab, item);
-
-  await waitFor(() => expect(screen.getAllByText(LINE)).toHaveLength(1));
-  // Longer than the page waits for a view that has none.
-  await new Promise((resolve) => setTimeout(resolve, 1_200));
-  expect(screen.getAllByText(LINE)).toHaveLength(1);
-  const button = screen.getByRole("button", { name: "New workflow task" });
-  expect(
-    button
-      .closest('[data-testid="read-only-reason"]')!
-      .parentElement!.contains(screen.getByText(LINE)),
-  ).toBe(false);
+  await waitFor(() => expect(placeOfLine()).toBe("in the view"));
+  await passTheWait();
+  expect(placeOfLine()).toBe("in the view");
 });
 
 test.each([
-  ["a task that fails to load", "runs", "run-1", RUN_URL, fails(500)],
+  ["a task that fails to load", "runs", "run-1", RUN_URL, fails(400)],
   ["a task that is gone", "runs", "run-1", RUN_URL, fails(404)],
-  ["a task that loads and loads", "runs", "run-1", RUN_URL, neverAnswers],
   [
     "schedules that fail to load",
     "scheduled",
     "schedule-1",
     SCHEDULES_URL,
-    fails(500),
+    fails(400),
   ],
   [
     "a trigger still listed, and gone",
@@ -201,26 +207,41 @@ test.each([
     "triggers",
     "trigger-1",
     `${PRESETS_URL}/trigger-1`,
-    fails(500),
+    fails(400),
   ],
   [
     "triggers that fail to load",
     "triggers",
     "trigger-1",
     PRESETS_URL,
-    fails(500),
+    fails(400),
   ],
 ])(
   "the line stands by the button for %s",
   async (_, tab, item, url, answer) => {
-    server.use(http.get(url, answer));
-    open(tab, item);
-    await expectLineByButton();
+    const asked = vi.fn(answer);
+    server.use(http.get(url, asked));
+    const queryClient = open(tab, item);
+    await waitFor(() => {
+      expect(asked).toHaveBeenCalled();
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    await passTheWait();
+    await waitFor(() => expect(placeOfLine()).toBe("by the button"));
   },
 );
 
+test("the line stands by the button while a task loads and loads", async () => {
+  const asked = vi.fn(holds);
+  server.use(http.get(RUN_URL, asked));
+  open("runs", "run-1");
+  await waitFor(() => expect(asked).toHaveBeenCalled());
+  await passTheWait();
+  await waitFor(() => expect(placeOfLine()).toBe("by the button"));
+});
+
 test("a template that fails to load leaves no button that is off", async () => {
-  server.use(http.get(`${PRESETS_URL}/template-1`, fails(500)));
+  server.use(http.get(`${PRESETS_URL}/template-1`, fails(400)));
   open("templates", "template-1");
   await screen.findByText("Something went wrong");
   expect(
