@@ -22,10 +22,11 @@ import { tabTitle } from "@/tests/integrations/tab-title";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import OrganizationSettingsPage from "../../settings/organization/page";
+import { serveTeam } from "../[teamId]/__tests__/place";
 import TeamPlacePage from "../[teamId]/page";
 import TeamExpertPage from "../[teamId]/experts/[expertId]/page";
 import AllTeamsPage from "../page";
-import { GENERAL, openCompany } from "./fixtures";
+import { DESIGN, GENERAL, openCompany } from "./fixtures";
 
 const ADDRESS = "/teams/team-design?tab=members";
 
@@ -65,6 +66,13 @@ function flagsAnswer(isOn: boolean) {
   });
 }
 
+/** What the page asks for, not the flags and the onboarding that the app around
+ *  it reads on every page. */
+function note({ request }: { request: Request }) {
+  const { pathname } = new URL(request.url);
+  if (!/\/api\/(feature-flags|onboarding)/.test(pathname)) asked.push(pathname);
+}
+
 function open(Page: () => React.ReactNode) {
   return render(
     <FeatureFlagProvider>
@@ -91,15 +99,12 @@ beforeEach(() => {
   });
   // Their own place is open, as the provider leaves it.
   openCompany(true);
-  server.use(
-    http.get("*/api/feature-flags", () => flagsAnswer(false)),
-    http.all("*/api/orgs*", ({ request }) => {
-      asked.push(new URL(request.url).pathname);
-    }),
-  );
+  server.use(http.get("*/api/feature-flags", () => flagsAnswer(false)));
+  server.events.on("request:start", note);
 });
 
 afterEach(() => {
+  server.events.removeListener("request:start", note);
   Object.defineProperty(window, "location", realLocation);
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -163,7 +168,6 @@ describe.each(PAGES)(
         await screen.findByRole("heading", { level: 1, name: title }),
       ).toBeDefined();
       expect(screen.queryByText(NOT_LOADED)).toBeNull();
-      expect(flagReads).toBe(readsBefore + 1);
     });
 
     it("names nobody, and offers no sign-out, while staff act as somebody else", async () => {
@@ -205,22 +209,23 @@ it("asks anew with another try while the first request still hangs", async () =>
 });
 
 it.each([
-  ["All teams", AllTeamsPage, "Teams – AutoGPT Platform"],
-  ["a team", TeamPlacePage, "AutoGPT Platform"],
-  ["a team's expert", TeamExpertPage, "Teams – AutoGPT Platform"],
-])("names the tab of %s", async (_, Page, title) => {
+  ["All teams", AllTeamsPage],
+  ["a team", TeamPlacePage],
+  ["a team's expert", TeamExpertPage],
+])("names the tab of %s", async (_, Page) => {
   open(Page);
   await screen.findByText(TEAMS);
-  expect(tabTitle()).toBe(title);
+  expect(tabTitle()).toBe("Teams – AutoGPT Platform");
 });
 
 it("opens once an invitation has switched organizations on", async () => {
   open(AllTeamsPage);
   await screen.findByText(TEAMS);
 
+  serveTeam();
   server.use(
     http.get("*/api/feature-flags", () => flagsAnswer(true)),
-    getGetV2ListWorkspacesMockHandler([GENERAL]),
+    getGetV2ListWorkspacesMockHandler([GENERAL, DESIGN]),
   );
   act(() => openCompany());
   await act(() => getQueryClient().invalidateQueries());

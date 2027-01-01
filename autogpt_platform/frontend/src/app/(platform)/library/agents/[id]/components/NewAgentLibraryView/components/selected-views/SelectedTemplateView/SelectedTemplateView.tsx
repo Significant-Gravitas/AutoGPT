@@ -1,6 +1,7 @@
 "use client";
 
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -110,6 +111,10 @@ export function SelectedTemplateView({
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
             <RunDetailHeader agent={agent} run={undefined} />
+            <PlanLine
+              organizationID={agent.organization_id ?? null}
+              className="px-4"
+            />
 
             {hasWebhook && agent.trigger_setup_info && (
               <WebhookTriggerCard

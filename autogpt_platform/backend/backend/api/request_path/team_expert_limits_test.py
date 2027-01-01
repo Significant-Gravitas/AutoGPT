@@ -81,7 +81,16 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> Sent:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def team(accounts: Accounts) -> AsyncIterator[Team]:
+async def team(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Team]:
+    reported = set[str]()
+
+    def key_of(*what: Any) -> str:
+        reported.add(key := near_limit_key(*what))
+        return key
+
+    monkeypatch.setattr(team_expert_limits, "near_limit_key", key_of)
     lead = await accounts.personal()
     org_id, _ = await accounts.team_org(lead)
     made = Team(lead=lead, org_id=org_id, id=await accounts.team(org_id, lead))
@@ -90,8 +99,8 @@ async def team(accounts: Accounts) -> AsyncIterator[Team]:
     finally:
         await prisma.expert.delete_many(where={"organizationId": org_id})
         redis = await get_redis_async()
-        for kind in TEAM_EXPERT_LIMITS:
-            await redis.delete(near_limit_key(made.id, kind))
+        for key in reported:
+            await redis.delete(key)
 
 
 async def test_a_team_near_the_limit_at_work_is_reported_once(

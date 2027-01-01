@@ -367,6 +367,7 @@ export const PAGE_TITLES: Record<string, string | RegExp> = {
   "/profile/dashboard": "Creator Dashboard – AutoGPT Platform",
   "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
   "/teams": "Teams – AutoGPT Platform",
+  "/teams/[teamId]": "Teams – AutoGPT Platform",
   "/profile/settings": "Settings – AutoGPT Platform",
   "/settings/account": "Account – AutoGPT Platform",
   "/settings/billing": "Billing – AutoGPT Platform",

@@ -1,7 +1,12 @@
-import { AiBrain01Icon, RepeatIcon } from "@hugeicons/core-free-icons";
+import {
+  AiBrain01Icon,
+  CoinsDollarIcon,
+  RepeatIcon,
+} from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { StatTile } from "@/app/(platform)/experts/[expertId]/components/ExpertOverview/components/StatTile";
 import { getBioLead } from "@/app/(platform)/experts/[expertId]/components/ExpertOverview/helpers";
@@ -10,6 +15,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
+import { describeSpentTile } from "../../helpers";
 import { useTeamRoutines } from "../../useTeamRoutines";
 import type { TeamExpertTab } from "../../useTeamExpertTab";
 import { describeRoutineTile } from "../RoutinesTab/helpers";
@@ -19,6 +25,8 @@ interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   canManage: boolean;
+  /** Null when it isn't known. */
+  limitsUsed: TeamExpertLimitsUsed | null;
   onReadSoul: () => void;
   /** Left out for somebody outside the team, who has no tabs. */
   onOpenTab?: (tab: TeamExpertTab) => void;
@@ -29,6 +37,7 @@ export function OverviewTab({
   expert,
   team,
   canManage,
+  limitsUsed,
   onReadSoul,
   onOpenTab,
 }: Props) {
@@ -75,6 +84,12 @@ export function OverviewTab({
       {onOpenTab ? (
         <div className="grid gap-3 sm:grid-cols-2">
           <RoutinesTile expert={expert} onOpen={() => onOpenTab("routines")} />
+          <StatTile
+            label="Spent this week"
+            icon={CoinsDollarIcon}
+            {...describeSpentTile(expert.budgets, limitsUsed)}
+            onOpen={() => onOpenTab("limits")}
+          />
         </div>
       ) : null}
     </div>
@@ -96,7 +111,7 @@ function RoutinesTile({ expert, onOpen }: TileProps) {
       })
     : {
         value: null,
-        detail: isError ? "Unavailable" : undefined,
+        detail: isError ? "Couldn't load" : undefined,
         isWarning: false,
       };
   return (

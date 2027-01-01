@@ -2544,10 +2544,12 @@ def test_list_chat_transports_hosted_omits_codex_without_required_plan(
         ]
     }
     access.assert_awaited_once_with(test_user_id)
-    # Only Microsoft connections are read; ChatGPT ones are never looked up.
+    # Only Microsoft and xAI connections are read; ChatGPT ones are never
+    # looked up.
     assert [call.args for call in lookup.await_args_list] == [
         (test_user_id, ProviderName.MICROSOFT),
         (test_user_id, ProviderName.MICROSOFT_365_COPILOT),
+        (test_user_id, ProviderName.XAI),
     ]
 
 
@@ -4205,7 +4207,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """The client goes away while the expert and the connection are being
-    looked up: every lookup stops with the request, the connection's three
+    looked up: every lookup stops with the request, the connection's four
     reads included, and nothing is created."""
     mock_create = _mock_create_chat_session(mocker)
     started: list[str] = []
@@ -4214,7 +4216,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
 
     async def lookup(name: str) -> None:
         started.append(name)
-        if len(started) == 4:
+        if len(started) == 5:
             all_started.set()
         try:
             await asyncio.Event().wait()
@@ -4226,7 +4228,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
         await lookup("expert")
 
     async def connections(_user_id: str, provider: str) -> None:
-        await lookup("chatgpt" if provider == "codex" else "microsoft")
+        await lookup({"codex": "chatgpt", "xai": "xai"}.get(provider, "microsoft"))
 
     async def saved_default(_user_id: str) -> None:
         await lookup("saved default")
@@ -4254,7 +4256,13 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
 
-    assert sorted(started) == ["chatgpt", "expert", "microsoft", "saved default"]
+    assert sorted(started) == [
+        "chatgpt",
+        "expert",
+        "microsoft",
+        "saved default",
+        "xai",
+    ]
     assert sorted(stopped) == sorted(started)
     mock_create.assert_not_called()
 
@@ -8826,3 +8834,53 @@ def test_an_ordinary_chat_still_takes_the_request_s_switches(
     assert response.status_code == 200
     apply_mode.assert_awaited_once_with(mocks.session, test_user_id, "auto")
     assert mocks.enqueue.await_args.kwargs["model"] == "advanced"
+
+
+def test_change_connection_keeps_a_local_pc_chat_off_xai(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = _mock_route_change(mocker, transports=[_transport("xai", "cred-xai")])
+    session = _make_session_info()
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="ref",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session,
+    )
+
+    response = client.put(
+        "/sessions/sess-1/connection",
+        json={"llm_auth_provider": "xai", "llm_credential_id": "cred-xai"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "xai_local_pc_unsupported"
+    mock_update.assert_not_called()
+
+
+def test_change_connection_keeps_a_builder_chat_off_xai(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = _mock_route_change(mocker, transports=[_transport("xai", "cred-xai")])
+    session = _make_session_info()
+    session.metadata.builder_graph_id = "graph-1"
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session,
+    )
+
+    response = client.put(
+        "/sessions/sess-1/connection",
+        json={"llm_auth_provider": "xai", "llm_credential_id": "cred-xai"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "xai_builder_session_unsupported"
+    mock_update.assert_not_called()

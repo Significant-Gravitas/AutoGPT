@@ -23,7 +23,7 @@ export default function TeamPlacePage() {
     case "off":
       return (
         <>
-          <OrganizationTabTitle page="Team" />
+          <OrganizationTabTitle page="Team" otherwise="Teams" />
           <OrganizationsOff page="teams" />
         </>
       );
