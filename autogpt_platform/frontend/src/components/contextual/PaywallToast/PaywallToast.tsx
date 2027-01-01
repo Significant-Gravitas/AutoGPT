@@ -50,8 +50,8 @@ export function PlanRequiredDescription({
   organizationId,
 }: PlanRequiredProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { org, isTeamOrg, isOpen, isTheirOwn } = useBillingOrg(organizationId);
-  if (org && isTeamOrg) {
+  const { org, isOpen, isTheirOwn } = useBillingOrg(organizationId);
+  if (org && !org.isPersonal) {
     const reason = detail ?? TEAM_ORG_PLAN_REQUIRED;
     // "This organization" would be read as the one that is open.
     return isOpen
