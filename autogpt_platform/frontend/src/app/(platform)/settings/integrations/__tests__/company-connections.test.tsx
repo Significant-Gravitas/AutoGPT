@@ -22,6 +22,7 @@ import {
   LEE,
   NADIA,
   NICHOLAS,
+  orgMember,
   serveTeam,
   signInAs,
   signOut,
@@ -48,7 +49,8 @@ const LEGAL: TeamResponse = { ...SECRET, name: "Legal", is_member: true };
 interface Served {
   teams?: TeamResponse[];
   areExpertsClosed?: boolean;
-  people?: unknown[];
+  /** The organization's, once they are answered. */
+  people?: unknown[] | Promise<unknown[]>;
 }
 
 function openPage({
@@ -122,7 +124,9 @@ function openPage({
   );
   if (people)
     server.use(
-      http.get("*/api/orgs/:orgId/members", () => HttpResponse.json(people)),
+      http.get("*/api/orgs/:orgId/members", async () =>
+        HttpResponse.json((await people) as object[]),
+      ),
     );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -262,22 +266,8 @@ describe("Whose each connection is", () => {
 
   it("waits for what the owner may do before it says that it's only theirs", async () => {
     signInAs(NICHOLAS);
-    const answer = Promise.withResolvers<void>();
-    openPage({ teams: [GENERAL] });
-    const known = [
-      {
-        ...NICHOLAS,
-        is_owner: true,
-        is_admin: true,
-        is_billing_manager: false,
-      },
-    ];
-    server.use(
-      http.get("*/api/orgs/:orgId/members", async () => {
-        await answer.promise;
-        return HttpResponse.json(known);
-      }),
-    );
+    const people = Promise.withResolvers<unknown[]>();
+    openPage({ teams: [GENERAL], people: people.promise });
     await userEvent.click(
       (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
     );
@@ -289,7 +279,7 @@ describe("Whose each connection is", () => {
       await dialog.findByRole("button", { name: "Save API key" });
       expect(dialog.queryByText("Only you will be able to use it.")).toBeNull();
     } finally {
-      answer.resolve();
+      people.resolve([orgMember(NICHOLAS)]);
     }
     expect(await dialog.findByRole("radio", { name: /^Acme/ })).toBeDefined();
   });
@@ -297,20 +287,12 @@ describe("Whose each connection is", () => {
   it("says who can, where that is a single person", async () => {
     signInAs(GRACE);
     openPage({
-      people: [
-        { ...NADIA, is_owner: true, is_admin: true, is_billing_manager: false },
-        {
-          ...GRACE,
-          is_owner: false,
-          is_admin: false,
-          is_billing_manager: false,
-        },
-      ],
+      people: [orgMember(ELENA), orgMember(GRACE)],
     });
     expect(
       await (
         await section("Acme's")
-      ).findByText("Nadia Rahman connects and removes these."),
+      ).findByText("Elena Petrova connects and removes these."),
     ).toBeDefined();
   });
 
