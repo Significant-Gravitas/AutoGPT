@@ -23,11 +23,12 @@ import {
   unpaginate,
 } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useCompanyWideAgents } from "../../hooks/useCompanyWideAgents";
 import { useFavoriteAgents } from "../../hooks/useFavoriteAgents";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentStatusFilter } from "../../types";
+import { type AgentStatusFilter, COMPANY_WIDE_TAB } from "../../types";
 import {
   getGetV1ListAllExecutionsQueryKey,
   useGetV1ListAllExecutions,
@@ -64,6 +65,7 @@ export function useLibraryAgentList({
   statusFilter = "all",
 }: Props) {
   const isFavoritesTab = activeTab === "favorites";
+  const isCompanyWideTab = activeTab === COMPANY_WIDE_TAB;
   const { toast } = useToast();
   const stableQueryClient = getQueryClient();
   const queryClient = useQueryClient();
@@ -175,6 +177,12 @@ export function useLibraryAgentList({
     organizationId: activeOrgID,
     teamId: activeTeamID,
   });
+  const companyWideAgentsData = useCompanyWideAgents({
+    searchTerm,
+    librarySort,
+    organizationId: activeOrgID,
+    isEnabled: isCompanyWideTab,
+  });
 
   const {
     agentLoading,
@@ -185,21 +193,23 @@ export function useLibraryAgentList({
     fetchNextPage: agentsFetchNextPage,
   } = isFavoritesTab
     ? favoriteAgentsData
-    : {
-        // The list waits for the workspace, and a query that waits reports
-        // it isn't loading: the empty Library would show before it was asked.
-        // With no workflows outside a folder, the folders decide whether it is
-        // empty, and they wait for the teams.
-        agentLoading:
-          allAgentsLoading ||
-          !isTenantReady ||
-          (!areTeamsLoaded && allAgentsList.length === 0),
-        agentCount: allAgentsCount,
-        allAgents: allAgentsList,
-        hasNextPage: hasNextPage,
-        isFetchingNextPage: isFetchingNextPage,
-        fetchNextPage: fetchNextPage,
-      };
+    : isCompanyWideTab
+      ? companyWideAgentsData
+      : {
+          // The list waits for the workspace, and a query that waits reports
+          // it isn't loading: the empty Library would show before it was asked.
+          // With no workflows outside a folder, the folders decide whether it is
+          // empty, and they wait for the teams.
+          agentLoading:
+            allAgentsLoading ||
+            !isTenantReady ||
+            (!areTeamsLoaded && allAgentsList.length === 0),
+          agentCount: allAgentsCount,
+          allAgents: allAgentsList,
+          hasNextPage: hasNextPage,
+          isFetchingNextPage: isFetchingNextPage,
+          fetchNextPage: fetchNextPage,
+        };
 
   const folderParams = { parent_id: selectedFolderId ?? undefined };
   const organizationTeamIds = useMemo(
@@ -400,7 +410,7 @@ export function useLibraryAgentList({
   );
   const currentFolder = selectedFolderId ? currentFolderData : null;
 
-  const showFolders = !isFavoritesTab;
+  const showFolders = !isFavoritesTab && !isCompanyWideTab;
 
   const { data: executions } = useGetV1ListAllExecutions({
     query: {
@@ -490,19 +500,29 @@ export function useLibraryAgentList({
 
   // Pages read while schedules were unknown say nothing about the Scheduled
   // and Idle filters, so their count starts over once the scheduler answers.
+  // Another tab has pages of its own.
   useEffect(() => {
     setConsecutiveEmptyPages(0);
     prevFilteredLengthRef.current = 0;
     prevAgentsLengthRef.current = 0;
-  }, [statusFilter, schedulesUnknown]);
+  }, [statusFilter, schedulesUnknown, activeTab]);
 
   const filteredExhausted =
     statusFilter !== "all" && consecutiveEmptyPages >= FILTER_EXHAUST_THRESHOLD;
 
   // When a filter is active, show the filtered count instead of the API total.
   // Null until the list has answered: 0 would say the library is empty.
+  // It is All's, whichever tab is open.
   const loadedCount =
-    statusFilter === "all" ? allAgentsCount : filteredAgents.length;
+    statusFilter === "all"
+      ? allAgentsCount
+      : filterAgentsByStatus(
+          allAgentsList,
+          statusFilter,
+          activeGraphIds,
+          errorGraphIds,
+          completedGraphIds,
+        ).length;
   const displayedCount = agentsQueryData ? loadedCount : null;
 
   function retrySchedules() {
@@ -534,6 +554,9 @@ export function useLibraryAgentList({
 
   return {
     isFavoritesTab,
+    isCompanyWideTab,
+    companyWideFailed: isCompanyWideTab && companyWideAgentsData.hasFailed,
+    refetchCompanyWide: companyWideAgentsData.refetch,
     agentLoading,
     agentCount,
     allAgentsCount,

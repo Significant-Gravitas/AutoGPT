@@ -13,9 +13,6 @@ count of the calls it served.
 An empty wallet can't start such a block from a chat either.
 """
 
-import asyncio
-import os
-import sys
 import textwrap
 from typing import Any, Self
 from uuid import uuid4
@@ -43,17 +40,13 @@ from backend.data.execution import (
     get_graph_execution,
 )
 from backend.data.user import get_or_create_user
+from backend.executor.executor_pod_test_support import SHOWN, run_pod
 from backend.integrations import credentials_store
 from backend.util.llm import providers
 from backend.util.settings import Settings
 from backend.util.test import SpinTestServer
 
-from .agent_run_billing_test import (
-    POD_RPC_RETRY_ENV,
-    _free_port,
-    _kill_process_tree,
-    _start_run,
-)
+from .agent_run_billing_test import _start_run
 
 MODEL = LLMModel("cohere/command-a-03-2025")
 COST_PER_CALL_USD = 0.075
@@ -68,7 +61,7 @@ EXECUTOR_POD = textwrap.dedent(
     import os, sys, threading, uuid
 
     from backend.data import redis_client
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import GraphExecutionEntry
     from backend.executor.cluster_lock import ClusterLock
     from backend.executor.manager import execute_graph, init_worker
@@ -76,7 +69,7 @@ EXECUTOR_POD = textwrap.dedent(
 
     providers.OPENROUTER_BASE_URL = os.environ["BILLING_E2E_OPENROUTER_URL"]
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
-    with DatabaseManager():
+    with database_service():
         init_worker()
         lock = ClusterLock(
             redis=redis_client.get_redis(),
@@ -296,31 +289,14 @@ async def _run_on_an_executor_pod(
     run_entry: str, openrouter_url: str, script: str = EXECUTOR_POD
 ) -> str:
     """Run the pod to its end and return what it printed."""
-    pod = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
+    code, printed = await run_pod(
         script,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env={
-            **os.environ,
-            **POD_RPC_RETRY_ENV,
+        run_entry,
+        {
             "ENABLE_CREDIT": "true",
-            "DATABASE_API_PORT": str(_free_port()),
             "OPEN_ROUTER_API_KEY": PLATFORM_OPENROUTER_KEY,
             "BILLING_E2E_OPENROUTER_URL": openrouter_url,
         },
     )
-    try:
-        output, _ = await asyncio.wait_for(pod.communicate(run_entry.encode()), 600)
-    except BaseException:
-        # A run that hangs or is cancelled must not outlive the test, and
-        # neither must the database service the pod started.
-        if pod.returncode is None:
-            _kill_process_tree(pod.pid)
-            await pod.wait()
-        raise
-    printed = output.decode(errors="replace")
-    assert pod.returncode == 0, printed[-6000:]
+    assert code == 0, printed[-SHOWN:]
     return printed

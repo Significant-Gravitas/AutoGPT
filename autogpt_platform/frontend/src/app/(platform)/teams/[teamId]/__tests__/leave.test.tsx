@@ -1,12 +1,23 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV1ListUserGraphsMockHandler } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { GraphMeta } from "@/app/api/__generated__/models/graphMeta";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
@@ -51,7 +62,25 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
-type Place = NonNullable<Parameters<typeof serveTeam>[0]>;
+interface Place extends NonNullable<Parameters<typeof serveTeam>[0]> {
+  // The workflows themselves, archived ones too: the library lists its own.
+  made?: GraphMeta[];
+}
+
+/** A workflow in Design. `owner`: null when it is the team's. */
+function made(name: string, owner: string | null): GraphMeta {
+  return {
+    id: `g-${name}`,
+    version: 1,
+    name,
+    description: "",
+    user_id: owner,
+    owner_type: owner ? "USER" : "TEAM",
+    created_at: new Date("2026-06-01T10:00:00Z"),
+    organization_id: ORG_ID,
+    team_id: DESIGN.id,
+  };
+}
 
 let sent: string[];
 
@@ -61,6 +90,7 @@ function openPage(place: Place = {}) {
   let members: TeamMemberResponse[] = place.members ?? DESIGN_MEMBERS;
   serveTeam(place);
   server.use(
+    getGetV1ListUserGraphsMockHandler(place.made ?? []),
     http.get(TEAM_PATH, () => HttpResponse.json(team)),
     http.get(`${TEAM_PATH}/members`, () => HttpResponse.json(members)),
     http.patch(`${TEAM_PATH}/members/:uid`, async ({ params }) => {
@@ -73,6 +103,8 @@ function openPage(place: Place = {}) {
     http.post(`${TEAM_PATH}/leave`, () => {
       sent.push("leave");
       team = { ...team, is_member: false };
+      const { user } = useAuthStore.getState();
+      members = members.filter((each) => each.user_id !== user?.id);
       return new HttpResponse(null, { status: 204 });
     }),
     getGetV2ListWorkspacesMockHandler(() => [GENERAL, team]),
@@ -93,6 +125,17 @@ async function openLeave(name = "Leave Design") {
 async function lines(dialog: Awaited<ReturnType<typeof openLeave>>) {
   await dialog.findByText("They stay with the team");
   return dialog.getAllByRole("listitem").map((line) => line.textContent);
+}
+
+/** The server's rule: within a team only its team admins may ask for keys. */
+function serveKeysAsMember(keys: ReturnType<typeof apiKey>[]) {
+  server.use(
+    http.get("/api/proxy/api/api-keys", ({ request }) =>
+      request.headers.has(TEAM_HEADER_NAME)
+        ? HttpResponse.json({ detail: "no" }, { status: 403 })
+        : HttpResponse.json(keys),
+    ),
+  );
 }
 
 beforeEach(() => {
@@ -128,9 +171,9 @@ describe("Leaving a team", () => {
     ).toBeDefined();
     expect(await lines(dialog)).toEqual([
       "3 chats, with Otto and 1 otherDeleted",
-      "2 files you made or added hereSee them first, to keep a copyDeleted",
-      "Your runs, schedules, triggers and templates hereDeleted",
-      "Alex, your own expert hereDeleted",
+      "2 files you made or added here, and their foldersSee them first, to keep a copyDeleted",
+      "Your runs, schedules, triggers, templates, workflow folders and open approvals hereDeleted",
+      "Alex, your own expert hereWith Alex's routines, memory and skills.Deleted",
       "Workflows you added from the Marketplace hereYou can add them again.Deleted",
       "API keys you made for DesignAnything built on them stops working.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
@@ -163,27 +206,26 @@ describe("Leaving a team", () => {
     expect(await screen.findByText("You're not in Design")).toBeDefined();
   });
 
-  it("names the keys of the team that is left, even a suspended one", async () => {
+  it("names the keys of a plain member who made them as a team admin, whatever team is open", async () => {
     useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
     openPage();
-    server.use(
-      http.get("/api/proxy/api/api-keys", ({ request }) =>
-        HttpResponse.json(
-          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
-            ? [
-                apiKey({
-                  team_id_restriction: DESIGN.id,
-                  status: "SUSPENDED",
-                }),
-              ]
-            : [],
-        ),
-      ),
-    );
+    serveKeysAsMember([
+      apiKey({ team_id_restriction: DESIGN.id, status: "SUSPENDED" }),
+    ]);
 
     expect(await lines(await openLeave())).toContain(
       "API keys you made for DesignAnything built on them stops working.Deleted",
     );
+  });
+
+  it("names no keys to a member who has none", async () => {
+    useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
+    openPage();
+    serveKeysAsMember([apiKey({ team_id_restriction: GENERAL.id })]);
+
+    const dialog = await openLeave();
+    expect(await lines(dialog)).toHaveLength(6);
+    expect(dialog.queryByText(/API keys/)).toBeNull();
   });
 
   it("names experts the person fired, which may have been here", async () => {
@@ -195,7 +237,7 @@ describe("Leaving a team", () => {
       ]),
     );
     expect(await lines(await openLeave())).toContain(
-      "Alex, your own expert hereAnd any you fired hereDeleted",
+      "Alex, your own expert hereWith Alex's routines, memory and skills. And any you fired here.Deleted",
     );
   });
 
@@ -207,35 +249,83 @@ describe("Leaving a team", () => {
       ]),
     );
     expect(await lines(await openLeave())).toContain(
-      "Any experts you fired hereDeleted",
+      "Any experts you fired hereWith their routines, memory and skills.Deleted",
     );
+  });
+
+  it("keeps the team's own workflows, also when nobody else is in it", async () => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+      made: [made("Brand audit", null)],
+    });
+    const fates = await lines(await openLeave());
+
+    expect(fates).toContain(
+      "Workflows you made in DesignThey stay with the teamKept",
+    );
+    expect(fates.join()).not.toContain("not the team's");
   });
 
   it.each([
     [
       "goes to the owner",
       GRACE,
-      "Nobody else is in the team to keep them. Any that other people still use go to Nicholas, who owns Acme.",
+      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings. Any that other people still use go to Nicholas, who owns Acme, with their listings.",
     ],
     [
       "isn't said to the owner",
       NICHOLAS,
-      "Nobody else is in the team to keep them.",
+      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings.",
     ],
   ])(
-    "keeps no workflows of a team nobody else is in: what others use %s",
+    "deletes the person's own workflows in a team nobody else is in: what others use %s",
     async (_what, person, sentence) => {
       signInAs(person);
       openPage({
         team: { ...DESIGN, member_count: 1 },
         members: [teamMember(person)],
+        made: [made("Brand audit", null), made("From before", person.id)],
       });
-      const dialog = await openLeave();
 
-      expect(await dialog.findByText(sentence)).toBeDefined();
-      expect(dialog.queryByText("Kept")).toBeNull();
+      expect((await lines(await openLeave())).slice(-2)).toEqual([
+        "Workflows you made in DesignThey stay with the teamKept",
+        `Workflows in Design that are yours, not the team's${sentence}Deleted`,
+      ]);
     },
   );
+
+  it("says nothing of them while somebody else is there to take them over", async () => {
+    openPage({ made: [made("From before", GRACE.id)] });
+
+    expect((await lines(await openLeave())).join()).not.toContain(
+      "not the team's",
+    );
+  });
+
+  it.each([
+    [
+      "can't be read",
+      () => HttpResponse.json({ detail: "no" }, { status: 400 }),
+    ],
+    [
+      "are more than the server sends at once",
+      () =>
+        HttpResponse.json(
+          Array.from({ length: 250 }, (_, index) => made(`W ${index}`, null)),
+        ),
+    ],
+  ])("warns of them when the team's workflows %s", async (_why, answer) => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+    });
+    server.use(http.get("/api/proxy/api/graphs", answer));
+
+    expect((await lines(await openLeave())).join()).toContain(
+      "Workflows in Design that are yours, not the team's",
+    );
+  });
 
   it("doesn't name keys that go on working", async () => {
     openPage({
@@ -257,7 +347,7 @@ describe("Leaving a team", () => {
     expect(await lines(dialog)).toEqual([
       "No chats here",
       "No files here",
-      "Your runs, schedules, triggers and templates hereDeleted",
+      "Your runs, schedules, triggers, templates, workflow folders and open approvals hereDeleted",
       "No experts of your own here",
       "Workflows you added from the Marketplace hereYou can add them again.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
@@ -275,6 +365,20 @@ describe("Leaving a team", () => {
     expect(sent).toEqual([]);
   });
 
+  it("doesn't wait for who owns the organization when that isn't said", async () => {
+    openPage();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/members", async () => {
+        await answer.promise;
+        return HttpResponse.json([]);
+      }),
+    );
+
+    expect(await lines(await openLeave())).toHaveLength(6);
+  });
+
   it("never says there is nothing when it couldn't be read", async () => {
     openPage({ hasMoreFiles: true });
     const broken = () => HttpResponse.json({ detail: "no" }, { status: 500 });
@@ -287,16 +391,28 @@ describe("Leaving a team", () => {
     const dialog = await openLeave();
     const [chats, files, , experts, , keys] = await lines(dialog);
     expect(chats).toBe("Your chats hereDeleted");
-    expect(files).toContain("100 or more files you made or added here");
-    expect(experts).toBe("Your own experts hereDeleted");
+    expect(files).toContain(
+      "100 or more files you made or added here, and their folders",
+    );
+    expect(experts).toBe(
+      "Your own experts hereWith their routines, memory and skills.Deleted",
+    );
     expect(keys).toContain("API keys you made for Design");
+  });
+
+  it("speaks of a single file as one", async () => {
+    openPage({ files: [file("logo.png")] });
+
+    expect((await lines(await openLeave()))[1]).toContain(
+      "1 file you made or added here, and its folder",
+    );
   });
 
   it("names two of many experts, and counts the rest", async () => {
     openPage({ experts: ["Alex", "Quinn", "Casey", "Remy"].map(expert) });
 
     expect(await lines(await openLeave())).toContain(
-      "Alex, Quinn and 2 others, your own experts hereDeleted",
+      "Alex, Quinn and 2 others, your own experts hereWith their routines, memory and skills.Deleted",
     );
   });
 

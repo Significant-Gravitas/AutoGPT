@@ -5,8 +5,11 @@ import {
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { GraphSettings } from "@/app/api/__generated__/models/graphSettings";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
+import { ACME } from "@/tests/integrations/org-plan-status";
 import {
   render,
   screen,
@@ -14,7 +17,16 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { http } from "msw";
+import {
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { RunAgentModal } from "../RunAgentModal";
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
@@ -151,6 +163,47 @@ describe("the safety popup before a workflow's first run", () => {
     expect(querySafetyPopup()).toBeNull();
     await waitFor(() => expect(runs).toHaveBeenCalledOnce());
     expect(querySafetyPopup()).toBeNull();
+  });
+
+  test("drops the held run when the plan stops behind it", async () => {
+    const arrival = Promise.withResolvers<void>();
+    onTestFinished(() => {
+      arrival.resolve();
+      useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
+    });
+    useOrgTeamStore.setState({
+      activeOrgID: ACME.id,
+      orgs: [ACME],
+      isLoaded: true,
+    });
+    servePlan("ended");
+    server.use(
+      http.get("*/api/orgs/:orgId/plan", async () => {
+        await arrival.promise;
+        // On to the answer of `servePlan`.
+      }),
+    );
+    const runs = trackRuns();
+    const user = userEvent.setup();
+    render(
+      modal({
+        ...makeAgent({ hasHumanInTheLoop: true, settings: BUILDER_SETTINGS }),
+        organization_id: ACME.id,
+      }),
+    );
+
+    await startTask(user);
+    await screen.findByRole("dialog", { name: "Safety Checks" });
+    arrival.resolve();
+    await screen.findByText(/Runs start again when it's renewed\./);
+    await acknowledgeSafetyPopup(user);
+
+    await waitFor(() => expect(querySafetyPopup()).toBeNull());
+    expect(runs).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Start Task" })).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 
   test("promises the human-in-the-loop pause", async () => {

@@ -17,28 +17,40 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { firstName } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
+import { useOwnWorkflowsHere } from "../../../useOwnWorkflowsHere";
 import { useRefreshTeams } from "../../../useRefreshTeams";
 import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
 import { useTeamRights } from "../../../useTeamRights";
-import { line } from "../../FateList/fates";
+import { line, withExperts } from "../../FateList/fates";
 import { describeChats, describeExperts, describeFiles } from "../helpers";
 
 interface Args {
   orgID: string;
   team: TeamResponse;
+  isAlone: boolean;
   onBusy: (isBusy: boolean) => void;
   onLeft: () => void;
 }
 
-export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
+export function useLeaveQuestion({
+  orgID,
+  team,
+  isAlone,
+  onBusy,
+  onLeft,
+}: Args) {
   const refreshTeams = useRefreshTeams(orgID);
   const { userID, owner, isLoading: isOwnerLoading } = useTeamRights(orgID);
   const place = { orgID, teamID: team.id };
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
   const own = useOwnExpertsHere(place);
-  // Unread, the line about keys shows anyway: no use in asking for long.
+  // With somebody else in the team, they take the person's own over.
+  const ownWorkflows = useOwnWorkflowsHere({ ...place, isEnabled: isAlone });
+  // Asked for across the organization: only a team admin may ask within the
+  // team, and somebody who was one keeps the keys they made. Unread, the line
+  // about keys shows anyway: no use in asking for long.
   const keys = useGetV1ListUserApiKeys({
     query: {
       select: okData,
@@ -46,10 +58,10 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       queryKey: getTeamScopedQueryKey(
         getGetV1ListUserApiKeysQueryKey(),
         orgID,
-        team.id,
+        null,
       ),
     },
-    request: getTenantRequestInit(orgID, team.id),
+    request: getTenantRequestInit(orgID, null),
   });
   const { expertsById, hasExpertsLoaded, isExpertsError } = useExpertMap({
     organizationId: orgID,
@@ -101,13 +113,13 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       ? line("Your chats here", true)
       : line(describeChats(chats.total, names), chats.total > 0),
     files: files.isError
-      ? line("Your files here", true)
+      ? line("Your files here, and their folders", true)
       : line(
           describeFiles(files.count, files.isMore),
           files.count > 0 || files.isMore,
         ),
     experts: own.isError
-      ? line("Your own experts here", true)
+      ? { ...line("Your own experts here", true), detail: withExperts() }
       : describeExperts(
           own.experts.map((expert) => expert.name),
           mayHaveFired,
@@ -118,12 +130,15 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
         (key) =>
           key.team_id_restriction === team.id && key.status !== "REVOKED",
       ),
+    losesOwnWorkflows: isAlone && ownWorkflows.mayHaveOwn,
     isLoading:
       keys.isLoading ||
+      ownWorkflows.isLoading ||
       chats.isLoading ||
       files.isLoading ||
       own.isLoading ||
-      isOwnerLoading ||
+      // Only then does the list say who takes over.
+      (isAlone && isOwnerLoading) ||
       !hasExpertsLoaded,
     heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,

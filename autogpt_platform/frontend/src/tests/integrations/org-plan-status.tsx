@@ -1,9 +1,15 @@
-import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV2GetOrganizationPlanMockHandler,
+  getGetV2GetOrganizationPlanStatusMockHandler,
+  getGetV2ListOrganizationMembersMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { vi } from "vitest";
 
@@ -42,6 +48,23 @@ export function planStatus(overrides: Partial<OrgPlanStatus>): OrgPlanStatus {
   };
 }
 
+// The plan itself, as the server says it beside *status*.
+function planOf(status: OrgPlanStatus): OrgPlanResponse {
+  const hasEnded = status.state === "ended" || status.state === "grace";
+  return {
+    org_id: status.org_id,
+    state: hasEnded ? (status.state as "ended" | "grace") : "active",
+    tier: "BUSINESS",
+    ends_at: hasEnded || status.can_renew ? status.ends_at : null,
+    full_access_until:
+      hasEnded || status.can_renew ? status.full_access_until : null,
+    seats: null,
+    seats_in_use: null,
+    owner_name: status.owner_name,
+    can_renew: status.can_renew,
+  };
+}
+
 interface WorkInAcmeOptions {
   // The organization open in the app: Acme unless a test says.
   active?: typeof ACME;
@@ -69,6 +92,10 @@ export function workInAcme(
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
     getGetV2GetOrganizationPlanStatusMockHandler(status),
+    getGetV2ListOrganizationMembersMockHandler([]),
+    getGetV2GetOrganizationPlanMockHandler(() =>
+      planOf(typeof status === "function" ? status() : status),
+    ),
   );
 }
 
@@ -90,4 +117,11 @@ export function PlanStateProbe({
   const state =
     isResolved && !isLoading ? (status?.state ?? "none") : "unknown";
   return <output data-testid="plan-state">{state}</output>;
+}
+
+// The plan itself, as `useOrgPlan` has it: what switches a control off goes by
+// this, so a test that says one stays on waits for it first.
+export function OrgPlanProbe() {
+  const { plan } = useOrgPlan(ACME.id);
+  return <output data-testid="org-plan">{plan?.state ?? "unknown"}</output>;
 }

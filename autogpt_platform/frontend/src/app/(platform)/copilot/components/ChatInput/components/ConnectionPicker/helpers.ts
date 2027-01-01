@@ -32,6 +32,20 @@ export function isSelectable(offer: AIConnectionOffer): boolean {
   );
 }
 
+/** What a new chat runs on: the person's own pick while it can run, else what
+ *  the server marks as the default. */
+export function nextChatConnection(
+  offers: AIConnectionOffer[] | undefined,
+  picked: CopilotLlmAuthSelection | null,
+): AIConnectionOffer | undefined {
+  const choosable = (offers ?? []).filter(isSelectable);
+  return (
+    choosable.find((offer) => matchesSelection(offer, picked)) ??
+    choosable.find((offer) => offer.is_default) ??
+    choosable[0]
+  );
+}
+
 /**
  * Every offer worth showing, selectable or not.
  *
@@ -124,6 +138,18 @@ export function tierSummary(offer: AIConnectionOffer): string {
     .filter((tier) => tier.display_model)
     .map((tier) => `${tier.label}: ${tier.display_model}`);
   return named.join(" · ");
+}
+
+/** Grok can't reach the user's computer, so a chat there can't start on it. */
+export function lockedForLocalPC(offer: AIConnectionOffer): AIConnectionOffer {
+  if (offer.auth_provider !== "xai") return offer;
+  return {
+    ...offer,
+    selectable: false,
+    lock_reason:
+      "Grok can't run on your computer. Start a Cloud chat to use it.",
+    unlock_href: null,
+  };
 }
 
 /**

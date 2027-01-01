@@ -11,7 +11,7 @@ const DEC_20 = new Date("2026-12-21T00:00:00Z");
 export const STOPPED: [OrgPlanResponse["state"], string][] = [
   ["ended", "Read-only until Acme's plan is renewed"],
   ["none", "Starts when Acme has a plan"],
-  ["canceled", "Starts when Acme has a plan"],
+  ["canceled", "Starts again when Acme has a plan"],
 ];
 
 /** The states in which it refuses nothing. */

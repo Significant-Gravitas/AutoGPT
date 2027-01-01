@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ApprovalItem } from "../helpers";
 import { summaryLine } from "../plainWords";
@@ -10,6 +11,8 @@ interface Props {
   // Nothing beyond the headline to show, so it can be answered in place.
   bare: boolean;
   status: CardStatus;
+  // Why it can't be answered now; both answers are then off.
+  offReason: string | null;
   onOpen: () => void;
   onApprove: () => void;
   onReject: () => void;
@@ -19,6 +22,7 @@ export function CompactApprovalLine({
   item,
   bare,
   status,
+  offReason,
   onOpen,
   onApprove,
   onReject,
@@ -45,26 +49,30 @@ export function CompactApprovalLine({
       </button>
       {bare ? (
         <div className="flex shrink-0 gap-2">
-          <Button
-            size="xs"
-            variant="primary"
-            shape="pill"
-            loading={status === "approving"}
-            disabled={busy}
-            onClick={onApprove}
-          >
-            Approve
-          </Button>
-          <Button
-            size="xs"
-            variant="secondary"
-            shape="pill"
-            loading={status === "rejecting"}
-            disabled={busy}
-            onClick={onReject}
-          >
-            Reject
-          </Button>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              size="xs"
+              variant="primary"
+              shape="pill"
+              loading={status === "approving"}
+              disabled={busy || offReason !== null}
+              onClick={onApprove}
+            >
+              Approve
+            </Button>
+          </ReadOnlyReasonTooltip>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              size="xs"
+              variant="secondary"
+              shape="pill"
+              loading={status === "rejecting"}
+              disabled={busy || offReason !== null}
+              onClick={onReject}
+            >
+              Reject
+            </Button>
+          </ReadOnlyReasonTooltip>
         </div>
       ) : (
         <Button

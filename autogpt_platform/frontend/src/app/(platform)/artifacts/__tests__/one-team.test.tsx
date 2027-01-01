@@ -2,6 +2,10 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
+import {
+  STOPPED,
+  servePlan,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetWorkspaceStorageUsageMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
 import { useTeamFileCount } from "@/app/(platform)/teams/useTeamFileCount";
@@ -89,7 +93,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => useOrgTeamStore.setState({ teams: [] }));
+afterEach(() => useOrgTeamStore.setState({ teams: [], orgs: [] }));
 
 test("lists, and adds to, the team the address names", async () => {
   resetNavigation("teamId=team-design");
@@ -253,3 +257,43 @@ test("waits for the person's teams, and ignores one they aren't in", async () =>
   await waitFor(() => expect(asked).toContain("files home"));
   expect(screen.queryByText(/Your files in/)).toBeNull();
 });
+
+test.each(STOPPED)(
+  "takes no file once the plan has stopped (%s), but still makes folders",
+  async (state, reason) => {
+    useOrgTeamStore.setState({
+      orgs: [
+        {
+          id: "org-acme",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+    });
+    servePlan(state);
+    resetNavigation("teamId=team-design");
+    render(<ArtifactsPage />);
+
+    expect(
+      await screen.findAllByRole("button", { name: /^Ask Nicholas/ }),
+    ).toHaveLength(1);
+    expect(
+      (
+        await screen.findByRole<HTMLButtonElement>("button", {
+          name: "Upload a file",
+        })
+      ).disabled,
+    ).toBe(true);
+
+    await userEvent.click(screen.getByTestId("artifacts-new-menu"));
+    const upload = await screen.findByRole("menuitem", {
+      name: `Upload file ${reason}`,
+    });
+    expect(upload.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    expect(await screen.findByRole("dialog")).toBeDefined();
+  },
+);

@@ -40,7 +40,7 @@ export function RecordingButton({
         isRecording &&
           "animate-pulse bg-error text-foreground-on-color hover:bg-error-hover",
         isTranscribing && "bg-surface-hover text-foreground-subtle",
-        isStreaming && "opacity-40",
+        isStreaming && !isRecording && "opacity-40",
         highlight &&
           !isRecording &&
           "border-brand/70 text-brand-hover ring-4 ring-brand/10",

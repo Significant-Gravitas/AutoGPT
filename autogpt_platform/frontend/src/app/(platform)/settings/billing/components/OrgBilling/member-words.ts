@@ -99,20 +99,6 @@ export function describeStoppedPlan(
   };
 }
 
-// The owner, then the billing managers, then the other admins.
-export function whoCanRenew(members: OrgMemberResponse[]) {
-  return [
-    ...members.filter((member) => member.is_owner),
-    ...members.filter(
-      (member) => member.is_billing_manager && !member.is_owner,
-    ),
-    ...members.filter(
-      (member) =>
-        member.is_admin && !member.is_billing_manager && !member.is_owner,
-    ),
-  ];
-}
-
 export function roleName(member: OrgMemberResponse) {
   if (member.is_owner) return "Owner";
   if (!member.is_billing_manager) return "Admin";

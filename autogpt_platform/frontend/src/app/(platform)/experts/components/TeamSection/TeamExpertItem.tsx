@@ -2,12 +2,19 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
 import { getTeamExpertHref } from "@/services/experts/team-expert-href";
-import { FlashIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import {
+  FlashIcon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
 import Link from "next/link";
+import { useState } from "react";
 import { getExpertCover } from "../../helpers";
 import { CardStat } from "../CardStats";
 import { ExpertRow } from "../ExpertRow/ExpertRow";
@@ -22,7 +29,7 @@ interface Props {
   expert: TeamExpert;
   team: Team;
   permissions: TeamExpertPermissions;
-  isReadOnly: boolean;
+  offReason: string | null;
   onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
@@ -33,11 +40,12 @@ export function TeamExpertItem({
   expert,
   team,
   permissions,
-  isReadOnly,
+  offReason,
   onEditSoul,
   isRow,
 }: Props) {
   const actions = useTeamExpertActions(expert);
+  const [isInstalling, setIsInstalling] = useState(false);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
   const { color } = getExpertCover(expert);
@@ -48,7 +56,7 @@ export function TeamExpertItem({
       isPaused={isPaused}
       permissions={permissions}
       actions={actions}
-      isReadOnly={isReadOnly}
+      offReason={offReason}
       isQuiet={isRow}
     />
   );
@@ -57,7 +65,7 @@ export function TeamExpertItem({
       <SetupStatus
         expert={expert}
         isRetrying={actions.isRetryingSetup}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
       <TeamExpertDialogs
@@ -137,6 +145,28 @@ export function TeamExpertItem({
         />
       </Link>
       {rest}
+      {permissions.can_manage ? (
+        <div className="flex flex-col px-4 pb-3">
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              className="w-full"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => setIsInstalling(true)}
+            >
+              Install workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+          <InstallTeamWorkflowPicker
+            expert={expert}
+            teamName={team.name}
+            isOpen={isInstalling}
+            onClose={() => setIsInstalling(false)}
+          />
+        </div>
+      ) : null}
       <Text variant="small" tone="muted" className="mx-7 mb-5">
         Chat with a team&apos;s expert is not ready yet.
       </Text>

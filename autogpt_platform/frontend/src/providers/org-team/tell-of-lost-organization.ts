@@ -37,6 +37,9 @@ export async function tellOfLostOrganization({
   if (last.name === null && isAdmin()) return forgetLastOrganization(last.id);
   const answer = await askWhetherLost(last.id);
   if (answer === "unanswered" || !isStillWanted()) return;
+  // They joined it again before the answer came.
+  const { orgs } = useOrgTeamStore.getState();
+  if (orgs.some(({ id }) => id === last.id)) return;
   forgetLastOrganization(last.id);
   if (answer === "member") return;
   useOrgTeamStore.getState().noteLostOrg({
