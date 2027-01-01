@@ -107,6 +107,13 @@ export function startsWhen(
   return `${whatStarts} when ${orgName} has a plan`;
 }
 
+// In place of a schedule's next run.
+export function pausedUntil({ state }: StoppedPlan, orgName: string) {
+  return state === "ended"
+    ? "Paused until the plan is renewed"
+    : `Paused until ${orgName} has a plan`;
+}
+
 function whatStopped(plan: StoppedPlan, orgName: string) {
   if (plan.state === "none") return `${orgName} has no plan yet`;
   if (plan.state === "canceled") return `${orgName}'s plan was canceled`;
