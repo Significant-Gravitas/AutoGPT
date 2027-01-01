@@ -1,5 +1,3 @@
-import sys
-
 from prisma import Json
 
 from backend.util.json import SafeJson
@@ -12,18 +10,23 @@ class UnserializableScalar:
         raise RuntimeError("cannot stringify")
 
 
-def test_deeply_nested_container_does_not_become_repr():
-    """A recursion failure must not store a repr string in a JSON column."""
-    depth = sys.getrecursionlimit() + 200
-    nested: list[object] = []
-    current = nested
-    for _ in range(depth):
-        child: list[object] = []
-        current.append(child)
-        current = child
+def test_serializable_nested_inputs_are_preserved():
+    # 126 arrays plus the inputs object fit Prisma's 127-container limit.
+    nested: object = "leaf"
+    for _ in range(126):
+        nested = [nested]
 
-    result = SafeJson({"value": nested})
-    list_result = SafeJson(nested)
+    assert SafeJson({"value": nested}).data == {"value": nested}
+    assert SafeJson(nested).data == nested
+
+
+def test_circular_container_falls_back_to_empty_container():
+    # A cycle defeats both JSON encoding and the recursive to_dict fallback.
+    cycle: list[object] = []
+    cycle.append(cycle)
+
+    result = SafeJson({"value": cycle})
+    list_result = SafeJson(cycle)
 
     assert isinstance(result, Json)
     assert isinstance(list_result, Json)

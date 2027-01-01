@@ -117,6 +117,8 @@ def test_persisted_failure_reason_is_preserved():
     [
         ("{'payload': [[['abyss']]]}", None),
         ('["not", "an", "object"]', None),
+        ('"{}"', None),
+        ("{}", {}),
         ('{"payload": "valid"}', {"payload": "valid"}),
     ],
 )

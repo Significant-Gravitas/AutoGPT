@@ -83,8 +83,9 @@ from backend.util.exceptions import (
     NotFoundError,
     get_execution_failure_reason,
 )
-from backend.util.json import SafeJson, sanitize_json
+from backend.util.json import SafeJson
 from backend.util.json import loads as json_loads
+from backend.util.json import sanitize_json
 from backend.util.models import Pagination
 from backend.util.retry import func_retry
 from backend.util.settings import Config
