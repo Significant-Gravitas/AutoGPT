@@ -1,4 +1,4 @@
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Switch } from "@/components/atoms/Switch/Switch";
 

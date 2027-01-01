@@ -1,5 +1,5 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";

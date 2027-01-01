@@ -1,6 +1,6 @@
 "use client";
 
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
 

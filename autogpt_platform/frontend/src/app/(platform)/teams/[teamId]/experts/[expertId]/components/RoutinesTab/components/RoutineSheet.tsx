@@ -1,7 +1,7 @@
 import { ArrowRight01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useRef, useState } from "react";
 
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
 import { Button } from "@/components/atoms/Button/Button";
