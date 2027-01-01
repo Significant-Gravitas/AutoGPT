@@ -23,12 +23,18 @@ const MARKS = {
 
 interface Props {
   expert: Expert;
-  isReadOnly: boolean;
+  offReason: string | null;
+  chatOffReason: string | null;
   onChat: (expertId: string) => void;
 }
 
 /** One of the person's own experts on a phone, inside a company. */
-export function OwnExpertRow({ expert, isReadOnly, onChat }: Props) {
+export function OwnExpertRow({
+  expert,
+  offReason,
+  chatOffReason,
+  onChat,
+}: Props) {
   const card = useExpertTeamCard(expert);
   const { color } = getExpertCover(expert);
 
@@ -52,7 +58,7 @@ export function OwnExpertRow({ expert, isReadOnly, onChat }: Props) {
         <>
           <ChatWithExpertButton
             name={expert.name}
-            isDisabled={isReadOnly}
+            offReason={chatOffReason}
             onClick={() => onChat(expert.id)}
           />
           <FireExpertMenu
@@ -71,7 +77,7 @@ export function OwnExpertRow({ expert, isReadOnly, onChat }: Props) {
         isRetryingSetup={card.isRetryingSetup}
         onRetrySetup={card.retrySetup}
         isResuming={card.isResuming}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onResume={card.handleResume}
       />
       <EditBudgetDialog

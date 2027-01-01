@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
@@ -199,6 +200,10 @@ function Shown({
           onEditSoul={openSoul}
           onFired={leave}
         />
+        {/* Not for somebody who has nothing here that could be off. */}
+        {permissions.can_manage ? (
+          <PlanLine organizationID={expert.organization_id} />
+        ) : null}
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>
             <TabsLineList
