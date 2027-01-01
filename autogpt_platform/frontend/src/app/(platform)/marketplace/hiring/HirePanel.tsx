@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Org } from "@/services/org-team/store";
@@ -89,21 +90,23 @@ export function HireButton({
     canPickTeams,
     targets,
     isNobody,
-    isReadOnly,
+    offReason,
     isUndecided,
     failedTeams,
   } = hiring.hireFor;
   const isWaiting = isUndecided && failedTeams.length === 0;
   return (
-    <Button
-      variant="primary"
-      size="small"
-      className="w-full"
-      loading={isHiring || isWaiting}
-      disabled={isNobody || isReadOnly || isUndecided}
-      onClick={onHire}
-    >
-      {canPickTeams ? hireLabel(targets) : `Hire ${expertName}`}
-    </Button>
+    <ReadOnlyReasonTooltip reason={offReason}>
+      <Button
+        variant="primary"
+        size="small"
+        className="w-full"
+        loading={isHiring || isWaiting}
+        disabled={isNobody || offReason !== null || isUndecided}
+        onClick={onHire}
+      >
+        {canPickTeams ? hireLabel(targets) : `Hire ${expertName}`}
+      </Button>
+    </ReadOnlyReasonTooltip>
   );
 }

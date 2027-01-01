@@ -12,6 +12,7 @@ import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   closeOrgBilling,
@@ -24,7 +25,6 @@ import {
   openOrgBilling,
   PEOPLE,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   TODAY,

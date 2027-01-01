@@ -28,8 +28,7 @@ export function ExpertNotices({
       <SetupStatus
         expert={expert}
         isRetrying={isRetryingSetup}
-        // Setting up hires one's own expert again, which needs no plan.
-        offReason={null}
+        offReason={offReason}
         onRetry={onRetrySetup}
       />
       {expert.schedules_paused_at ? (

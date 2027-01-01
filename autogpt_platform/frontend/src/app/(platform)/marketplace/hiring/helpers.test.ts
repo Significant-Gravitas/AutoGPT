@@ -1,3 +1,4 @@
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -205,6 +206,25 @@ describe("describeOutcome", () => {
       `${LIMIT} A team can have 35 experts at work. Fire one of Platform's on the Experts page first.`,
     );
     expect(both.retry).toEqual(who(false, DESIGN));
+  });
+
+  it("says why the plan refused one of them, and doesn't try that again", () => {
+    const reason =
+      "This organization needs an active plan to use this feature.";
+    expect(
+      describeOutcome("Remy", [
+        outcome(who(false, DESIGN), "joined"),
+        {
+          ...outcome(who(false, PLATFORM), "planless"),
+          error: new ApiError(reason, 402, { detail: reason }),
+        },
+      ]),
+    ).toEqual({
+      title: "Remy joined Design. Hiring for Platform didn't work.",
+      detail: reason,
+      isGood: false,
+      retry: null,
+    });
   });
 
   it("lists workflows that didn't install, and offers to finish", () => {

@@ -7,6 +7,8 @@ interface Props {
   /** Why it is off (`useOrgWork`): greyed then, and leads nowhere. */
   offReason: string | null;
   onClick?: () => void;
+  /** Across the whole box that holds it. */
+  isWide?: boolean;
   children: string;
 }
 
@@ -16,12 +18,14 @@ export function PlanLinkButton({
   variant,
   offReason,
   onClick,
+  isWide,
   children,
 }: Props) {
+  const className = isWide ? "w-full" : undefined;
   if (offReason) {
     return (
       <ReadOnlyReasonTooltip reason={offReason}>
-        <Button variant={variant} size="small" disabled>
+        <Button variant={variant} size="small" className={className} disabled>
           {children}
         </Button>
       </ReadOnlyReasonTooltip>
@@ -33,6 +37,7 @@ export function PlanLinkButton({
       href={href}
       variant={variant}
       size="small"
+      className={className}
       onClick={onClick}
     >
       {children}
