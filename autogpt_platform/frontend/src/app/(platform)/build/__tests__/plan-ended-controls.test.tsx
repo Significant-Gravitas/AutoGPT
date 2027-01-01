@@ -314,7 +314,7 @@ test("a builder chat open when the plan stops stays to read and takes nothing ne
   // What was typed stays in the box; the hint only shows in an empty one.
   expect((composer as HTMLTextAreaElement).value).toBe("And a subject line");
   expect(
-    screen.getByText(
+    await screen.findByText(
       "Acme's plan ended on Jan 15. This chat is open to read, and everything is saved.",
     ),
   ).toBeDefined();

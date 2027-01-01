@@ -233,6 +233,8 @@ const UNSAVED =
   "Acme's plan ended on Jan 15, so your changes can't be saved. They stay in this browser for up to a day. Ask Dana to renew";
 
 function setFirstBlockInput(input: string) {
+  // As a person's first click, after which every change is theirs.
+  fireEvent.pointerDown(document.body);
   act(() => {
     useNodeStore
       .getState()
