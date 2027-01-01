@@ -554,7 +554,9 @@ class TeamExpertRoutineRefusal(BaseModel):
         default=None, description="Set when it isn't the `version` that was sent."
     )
     routine: TeamExpertRoutine | None = Field(
-        default=None, description="With that code, the routine as it is now."
+        default=None,
+        description="With that code, the routine as it is now. None if it was removed "
+        "in the same moment.",
     )
 
 

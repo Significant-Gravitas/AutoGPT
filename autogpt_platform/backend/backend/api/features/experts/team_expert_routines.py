@@ -252,7 +252,7 @@ async def _changed(
     """The routine with what *wanted* names, for the caller, who is in *timezone*. *row*
     is locked, so of two changes written on one version the second is refused."""
     try:
-        _still(wanted.version, row)
+        _refuse_if_changed_since(wanted.version, row)
     except RoutineChangedError:
         # By this very change, sent again as its answer was lost.
         if _is_saved(change, row, wanted, timezone):
@@ -260,20 +260,12 @@ async def _changed(
         raise
     if not wanted.changed:
         return row
-    data: ExpertRoutineUpdateInput = {"customizedAt": datetime.now(UTC)}
-    if wanted.title is not None:
-        data["title"] = wanted.title
-    if wanted.prompt is not None:
-        data["prompt"] = wanted.prompt
-    if wanted.crons is not None:
-        seed = change.standing.team_id
-        data["crons"] = _times(wanted.crons, seed, row.key or row.id, timezone)
-        data["timezone"] = timezone
-        data["runAt"] = None
     if wanted.run_at is not None:
-        data["crons"] = []
-        data["timezone"] = None
-        data["runAt"] = _future(wanted.run_at)
+        _future(wanted.run_at)
+    data: ExpertRoutineUpdateInput = {
+        **_as_stored(change, row, wanted, timezone),
+        "customizedAt": datetime.now(UTC),
+    }
     if not wanted.only_renames:
         data["asks"] = []
         if TeamExpertRoutine.of(row).enabled:
@@ -329,7 +321,7 @@ async def switch_team_routine_on(
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
-        _still(version, row)
+        _refuse_if_changed_since(version, row)
         if run_at is not None:
             if row.crons:
                 raise ValueError(IT_REPEATS)
@@ -458,7 +450,7 @@ async def remove_team_routine(
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
-        _still(version, row)
+        _refuse_if_changed_since(version, row)
         await change.tx.expertroutine.delete(where={"id": row.id})
         await change.record(
             "TEAM_EXPERT_ROUTINE_REMOVED",
@@ -561,28 +553,51 @@ def _is_saved(
     timezone: str,
 ) -> bool:
     """Whether the routine is as *wanted* leaves it, for the caller too."""
-    if wanted.crons is not None:
-        seed = change.standing.team_id
-        try:
-            times = _times(wanted.crons, seed, row.key or row.id, timezone)
-        except ValueError:
-            return False
-        if (row.crons, row.timezone) != (times, timezone):
-            return False
+    try:
+        stored = _as_stored(change, row, wanted, timezone)
+    except ValueError:
+        return False
     # As the change leaves it: on, it is the caller's; off, nobody else's, and one that
     # is off keeps who was responsible as it was paused.
     nobodys = row.responsibleUserId is None and not TeamExpertRoutine.of(row).enabled
     theirs = nobodys or row.responsibleUserId == change.user_id
     return (
-        bool(wanted.changed)
-        and wanted.title in (None, row.title)
-        and wanted.prompt in (None, row.prompt)
-        and wanted.run_at in (None, row.runAt)
+        bool(stored)
+        and row.model_dump(include=set(stored)) == stored
         and (wanted.only_renames or (theirs and not row.asks))
     )
 
 
-def _still(version: str | None, row: prisma.models.ExpertRoutine) -> None:
+def _as_stored(
+    change: TeamExpertChange,
+    row: prisma.models.ExpertRoutine,
+    wanted: ChangeTeamExpertRoutineRequest,
+    timezone: str,
+) -> ExpertRoutineUpdateInput:
+    """What *wanted* names, as the routine's row keeps it: a change writes this, and the
+    same one sent again is known by it."""
+    data: ExpertRoutineUpdateInput = {}
+    if wanted.title is not None:
+        data["title"] = wanted.title
+    if wanted.prompt is not None:
+        data["prompt"] = wanted.prompt
+    if wanted.crons is not None:
+        seed = change.standing.team_id
+        data["crons"] = _times(wanted.crons, seed, row.key or row.id, timezone)
+        data["timezone"] = timezone
+        data["runAt"] = None
+    if wanted.run_at is not None:
+        data["crons"] = []
+        data["timezone"] = None
+        # The column keeps milliseconds.
+        at = wanted.run_at
+        data["runAt"] = at.replace(microsecond=at.microsecond // 1000 * 1000)
+    return data
+
+
+def _refuse_if_changed_since(
+    version: str | None, row: prisma.models.ExpertRoutine
+) -> None:
     """Refuse what was decided on another *version* of the locked routine. None says
     nothing about it."""
     if version not in (None, TeamExpertRoutine.of(row).version):
