@@ -108,6 +108,8 @@ function hold() {
 }
 
 beforeEach(() => {
+  // Again here: by now whatever a failed test had left on its way has ended.
+  getQueryClient().clear();
   asked.length = 0;
   server.events.on("request:start", record);
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
@@ -264,6 +266,10 @@ it("shows somebody without organizations their balance before their own place ha
   expect(await screen.findByRole("button", wallet)).toBeDefined();
   expect(useOrgTeamStore.getState().isLoaded).toBe(false);
   expect(creditsAsked().map(({ org }) => org)).not.toContain(OWN.id);
+
+  act(() => own.letOut());
+  await waitFor(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+  expect(screen.getByRole("button", wallet)).toBeDefined();
 });
 
 it("holds somebody's own balance back in a browser that is about to open their company for the first time", async () => {

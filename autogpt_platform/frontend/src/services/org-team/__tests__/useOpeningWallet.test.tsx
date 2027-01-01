@@ -1,10 +1,12 @@
+import { getGetV1GetUserCreditsQueryKey } from "@/app/api/__generated__/endpoints/credits/credits";
 import { server } from "@/mocks/mock-server";
 import { useAutomationCreditsBalance } from "@/services/org-team/useAutomationCreditsBalance";
 import { Key, storage } from "@/services/storage/local-storage";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useOrgTeamStore } from "../store";
 
 const ACME = {
@@ -17,10 +19,30 @@ const ACME = {
 };
 const asked: (string | null)[] = [];
 
-// Billing's balance.
+// Billing's balance, and beside it whether it says that it is loading.
 function Balance() {
   const { balanceCents, isLoading } = useAutomationCreditsBalance();
-  return <p>{isLoading ? "Loading" : balanceCents}</p>;
+  return (
+    <>
+      <p>{isLoading ? "Loading" : "Loaded"}</p>
+      <p>Balance: {balanceCents ?? "none"}</p>
+    </>
+  );
+}
+
+/** With their own balance already in the cache, as a page read it before. */
+function renderWithOwnBalance() {
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(getGetV1GetUserCreditsQueryKey(), {
+    status: 200,
+    data: { credits: 1200 },
+  });
+  render(<Balance />, { queryClient });
+}
+
+function expectNoBalance() {
+  expect(screen.getByText("Balance: none")).toBeDefined();
+  expect(screen.getByText("Loading")).toBeDefined();
 }
 
 beforeEach(() => {
@@ -41,25 +63,20 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
+// Open, with its teams still to come.
 function openAcme() {
-  act(() =>
-    useOrgTeamStore.setState({
-      orgs: [ACME],
-      activeOrgID: ACME.id,
-      isLoaded: true,
-    }),
-  );
+  act(() => useOrgTeamStore.setState({ orgs: [ACME], activeOrgID: ACME.id }));
 }
 
 it("waits for the company that was open last, and asks for its balance alone", async () => {
   storage.set(Key.ACTIVE_ORG, ACME.id);
   storage.set(Key.LAST_ORGANIZATION, JSON.stringify(ACME));
-  render(<Balance />);
-  expect(screen.getByText("Loading")).toBeDefined();
+  renderWithOwnBalance();
+  expectNoBalance();
 
   openAcme();
 
-  expect(await screen.findByText("70000")).toBeDefined();
+  expect(await screen.findByText("Balance: 70000")).toBeDefined();
   expect(asked).toEqual([ACME.id]);
 });
 
@@ -67,7 +84,7 @@ it("asks for and shows somebody's own balance at once where their own place was 
   storage.set(Key.ACTIVE_ORG, "own-sam");
   render(<Balance />);
 
-  expect(await screen.findByText("1200")).toBeDefined();
+  expect(await screen.findByText("Balance: 1200")).toBeDefined();
   expect(useOrgTeamStore.getState().isLoaded).toBe(false);
 });
 
@@ -75,15 +92,38 @@ it("does the same where organizations are off", async () => {
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
   render(<Balance />);
 
-  expect(await screen.findByText("1200")).toBeDefined();
+  expect(await screen.findByText("Balance: 1200")).toBeDefined();
 });
 
 it("asks, but shows nothing yet, in a browser that remembers no place", async () => {
   render(<Balance />);
   await waitFor(() => expect(asked).toEqual([null]));
-  expect(screen.getByText("Loading")).toBeDefined();
+  expectNoBalance();
 
   act(() => useOrgTeamStore.setState({ isLoaded: true }));
 
-  expect(await screen.findByText("1200")).toBeDefined();
+  expect(await screen.findByText("Balance: 1200")).toBeDefined();
+});
+
+it("doesn't show a balance it already has while the flags are still to come", async () => {
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
+  vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
+  let answerFlags = () => {};
+  const areFlagsIn = new Promise<void>((resolve) => (answerFlags = resolve));
+  onTestFinished(() => answerFlags());
+  server.use(
+    http.get("*/api/feature-flags", async () => {
+      await areFlagsIn;
+      return HttpResponse.json({
+        flags: { SHOW_ORG_SETTINGS: false },
+        configured: true,
+      });
+    }),
+  );
+  renderWithOwnBalance();
+  expectNoBalance();
+
+  act(() => answerFlags());
+
+  expect(await screen.findByText("Balance: 1200")).toBeDefined();
 });
