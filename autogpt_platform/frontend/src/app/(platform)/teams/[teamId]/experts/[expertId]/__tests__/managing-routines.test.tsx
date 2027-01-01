@@ -5,6 +5,7 @@ import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -13,7 +14,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertPage from "../page";
 import {
   EXPERT_URL,
@@ -431,6 +440,50 @@ describe("Managing the routines of a team's expert", () => {
         },
       },
     ]);
+  });
+
+  it("adds one that runs once, at a time where the reader is", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2027-07-01T12:00:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a routine" }),
+    );
+    const dialog = await findDialog("Add a routine");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Launch");
+    await userEvent.type(
+      within(dialog).getByLabelText("What should Maria do?"),
+      "Read the site.",
+    );
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Once" }));
+    const add = within(dialog).getByRole("button", { name: "Add routine" });
+    expect(add.hasAttribute("disabled")).toBe(true);
+
+    await userEvent.click(within(dialog).getByLabelText("Day and time"));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /July 15/ }),
+    );
+    await userEvent.click(within(dialog).getByLabelText("Day and time"));
+    fireEvent.change(await screen.findByLabelText("Time"), {
+      target: { value: "09:30" },
+    });
+    await userEvent.click(add);
+    // Summer time in London, and not in the browser.
+    await waitFor(() =>
+      expect(sent).toEqual([
+        {
+          what: "add",
+          body: {
+            title: "Launch",
+            prompt: "Read the site.",
+            run_at: "2027-07-15T08:30:00.000Z",
+          },
+        },
+      ]),
+    );
   });
 
   it("renames one that is on without making anybody new responsible", async () => {

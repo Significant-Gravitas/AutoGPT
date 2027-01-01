@@ -19,6 +19,7 @@ import {
   getGetV2ListMySubmissionsResponseMock,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
@@ -35,6 +36,7 @@ import {
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
@@ -88,6 +90,7 @@ interface ServeOptions {
   submittedVersion?: number;
   organizationID?: string | null;
   runOrganizationID?: string | null;
+  canUpdate?: boolean | null;
 }
 
 function serveMarketplaceCopy({
@@ -97,6 +100,7 @@ function serveMarketplaceCopy({
   submittedVersion,
   organizationID = null,
   runOrganizationID = organizationID,
+  canUpdate = null,
 }: ServeOptions) {
   const updateRequests = vi.fn();
   const isCreator = submittedVersion !== undefined;
@@ -106,6 +110,7 @@ function serveMarketplaceCopy({
     graph_version: libraryVersion,
     name: "Morning digest",
     can_access_graph: isCreator,
+    can_update: canUpdate,
     organization_id: organizationID,
     team_id: null,
     marketplace_listing: {
@@ -375,4 +380,56 @@ test("a workflow with runs offers the newer Marketplace version too", async () =
   await waitFor(() =>
     expect(updateRequests).toHaveBeenCalledWith({ graph_version: 2 }),
   );
+});
+
+test.each([
+  [true, true],
+  [false, false],
+])(
+  "offers the update of one a team keeps to whoever may: %s",
+  async (canUpdate, isOffered) => {
+    serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(queryClient);
+    await screen.findByText("Ready to get started?");
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          getGetV2GetSpecificAgentQueryKey("creator", "morning-digest", {}),
+        )?.status,
+      ).toBe("success"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Update available") !== null).toBe(isOffered),
+    );
+  },
+);
+
+const MAY_NOT =
+  "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
+
+test.each([
+  ["they may not", 403, MAY_NOT, MAY_NOT],
+  [
+    "a fault of the server's",
+    500,
+    "Internal Server Error",
+    "Failed to update workflow to latest version",
+  ],
+])("says why an update failed: %s", async (_what, status, detail, says) => {
+  serveMarketplaceCopy({ listedVersions: ["1", "2"] });
+  server.use(
+    http.patch("*/api/library/agents/library-agent", () =>
+      HttpResponse.json({ detail }, { status }),
+    ),
+  );
+  renderPage();
+  render(<Toaster />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Update workflow" }),
+  );
+  expect(await screen.findByText(says)).toBeDefined();
 });
