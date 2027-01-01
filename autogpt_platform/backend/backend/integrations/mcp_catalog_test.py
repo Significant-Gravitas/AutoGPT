@@ -1544,6 +1544,7 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 SMALL_BUSINESS_SERVERS = [
     "mcp_activecampaign",
     "mcp_albi",
+    "mcp_avalara",
     "mcp_avalara_avatax",
     "mcp_avalara_exemption_certificates",
     "mcp_bigcommerce",
@@ -1574,6 +1575,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_gorilladesk",
     "mcp_greenhouse",
     "mcp_gorgias",
+    "mcp_handoff",
     "mcp_harvest",
     "mcp_helium_10",
     "mcp_highlevel",
