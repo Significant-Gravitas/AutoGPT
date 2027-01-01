@@ -51,6 +51,7 @@ export function useHeldReview({ items }: Args) {
   const left = useRef(new Set<string>());
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const order = useRef<string[]>([]);
+  const shown = useRef<AttentionListRow[]>([]);
 
   const rows = orderRows(order.current, items, seen.current, receipts);
   // What waits for a plan is shown below the rest.
@@ -58,6 +59,7 @@ export function useHeldReview({ items }: Args) {
 
   useEffect(() => {
     order.current = rows.map((row) => row.item.id);
+    shown.current = ordered;
   });
 
   // Leaving the page with a refresh pending still refreshes.
@@ -204,16 +206,17 @@ export function useHeldReview({ items }: Args) {
     }
   }
 
+  // Goes by the list as it stands once the answer is in, not as it was when it was sent.
   function focusNextAfter(ids: string[]) {
-    const current = ordered.map((row) => row.item.id);
-    const last = Math.max(...ids.map((id) => current.indexOf(id)));
+    const current = shown.current;
+    const last = current.findLastIndex((row) => ids.includes(row.item.id));
     // Only a held call's row has a headline button; setup and question rows do not.
     const next = current
       .slice(last + 1)
-      .find((id) => seen.current.has(id) && !ids.includes(id) && !receipts[id]);
+      .find((row) => isHeldCall(row.item) && !row.receipt);
     if (!next) return;
     requestAnimationFrame(() =>
-      document.getElementById(headlineButtonId(next))?.focus(),
+      document.getElementById(headlineButtonId(next.item.id))?.focus(),
     );
   }
 

@@ -106,8 +106,13 @@ function StoppedLine({
         }
       >
         {icon}
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-x-6 gap-y-1 sm:flex-row sm:justify-between">
-          <Text variant="small" tone="body" className="min-w-0 break-words">
+        {/* The link goes below where the box, not the window, is narrow. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-6 gap-y-1">
+          <Text
+            variant="small"
+            tone="body"
+            className="min-w-0 grow basis-60 break-words"
+          >
             {sentence}
           </Text>
           {link}
