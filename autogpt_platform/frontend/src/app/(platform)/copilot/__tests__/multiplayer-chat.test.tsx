@@ -196,7 +196,7 @@ describe.each(STREAM_PATHS)("a multiplayer chat on the %s path", (path) => {
       expect(toast).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Message not sent",
-          description: BUSY,
+          description: `${BUSY} It's back in the composer.`,
           variant: "destructive",
         }),
       ),

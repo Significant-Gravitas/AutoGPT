@@ -177,6 +177,8 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       await attachAndSend("Use these prices");
       await expectRefused();
       await waitFor(() => expect(box().value).toBe("Use these prices"));
+      const banner = screen.getByTestId("chat-error-banner");
+      expect(banner.textContent).toContain("It's back in the composer.");
 
       refusal = null;
       fireEvent.click(submit());
@@ -212,27 +214,31 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     WHOLE_CHAT_MS,
   );
 
-  it.each(["", "Use these prices"])(
-    "waits while the next message is being typed, its words: %j",
-    async (text) => {
+  it.each([
+    ["", "Its files are back in the composer."],
+    [
+      "Use these prices",
+      "It's back in the composer, above what you were typing.",
+    ],
+  ])(
+    "goes above the next message being typed, and says so, its words: %j",
+    async (text, sentence) => {
       refusal = REFUSALS[0];
       holdsRefusal = true;
       renderHost();
       await attachAndSend(text);
       await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(form().queryByText("prices.pdf")).toBeNull());
       expect(box().id).toBe(SESSION_COMPOSER_ID);
       fireEvent.change(box(), { target: { value: "And the totals" } });
 
       letGo();
       await waitFor(() => expect(inChat("prices.pdf")).toBeNull());
-      await screen.findByTestId("chat-error-banner");
-      expect(box().value).toBe("And the totals");
-      expect(form().queryByText("prices.pdf")).toBeNull();
-
-      fireEvent.change(box(), { target: { value: "" } });
+      const banner = await screen.findByTestId("chat-error-banner");
+      await within(banner).findByText(sentence, { exact: false });
+      expect(box().value).toBe(
+        text ? `${text}\n\nAnd the totals` : "And the totals",
+      );
       await form().findByText("prices.pdf");
-      expect(box().value).toBe(text);
     },
     WHOLE_CHAT_MS,
   );

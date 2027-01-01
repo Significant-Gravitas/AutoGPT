@@ -464,7 +464,9 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
     renderPageHook();
 
     await waitFor(() =>
-      expect(useCopilotUIStore.getState().initialPrompt).toBe("and then?"),
+      expect(
+        useCopilotUIStore.getState().refusedMessages["session-1"]?.text,
+      ).toBe("and then?"),
     );
     expect(window.sessionStorage.length).toBe(0);
     expect(toast).toHaveBeenCalledWith(
