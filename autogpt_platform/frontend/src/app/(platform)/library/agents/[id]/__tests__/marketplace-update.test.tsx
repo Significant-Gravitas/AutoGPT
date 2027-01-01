@@ -268,6 +268,30 @@ test.each(STOPPED)(
   },
 );
 
+test.each(STOPPED)(
+  "New workflow task is off, with the reason in reach of the keyboard, while the plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({
+      listedVersions: ["1"],
+      withRun: true,
+      organizationID: ACME.id,
+    });
+    renderPage();
+
+    const newTask = await screen.findByRole("button", {
+      name: "New workflow task",
+    });
+    await waitFor(() => expect(newTask.closest("[tabindex]")).not.toBeNull());
+    const button = screen.getByRole("button", { name: "New workflow task" });
+    expect(button).toHaveProperty("disabled", true);
+    const frame = button.closest<HTMLElement>("[tabindex='0']")!;
+    act(() => frame.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
+
 test("a task's line goes by the workflow's organization, as its buttons do", async () => {
   workInAcme(planStatus({ state: "none" }));
   servePlan("canceled");
