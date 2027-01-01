@@ -80,9 +80,9 @@ function makeWrapper() {
   };
 }
 
-function render(onSuccess = vi.fn()) {
+function render(onSuccess = vi.fn(), scopes?: string[]) {
   return renderHook(
-    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess }),
+    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess, scopes }),
     { wrapper: makeWrapper() },
   );
 }
@@ -471,13 +471,7 @@ describe("useDeviceAuthConnect", () => {
       connecting.scopesToAsk = scopesToAsk;
     });
     initiate.mockResolvedValue(initiated());
-    const { result } = renderHook(() =>
-      useDeviceAuthConnect({
-        provider: "stripe_link",
-        scopes: ["wallet"],
-        onSuccess: vi.fn(),
-      }),
-    );
+    const { result } = render(vi.fn(), ["wallet"]);
     await act(async () => {
       await result.current.connect();
     });
