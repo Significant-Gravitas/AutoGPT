@@ -1656,8 +1656,9 @@ class GoogleSheetsFindBlock(Block):
         )
         values = values_result.get("values", [])
 
-        # Parse range to get starting position
-        _, cell_range = parse_a1_notation(range_name)
+        # Parse range to get starting position. Google answers with the cells it
+        # read, which a named range doesn't show.
+        _, cell_range = parse_a1_notation(values_result.get("range", range_name))
         start_col = 0
         start_row = 0
 
