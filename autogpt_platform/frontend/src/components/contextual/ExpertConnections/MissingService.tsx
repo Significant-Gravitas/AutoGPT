@@ -4,6 +4,7 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Text } from "@/components/atoms/Text/Text";
 import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
+import { cn } from "@/lib/utils";
 
 interface Props {
   provider: string;
@@ -15,6 +16,8 @@ interface Props {
   sentence: string;
   /** What to do about it, where there is nothing to press. */
   more?: string | null;
+  /** Its button stands beside the text where there is room. */
+  isWide?: boolean;
   children?: ReactNode;
 }
 
@@ -26,14 +29,20 @@ export function MissingService({
   isNeeded = true,
   sentence,
   more,
+  isWide = false,
   children,
 }: Props) {
   return (
     <section
       aria-label={name}
-      className="flex flex-col gap-3 rounded-2xl border border-dashed border-border-strong p-3"
+      className={cn(
+        "flex flex-col gap-3 rounded-2xl border border-dashed border-border-strong p-3",
+        isWide && "sm:flex-row sm:flex-wrap sm:items-center",
+      )}
     >
-      <div className="flex items-center gap-3">
+      <div
+        className={cn("flex items-center gap-3", isWide && "min-w-0 sm:flex-1")}
+      >
         <span
           aria-hidden
           className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-separator bg-surface"

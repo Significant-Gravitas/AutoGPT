@@ -83,7 +83,7 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={team.name}
               sentence={
-                canConnect
+                canConnect || column.stopped
                   ? whatOneIsFor(inSentence, canChoose)
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
@@ -138,7 +138,7 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={orgName}
               sentence={
-                canConnectOrg
+                canConnectOrg || column.stopped
                   ? `A connection made for ${orgName} can be used by everyone in it.`
                   : `${orgName}'s owner and admins can connect one.`
               }
@@ -183,8 +183,7 @@ export function ConnectionsColumn(props: Props) {
       ) : null}
       {canChoose && experts.length > 0 && ofTeam.length + ofOrg.length > 0 ? (
         <Text variant="small" tone="muted">
-          An expert uses only the ones chosen for it. Choose them under
-          &quot;Connections&quot; in an expert&apos;s menu.
+          An expert uses only the ones chosen for it. Open an expert to choose.
         </Text>
       ) : null}
       {ofTeam.length > 0 && !canConnect ? (
