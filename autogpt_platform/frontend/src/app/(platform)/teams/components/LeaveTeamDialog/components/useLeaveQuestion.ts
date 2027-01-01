@@ -22,7 +22,7 @@ import { useRefreshTeams } from "../../../useRefreshTeams";
 import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
 import { useTeamRights } from "../../../useTeamRights";
-import { line } from "../../FateList/fates";
+import { line, withExperts } from "../../FateList/fates";
 import { describeChats, describeExperts, describeFiles } from "../helpers";
 
 interface Args {
@@ -113,13 +113,13 @@ export function useLeaveQuestion({
       ? line("Your chats here", true)
       : line(describeChats(chats.total, names), chats.total > 0),
     files: files.isError
-      ? line("Your files here", true)
+      ? line("Your files here, and their folders", true)
       : line(
           describeFiles(files.count, files.isMore),
           files.count > 0 || files.isMore,
         ),
     experts: own.isError
-      ? line("Your own experts here", true)
+      ? { ...line("Your own experts here", true), detail: withExperts() }
       : describeExperts(
           own.experts.map((expert) => expert.name),
           mayHaveFired,

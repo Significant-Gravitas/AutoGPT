@@ -33,6 +33,14 @@ export function line(text: string, isAny: boolean): CountedFate {
   return { text, mark: isAny ? "Deleted" : null };
 }
 
+const WORK =
+  "runs, schedules, triggers, templates, workflow folders and open approvals";
+
+/** What goes with somebody's own experts: `name` when it is one. */
+export function withExperts(name?: string) {
+  return `With ${name ? `${name}'s` : "their"} routines, memory and skills.`;
+}
+
 interface Leaving {
   teamID: string;
   // The team as a sentence names it.
@@ -81,7 +89,7 @@ export function fatesOfLeaving({
     },
     {
       icon: PlayCircleIcon,
-      text: "Your runs, schedules, triggers and templates here",
+      text: `Your ${WORK} here`,
       mark: "Deleted",
     },
     { icon: UserStar01Icon, ...experts },
@@ -113,7 +121,7 @@ export function fatesOfLeaving({
             icon: WorkflowIcon,
             text: `Workflows in ${teamName} that are yours, not the team's`,
             mark: "Deleted" as const,
-            detail: `Nobody else is in the team to keep them.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}.` : ""}`,
+            detail: `Nobody else is in the team to keep them. Their Marketplace listings are taken down too.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}.` : ""}`,
           },
         ]
       : []),
@@ -131,18 +139,19 @@ export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
   return [
     {
       icon: Chatting01Icon,
-      text: `${first}'s chats and files here`,
+      text: `${first}'s chats, files and file folders here`,
       mark: "Deleted",
     },
     {
       icon: PlayCircleIcon,
-      text: `${first}'s runs, schedules, triggers and templates here`,
+      text: `${first}'s ${WORK} here`,
       mark: "Deleted",
     },
     {
       icon: UserStar01Icon,
       text: `${first}'s own experts here`,
       mark: "Deleted",
+      detail: withExperts(),
     },
     {
       icon: Store01Icon,

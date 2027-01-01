@@ -115,7 +115,8 @@ describe("All teams", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Acme" }),
     ).toBeDefined();
-    expect(screen.getByText("12 members · 3 teams")).toBeDefined();
+    // Not how many teams: private ones aren't shown to a member.
+    expect(screen.getByText("12 members")).toBeDefined();
 
     const open = await group("Teams you can join");
     expect(rowNames(open)).toEqual(["Ops"]);
@@ -356,7 +357,7 @@ describe("What the organization says about itself", () => {
     const queryClient = new QueryClient();
     openPage(queryClient);
 
-    expect(await screen.findByText("12 members · 2 teams")).toBeDefined();
+    expect(await screen.findByText("12 members")).toBeDefined();
     await settled(queryClient);
     expect(screen.queryByRole("region", { name: "About Acme" })).toBeNull();
   });

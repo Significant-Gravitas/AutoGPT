@@ -151,9 +151,9 @@ describe("Leaving a team", () => {
     ).toBeDefined();
     expect(await lines(dialog)).toEqual([
       "3 chats, with Otto and 1 otherDeleted",
-      "2 files you made or added hereSee them first, to keep a copyDeleted",
-      "Your runs, schedules, triggers and templates hereDeleted",
-      "Alex, your own expert hereDeleted",
+      "2 files you made or added here, and their foldersSee them first, to keep a copyDeleted",
+      "Your runs, schedules, triggers, templates, workflow folders and open approvals hereDeleted",
+      "Alex, your own expert hereWith Alex's routines, memory and skills.Deleted",
       "Workflows you added from the Marketplace hereYou can add them again.Deleted",
       "API keys you made for DesignAnything built on them stops working.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
@@ -217,7 +217,7 @@ describe("Leaving a team", () => {
       ]),
     );
     expect(await lines(await openLeave())).toContain(
-      "Alex, your own expert hereAnd any you fired hereDeleted",
+      "Alex, your own expert hereWith Alex's routines, memory and skills. And any you fired here.Deleted",
     );
   });
 
@@ -229,7 +229,7 @@ describe("Leaving a team", () => {
       ]),
     );
     expect(await lines(await openLeave())).toContain(
-      "Any experts you fired hereDeleted",
+      "Any experts you fired hereWith their routines, memory and skills.Deleted",
     );
   });
 
@@ -259,12 +259,12 @@ describe("Leaving a team", () => {
     [
       "goes to the owner",
       GRACE,
-      "Nobody else is in the team to keep them. Any that other people still use go to Nicholas, who owns Acme.",
+      "Nobody else is in the team to keep them. Their Marketplace listings are taken down too. Any that other people still use go to Nicholas, who owns Acme.",
     ],
     [
       "isn't said to the owner",
       NICHOLAS,
-      "Nobody else is in the team to keep them.",
+      "Nobody else is in the team to keep them. Their Marketplace listings are taken down too.",
     ],
   ])(
     "deletes the person's own workflows in a team nobody else is in: what others use %s",
@@ -344,7 +344,7 @@ describe("Leaving a team", () => {
     expect(await lines(dialog)).toEqual([
       "No chats here",
       "No files here",
-      "Your runs, schedules, triggers and templates hereDeleted",
+      "Your runs, schedules, triggers, templates, workflow folders and open approvals hereDeleted",
       "No experts of your own here",
       "Workflows you added from the Marketplace hereYou can add them again.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
@@ -388,16 +388,28 @@ describe("Leaving a team", () => {
     const dialog = await openLeave();
     const [chats, files, , experts, , keys] = await lines(dialog);
     expect(chats).toBe("Your chats hereDeleted");
-    expect(files).toContain("100 or more files you made or added here");
-    expect(experts).toBe("Your own experts hereDeleted");
+    expect(files).toContain(
+      "100 or more files you made or added here, and their folders",
+    );
+    expect(experts).toBe(
+      "Your own experts hereWith their routines, memory and skills.Deleted",
+    );
     expect(keys).toContain("API keys you made for Design");
+  });
+
+  it("speaks of a single file as one", async () => {
+    openPage({ files: [file("logo.png")] });
+
+    expect((await lines(await openLeave()))[1]).toContain(
+      "1 file you made or added here, and its folder",
+    );
   });
 
   it("names two of many experts, and counts the rest", async () => {
     openPage({ experts: ["Alex", "Quinn", "Casey", "Remy"].map(expert) });
 
     expect(await lines(await openLeave())).toContain(
-      "Alex, Quinn and 2 others, your own experts hereDeleted",
+      "Alex, Quinn and 2 others, your own experts hereWith their routines, memory and skills.Deleted",
     );
   });
 
