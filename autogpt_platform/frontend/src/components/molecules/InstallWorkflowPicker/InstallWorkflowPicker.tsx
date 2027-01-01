@@ -8,8 +8,7 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { PickWorkflow } from "./components/PickWorkflow";
-import { INSTALL_WORKFLOW_SOURCES } from "./helpers";
+import { PickOwnWorkflow } from "./components/PickOwnWorkflow";
 import { useInstallWorkflowPicker } from "./useInstallWorkflowPicker";
 import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
@@ -28,14 +27,22 @@ export function InstallWorkflowPicker({
   open,
   onClose,
 }: Props) {
-  const { title, hiredExperts, search, options, pendingKey, installOnExpert } =
-    useInstallWorkflowPicker({
-      mode,
-      storeListingVersionId,
-      expertId,
-      open,
-      onClose,
-    });
+  const {
+    title,
+    hiredExperts,
+    targetExpert,
+    isLoadingExperts,
+    pendingKey,
+    installOnExpert,
+    installLibraryAgent,
+    installFromListing,
+  } = useInstallWorkflowPicker({
+    mode,
+    storeListingVersionId,
+    expertId,
+    open,
+    onClose,
+  });
 
   return (
     <Dialog
@@ -119,21 +126,12 @@ export function InstallWorkflowPicker({
             </div>
           )
         ) : (
-          <PickWorkflow
-            search={search}
-            sources={INSTALL_WORKFLOW_SOURCES}
-            placeholder={
-              search.source === "library"
-                ? "Search your workflows"
-                : "Search the marketplace"
-            }
-            options={options}
-            emptyLine={
-              search.source === "library"
-                ? "No workflows in your library."
-                : "No workflows found."
-            }
+          <PickOwnWorkflow
+            expert={targetExpert}
+            isLoadingExpert={isLoadingExperts}
             pendingKey={pendingKey}
+            onInstallOwn={installLibraryAgent}
+            onInstallListing={installFromListing}
           />
         )}
       </Dialog.Content>

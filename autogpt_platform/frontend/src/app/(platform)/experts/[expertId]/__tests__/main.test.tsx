@@ -1367,7 +1367,11 @@ describe("ExpertDetailPage", () => {
 
   test("hides an already-installed workflow from the Install picker", async () => {
     const user = userEvent.setup();
-    const installed = { ...ownLibraryAgent, id: "lib-1" } as LibraryAgent;
+    const installed = {
+      ...ownLibraryAgent,
+      id: "lib-1",
+      graph_id: "graph-1",
+    } as LibraryAgent;
     server.use(
       getListExpertsMockHandler([maria]),
       getGetV2ListLibraryAgentsMockHandler200(libraryResponse([installed])),
@@ -1395,7 +1399,14 @@ describe("ExpertDetailPage", () => {
         pages.push(page);
         const agents =
           page === 1
-            ? [{ ...ownLibraryAgent, id: "lib-1", name: "Already installed" }]
+            ? [
+                {
+                  ...ownLibraryAgent,
+                  id: "lib-1",
+                  graph_id: "graph-1",
+                  name: "Already installed",
+                },
+              ]
             : page === 2
               ? [ownLibraryAgent]
               : [
@@ -1434,6 +1445,77 @@ describe("ExpertDetailPage", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Load more workflows" }),
     ).toBeNull();
+  });
+
+  test("starts anew each time it opens, and adds no second version of a workflow", async () => {
+    const user = userEvent.setup();
+    const held = maria.workflows[0];
+    let hasAsked = false;
+    server.use(
+      getListExpertsMockHandler([maria]),
+      getGetV2ListLibraryAgentsMockHandler200(
+        libraryResponse([ownLibraryAgent]),
+      ),
+      http.get("*/api/store/agents", () =>
+        HttpResponse.json({
+          agents: [
+            {
+              slug: "held",
+              agent_name: "Held already",
+              agent_image: "",
+              creator: "someone",
+              creator_avatar: "",
+              sub_heading: "",
+              description: "",
+              runs: 1,
+              rating: 1,
+              // The same one, whose latest version isn't the one she has.
+              agent_graph_id: held.graph_id,
+            },
+          ],
+          pagination: libraryResponse([]).pagination,
+        }),
+      ),
+      getInstallExpertWorkflowMockHandler(() => {
+        hasAsked = true;
+        return held;
+      }),
+    );
+    render(
+      <>
+        <ExpertDetailPage />
+        <Toaster />
+      </>,
+    );
+    await screen.findByRole("heading", { name: "Maria" });
+    await openTab("Workflows");
+    const open = screen.getByRole("button", { name: "Install workflow" });
+    await user.click(open);
+    let dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Marketplace" }),
+    );
+    await user.type(
+      within(dialog).getByPlaceholderText("Search the Marketplace"),
+      "held",
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Install Held already",
+      }),
+    );
+    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(hasAsked).toBe(false);
+
+    await user.click(open);
+    dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByPlaceholderText<HTMLInputElement>(
+        "Search your workflows",
+      ).value,
+    ).toBe("");
+    expect(await within(dialog).findByText("My Private Agent")).toBeDefined();
   });
 
   test("shows the workflow description rather than an unknown creator", async () => {
