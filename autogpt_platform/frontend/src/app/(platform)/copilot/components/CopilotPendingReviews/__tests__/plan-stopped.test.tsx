@@ -1,7 +1,16 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
+import { http, HttpResponse, type RequestHandler } from "msw";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import {
   servePlan,
   STOPPED,
@@ -129,7 +138,9 @@ describe("a chat's cards while the plan has stopped", () => {
       servePlan(state);
       openChat({ waiting: [card("a", "Alpha")] });
 
-      await screen.findByRole("heading", { name: /Alpha/ });
+      await screen.findByRole("heading", {
+        name: "Create library folder Alpha",
+      });
       await waitFor(() => expect(isOff("Approve")).toBe(true));
       expect(isOff("Reject")).toBe(true);
       expect(await reasonOn("Approve")).toBe(reason);
@@ -142,7 +153,7 @@ describe("a chat's cards while the plan has stopped", () => {
   test("say nothing of the plan where the message box says it", async () => {
     servePlan("none");
     openChat({ waiting: [card("a", "Alpha")], hasPlanLine: true });
-    await screen.findByRole("heading", { name: /Alpha/ });
+    await screen.findByRole("heading", { name: "Create library folder Alpha" });
     await waitFor(() => expect(isOff("Approve")).toBe(true));
     expect(screen.queryByText(/^This waits/)).toBeNull();
   });
@@ -179,7 +190,7 @@ describe("a chat's cards while the plan has stopped", () => {
         step({ graph_exec_id: null, session_id: CHAT_SESSION }),
       ],
     });
-    await screen.findByRole("heading", { name: /Alpha/ });
+    await screen.findByRole("heading", { name: "Create library folder Alpha" });
     await screen.findByText("Send Email");
     expect(
       await screen.findAllByText(/^(This waits|These wait) until Acme/),
@@ -214,7 +225,7 @@ describe("a chat's cards while the plan has stopped", () => {
   test("are answered as ever while the plan runs", async () => {
     servePlan("active");
     openChat({ waiting: [card("a", "Alpha")] });
-    await screen.findByRole("heading", { name: /Alpha/ });
+    await screen.findByRole("heading", { name: "Create library folder Alpha" });
     await waitFor(() =>
       expect(screen.getByTestId("org-plan").textContent).toBe("active"),
     );
@@ -230,6 +241,8 @@ describe("a chat with cards of its own and a run's review", () => {
     answered?: PendingHumanReviewModel[];
     state?: OrgPlanResponse["state"];
     hasPlanLine?: boolean;
+    chatSessionId?: string | null;
+    handlers?: RequestHandler[];
   }
 
   function open({
@@ -237,12 +250,15 @@ describe("a chat with cards of its own and a run's review", () => {
     answered = [],
     state = "canceled",
     hasPlanLine = false,
+    chatSessionId = CHAT_SESSION,
+    handlers = [],
   }: Args) {
     servePlan(state);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     server.use(
+      ...handlers,
       getGetV2GetPendingReviewsForExecutionMockHandler([step()]),
       getGetV2GetPendingReviewsForChatSessionMockHandler(waiting),
       getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler(answered),
@@ -253,7 +269,7 @@ describe("a chat with cards of its own and a run's review", () => {
           organizationId={ACME.id}
           teamId={null}
           runs={[{ graphExecId: "run-1" }]}
-          chatSessionId={CHAT_SESSION}
+          chatSessionId={chatSessionId}
           hasPlanLine={hasPlanLine}
         />
         <OrgPlanProbe />
@@ -267,7 +283,9 @@ describe("a chat with cards of its own and a run's review", () => {
 
   test("says once, under the last of them, what both wait for", async () => {
     open({ waiting: [card("a", "Alpha")] });
-    const last = await screen.findByRole("heading", { name: /Alpha/ });
+    const last = await screen.findByRole("heading", {
+      name: "Create library folder Alpha",
+    });
     await screen.findByText("Send Email");
     await waitFor(() =>
       expect(notes().map((note) => note.textContent)).toEqual([
@@ -285,6 +303,44 @@ describe("a chat with cards of its own and a run's review", () => {
     expect(await screen.findByText(NOTES.canceled!)).toBeDefined();
     expect(notes()).toHaveLength(1);
   });
+
+  test("says it where there is no chat below", async () => {
+    open({ waiting: [], chatSessionId: null });
+    expect(await screen.findByText(NOTES.canceled!)).toBeDefined();
+  });
+
+  test.each([
+    ["a card", [card("a", "Alpha")], "These wait until Acme has a plan again."],
+    ["nothing", [], NOTES.canceled!],
+    ["no answer", null, NOTES.canceled!],
+  ] as const)(
+    "waits for the chat's list before it says it, which brings %s",
+    async (_, listed, note) => {
+      let answer = () => {};
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      onTestFinished(() => answer());
+      open({
+        waiting: [],
+        handlers: [
+          http.get("*/api/review/session/:sessionId", async () => {
+            await answered;
+            return listed
+              ? HttpResponse.json(listed)
+              : new HttpResponse(null, { status: 500 });
+          }),
+        ],
+      });
+
+      await screen.findByText("Send Email");
+      await waitFor(() => expect(isOff("Approve")).toBe(true));
+      expect(notes()).toEqual([]);
+
+      answer();
+      await waitFor(() =>
+        expect(notes().map((line) => line.textContent)).toEqual([note]),
+      );
+    },
+  );
 
   test("says it while the cards are folded away, after Close and continue", async () => {
     server.use(getPostV2ContinueChatWithAnsweredReviewsMockHandler());

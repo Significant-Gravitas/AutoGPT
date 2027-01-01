@@ -2030,6 +2030,8 @@ describe("ChatMessagesContainer — pending reviews", () => {
       .map((el) => JSON.parse(el.getAttribute("data-props") ?? "{}"));
   }
 
+  // The chat's box, a stand-in here, never says what waits in it, so the run's
+  // box leaves the plan's line to it.
   // Both lists read in the chat's saved scope; this chat has none (personal).
   const chatScope = { organizationId: null, teamId: null };
 
@@ -2089,7 +2091,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     );
 
     expect(mounted()).toEqual([
-      { runs: [{ graphExecId: "exec-9" }], hasPlanLine: false, ...chatScope },
+      { runs: [{ graphExecId: "exec-9" }], hasPlanLine: true, ...chatScope },
       chatList(false, 1),
     ]);
   });
@@ -2130,7 +2132,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     // One held call and two block runs on screen: fetched, but polled only
     // if a card comes back.
     expect(mounted()).toEqual([
-      { runs: [{ graphExecId: "exec-9" }], hasPlanLine: false, ...chatScope },
+      { runs: [{ graphExecId: "exec-9" }], hasPlanLine: true, ...chatScope },
       chatList(false, 3),
     ]);
   });

@@ -22,7 +22,8 @@ type Props = {
   hasPlanLine?: boolean;
   // How many wait in the other box, which leaves the plan's note to this one.
   alsoWaiting?: number;
-  onWaitingChange?: (count: number) => void;
+  // Null until the list is in.
+  onWaitingChange?: (count: number | null) => void;
 } & (
   | { runs: RunReviewTarget[] }
   | {
@@ -46,7 +47,7 @@ export function CopilotPendingReviews(props: Props) {
   const runs = "runs" in props ? props.runs : null;
   const expertName = "expertName" in props ? props.expertName : null;
   const expert = ("expert" in props ? props.expert : null) ?? null;
-  const { pendingReviews, answeredReviews, refetch } =
+  const { pendingReviews, answeredReviews, refetch, isLoading } =
     useCopilotPendingReviews(props);
 
   const heldReviews = pendingReviews
@@ -64,10 +65,11 @@ export function CopilotPendingReviews(props: Props) {
       ? waitsUntil(stoppedPlan, orgName, waiting + alsoWaiting)
       : null;
 
+  const knownWaiting = isLoading && waiting === 0 ? null : waiting;
   useEffect(() => {
-    onWaitingChange?.(waiting);
-    return () => onWaitingChange?.(0);
-  }, [waiting, onWaitingChange]);
+    onWaitingChange?.(knownWaiting);
+    return () => onWaitingChange?.(null);
+  }, [knownWaiting, onWaitingChange]);
 
   // The cards leave the screen with their chat. An answer that lands later
   // must not make the chat now open look for a turn it doesn't have; the
