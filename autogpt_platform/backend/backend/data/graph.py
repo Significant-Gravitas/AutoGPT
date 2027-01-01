@@ -3340,6 +3340,9 @@ async def delete_shared_graph_permanently(
     """
     try:
         async with transaction() as tx:
+            await lock_library_entries(
+                tx, {"agentGraphId": graph_id, "organizationId": organization_id}
+            )
             await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
             await assert_shared_graph_deletable(graph_id, organization_id, tx=tx)
             where: AgentGraphWhereInput = {
@@ -3359,7 +3362,6 @@ async def delete_shared_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "organizationId": organization_id,
             }
-            await lock_library_entries(tx, version_filter)
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
                 where={"AgentPreset": {"is": version_filter}}
             )
@@ -3395,6 +3397,9 @@ async def delete_graph_permanently(
     """
     try:
         async with transaction() as tx:
+            await lock_library_entries(
+                tx, {"agentGraphId": graph_id, "userId": user_id}
+            )
             # A new reference takes a key-share lock on the graph row for its
             # foreign key check, so with the rows locked the check below sees
             # every reference that will exist. Without it, another user's run
@@ -3419,7 +3424,6 @@ async def delete_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "userId": user_id,
             }
-            await lock_library_entries(tx, version_filter)
             # A preset's saved inputs only lose their link (ON DELETE SET
             # NULL), so they go explicitly, as in update_preset.
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
@@ -3455,7 +3459,9 @@ async def lock_library_entries(
 ) -> list[LibraryAgent]:
     """The library entries *where* finds, held until *tx* ends and read once nobody
     else is changing them. Whatever writes or deletes several entries takes them here
-    first: always in one order, so that no two of them wait for each other."""
+    first: always in one order, so that no two of them wait for each other. And before
+    it takes the workflow's own rows: adding or changing an entry locks the entry, then
+    the workflow it names (the triggers on `LibraryAgent` and `ExpertWorkflow`)."""
     ids = [entry.id for entry in await LibraryAgent.prisma(tx).find_many(where=where)]
     if not ids:
         return []
@@ -4497,6 +4503,26 @@ async def give_graph_to_team(
             where the graph lives doesn't let them create workflows.
     """
     async with transaction() as tx:
+        own = await AgentGraph.prisma(tx).find_first(
+            where={
+                "id": graph_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+            }
+        )
+        if own:
+            going = await _own_graphs_it_runs(
+                graph_id, user_id, organization_id, own.teamId, tx
+            )
+            await lock_library_entries(
+                tx,
+                {
+                    "agentGraphId": {"in": going},
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": own.teamId,
+                },
+            )
         await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
         versions = await AgentGraph.prisma(tx).find_many(where={"id": graph_id})
         if versions and all(ownership.is_shared(v.ownerType) for v in versions):

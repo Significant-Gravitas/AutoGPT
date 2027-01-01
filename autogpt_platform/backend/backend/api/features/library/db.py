@@ -1554,9 +1554,11 @@ async def update_agent_version_in_library(
             "scopeKey": {"in": scopes},
         }
         await graph_db.lock_library_entries(tx, {"OR": [entry, giving_way]})
-        library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
+        library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first(
             where=entry, order=[{"isDeleted": "asc"}, *graph_db.OLDEST_ENTRY_FIRST]
         )
+        if library_agent is None:
+            raise NotFoundError(f"Workflow #{agent_graph_id} isn't in your library")
         tenancy = (library_agent.organizationId, library_agent.teamId)
         moved: prisma.types.LibraryAgentUpdateInput = {}
         if version_tenancy is not None and version_tenancy != tenancy:
