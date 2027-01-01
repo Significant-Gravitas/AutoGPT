@@ -1,16 +1,6 @@
 "use client";
 
-import {
-  ArrowRight02Icon,
-  Mail01Icon,
-  SquareLock02Icon,
-  UserMultiple02Icon,
-} from "@hugeicons/core-free-icons";
-
-import {
-  FateList,
-  type Fate,
-} from "@/app/(platform)/teams/components/FateList/FateList";
+import { FateList } from "@/app/(platform)/teams/components/FateList/FateList";
 import { isLongTeamName, teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -27,7 +17,8 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 
 import { BlockedTeam } from "./BlockedTeam";
-import { accountName, actsAs, isSignIn, whatTheyCanDo } from "./helpers";
+import { fatesOfGiving } from "./fates";
+import { accountName, actsAs, isSignIn } from "./helpers";
 import { withoutWhat } from "../google-parts";
 import { useGiveConnectionDialog } from "./useGiveConnectionDialog";
 
@@ -151,7 +142,15 @@ export function GiveConnectionDialog(props: Props) {
                   onChange={dialog.askAgain}
                 />
               )}
-              <FateList fates={fatesFor(owner)} />
+              <FateList
+                fates={fatesOfGiving({
+                  connection,
+                  owner,
+                  name,
+                  who: dialog.who,
+                  email: dialog.email,
+                })}
+              />
               {isSignIn(connection) ? (
                 <Text variant="small" tone="muted">
                   Rather not hand over your own?{" "}
@@ -197,53 +196,4 @@ export function GiveConnectionDialog(props: Props) {
       </Dialog.Content>
     </Dialog>
   );
-
-  function fatesFor({ kind }: ConnectOwner): Fate[] {
-    const runs =
-      kind === "team"
-        ? `In ${name}'s workflows and in their own runs. So will anyone who joins ${name}.`
-        : `In any team's workflows and in their own runs. So will anyone who joins ${name}.`;
-    const moves: Fate = {
-      icon: ArrowRight02Icon,
-      text: `It moves to ${name} and leaves your list`,
-      detail: `Workflows that already use it keep working. Yours too, while you're in ${name}.`,
-      mark: null,
-    };
-    if (!isSignIn(connection))
-      return [
-        {
-          icon: UserMultiple02Icon,
-          text: `All ${owner?.memberCount} members of ${name} can use it, and the experts you choose`,
-          detail: `Nobody can read the ${isLogin ? "password" : "key"}.`,
-          mark: null,
-        },
-        moves,
-        {
-          icon: SquareLock02Icon,
-          text: "You can't take it back",
-          detail: `${name.replace(/^the/, "The")} can only remove it.`,
-          mark: null,
-          isWarning: true,
-        },
-      ];
-    const as = actsAs(connection, dialog.email);
-    const abilities = whatTheyCanDo(connection, as === "you");
-    return [
-      {
-        icon: UserMultiple02Icon,
-        text: `${dialog.who} will act as ${as} at ${service}`,
-        detail: runs,
-        mark: null,
-      },
-      ...(abilities ? [{ icon: Mail01Icon, text: abilities, mark: null }] : []),
-      moves,
-      {
-        icon: SquareLock02Icon,
-        text: "You can't take it back",
-        detail: `${name.replace(/^the/, "The")} can only remove it, which signs it out at ${service} for everyone.`,
-        mark: null,
-        isWarning: true,
-      },
-    ];
-  }
 }
