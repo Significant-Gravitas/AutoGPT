@@ -60,6 +60,19 @@ it.each(STOPPED)(
   },
 );
 
+it("says so in the dialog of a chat too", async () => {
+  const queryClient = new QueryClient();
+  const asked = servePlan("none");
+  render(<SkillsPanel onGuidedPrompt={vi.fn()} withHeading={false} />, {
+    queryClient,
+  });
+  await screen.findByText("weekly-report");
+  await untilPlanDrawn(asked, queryClient);
+  expect(
+    screen.getAllByText(/^Acme has no plan yet\. Skills can be added/),
+  ).toHaveLength(1);
+});
+
 it("makes one in a chat on the person's own AI connection", async () => {
   await open("none", { hasOwnConnection: true });
   expect(whatIsOff()).toEqual(OFF.filter((name) => name !== "New skill"));

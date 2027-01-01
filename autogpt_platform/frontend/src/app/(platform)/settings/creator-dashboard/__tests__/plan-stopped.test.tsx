@@ -14,7 +14,7 @@ import {
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import SettingsCreatorDashboardPage from "../page";
 
@@ -82,15 +82,24 @@ it.each(STOPPED)("publishes and edits nothing (%s)", async (state, reason) => {
     screen.getByRole("button", { name: "Submit workflow" }),
   ).toHaveProperty("disabled", true);
   expect(screen.queryByRole("button", { name: "Publish Workflow" })).toBeNull();
-  await userEvent.click(screen.getAllByTestId("submission-actions")[0]);
-  const edit = await screen.findByRole("menuitem", { name: /Edit details/ });
-  expect(edit.getAttribute("aria-disabled")).toBe("true");
-  expect(edit.textContent).toContain(reason);
-  expect(
-    screen
-      .getByRole("menuitem", { name: /Delete/ })
-      .getAttribute("aria-disabled"),
-  ).not.toBe("true");
+  // The row of a computer, and that of a phone.
+  const menus = screen.getAllByTestId("submission-actions");
+  expect(menus).toHaveLength(2);
+  for (const menu of menus) {
+    await userEvent.click(menu);
+    const edit = await screen.findByRole("menuitem", {
+      name: /^Edit details/,
+    });
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit.textContent).toContain(reason);
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Delete" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  }
 });
 
 it("switches nothing off while the plan runs", async () => {

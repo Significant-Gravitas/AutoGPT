@@ -304,7 +304,7 @@ describe("Settings memory page — learning", () => {
     server.use(getGetV2ListOrganizationMembersMockHandler([]));
     const asked = servePlan(...plan);
     render(<SettingsMemoryPage />, { queryClient });
-    await screen.findByRole("button", { name: "Apply change" });
+    await screen.findAllByRole("button", { name: "Apply change" });
     await untilPlanDrawn(asked, queryClient);
   }
 
@@ -355,19 +355,20 @@ describe("Settings memory page — learning", () => {
     );
   });
 
-  it("says in a skill's drawer, on every tab, that its skills can't be changed", async () => {
-    openCompany();
-    onTestFinished(leaveCompany);
-    servePlan("canceled");
+  it("says in a skill's drawer, on every tab, that skills can't be changed, and lets nobody try", async () => {
+    const own = { ...proposal, expert_id: null };
+    const ready = { ...own, state: "ready", state_label: "Ready to use" };
+    const current = { ...ready, id: "ver-3", version: 3 };
+    const old = { ...ready, id: "ver-2", version: 2 };
     server.use(
       getGetSkillLearningDetailMockHandler200({
         skill_name: "csv-import-checks",
         expert_id: null,
         state: "needs_decision",
         state_label: "Needs your decision",
-        current_version: null,
-        open_decision: proposal,
-        versions: [proposal],
+        current_version: current,
+        open_decision: own,
+        versions: [own, current, old],
         policy: {},
         use: proposal.use!,
       }),
@@ -375,23 +376,43 @@ describe("Settings memory page — learning", () => {
     window.history.replaceState(
       {},
       "",
-      "/settings/memory?skill=csv-import-checks",
+      "/settings/memory?skill=csv-import-checks&version=ver-2",
     );
-    render(<SettingsMemoryPage />);
+    await openInCompany("canceled");
 
     const drawer = within(
       await screen.findByRole("complementary", { name: "csv-import-checks" }),
     );
-    await drawer.findByText(/^Acme's plan was canceled\. Skills can be added/);
-    for (const name of ["Changes", "Sources", "History"]) {
+    for (const [name, off] of [
+      [
+        "Summary",
+        [
+          "Keep current",
+          "Apply change",
+          "Apply edited alternative",
+          "Edit skill",
+          "Restore v2",
+        ],
+      ],
+      ["Changes", ["Restore v2"]],
+      ["Sources", ["Restore v2"]],
+      ["History", ["Restore v4", "Restore v2", "Restore v2"]],
+    ] as const) {
       await userEvent.click(drawer.getByRole("tab", { name }));
-      expect(drawer.getAllByText(/^Acme's plan was canceled/)).toHaveLength(1);
+      expect(whatIsOff([], drawer)).toEqual(off);
+      expect(
+        drawer.getAllByText(/^Acme's plan was canceled\. Skills can be added/),
+      ).toHaveLength(1);
     }
   });
 
   it("starts a chat on the person's own AI connection without a plan, and decides nothing", async () => {
     await openInCompany("none", { hasOwnConnection: true });
-    expect(screen.getByText(/^Acme has no plan yet/)).toBeDefined();
+    expect(
+      screen.getByText(
+        /^Acme has no plan yet\. Skills can be changed when it has one\./,
+      ),
+    ).toBeDefined();
     expect(whatIsOff()).toEqual(["Keep current", "Apply change"]);
   });
 

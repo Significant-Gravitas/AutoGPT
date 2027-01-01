@@ -167,6 +167,7 @@ describe("The line of a plan that has stopped", () => {
     ["page", true],
     ["files", true],
     ["skills", true],
+    ["memory", true],
     ["submissions", true],
     ["chat", true],
     ["run", false],
@@ -252,6 +253,7 @@ describe("The line of a plan that has stopped", () => {
   it.each<[PlanLinePlace, string]>([
     ["files", "Files can be added"],
     ["skills", "Skills can be added, changed and published"],
+    ["memory", "Skills can be changed"],
     ["submissions", "Workflows can be submitted"],
   ])("says what is off on a page of %s", async (place, canBe) => {
     open({ plan: planForMember(NONE), place });

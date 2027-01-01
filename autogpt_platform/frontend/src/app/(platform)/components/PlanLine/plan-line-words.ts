@@ -9,6 +9,8 @@ export type PlanLinePlace =
   // Pages that say what is off on them (CAN_BE), not that chats and workflows are.
   | "files"
   | "skills"
+  // Settings > Memory, where the reader's chats go on.
+  | "memory"
   | "submissions"
   | "run"
   | "schedule"
@@ -61,6 +63,7 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
     case "page":
     case "files":
     case "skills":
+    case "memory":
     case "submissions":
       return `${stopped}. It's read-only for now, and everything is saved.`;
     case "run":
@@ -75,6 +78,7 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
 const CAN_BE: Partial<Record<PlanLinePlace, string>> = {
   files: "Files can be added",
   skills: "Skills can be added, changed and published",
+  memory: "Skills can be changed",
   submissions: "Workflows can be submitted",
 };
 

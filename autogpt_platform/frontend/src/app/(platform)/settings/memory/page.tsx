@@ -58,8 +58,9 @@ function MemorySettings() {
 
   const chatPanel = useMemoryChatPanel({ scopeExpertID });
   const learning = useLearningHistory(scopeExpertID);
-  const { offReason: chatOffReason } = useChatWork();
-  const isAnythingOff = chatOffReason !== null || learning.decisions.length > 0;
+  const { offReason: chatOffReason, isLoading: isChatComing } = useChatWork();
+  const isAnythingOff =
+    chatOffReason !== null || (!isChatComing && learning.decisions.length > 0);
 
   return (
     <div className="flex flex-col gap-4">
@@ -72,7 +73,12 @@ function MemorySettings() {
         </Text>
       </header>
 
-      {isAnythingOff ? <PlanLine className="pl-4" /> : null}
+      {isAnythingOff ? (
+        <PlanLine
+          place={chatOffReason === null ? "memory" : "page"}
+          className="pl-4"
+        />
+      ) : null}
 
       <ScopeCard
         scopeExpertID={scopeExpertID}
