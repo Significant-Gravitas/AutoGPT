@@ -1,5 +1,6 @@
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -121,6 +122,48 @@ describe("ConnectToolsPanel — recommendations", () => {
     // Only what the model picked — not the whole registry.
     expect(screen.queryByRole("button", { name: /Slack/ })).toBeNull();
     expect(screen.queryByText(SEARCH_PROMPT)).toBeNull();
+  });
+
+  it("offers an MCP catalog service from the conversation with its own sign-in", async () => {
+    stubRegistry();
+    server.use(
+      http.get(PROVIDERS_URL, () =>
+        HttpResponse.json([
+          {
+            name: "mcp_shiprocket",
+            display_name: "Shiprocket",
+            description: "Compare courier rates and track parcels",
+            supported_auth_types: [],
+            service: "shiprocket",
+            service_name: "Shiprocket",
+            service_icon: "shiprocket",
+            mcp_server: {
+              server_url: "https://mcp.shiprocket.in/mcp",
+              documentation_url: "https://apidocs.shiprocket.in/guides/mcp/",
+              setup_instructions: "Sign in with your API user.",
+              connection_mode: "hosted",
+              auth_methods: ["oauth"],
+            },
+          },
+        ]),
+      ),
+    );
+    scriptRecommendations({
+      ready: true,
+      providers: [
+        { provider: "mcp_shiprocket", reason: "You ship with Shiprocket" },
+      ],
+    });
+
+    renderPanel();
+
+    expect(await screen.findByText(RECOMMENDED_HEADING)).toBeDefined();
+    expect(screen.getByText("You ship with Shiprocket")).toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", { name: /Shiprocket/ }));
+
+    expect(await screen.findByText("Sign in with your API user.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeDefined();
   });
 
   it("falls back to the registry blurb when the model gave no reason", async () => {

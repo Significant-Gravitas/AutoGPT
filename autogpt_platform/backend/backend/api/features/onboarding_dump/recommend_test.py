@@ -1,10 +1,11 @@
 """Tests for the provider-recommendation job's parsing and read path.
 
-What matters is that hallucinated provider ids never reach storage, and
-that ``ready`` reflects the job (a null column) rather than the greeting
-pipeline's status.
+What matters is that hallucinated provider ids never reach storage, that a
+catalog service is picked only for someone who named it, and that ``ready``
+reflects the job (a null column) rather than the greeting pipeline's status.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,33 +22,110 @@ USER_ID = "user-1"
 KNOWN = {"slack", "github", "notion", "google"}
 
 
-@pytest.mark.asyncio
-async def test_generation_asks_for_no_reasoning(mocker: MockerFixture):
-    # Haiku 5.5's adaptive thinking spent 753 of the 1000-token budget on a
-    # real brain dump and the JSON came back cut off.
+@pytest.fixture
+def model(mocker: MockerFixture) -> AsyncMock:
+    """The model's completion call, answering with no picks until a test says
+    otherwise (:func:`_answer`)."""
     client = MagicMock()
-    client.chat.completions.create = AsyncMock(
-        return_value=SimpleNamespace(
-            choices=[
-                SimpleNamespace(
-                    message=SimpleNamespace(
-                        content='{"providers": [{"provider": "slack"}]}'
-                    ),
-                    finish_reason="stop",
-                )
-            ]
-        )
-    )
+    client.chat.completions.create = AsyncMock()
     mocker.patch.object(recommend, "get_openai_client", return_value=client)
     mocker.patch.object(
         recommend, "known_providers", return_value={p: None for p in KNOWN}
     )
+    _answer(client.chat.completions.create, [])
+    return client.chat.completions.create
+
+
+def _answer(model: AsyncMock, picks: list[dict]) -> None:
+    model.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps({"providers": picks})),
+                finish_reason="stop",
+            )
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_generation_asks_for_no_reasoning(model: AsyncMock):
+    # Haiku 5.5's adaptive thinking spent 753 of the 1000-token budget on a
+    # real brain dump and the JSON came back cut off.
+    _answer(model, [{"provider": "slack"}])
 
     picks = await recommend.generate_recommendations("We live in Slack.")
 
     assert [p.provider for p in picks] == ["slack"]
-    kwargs = client.chat.completions.create.await_args.kwargs
-    assert kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+    assert model.await_args is not None
+    assert model.await_args.kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transcript, named_as",
+    [
+        ("I ship with Shiprocket every evening.", "Shiprocket"),
+        ("we use ship rocket, for courier", "Ship-Rocket"),
+        ("मैं शिपरॉकेट से पार्सल भेजता हूँ", "शिपरॉकेट"),
+    ],
+    ids=["as-written", "spaced-out", "in-hindi"],
+)
+async def test_a_catalog_service_the_person_named_is_picked(
+    model: AsyncMock, transcript: str, named_as: str
+):
+    _answer(
+        model,
+        [
+            {
+                "provider": "mcp_shiprocket",
+                "named_as": named_as,
+                "reason": "You ship with Shiprocket.",
+            }
+        ],
+    )
+
+    picks = await recommend.generate_recommendations(transcript)
+
+    assert [(p.provider, p.reason) for p in picks] == [
+        ("mcp_shiprocket", "You ship with Shiprocket.")
+    ]
+    assert model.await_args is not None
+    prompt = model.await_args.kwargs["messages"][0]["content"]
+    assert "- mcp_shiprocket: Shiprocket\n" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "named_as",
+    [None, "", "...", "LawnPro", 7],
+    ids=["null", "empty", "no-letters", "not-in-the-transcript", "not-text"],
+)
+async def test_a_catalog_service_that_would_only_suit_the_work_is_dropped(
+    model: AsyncMock, named_as: object
+):
+    _answer(
+        model,
+        [
+            {"provider": "mcp_lawnpro", "named_as": named_as, "reason": "You mow."},
+            # A built-in provider needs no account of its own kind, so the work
+            # described is reason enough.
+            {"provider": "google", "named_as": None, "reason": "You send quotes."},
+        ],
+    )
+
+    picks = await recommend.generate_recommendations(
+        "I run a lawn care business and send quotes all evening."
+    )
+
+    assert [p.provider for p in picks] == ["google"]
+
+
+def _parse(
+    data: object, known: set[str] = KNOWN
+) -> list[recommend.RecommendedProvider]:
+    return recommend._parse_recommendations(
+        data, known=known, services=set(), transcript=""
+    )
 
 
 def test_parse_recommendations_drops_unknown_and_duplicate_providers():
@@ -61,7 +139,7 @@ def test_parse_recommendations_drops_unknown_and_duplicate_providers():
             {"reason": "missing provider key"},
         ]
     }
-    result = recommend._parse_recommendations(data, KNOWN)
+    result = _parse(data)
     assert [r.provider for r in result] == ["slack", "github"]
     assert result[0].reason == "You mentioned Slack standups."
 
@@ -71,15 +149,15 @@ def test_parse_recommendations_caps_count_and_reason_length():
     data = {
         "providers": [{"provider": f"tool{i}", "reason": "x" * 500} for i in range(10)]
     }
-    result = recommend._parse_recommendations(data, known)
+    result = _parse(data, known=known)
     assert len(result) == recommend.MAX_RECOMMENDATIONS
     assert all(len(r.reason) == recommend.MAX_REASON_CHARS for r in result)
 
 
 def test_parse_recommendations_rejects_non_object_payloads():
-    assert recommend._parse_recommendations(None, KNOWN) == []
-    assert recommend._parse_recommendations(["slack"], KNOWN) == []
-    assert recommend._parse_recommendations({"providers": "slack"}, KNOWN) == []
+    assert _parse(None) == []
+    assert _parse(["slack"]) == []
+    assert _parse({"providers": "slack"}) == []
 
 
 def _dump(**overrides) -> OnboardingBrainDump:

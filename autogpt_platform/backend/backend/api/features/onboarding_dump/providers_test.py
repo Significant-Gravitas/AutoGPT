@@ -1,16 +1,19 @@
-"""Tests for the shared provider registry both LLM jobs are given.
+"""Tests for the lists of what this platform connects that both LLM jobs
+are given.
 
-The recommender picks from this list and the greeting promises
-automations built on it, so the graceful-degradation guarantee — a
+The recommender picks from these lists and the greeting promises
+automations built on them, so the graceful-degradation guarantee — a
 registry that still answers when block loading fails — is what keeps a
 bad import from turning either job into a wrong answer.
 """
 
 from types import SimpleNamespace
 
+import pytest
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import providers
+from backend.util.settings import Secrets
 
 MODULE = "backend.api.features.onboarding_dump.providers"
 
@@ -94,6 +97,62 @@ def test_known_providers_with_every_block_loaded():
         provider = providers.AutoRegistry.get_provider(name)
         assert provider is not None, name
         assert (name in known) == bool(provider.supported_auth_types), name
+
+
+def test_a_catalog_service_is_listed_by_its_entry_name():
+    services = providers.catalog_services([])
+
+    assert services["mcp_shiprocket"] == "Shiprocket"
+    assert services["mcp_clickup"] == "ClickUp"
+
+
+@pytest.mark.parametrize(
+    "built_in, entry",
+    [("notion", "mcp_notion"), ("apollo", "mcp_apollo_io")],
+)
+def test_a_service_a_built_in_provider_connects_is_not_listed_again(
+    built_in: str, entry: str
+):
+    assert entry in providers.catalog_services([])
+    assert entry not in providers.catalog_services([built_in])
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # Each customer's server is at an address of their own.
+        "mcp_datadog",
+        # Public docs, with nothing to sign in to.
+        "mcp_aws_databases",
+    ],
+)
+def test_a_service_the_connect_screen_cannot_connect_is_left_out(entry: str):
+    assert entry not in providers.catalog_services([])
+
+
+@pytest.mark.parametrize("is_set_up", [True, False])
+def test_a_service_that_takes_only_our_own_app_is_listed_once_it_is_set_up(
+    mocker: MockerFixture, is_set_up: bool
+):
+    app = "set" if is_set_up else ""
+    mocker.patch.object(
+        providers,
+        "settings",
+        SimpleNamespace(
+            secrets=Secrets(
+                xero_client_id=app,
+                xero_client_secret=app,
+                slack_mcp_client_id="",
+                slack_mcp_client_secret="",
+            )
+        ),
+    )
+
+    services = providers.catalog_services([])
+
+    assert ("mcp_xero" in services) is is_set_up
+    # Slack's server needs an app to sign in with, but takes a token as well.
+    assert "mcp_slack" in services
 
 
 def test_provider_lines_omits_the_colon_for_undescribed_providers():
