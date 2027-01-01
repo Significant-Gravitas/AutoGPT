@@ -1074,10 +1074,12 @@ async def test_a_manager_names_its_connections_in_a_chat(
     assert "It may use no connection." in still["message"], still
     # Two called the same are told apart.
     await db.integrationcredential.update_many(
-        where={"id": {"in": [first, second]}}, data={"displayName": "github"}
+        where={"id": {"in": [first, second]}},
+        data={"displayName": "github", "createdAt": datetime(2026, 3, 4, tzinfo=UTC)},
     )
     alike = await switches_on(routine_id=row.id, integrations=[second])
-    assert f"It may use github (github, {second[:8]})." in alike["message"], alike
+    told_apart = "It may use github (GitHub, connected on 4 March 2026)."
+    assert told_apart in alike["message"], alike
 
 
 # ---------------------------------------------------------------------- helpers
