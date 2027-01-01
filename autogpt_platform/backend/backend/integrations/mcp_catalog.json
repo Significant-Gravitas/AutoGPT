@@ -350,6 +350,22 @@
     }
   },
   {
+    "name": "mcp_asana",
+    "display_name": "Asana",
+    "description": "Search, create and update tasks, projects and portfolios, and post comments and status updates.",
+    "mcp_server": {
+      "server_url": "https://mcp.asana.com/v2/mcp",
+      "documentation_url": "https://developers.asana.com/docs/using-asanas-mcp-server",
+      "setup_instructions": "Sign in to Asana and allow access. The connection can see and change everything your Asana account can, in every workspace you belong to. If an admin of an Enterprise+ or Legacy Enterprise workspace has blocked the app, Asana asks you to request access when you sign in.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "asana",
+      "provider": "asana"
+    }
+  },
+  {
     "name": "mcp_atlan",
     "display_name": "Atlan",
     "description": "Search governed metadata, lineage, glossary terms, and supported catalog actions.",

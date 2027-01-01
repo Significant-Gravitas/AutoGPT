@@ -26,7 +26,7 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
   const { offReason } = useOrgWork(expert.organization_id);
   const [isAdding, setIsAdding] = useState(false);
   const [removingID, setRemovingID] = useState<string | null>(null);
-  // Not about one that somebody else removed meanwhile.
+  // Gone once the expert is read again without it, which closes the question.
   const removing = workflows.find((workflow) => workflow.id === removingID);
 
   return (
@@ -98,8 +98,12 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
         <RemoveWorkflowDialog
           expert={expert}
           teamName={teamName}
+          key={removing.id}
           workflow={removing}
-          onClose={() => setRemovingID(null)}
+          // An answer that comes late closes its own question only.
+          onClose={() =>
+            setRemovingID((id) => (id === removing.id ? null : id))
+          }
         />
       ) : null}
     </section>

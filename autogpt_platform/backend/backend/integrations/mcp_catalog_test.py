@@ -605,12 +605,59 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
     assert entry.mcp_server.oauth_scopes is None
 
 
-def test_slack_signs_in_through_the_platforms_registered_slack_app():
-    entry = get_mcp_catalog_entry_for_url("https://mcp.slack.com/mcp")
-    assert entry is not None and entry.name == "mcp_slack"
-    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
-    assert entry.mcp_server.provider == "slack"
-    assert PREREGISTERED_APPS.keys() >= {"mcp.slack.com"}
+@pytest.mark.parametrize(
+    "host,url,name,provider,auth_methods",
+    [
+        (
+            "mcp.slack.com",
+            "https://mcp.slack.com/mcp",
+            "mcp_slack",
+            "slack",
+            ["oauth", "bearer"],
+        ),
+        (
+            "mcp.asana.com",
+            "https://mcp.asana.com/v2/mcp",
+            "mcp_asana",
+            "asana",
+            ["oauth"],
+        ),
+    ],
+)
+def test_services_sign_in_through_the_platforms_registered_app(
+    host, url, name, provider, auth_methods
+):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.auth_methods == auth_methods
+    assert entry.mcp_server.provider == provider
+    assert host in PREREGISTERED_APPS
+
+
+# What https://mcp.asana.com/v2/mcp listed in tools/list on 2026-12-31.
+ASANA_TOOLS = """
+add_comment add_record_comment create_project create_project_confirm
+create_project_confirm_populate create_project_from_template
+create_project_preview_v3 create_project_status_update create_records
+create_table create_task_confirm create_task_from_template
+create_task_preview_v4 create_tasks delete_record delete_task get_agent
+get_attachments get_items_for_portfolio get_me get_my_tasks get_notifications
+get_portfolio get_portfolios get_project get_project_internal get_projects
+get_record get_records get_status_overview get_table get_tables get_task
+get_task_stories get_tasks get_teams get_user get_users get_workspace_agents
+log_widget_event save_project_changes_confirm save_task_changes_confirm
+search_objects search_objects_internal search_records search_tasks
+search_tasks_preview update_notifications update_project update_records
+update_table update_tasks
+""".split()
+
+
+def test_asana_effect_map_names_exactly_the_listed_tools():
+    effects = get_mcp_effect_maps()["mcp_asana"]
+    assert len(ASANA_TOOLS) == 52
+    assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
+        ASANA_TOOLS
+    )
 
 
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource

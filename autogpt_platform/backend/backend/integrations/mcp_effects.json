@@ -6943,5 +6943,66 @@
       "restore_page",
       "update_page_status"
     ]
+  },
+  "mcp_asana": {
+    "source": "https://developers.asana.com/docs/using-asanas-mcp-server",
+    "read": [
+      "get_agent",
+      "get_attachments",
+      "get_items_for_portfolio",
+      "get_me",
+      "get_my_tasks",
+      "get_notifications",
+      "get_portfolio",
+      "get_portfolios",
+      "get_project",
+      "get_project_internal",
+      "get_projects",
+      "get_record",
+      "get_records",
+      "get_status_overview",
+      "get_table",
+      "get_tables",
+      "get_task",
+      "get_task_stories",
+      "get_tasks",
+      "get_teams",
+      "get_user",
+      "get_users",
+      "get_workspace_agents",
+      "log_widget_event",
+      "search_objects",
+      "search_objects_internal",
+      "search_records",
+      "search_tasks",
+      "search_tasks_preview"
+    ],
+    "external": [
+      "add_comment",
+      "add_record_comment",
+      "create_project",
+      "create_project_confirm",
+      "create_project_confirm_populate",
+      "create_project_from_template",
+      "create_project_preview_v3",
+      "create_project_status_update",
+      "create_records",
+      "create_table",
+      "create_task_confirm",
+      "create_task_from_template",
+      "create_task_preview_v4",
+      "create_tasks",
+      "save_project_changes_confirm",
+      "save_task_changes_confirm",
+      "update_notifications",
+      "update_project",
+      "update_records",
+      "update_table",
+      "update_tasks"
+    ],
+    "irreversible": [
+      "delete_record",
+      "delete_task"
+    ]
   }
 }
