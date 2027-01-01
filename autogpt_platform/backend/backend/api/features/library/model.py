@@ -371,10 +371,10 @@ class LibraryAgent(pydantic.BaseModel):
     )
     can_update: bool | None = pydantic.Field(
         default=None,
-        description="For an entry that a team or the organization keeps, read by its "
-        "id or its workflow's: whether the reader may move it to another version and "
-        "change its settings, for everyone there. Null for a person's own, and in a "
-        "list",
+        description="Whether the reader may move an entry that a team or the "
+        "organization keeps to another version and change its settings, for everyone "
+        "there. Set when it is read by its id, by its workflow's or in a batch; null "
+        "for a person's own entry, in the library's lists and where it wasn't checked",
     )
 
     is_hidden: bool = False

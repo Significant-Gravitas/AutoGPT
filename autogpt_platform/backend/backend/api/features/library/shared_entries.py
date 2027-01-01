@@ -292,10 +292,21 @@ async def updatable_entries(
     """Of *entries*, the shared ones, each with whether *user_id* may change its version
     and settings, by what a change asks: their role there, and whether they manage the
     team's experts when one of those has it (`require_may_change`). One read for all of
-    them, and two for each place they are in."""
+    them, and two for each place they are in. If one fails, they are all left out: not
+    checked, which is no reason to fail reading them (`deletable_entries`)."""
     shared = [entry for entry in entries if ownership.is_shared(entry.ownerType)]
     if not shared:
         return {}
+    try:
+        return await _updatable(shared, user_id)
+    except Exception:
+        logger.exception(
+            f"Could not check whether user #{user_id} may update library entries"
+        )
+        return {}
+
+
+async def _updatable(shared: list[LibraryAgent], user_id: str) -> dict[str, bool]:
     experts_have = {
         row.libraryAgentId
         for row in await ExpertWorkflow.prisma().find_many(
