@@ -7,6 +7,7 @@ import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
 import { needsPlan, type WaitingPlan } from "./helpers";
+import { useReadPlanAgain } from "./useReadPlanAgain";
 import { useWaitingPlan } from "./useWaitingPlan";
 
 type View = "ready" | "plain" | "ask" | "unknown";
@@ -25,6 +26,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const router = useRouter();
   const payment = usePlatformPayment();
   const { isUnknown, isFetching, refetch, isOn, ...waiting } = useWaitingPlan();
+  const { readPlanAgain } = useReadPlanAgain("team_plan_ready");
   const { invitations, isLoading: areInvitationsLoading } =
     useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
@@ -73,13 +75,6 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const [shown, setShown] = useState<View | null>(null);
   if (view !== null && shown !== view) setShown(view);
 
-  async function readPlanAgain(name: string) {
-    const { data, isError } = await refetch();
-    if (isError || !data?.isKnown) return undefined;
-    if (!data.plan) setWithdrawnFor(name);
-    return data.plan;
-  }
-
   function handleBusyChange(isCreating: boolean) {
     setSent(isCreating ? { plan, view } : null);
   }
@@ -112,6 +107,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     handleBusyChange,
     handleCheckAgain: () => void refetch(),
     readPlanAgain,
+    handleWithdrawn: setWithdrawnFor,
     handleCreated,
     handleClose,
     handleViewInvitation,

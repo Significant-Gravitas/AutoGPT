@@ -16,12 +16,17 @@ import {
 } from "vitest";
 
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
-import { getGetV2GetPersonalOrganizationContextMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV2GetPersonalOrganizationContextMockHandler,
+  getGetV2ListUserOrganizationsMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { START_ORGANIZATION_HREF } from "@/components/contextual/StartOrganization/helpers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { normalizeOrg } from "@/services/org-team/normalize";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   fireEvent,
@@ -99,6 +104,9 @@ const LATER = new Date("2028-01-01T00:00:00Z");
 
 const PLAN_CHANGED =
   "Your team plan changed while this page was open, so nothing was created. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
+
+const PLAN_CHANGED_MEANWHILE =
+  "Your team plan changed while this page was open. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
 
 const NOTHING: DefaultOrgResponse = {
   id: "org-nora",
@@ -571,6 +579,92 @@ describe("starting an organization with the plan that waits", () => {
     },
   );
 
+  it.each([
+    ["its answer was lost", "org-acme", "Acme", null],
+    [
+      "another tab made it, whose plan covers them",
+      "org-new",
+      "Acme 2",
+      "org-new",
+    ],
+  ])(
+    "opens the organization that is there after all: %s",
+    async (_, id, name, covering_org_id) => {
+      server.use(
+        getGetV2ListUserOrganizationsMockHandler([
+          NOTHING,
+          { ...NOTHING, id, name, slug: "acme", is_personal: false },
+        ]),
+      );
+      mockCreating(() => {
+        context = { ...NOTHING, covering_org_id };
+        return refusal(409, "Not ready.");
+      });
+      openHome(START_ORGANIZATION_HREF);
+      render(<Toaster />);
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
+
+      expect(
+        await screen.findByText(
+          "Your organization was already created, so we opened it.",
+        ),
+      ).toBeDefined();
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(id);
+      expect(router.replace).toHaveBeenCalledWith("/home");
+      expect(screen.queryByText(/was withdrawn/)).toBeNull();
+    },
+  );
+
+  it("doesn't take an organization they were in before for the one that was to be created", async () => {
+    const acme = {
+      ...NOTHING,
+      id: "org-acme",
+      name: "Acme",
+      slug: "acme",
+      is_personal: false,
+    };
+    useOrgTeamStore.getState().setOrgs([normalizeOrg(acme)]);
+    server.use(getGetV2ListUserOrganizationsMockHandler([NOTHING, acme]));
+    mockCreating(() => {
+      context = { ...NOTHING, covering_org_id: acme.id };
+      return refusal(409, "Not ready.");
+    });
+    const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    expect(await screen.findByText(/was withdrawn/)).toBeDefined();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("shows what changed when another plan is read while it is open, also when that is the credits alone", async () => {
+    mockCreating();
+    const queryClient = new QueryClient();
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(nameField(dialog), "Acme");
+    expect(normalizeWhitespace(dialog)).not.toContain("Credits");
+
+    context = {
+      ...READY,
+      team_plan_terms: { ...TERMS, credits: 100_000, version: "changed" },
+    };
+    void queryClient.invalidateQueries();
+    expect(
+      await within(dialog).findByText(PLAN_CHANGED_MEANWHILE),
+    ).toBeDefined();
+    expect(normalizeWhitespace(dialog)).toContain(
+      "Credits$1,000.00, included · was $2,500.00",
+    );
+    expect(sent).toEqual([]);
+
+    await press(dialog, "Create Acme");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ team_plan_version: "changed" });
+  });
+
   it("creates nothing on terms they weren't shown: shows the new ones, keeps what was typed, and starts on those", async () => {
     mockCreating((body) => {
       if (body.team_plan_version === "changed") return;
@@ -678,7 +772,7 @@ describe("starting an organization with the plan that waits", () => {
     });
   });
 
-  it("says only why the account may not create one, whatever became of the terms", async () => {
+  it("says why the account may not create one, and no more that the plan kept it from that", async () => {
     mockCreating(() => {
       context = { ...READY, team_plan_terms: { ...TERMS, seats: 20 } };
       return refusal(403, "Not enabled.");

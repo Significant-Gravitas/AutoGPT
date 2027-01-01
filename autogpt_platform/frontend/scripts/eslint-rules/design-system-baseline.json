@@ -290,9 +290,6 @@
   "src/components/auth/CheckYourInbox/CheckYourInbox.tsx": {
     "no-restyle": 1
   },
-  "src/components/contextual/CreateOrgDialog/CreateOrgDialog.tsx": {
-    "no-restyle": 2
-  },
   "src/components/contextual/CredentialsInput/components/ConnectCredentialDialog/components/ExistingCredentialsView/ExistingCredentialsView.tsx": {
     "no-restyle": 2
   },
@@ -334,9 +331,6 @@
   },
   "src/components/contextual/SchedulesPanel/components/GraphScheduleListItem/GraphScheduleListItem.tsx": {
     "require-static-classes": 2
-  },
-  "src/components/contextual/TeamPicker/TeamPicker.tsx": {
-    "require-static-classes": 1
   },
   "src/components/layout/AppSidebar/AppSidebar.tsx": {
     "no-restyle": 1

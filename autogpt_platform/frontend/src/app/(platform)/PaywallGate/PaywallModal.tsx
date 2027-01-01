@@ -6,7 +6,8 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { cn } from "@/lib/utils";
 import { useOpenInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
-import type { NewOrganizationValues } from "@/components/contextual/StartOrganization/helpers";
+import type { OrganizationDraft } from "@/components/contextual/StartOrganization/helpers";
+import { useShownPlan } from "@/components/contextual/StartOrganization/useShownPlan";
 import { DeleteAccountFlow } from "@/components/organisms/DeleteAccountFlow/DeleteAccountFlow";
 import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
 import { useDeleteAccountFlowOpener } from "@/components/organisms/DeleteAccountFlow/useDeleteAccountFlowOpener";
@@ -40,17 +41,17 @@ export function PaywallModal() {
   const { isOpen } = useOpenInvitation();
   const pathname = usePathname();
   // What they typed is still there when the paywall is back.
-  const [typed, setTyped] = useState<NewOrganizationValues | null>(null);
+  const [draft, setDraft] = useState<OrganizationDraft | null>(null);
   if (isOpen && pathname === HOME_PATH) return null;
-  return <Paywall typed={typed} onTyped={setTyped} />;
+  return <Paywall draft={draft} onDraft={setDraft} />;
 }
 
 interface PaywallProps {
-  typed: NewOrganizationValues | null;
-  onTyped: (values: NewOrganizationValues) => void;
+  draft: OrganizationDraft | null;
+  onDraft: (draft: OrganizationDraft) => void;
 }
 
-function Paywall({ typed, onTyped }: PaywallProps) {
+function Paywall({ draft, onDraft }: PaywallProps) {
   const {
     isLoading,
     plans,
@@ -67,7 +68,7 @@ function Paywall({ typed, onTyped }: PaywallProps) {
     confirmPendingTier,
     cancelPendingTier,
     handleLogout,
-    handleClose,
+    handleClose: openBilling,
     trial,
     trialOffer,
     pausedWorkflowSchedules,
@@ -76,8 +77,11 @@ function Paywall({ typed, onTyped }: PaywallProps) {
   const recovery = usePaymentRecovery("NO_TIER");
   const { user } = useAuth();
   const waitingTeamPlan = useWaitingTeamPlan();
-  const [isCreating, setIsCreating] = useState(false);
-  const teamPlan = recovery.paymentFailed ? null : waitingTeamPlan;
+  const {
+    plan: teamPlan,
+    isCreating,
+    handleBusyChange,
+  } = useShownPlan(recovery.paymentFailed ? null : waitingTeamPlan);
   const canDeleteAccount = useCanDeleteAccount();
   const deletion = useDeleteAccountFlowOpener("paywall");
   // At the foot while a plan waits, above the prices otherwise.
@@ -87,6 +91,11 @@ function Paywall({ typed, onTyped }: PaywallProps) {
       onDelete={canDeleteAccount ? deletion.openFlow : undefined}
     />
   );
+
+  // Nobody buys a plan of their own while the team plan may be starting.
+  function handleClose() {
+    if (!isCreating) openBilling();
+  }
 
   return (
     <Dialog
@@ -125,7 +134,7 @@ function Paywall({ typed, onTyped }: PaywallProps) {
               {accountActions}
             </div>
           )}
-          {recovery.paymentFailed ? (
+          {recovery.paymentFailed && !teamPlan ? (
             <>
               <PaymentRecoveryCard
                 payment={recovery.payment}
@@ -140,20 +149,23 @@ function Paywall({ typed, onTyped }: PaywallProps) {
                   Set up by AutoGPT for {user.email}
                 </span>
               ) : null}
-              <PaywallInvitations hasTeamPlan isDisabled={isCreating} />
+              <PaywallInvitations
+                hasTeamPlan
+                isDisabled={isCreating || isPending}
+              />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
               <TeamPlanForm
                 plan={teamPlan}
-                typed={typed}
-                onTyped={onTyped}
-                onBusyChange={setIsCreating}
+                draft={draft}
+                onDraft={onDraft}
+                onBusyChange={handleBusyChange}
               />
             </>
           ) : (
             <>
               <PaywallHeader />
               <CoveringOrgNotice />
-              <PaywallInvitations hasTeamPlan={false} isDisabled={isCreating} />
+              <PaywallInvitations hasTeamPlan={false} isDisabled={isPending} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
 
               <div className="relative mt-2 w-full">
@@ -222,7 +234,12 @@ function Paywall({ typed, onTyped }: PaywallProps) {
             </>
           )}
         </div>
-        <Button variant="ghost" className="mt-3 w-full" onClick={handleClose}>
+        <Button
+          variant="ghost"
+          className="mt-3 w-full"
+          disabled={isCreating}
+          onClick={handleClose}
+        >
           {teamPlan ? "See personal plans" : "Back to billing"}
         </Button>
         {teamPlan ? (

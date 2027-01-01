@@ -12,16 +12,24 @@ import { useTeamPlanStart } from "./useTeamPlanStart";
 
 interface Props {
   plan: WaitingPlan;
+  isCreating: boolean;
+  onBusyChange: (isBusy: boolean) => void;
   /** An invitation was answered: an organization's plan may cover them now. */
   onAnswered: () => void;
 }
 
 // The buyer's first page when their team plan waits for an organization. Once
 // they create it, onboarding starts over there, covered by the plan.
-export function TeamPlanStart({ plan, onAnswered }: Props) {
+export function TeamPlanStart({
+  plan,
+  isCreating,
+  onBusyChange,
+  onAnswered,
+}: Props) {
   const { user } = useAuth();
-  const { invitations, isCreating, setIsCreating, handleView, handleAnswered } =
-    useTeamPlanStart({ onAnswered });
+  const { invitations, handleView, handleAnswered } = useTeamPlanStart({
+    onAnswered,
+  });
 
   return (
     <div className="flex min-h-svh w-full flex-col items-center justify-center bg-canvas px-4 py-6 md:py-16">
@@ -54,7 +62,7 @@ export function TeamPlanStart({ plan, onAnswered }: Props) {
                 Your team plan is ready
               </Text>
             </div>
-            <TeamPlanForm plan={plan} onBusyChange={setIsCreating} />
+            <TeamPlanForm plan={plan} onBusyChange={onBusyChange} />
           </div>
         </Card>
         <div className="mt-2 md:absolute md:bottom-6 md:left-6 md:mt-0">

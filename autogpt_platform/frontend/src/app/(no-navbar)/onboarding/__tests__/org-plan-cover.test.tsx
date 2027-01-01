@@ -35,7 +35,7 @@ import { focusManager, onlineManager } from "@tanstack/react-query";
 import { render as renderTheApp } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   afterEach,
   beforeEach,
@@ -200,6 +200,8 @@ const TERMS = {
 } as const;
 const PLAN_CHANGED =
   "Your team plan changed while this page was open, so nothing was created. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
+const PLAN_CHANGED_MEANWHILE =
+  "Your team plan changed while this page was open. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
 const NO_TERMS =
   "We can't show your team plan's terms right now, so nothing was created. Try again in a moment. If that doesn't help, reply to the person you bought it from.";
 const CHECK_TERMS =
@@ -336,7 +338,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   useOnboardingWizardStore.getState().reset();
-  params.delete("subscription");
+  for (const name of [...params.keys()]) params.delete(name);
   useAuthStore.setState({ user, hasLoadedUser: true, isUserLoading: false });
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
@@ -745,6 +747,76 @@ describe("onboarding for someone a team organization's plan covers", () => {
     ]);
   });
 
+  it("shows what changed when another plan is read before they press, and starts on that", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const account = {
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    };
+    serveAccount(account);
+    const sent: unknown[] = [];
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        sent.push(await request.json());
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    render(<OnboardingPage />);
+    const create = await screen.findByRole("button", { name: "Create Acme" });
+    expect(screen.queryByText(PLAN_CHANGED_MEANWHILE)).toBeNull();
+
+    for (const seats of [12, 10]) {
+      serveAccount({
+        ...account,
+        teamPlanTerms: { ...TERMS, seats, version: `with ${seats}` },
+      });
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      const now = await screen.findByText(`${seats}, one is yours`);
+      // They never agreed to the one between.
+      expect(now.textContent).toBe(`${seats}, one is yours · was 15`);
+      expect(screen.getByText(PLAN_CHANGED_MEANWHILE)).toBeDefined();
+    }
+    fireEvent.change(screen.getByLabelText("About Acme (optional)"), {
+      target: { value: "We bake bread." },
+    });
+    expect(screen.getByText(PLAN_CHANGED_MEANWHILE)).toBeDefined();
+
+    fireEvent.click(create);
+    expect(await screen.findByText(/^We couldn't create it/)).toBeDefined();
+    expect(sent).toMatchObject([{ team_plan_version: "with 10" }]);
+    expect(screen.queryByText(PLAN_CHANGED_MEANWHILE)).toBeNull();
+    expect(screen.queryByText(/^· was /)).toBeNull();
+  });
+
+  it("asks for no check of terms it couldn't read again", async () => {
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    server.use(
+      http.post("*/api/orgs", () => {
+        server.use(
+          http.get("*/api/orgs/default", () =>
+            HttpResponse.json({ detail: "Away" }, { status: 400 }),
+          ),
+        );
+        return HttpResponse.json(
+          { detail: "Changed.", code: "team_plan_changed" },
+          { status: 409 },
+        );
+      }),
+    );
+    render(<OnboardingPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create Acme" }));
+    expect(
+      await screen.findByText("We couldn't create it. Changed."),
+    ).toBeDefined();
+    expect(screen.queryByText(CHECK_TERMS)).toBeNull();
+  });
+
   it("asks to press again when the plan was saved anew and reads the same", async () => {
     serveAccount({
       covered: false,
@@ -869,6 +941,46 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
   });
 
+  it("shows no personal checkout while the organization of a plan that came up there is being created", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    let finish = () => {};
+    const creating = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    onTestFinished(() => finish());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    server.use(
+      http.post("*/api/orgs", async () => {
+        await creating;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    render(<OnboardingPage />);
+    await screen.findByTestId("step-subscription");
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    const create = await screen.findByRole("button", { name: "Create Acme" });
+    fireEvent.click(create);
+    await waitFor(() => expect(create).toHaveProperty("disabled", true));
+
+    serveAccount({ covered: false });
+    const looks = readsOfTheAccount;
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(screen.queryByTestId("step-subscription")).toBeNull();
+    expect(create.isConnected).toBe(true);
+
+    finish();
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+  });
+
   it("goes on in the organization they joined beside a plan that came up at the personal checkout, never back to that", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
@@ -963,38 +1075,106 @@ describe("onboarding for someone a team organization's plan covers", () => {
     ).toBeDefined();
   });
 
-  it("keeps the page after joining until a look at who covers them comes back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    onTestFinished(() => void vi.useRealTimers());
-    stoppedAtThePlanStep();
-    serveAccount({ covered: false });
-    let failed = 0;
-    invite(() =>
-      server.use(
-        http.get("*/api/orgs/default", () => {
-          failed += 1;
-          return HttpResponse.json({ detail: "Away" }, { status: 400 });
-        }),
-      ),
-    );
-    renderWithAddress();
-    await screen.findByTestId("step-subscription");
-    serveAccount({ covered: false, teamPlanWaiting: true });
-    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-    fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Join Northwind" }),
-    );
-    await screen.findByRole("dialog", { name: "You're in Northwind" });
-    shownPlanSteps.length = 0;
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(failed).toBeGreaterThan(0));
+  it.each([
+    ["a step of its own", ""],
+    ["the step they are on", "step=subscription&"],
+  ])(
+    "takes an invitation that waits out of the address in the wizard, which opens none, beside %s",
+    async (_, step) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      onTestFinished(() => void router.replace.mockReset());
+      function AddressBar() {
+        const [address, setAddress] = useState(
+          `?${step}invitation=inv-northwind`,
+        );
+        router.replace.mockImplementation((href: string) =>
+          setAddress(href.replace("/onboarding", "")),
+        );
+        for (const name of [...params.keys()]) params.delete(name);
+        new URLSearchParams(address).forEach((value, name) =>
+          params.set(name, value),
+        );
+        return (
+          <NuqsTestingAdapter hasMemory searchParams={address}>
+            <span>{address}</span>
+            <OnboardingPage />
+          </NuqsTestingAdapter>
+        );
+      }
+      stoppedAtThePlanStep();
+      serveAccount({ covered: false });
+      invite(() => {});
+      render(<AddressBar />);
+      expect(await screen.findByTestId("step-subscription")).toBeDefined();
+      expect(await screen.findByText("?step=subscription")).toBeDefined();
 
-    serveAccount({ covered: true });
-    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
-    expect(shownPlanSteps).toEqual([]);
-  });
+      serveAccount({ covered: false, teamPlanWaiting: true });
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(
+        await screen.findByRole("heading", { name: "Your team plan is ready" }),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    [
+      "comes back",
+      () => HttpResponse.json({ detail: "Away" }, { status: 400 }),
+    ],
+    [
+      "can say so",
+      () =>
+        HttpResponse.json(
+          getGetV2GetPersonalOrganizationContextResponseMock({
+            id: PERSONAL_ORG,
+            is_personal: true,
+            covering_org_id: null,
+            team_plan_ready: null,
+            team_plan_waiting: null,
+            team_plan_terms: null,
+          }),
+        ),
+    ],
+  ])(
+    "keeps the page after joining until a look at who covers them %s",
+    async (_, answer) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      stoppedAtThePlanStep();
+      serveAccount({ covered: false });
+      let failed = 0;
+      invite(() =>
+        server.use(
+          http.get("*/api/orgs/default", () => {
+            failed += 1;
+            return answer();
+          }),
+        ),
+      );
+      renderWithAddress();
+      await screen.findByTestId("step-subscription");
+      serveAccount({ covered: false, teamPlanWaiting: true });
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Join Northwind" }),
+      );
+      await screen.findByRole("dialog", { name: "You're in Northwind" });
+      shownPlanSteps.length = 0;
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(failed).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(
+        screen.getByRole("heading", { name: "Your team plan is ready" }),
+      ).toBeDefined();
+
+      serveAccount({ covered: true });
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
+      expect(shownPlanSteps).toEqual([]);
+    },
+  );
 
   it("asks about the next invitation from the start, after one was declined", async () => {
     serveAccount({ covered: false, teamPlanWaiting: true });

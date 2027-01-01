@@ -4,7 +4,6 @@ import { z } from "zod";
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { WaitingPlanTerms } from "@/app/api/__generated__/models/waitingPlanTerms";
 import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
-import { slugify } from "@/components/contextual/CreateOrgDialog/schema";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { PLAN_LABEL } from "@/services/billing/subscription-plan";
 import { formatPlanDay, RENEW_PLAN_URL } from "@/services/org-team/plan-status";
@@ -52,6 +51,12 @@ export const newOrganizationSchema = z.object({
 });
 
 export type NewOrganizationValues = z.infer<typeof newOrganizationSchema>;
+
+/** What was typed, and the plan they know: the one on the screen then. */
+export interface OrganizationDraft {
+  values: NewOrganizationValues;
+  plan: WaitingPlan | null;
+}
 
 /** The team plan that starts with the organization its buyer creates. */
 export interface WaitingPlan {
@@ -155,6 +160,18 @@ export function* slugsFor(name: string) {
 
 const LONGEST_SLUG = 50;
 
+function slugify(name: string) {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, LONGEST_SLUG)
+      // The cut can leave a dash at the end, which the server refuses.
+      .replace(/-+$/g, "")
+  );
+}
+
 function withEnding(base: string, ending: string) {
   const start = base.slice(0, LONGEST_SLUG - ending.length - 1);
   return `${start.replace(/-+$/, "")}-${ending}`;
@@ -178,16 +195,25 @@ export function isPlanRefusal(error: unknown): error is ApiError {
 /** Whether somebody has to look at the plan before they press again: nobody
  * starts one on terms that weren't on the screen. `latest` is missing when it
  * couldn't be read, `error` when nothing was sent. */
-export function whatToCheck(
+export function hasToCheck(
   shown: WaitingPlan,
   latest: WaitingPlan | undefined,
   error?: ApiError,
 ) {
-  if (!shown.terms || (latest && !latest.terms)) return "check";
-  if (!latest) return null;
-  if (planKey(latest) !== planKey(shown)) return "changed";
-  // Saved again, and it reads the same.
-  return error?.response?.code === "team_plan_changed" ? "check" : null;
+  if (!shown.terms || (latest && !latest.terms)) return true;
+  if (!latest) return false;
+  // The code comes without a difference when it was saved again as it was.
+  return (
+    isOtherPlan(latest, shown) || error?.response?.code === "team_plan_changed"
+  );
+}
+
+/** Whether `plan` gives something else than `known`, as far as both can be read. */
+export function isOtherPlan(
+  plan: WaitingPlan | null,
+  known: WaitingPlan | null,
+) {
+  return !!plan?.terms && !!known?.terms && planKey(plan) !== planKey(known);
 }
 
 export const COULD_NOT_CREATE =
@@ -195,6 +221,9 @@ export const COULD_NOT_CREATE =
 
 export const PLAN_WITHDRAWN =
   "Your team plan was withdrawn while this page was open, so nothing was created. If you didn't expect that, reply to the person you bought it from.";
+
+export const ALREADY_CREATED =
+  "Your organization was already created, so we opened it.";
 
 /** With the server's own reason where it gives one the person can act on. An
  * address isn't: they never see the one made for them. */

@@ -4,33 +4,42 @@ import { useForm, useWatch } from "react-hook-form";
 
 import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import type { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { normalizeOrg } from "@/services/org-team/normalize";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 
+import type { PlanNotice } from "./components/PlanNote";
 import {
+  ALREADY_CREATED,
   creationError,
+  hasToCheck,
+  isOtherPlan,
   isPlanRefusal,
   isSlugTaken,
   newOrganizationSchema,
   type NewOrganizationValues,
+  type OrganizationDraft,
   slugsFor,
   type WaitingPlan,
-  whatToCheck,
 } from "./helpers";
+import { useOrganizationCreatedAfterAll } from "./useOrganizationCreatedAfterAll";
+import type { PlanAnswer } from "./useReadPlanAgain";
 
 interface Args {
   /** The team plan it is created with, and only on the terms shown here; null
    * where an organization needs none. */
   plan: WaitingPlan | null;
-  /** The plan couldn't start with it, so nothing was created: what became of
-   * the plan, undefined when that can't be read. Null when it was withdrawn,
-   * which is said in place of the form. */
-  readPlanAgain: (name: string) => Promise<WaitingPlan | null | undefined>;
+  /** The plan couldn't start with it: what became of that, undefined when it
+   * can't be read. */
+  readPlanAgain: () => Promise<PlanAnswer | undefined>;
+  /** Nothing was created, and the plan is gone: that is said in place of the
+   * form. */
+  onWithdrawn: (name: string) => void;
   /** What was typed before, for a form that comes back. */
-  typed?: NewOrganizationValues | null;
-  onTyped?: (values: NewOrganizationValues) => void;
+  draft?: OrganizationDraft | null;
+  onDraft?: (draft: OrganizationDraft) => void;
   onBusyChange?: (isBusy: boolean) => void;
   /** It is there, and opens next. */
   onCreated?: () => void;
@@ -42,23 +51,29 @@ const REFUSED = "refused";
 export function useNewOrganization({
   plan,
   readPlanAgain,
-  typed,
-  onTyped,
+  onWithdrawn,
+  draft,
+  onDraft,
   onBusyChange,
   onCreated,
 }: Args) {
   const { openOrganization } = useOrganizationNavigation();
+  const { findCreated } = useOrganizationCreatedAfterAll();
   const create = usePostV2CreateOrganization();
   const [isCreating, setIsCreatingState] = useState(false);
   // A text AutoGPT writes later never takes the place of what is being typed.
   const [about] = useState(plan?.about ?? null);
   const lockedName = plan?.name ?? null;
-  /** The plan as it was shown when it turned out to be another one. */
-  const [planBefore, setPlanBefore] = useState<WaitingPlan | null>(null);
-  const [notice, setNotice] = useState<"changed" | "check" | null>(null);
+  // The plan they know: the first one on the screen, then the one they last
+  // pressed on. However another one arrives, it is shown beside that.
+  const [knownPlan, setKnownPlan] = useState(draft?.plan ?? plan);
+  if (!knownPlan?.terms && plan?.terms) setKnownPlan(plan);
+  const planBefore = isOtherPlan(plan, knownPlan) ? knownPlan : null;
+  /** The last press created nothing because of the plan. */
+  const [isHeldBack, setIsHeldBack] = useState(false);
   const form = useForm<NewOrganizationValues>({
     resolver: zodResolver(newOrganizationSchema),
-    defaultValues: typed ?? {
+    defaultValues: draft?.values ?? {
       name: lockedName ?? "",
       about: about ?? "",
     },
@@ -97,26 +112,40 @@ export function useNewOrganization({
     throw taken;
   }
 
-  /** Answers whether the plan explains it: it is gone, or what it says now is
-   * to be checked first. */
-  async function explainByPlan(name: string, error?: ApiError) {
-    const latest = await readPlanAgain(name);
-    if (latest === null) return true;
-    if (!plan || error?.status === 403) return false;
-    const reason = whatToCheck(plan, latest, error);
-    setNotice(reason);
-    if (reason === "changed") setPlanBefore(plan);
-    return reason !== null;
+  /** Answers whether the plan explains it: it has started already, it is gone,
+   * or what it says now is to be checked first. */
+  async function explainByPlan(
+    shown: WaitingPlan,
+    name: string,
+    error?: ApiError,
+  ) {
+    const latest = await readPlanAgain();
+    if (latest && !latest.plan) {
+      const createdID = await findCreated(name, latest.coveringOrgID);
+      if (!createdID) {
+        onWithdrawn(name);
+        return true;
+      }
+      toast({ title: ALREADY_CREATED });
+      onCreated?.();
+      await openOrganization(createdID);
+      return true;
+    }
+    if (error?.status === 403) return false;
+    const isToCheck = hasToCheck(shown, latest?.plan ?? undefined, error);
+    setIsHeldBack(isToCheck);
+    return isToCheck;
   }
 
   async function handleCreate(values: NewOrganizationValues) {
-    setPlanBefore(null);
-    setNotice(null);
+    setKnownPlan(plan);
+    setIsHeldBack(false);
+    onDraft?.({ values, plan });
     setIsCreating(true);
     try {
       // Nobody starts a plan on terms that weren't on the screen.
       if (plan && !plan.terms) {
-        await explainByPlan(values.name);
+        await explainByPlan(plan, values.name);
         return;
       }
       const org = await send(values);
@@ -126,7 +155,7 @@ export function useNewOrganization({
       await openOrganization(org.id);
     } catch (error) {
       if (plan && isPlanRefusal(error)) {
-        if (await explainByPlan(values.name, error)) return;
+        if (await explainByPlan(plan, values.name, error)) return;
       }
       form.setError("name", { type: REFUSED, message: creationError(error) });
     } finally {
@@ -142,10 +171,17 @@ export function useNewOrganization({
 
   /** What was refused isn't what stands there any more. */
   function handleChange() {
-    onTyped?.(form.getValues());
+    onDraft?.({ values: form.getValues(), plan: knownPlan });
     if (form.getFieldState("name").error?.type === REFUSED) {
       form.clearErrors("name");
     }
+  }
+
+  /** What to know about the plan before they press. */
+  function currentNotice(): PlanNotice | null {
+    if (isHeldBack && !plan?.terms) return "no-terms";
+    if (planBefore) return isHeldBack ? "changed" : "changed-meanwhile";
+    return isHeldBack ? "check" : null;
   }
 
   return {
@@ -153,8 +189,7 @@ export function useNewOrganization({
     name: lockedName ?? typedName,
     lockedName,
     planBefore,
-    /** Why nothing was created, where the plan is what matters. */
-    notice: notice && (plan?.terms ? notice : ("no-terms" as const)),
+    notice: currentNotice(),
     isPrefilled: Boolean(about),
     isCreating,
     handleChange,

@@ -6,6 +6,7 @@ import {
   usePostV2AcceptInvitationById,
   usePostV2DeclineInvitationById,
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { dropAnsweredInvitation } from "@/services/org-team/drop-answered-invitation";
@@ -107,6 +108,12 @@ export function useInvitationSheet({ onDone }: Args) {
     void setParam(picked.id);
     dropAnsweredInvitation(queryClient, picked.id);
     void rereadOrganizations();
+    // The organization's plan may cover them now. A page that is done with the
+    // sheet through `onDone` asks then: the answer may take it away.
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
+      refetchType: onDone ? "none" : "all",
+    });
   }
 
   async function handleDecline() {

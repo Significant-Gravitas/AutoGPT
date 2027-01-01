@@ -1,54 +1,53 @@
-import { useState } from "react";
-
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { toast } from "@/components/molecules/Toast/use-toast";
 
 import {
   createLabel,
-  type NewOrganizationValues,
+  type OrganizationDraft,
+  PLAN_WITHDRAWN,
   type WaitingPlan,
 } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
-import { useTeamPlanRefusal } from "../useTeamPlanRefusal";
+import { useReadPlanAgain } from "../useReadPlanAgain";
 import { OrganizationFields } from "./OrganizationFields";
 import { PinnedFoot } from "./PinnedFoot";
 import { PlanFacts } from "./PlanFacts";
 import { PlanNote } from "./PlanNote";
 
+// The only trace left of what they tried.
+const READING_TIME_MS = 15_000;
+
 interface Props {
   plan: WaitingPlan;
-  typed?: NewOrganizationValues | null;
-  onTyped?: (values: NewOrganizationValues) => void;
+  draft?: OrganizationDraft | null;
+  onDraft?: (draft: OrganizationDraft) => void;
   onBusyChange: (isBusy: boolean) => void;
 }
 
 /**
  * The same form as the dialog's, for the buyer's first page and the paywall,
- * which show it as long as the plan waits.
+ * which show it as long as the plan waits. With the plan its form goes too, so
+ * a message says why.
  */
-export function TeamPlanForm({
-  plan: latestPlan,
-  typed,
-  onTyped,
-  onBusyChange,
-}: Props) {
-  // While an organization is being created, its form stays the one that was
-  // sent, whatever is read about the plan meanwhile.
-  const [sentPlan, setSentPlan] = useState<WaitingPlan | null>(null);
-  const plan = sentPlan ?? latestPlan;
-  const { readPlanAgain } = useTeamPlanRefusal();
+export function TeamPlanForm({ plan, draft, onDraft, onBusyChange }: Props) {
+  const { readPlanAgain } = useReadPlanAgain("team_plan_waiting");
   const organization = useNewOrganization({
     plan,
     readPlanAgain,
-    typed,
-    onTyped,
-    onBusyChange: handleBusyChange,
+    onWithdrawn: handleWithdrawn,
+    draft,
+    onDraft,
+    onBusyChange,
   });
   const { isCreating, lockedName, name, notice, planBefore } = organization;
 
-  function handleBusyChange(isBusy: boolean) {
-    setSentPlan(isBusy ? plan : null);
-    onBusyChange(isBusy);
+  function handleWithdrawn() {
+    toast({
+      title: PLAN_WITHDRAWN,
+      variant: "destructive",
+      duration: READING_TIME_MS,
+    });
   }
 
   return (

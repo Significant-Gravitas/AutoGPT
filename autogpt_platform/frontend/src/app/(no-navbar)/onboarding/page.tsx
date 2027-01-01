@@ -25,6 +25,8 @@ import { useOnboardingPage } from "./useOnboardingPage";
 export default function OnboardingPage() {
   const {
     teamPlan,
+    isCreatingOrganization,
+    handleCreatingChange,
     decideCoverAgain,
     currentStep,
     isLoading,
@@ -49,7 +51,14 @@ export default function OnboardingPage() {
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
   if (teamPlan) {
-    return <TeamPlanStart plan={teamPlan} onAnswered={decideCoverAgain} />;
+    return (
+      <TeamPlanStart
+        plan={teamPlan}
+        isCreating={isCreatingOrganization}
+        onBusyChange={handleCreatingChange}
+        onAnswered={decideCoverAgain}
+      />
+    );
   }
   if (isLoading && paidConfirmation.error)
     return (

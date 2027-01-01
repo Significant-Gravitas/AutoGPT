@@ -6,6 +6,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { createLabel, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
+import type { PlanAnswer } from "../useReadPlanAgain";
 import { OrganizationFields } from "./OrganizationFields";
 import { PinnedFoot } from "./PinnedFoot";
 import { PlanFacts } from "./PlanFacts";
@@ -18,7 +19,8 @@ interface Props {
   invitations: UserInvitationResponse[];
   onViewInvitation: (invitation: UserInvitationResponse) => void;
   onBusyChange: (isBusy: boolean) => void;
-  readPlanAgain: (name: string) => Promise<WaitingPlan | null | undefined>;
+  readPlanAgain: () => Promise<PlanAnswer | undefined>;
+  onWithdrawn: (name: string) => void;
   onCreated: () => void;
   onNotNow: () => void;
 }
@@ -30,12 +32,14 @@ export function NewOrganizationForm({
   onViewInvitation,
   onBusyChange,
   readPlanAgain,
+  onWithdrawn,
   onCreated,
   onNotNow,
 }: Props) {
   const organization = useNewOrganization({
     plan,
     readPlanAgain,
+    onWithdrawn,
     onBusyChange,
     onCreated,
   });

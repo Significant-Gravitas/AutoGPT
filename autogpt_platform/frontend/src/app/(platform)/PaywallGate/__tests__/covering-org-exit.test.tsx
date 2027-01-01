@@ -2,6 +2,8 @@ import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/a
 import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { INVITATION_PARAM } from "@/components/contextual/InvitationSheet/helpers";
+import { InvitationSheet } from "@/components/contextual/InvitationSheet/InvitationSheet";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -11,6 +13,7 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { useQueryState } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -90,13 +93,14 @@ function MockDialog({
 }: {
   title: ReactNode;
   children: ReactNode;
-  controlled?: { isOpen: boolean };
+  controlled?: { isOpen: boolean; set: (open: boolean) => void };
 }) {
   if (controlled && !controlled.isOpen) return null;
   return (
     <div role="dialog" aria-labelledby="title">
       <h2 id="title">{title}</h2>
       {children}
+      <button onClick={() => controlled?.set(false)}>✕</button>
     </div>
   );
 }
@@ -136,6 +140,7 @@ function covering(
   orgID: string | null,
   teamPlanWaiting: boolean | null = false,
   teamPlanName: string | null = "Acme",
+  seats = 15,
 ) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
@@ -152,10 +157,10 @@ function covering(
           team_plan_terms: teamPlanWaiting
             ? {
                 tier: "BUSINESS",
-                seats: 15,
+                seats,
                 ends_at: null,
                 credits: 0,
-                version: "as-shown",
+                version: seats === 15 ? "as-shown" : `with ${seats} seats`,
               }
             : null,
         }),
@@ -166,6 +171,7 @@ function covering(
 
 beforeEach(() => {
   router.replace.mockClear();
+  router.push.mockClear();
   localStorage.clear();
   useOrgTeamStore.setState({
     activeOrgID: PERSONAL_ORG.id,
@@ -419,18 +425,133 @@ describe("Choose your plan, in the personal organization of someone a company's 
       return { finish, view };
     }
 
-    it("offers no invitation when the plan goes while it is being created", async () => {
-      const { finish } = await startCreating(500, "Down");
+    it("leads to no personal plan while it is being created, though the plan goes meanwhile", async () => {
+      const { finish, view } = await startCreating(500, "Down");
       covering(null);
+      const looks = looksAtThePlan;
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-      await screen.findByRole("dialog", { name: "Choose your plan" });
-      const view = screen.getByRole("button", {
-        name: "View the invitation to Northwind",
-      });
+      await waitFor(() => expect(looksAtThePlan).toBeGreaterThan(looks));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(screen.getByRole("dialog", { name: TEAM_PLAN })).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
       expect(view.hasAttribute("disabled")).toBe(true);
+      const personal = screen.getByRole("button", {
+        name: "See personal plans",
+      });
+      expect(personal.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "✕" }));
+      expect(router.replace).not.toHaveBeenCalled();
 
       finish();
+      expect(
+        await screen.findByRole("dialog", { name: "Choose your plan" }),
+      ).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "✕" }));
+      expect(router.replace).toHaveBeenCalledWith("/settings/billing");
+    });
+
+    it("offers no invitation while a personal checkout starts", async () => {
+      let answer = () => {};
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      covering(null);
+      server.use(
+        http.post("*/api/credits/subscription", async () => {
+          await answered;
+          return HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }),
+      );
+      render(<PaywallGate>protected</PaywallGate>);
+      const view = await screen.findByRole("button", {
+        name: "View the invitation to Northwind",
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Start Pro" }));
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+      fireEvent.click(view);
+      expect(router.push).not.toHaveBeenCalled();
+
+      answer();
       await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+    });
+
+    it("names the company they have just joined, whose plan covers them", async () => {
+      page.path = "/home";
+      covering(null);
+      server.use(
+        http.post("*/api/invitations/by-id/inv-northwind/accept", () => {
+          covering(COMPANY_ORG.id);
+          return HttpResponse.json({ message: "Invitation accepted" });
+        }),
+      );
+      // As in the app, an answer counts as fresh for a minute.
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+      });
+      const onUrlUpdate = vi.fn();
+      render(
+        <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+          <PaywallGate>
+            <AddressBar />
+            <InvitationSheet />
+          </PaywallGate>
+        </NuqsTestingAdapter>,
+        { queryClient },
+      );
+      await screen.findByRole("button", { name: "Start Pro" });
+      expect(screen.queryByText(/plan covers your work there/)).toBeNull();
+      fireEvent.click(screen.getByText("Open"));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Join Northwind" }),
+      );
+      await screen.findByText("You're in Northwind");
+      onUrlUpdate.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "✕" }));
+
+      await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
+      expect(
+        await screen.findByRole("button", { name: "Open Acme Inc" }),
+      ).toBeDefined();
+    });
+
+    it("opens the organization when it was created after all", async () => {
+      covering(null, true, "Acme");
+      useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
+      let isCreated = false;
+      server.use(
+        http.post("*/api/orgs", () => {
+          if (!isCreated) {
+            isCreated = true;
+            return HttpResponse.error();
+          }
+          covering(COMPANY_ORG.id);
+          return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+        }),
+      );
+      render(
+        <>
+          <PaywallGate>protected</PaywallGate>
+          <Toaster />
+        </>,
+      );
+      const create = await screen.findByRole("button", { name: "Create Acme" });
+      fireEvent.click(create);
+      await screen.findByText(
+        "We couldn't create it. Check your connection and try again.",
+      );
+      await waitFor(() => expect(create).toHaveProperty("disabled", false));
+      fireEvent.click(create);
+
+      expect(
+        await screen.findByText(
+          "Your organization was already created, so we opened it.",
+        ),
+      ).toBeDefined();
+      expect(router.replace).toHaveBeenCalledWith("/home");
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+      expect(screen.queryByText(/was withdrawn/)).toBeNull();
     });
 
     it("says why beside the plan that is there by then, when that can't be read again", async () => {
@@ -557,12 +678,14 @@ describe("Choose your plan, in the personal organization of someone a company's 
       page.path = "/home";
       covering(null, true, null);
       const onUrlUpdate = vi.fn();
+      const queryClient = new QueryClient();
       render(
         <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
           <PaywallGate>
             <AddressBar />
           </PaywallGate>
         </NuqsTestingAdapter>,
+        { queryClient },
       );
       const name = { target: { value: "Acme" } };
       fireEvent.change(await screen.findByLabelText("Organization name"), name);
@@ -573,6 +696,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
       fireEvent.click(screen.getByText("Open"));
       await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // Read while the paywall was away: it is back with the new plan at once.
+      covering(null, true, null, 10);
+      await queryClient.refetchQueries({ type: "all" });
       fireEvent.click(screen.getByText("Close"));
       expect(await screen.findByLabelText("Organization name")).toHaveProperty(
         "value",
@@ -582,6 +708,12 @@ describe("Choose your plan, in the personal organization of someone a company's 
         "value",
         "We bake bread.",
       );
+      // They typed it for the plan that was there then.
+      const seats = await screen.findByText("10, one is yours");
+      expect(seats.textContent).toBe("10, one is yours · was 15");
+      expect(
+        screen.getByText(/^Your team plan changed while this page was open\./),
+      ).toBeDefined();
     });
 
     function AddressBar() {
