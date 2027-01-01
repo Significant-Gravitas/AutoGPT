@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { FormEvent, ReactNode } from "react";
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { useTeamSoul } from "./useTeamSoul";
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
@@ -164,6 +164,8 @@ test("isn't undone by a read that was sent before the save", async () => {
   const isHeld = new Promise<void>((resolve) => {
     arrive = resolve;
   });
+  // Also after a failed check, so that nothing stays open.
+  onTestFinished(() => arrive());
   let reads = 0;
   server.use(
     http.get(

@@ -26,7 +26,8 @@ export interface SoulState {
    *  only one all the time. */
   sent: { saveID: number; soul: ExpertSoulUpdate; isAlone: boolean }[];
   /** Two saves were on their way at once. Their answers don't tell which of them
-   *  the server did last; only a read after both does, or a later save alone. */
+   *  the server did last. It waits for the next read after both that succeeds, or
+   *  for a save that was alone. */
   isOrderUnknown: boolean;
   /** How many panels show it. */
   panels: number;
