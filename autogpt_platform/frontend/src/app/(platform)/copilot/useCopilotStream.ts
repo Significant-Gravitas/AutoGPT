@@ -287,8 +287,8 @@ export function useCopilotStream({
       }
       // Backend raises 429 and 402 BEFORE persisting the user message, so the
       // optimistic user bubble added by useChat is a lie. Restore the text
-      // into the composer, above what was typed since, and
-      // drop the unsent bubble so the user can edit/resend.
+      // to the composer and drop the unsent bubble so the user can
+      // edit/resend.
       const restoreUnsentSend = () => {
         const coord = useCopilotStreamStore.getState().getCoord(sessionId);
         const unsentText = coord.lastSubmittedMessageText;
@@ -309,9 +309,12 @@ export function useCopilotStream({
         // The expert-kickoff control prompt must never surface in the user's
         // composer. The once-per-expert pending latch expires so a later
         // visit can retry the kickoff.
-        return kickoffExpertId
-          ? null
-          : giveBackRefused(error, unsentText, unsentAttachments);
+        if (kickoffExpertId) return null;
+        const message = {
+          text: unsentText ?? "",
+          attachments: unsentAttachments,
+        };
+        return giveBackRefused(sessionId, message, error);
       };
       const failureForThisTurn = providerFailureRef.current;
       providerFailureRef.current = null;
@@ -372,12 +375,14 @@ export function useCopilotStream({
       if (!keepSendMemory) {
         useCopilotStreamStore.getState().updateCoord(sessionId, {
           lastSubmittedMessageText: null,
+          lastSubmittedAttachments: [],
         });
       }
       if (kickoffExpertId) {
         releaseKickoffPending();
         useCopilotStreamStore.getState().updateCoord(sessionId, {
           lastSubmittedMessageText: null,
+          lastSubmittedAttachments: [],
           lastSubmittedKickoffExpertId: null,
           lastSubmittedKickoffAttemptToken: null,
         });
@@ -675,6 +680,7 @@ export function useCopilotStream({
     }
     useCopilotStreamStore.getState().updateCoord(sessionId, {
       lastSubmittedMessageText: null,
+      lastSubmittedAttachments: [],
       lastSubmittedKickoffExpertId: null,
       lastSubmittedKickoffAttemptToken: null,
     });
@@ -696,6 +702,7 @@ export function useCopilotStream({
       if (sessionId) {
         useCopilotStreamStore.getState().updateCoord(sessionId, {
           lastSubmittedMessageText: null,
+          lastSubmittedAttachments: [],
         });
       }
       stopSdkStream();

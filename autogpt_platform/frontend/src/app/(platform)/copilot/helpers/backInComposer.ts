@@ -1,39 +1,53 @@
 import { readMentionEditor } from "../components/CredentialMention/editorHelpers";
-import { useCopilotUIStore } from "../store";
-import type { WorkspaceAttachment } from "./workspaceAttachments";
+import { useCopilotUIStore, type RefusedMessage } from "../store";
 
-const ABOVE = ", above what you were typing";
+// The message box on screen for each chat, by its element's id.
+const boxes = new Map<string, string>();
 
-function holdsText(inputId: string) {
-  const input = document.getElementById(inputId);
+/** Until the returned call, `inputId` is the box of chat `sessionId`. */
+export function showBox(sessionId: string, inputId: string) {
+  boxes.set(sessionId, inputId);
+  return () => {
+    if (boxes.get(sessionId) === inputId) boxes.delete(sessionId);
+  };
+}
+
+export function holdsWords(inputId: string | undefined) {
+  const input = inputId ? document.getElementById(inputId) : null;
   if (!input) return false;
-  const text =
+  const words =
     input instanceof HTMLTextAreaElement
       ? input.value
       : readMentionEditor(input);
-  return text.trim() !== "";
+  return words.trim() !== "";
 }
 
-/** Where a message that didn't go out is, for `toastSendFailure`. Ask before it
- *  is put back. */
-export function backInComposer(inputId = "chat-input") {
-  return `your message is back in the composer${holdsText(inputId) ? ABOVE : ""}`;
+/** Where a message that didn't go out is, as a clause for `toastSendFailure`.
+ *  `isAboveWords`: the box held words when the message went back in. */
+export function backInComposer(isAboveWords: boolean) {
+  return `your message is back in the composer${aboveWords(isAboveWords)}`;
 }
 
-/** Hands a message the server refused back to the composer, and returns the
- *  sentence that says so. The chat's error banner shows it with `error`. */
+/** Hands a message back to its chat's box, and returns whether that holds
+ *  words already, which it then goes above. */
+export function giveBackToChat(sessionId: string, message: RefusedMessage) {
+  const isAboveWords = holdsWords(boxes.get(sessionId));
+  useCopilotUIStore.getState().giveBackRefused(sessionId, message);
+  return isAboveWords;
+}
+
+/** The same for one the server refused with `error`. Returns the sentence that
+ *  says where it is, which the chat's error banner shows too. */
 export function giveBackRefused(
+  sessionId: string,
+  message: RefusedMessage,
   error: Error,
-  text: string | null,
-  files: WorkspaceAttachment[],
 ) {
-  const sentence = text
-    ? `It's back in the composer${holdsText("chat-input") ? ABOVE : ""}.`
+  const isAboveWords = giveBackToChat(sessionId, message);
+  const sentence = message.text
+    ? `It's back in the composer${aboveWords(isAboveWords)}.`
     : "Its files are back in the composer.";
-  const store = useCopilotUIStore.getState();
-  if (text) store.restoreDraft(text);
-  if (files.length > 0) store.returnAttachments(files);
-  store.noteGivenBack({ error, sentence });
+  useCopilotUIStore.getState().noteGivenBack({ error, sentence });
   return sentence;
 }
 
@@ -42,4 +56,8 @@ export function thenSay(reason: string | undefined, sentence: string) {
   const said = reason?.trim();
   if (!said) return sentence;
   return `${/[.!?…]$/.test(said) ? said : `${said}.`} ${sentence}`;
+}
+
+function aboveWords(isAboveWords: boolean) {
+  return isAboveWords ? ", above what you were typing" : "";
 }

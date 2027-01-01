@@ -77,6 +77,7 @@ import {
   getFilesFromClipboard,
 } from "./helpers";
 import { useChatInput } from "./useChatInput";
+import { useRefusedMessage } from "./useRefusedMessage";
 import { useChatMentions } from "./useChatMentions";
 import { useConnectedIntegrations } from "./useConnectedIntegrations";
 import { useOnboardingMicGlow } from "./useOnboardingMicGlow";
@@ -117,7 +118,8 @@ interface Props {
   onDroppedFilesConsumed?: () => void;
   /** When true, the dry-run toggle is disabled (session is active and immutable). */
   hasSession?: boolean;
-  /** Session id for the dev-only token badge in the composer footer. */
+  /** The chat the box writes to: a message the server refused comes back to it.
+   *  Also names the chat in the dev-only token readout. */
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
   hideSubmitWhenEmpty?: boolean;
@@ -270,14 +272,6 @@ export const ChatInput = memo(function ChatInput({
     addAttachments([workspaceItemToAttachment(item)]);
   }
 
-  const returnedAttachments = useCopilotUIStore((s) => s.returnedAttachments);
-  const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
-  useEffect(() => {
-    if (!returnedAttachments) return;
-    returnAttachments(null);
-    addAttachments(returnedAttachments);
-  }, [returnedAttachments, returnAttachments]);
-
   // Merge files dropped onto the chat window into internal state.
   useEffect(() => {
     if (droppedFiles && droppedFiles.length > 0) {
@@ -327,6 +321,7 @@ export const ChatInput = memo(function ChatInput({
     handleSubmit,
     handleEnqueue,
     isEnqueueing,
+    giveBack,
     onCompositionStart,
     onCompositionEnd,
   } = useChatInput({
@@ -341,6 +336,15 @@ export const ChatInput = memo(function ChatInput({
     draftKey,
     autoFocus,
     failureTitle: atReset ? sendAtResetFailureTitle : undefined,
+  });
+
+  useRefusedMessage({
+    sessionId,
+    inputId,
+    putBack({ text, attachments: files }) {
+      if (text) giveBack(text);
+      if (files.length > 0) addAttachments(files);
+    },
   });
 
   const integrations = useConnectedIntegrations(expertId);

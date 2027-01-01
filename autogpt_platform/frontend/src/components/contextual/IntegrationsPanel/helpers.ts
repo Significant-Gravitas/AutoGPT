@@ -115,6 +115,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_maintainx", "MaintainX"],
   ["mcp_marginedge", "MarginEdge"],
   ["mcp_monday", "monday.com"],
+  ["mcp_msg91", "MSG91"],
   ["mcp_openseo", "OpenSEO"],
   ["mcp_pandadoc", "PandaDoc"],
   ["mcp_parallel", "Parallel Search"],
@@ -122,6 +123,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_posthog", "PostHog"],
   ["mcp_quoteiq", "QuoteIQ"],
   ["mcp_recruit_crm", "Recruit CRM"],
+  ["mcp_salarybox", "SalaryBox"],
   ["mcp_scalepad", "ScalePad"],
   ["mcp_seekout", "SeekOut"],
   ["mcp_servicem8", "ServiceM8"],
@@ -179,6 +181,11 @@ export function serviceKey(ref: ServiceRef): string {
 
 export function serviceName(ref: ServiceRef): string {
   return ref.service_name || formatProviderName(serviceKey(ref));
+}
+
+/** What people sign in with: for OpenAI that is a ChatGPT account. */
+export function signInNameOf(provider: string) {
+  return provider === "codex" ? "ChatGPT" : serviceName({ provider });
 }
 
 export function serviceIcon(ref: ServiceRef): string {

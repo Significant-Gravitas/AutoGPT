@@ -15,11 +15,13 @@ import { useConnectLabel } from "../../owner/ConnectOwner";
 import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useMCPConnectPanel } from "./useMCPConnectPanel";
 import type { MCPAuthScheme } from "@/lib/mcp-auth";
+import { FailureLine } from "./FailureLine";
 import { MCPServerURLField } from "./MCPServerURLField";
 import { noPasswordManager } from "./helpers";
 import type { ReactNode } from "react";
 
 interface Props {
+  serviceName?: string;
   onSuccess: (credential?: CredentialsMetaResponse) => void;
   initialServerURL?: string;
   lockServerURL?: boolean;
@@ -32,6 +34,7 @@ interface Props {
 }
 
 export function McpConnectPanel({
+  serviceName,
   onSuccess,
   initialServerURL = "",
   lockServerURL = false,
@@ -42,6 +45,7 @@ export function McpConnectPanel({
   actions,
 }: Props) {
   const state = useMCPConnectPanel({
+    serviceName,
     onSuccess,
     initialServerURL,
     allowedAuthMethods,
@@ -110,15 +114,7 @@ export function McpConnectPanel({
           />
         </>
       )}
-      {state.error && (
-        <div
-          role="alert"
-          aria-live="polite"
-          className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-body text-error-foreground"
-        >
-          {state.error}
-        </div>
-      )}
+      <FailureLine line={state.error} />
       <ConnectOwnerField isSignIn={isSignIn} />
       <div className="flex items-center justify-end gap-2">
         {actions}

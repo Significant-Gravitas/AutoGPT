@@ -1,6 +1,7 @@
 from typing import Any
 
 from graphiti_core.llm_client import OpenAIClient
+from graphiti_core.llm_client.anthropic_client import AnthropicClient
 from graphiti_core.llm_client.config import ModelSize
 from graphiti_core.prompts.models import Message
 from openai.types.chat import ChatCompletionMessageParam
@@ -29,6 +30,21 @@ class FailedAnswer(Exception):
     def __init__(self, code: str | None):
         super().__init__("the provider failed to answer")
         self.code = code
+
+
+async def ask_smallest_anthropic(llm: AnthropicClient) -> None:
+    """``GraphitiOpenAIClient.ask_smallest`` for Claude: extraction's forced
+    tool call, cut off at a few tokens. Raises what the refusal raises."""
+    tools, tool_choice = llm._create_tool(_Ready)
+    await llm.client.messages.create(
+        model=llm.model,
+        max_tokens=_SMALLEST_ANSWER_TOKENS,
+        temperature=llm.temperature,
+        system="Health check.",
+        messages=[{"role": "user", "content": "Set ok to true."}],
+        tools=tools,
+        tool_choice=tool_choice,
+    )
 
 
 class GraphitiOpenAIClient(OpenAIClient):

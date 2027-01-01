@@ -1,10 +1,7 @@
 "use client";
 
 import { getV1GetGraphVersion } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import {
-  getGetV2ListLibraryAgentsQueryKey,
-  useDeleteV2DeleteLibraryAgent,
-} from "@/app/api/__generated__/endpoints/library/library";
+import { useDeleteV2DeleteLibraryAgent } from "@/app/api/__generated__/endpoints/library/library";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -25,12 +22,10 @@ import { useState } from "react";
 import { RunAgentModal } from "../modals/RunAgentModal/RunAgentModal";
 import { RunDetailCard } from "../selected-views/RunDetailCard/RunDetailCard";
 import { EmptyTasksIllustration } from "./EmptyTasksIllustration";
+import { forgetWorkflow } from "@/services/library/forget-workflow";
 import { getBuilderHref } from "@/services/org-team/builder";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
-import {
-  getTeamScopedQueryKey,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 type Props = {
   agent: LibraryAgent;
@@ -72,17 +67,10 @@ export function EmptyTasks({
     try {
       await deleteAgent({ libraryAgentId: agent.id });
 
-      await queryClient.refetchQueries({
-        queryKey: getTeamScopedQueryKey(
-          getGetV2ListLibraryAgentsQueryKey(),
-          agent.organization_id,
-          agent.team_id,
-        ),
-      });
-
       toast({ title: "Workflow deleted" });
       setShowDeleteDialog(false);
       router.push("/library");
+      forgetWorkflow(queryClient, agent.id);
     } catch (error: unknown) {
       toast({
         title: "Failed to delete workflow",

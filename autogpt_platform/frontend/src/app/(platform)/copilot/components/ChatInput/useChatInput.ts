@@ -1,7 +1,7 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { isTouchDevice } from "@/lib/platform";
 import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
-import { backInComposer } from "../../helpers/backInComposer";
+import { backInComposer, holdsWords } from "../../helpers/backInComposer";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { useChatDraft } from "./useChatDraft";
@@ -125,7 +125,7 @@ export function useChatInput({
     }
     await sendAndNotify()
       .catch((error) => {
-        const recovery = backInComposer(inputId);
+        const recovery = backInComposer(holdsWords(inputId));
         giveBack(message);
         toastSendFailure({
           title:
@@ -161,7 +161,7 @@ export function useChatInput({
     }
     await enqueue(onEnqueue)
       .catch((error) => {
-        const recovery = backInComposer(inputId);
+        const recovery = backInComposer(holdsWords(inputId));
         giveBack(message);
         toastSendFailure({
           title: "Couldn't send message",
@@ -208,6 +208,7 @@ export function useChatInput({
     handleChange,
     isSending,
     isEnqueueing,
+    giveBack,
     onCompositionStart,
     onCompositionEnd,
   };

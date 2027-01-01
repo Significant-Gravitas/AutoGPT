@@ -167,7 +167,7 @@ export function useCopilotRuntimeStream({
       });
     // The backend refuses a turn over our cap (429), without a plan (402) or
     // while another reply holds the chat (409) before persisting its prompt:
-    // put it back in the composer, files included, and drop the bubble.
+    // hand it back to the composer, files included, and drop the bubble.
     function restoreUnsentSend() {
       const {
         lastSubmittedMessageText: text,
@@ -176,7 +176,9 @@ export function useCopilotRuntimeStream({
       if (!text && files.length === 0) return null;
       clearRecovery();
       runtime?.dropUnsentUserRow();
-      return kickoffExpertId ? null : giveBackRefused(error, text, files);
+      if (kickoffExpertId || !sessionId) return null;
+      const message = { text: text ?? "", attachments: files };
+      return giveBackRefused(sessionId, message, error);
     }
     handleStreamError({
       error,

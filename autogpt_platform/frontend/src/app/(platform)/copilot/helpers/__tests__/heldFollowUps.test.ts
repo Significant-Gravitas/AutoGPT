@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   forgetHeldFollowUp,
   rememberHeldFollowUp,
@@ -8,6 +8,28 @@ import {
 afterEach(() => {
   window.sessionStorage.clear();
 });
+
+/** Reads and removals work, and writes fail until the returned call. */
+function fillStorage() {
+  const real = window.sessionStorage;
+  const full = {
+    getItem: (key: string) => real.getItem(key),
+    removeItem: (key: string) => real.removeItem(key),
+    clear: () => real.clear(),
+    setItem: () => {
+      throw new DOMException("full", "QuotaExceededError");
+    },
+  };
+  function install(value: unknown) {
+    Object.defineProperty(window, "sessionStorage", {
+      value,
+      configurable: true,
+    });
+  }
+  install(full);
+  onTestFinished(() => install(real));
+  return () => install(real);
+}
 
 describe("heldFollowUps", () => {
   it("hands back what was remembered for a chat, once", () => {
@@ -60,6 +82,28 @@ describe("heldFollowUps", () => {
         configurable: true,
       });
     }
+  });
+
+  it("leaves nothing for a reload to bring back of one that went out", () => {
+    rememberHeldFollowUp("s1", "first");
+    rememberHeldFollowUp("s1", "second");
+    fillStorage();
+    forgetHeldFollowUp("s1", "first");
+
+    expect(
+      window.sessionStorage.getItem("copilot-held-follow-ups:s1"),
+    ).toBeNull();
+    expect(takeHeldFollowUps("s1")).toEqual(["second"]);
+  });
+
+  it("keeps an earlier one when storage fails for a while", () => {
+    rememberHeldFollowUp("s1", "first");
+    const empty = fillStorage();
+    rememberHeldFollowUp("s1", "second");
+    empty();
+
+    expect(takeHeldFollowUps("s1")).toEqual(["first", "second"]);
+    expect(takeHeldFollowUps("s1")).toEqual([]);
   });
 
   it("ignores a corrupt entry instead of throwing", () => {

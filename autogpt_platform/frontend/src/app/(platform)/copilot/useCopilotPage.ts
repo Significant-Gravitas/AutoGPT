@@ -39,6 +39,7 @@ import {
   rememberHeldFollowUp,
   takeHeldFollowUps,
 } from "./helpers/heldFollowUps";
+import { giveBackToChat } from "./helpers/backInComposer";
 import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
 import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
@@ -533,7 +534,10 @@ function useCopilotPageChat(
     if (!sessionId) return;
     const leftBehind = takeHeldFollowUps(sessionId);
     if (leftBehind.length === 0) return;
-    useCopilotUIStore.getState().restoreDraft(leftBehind.join("\n\n"));
+    giveBackToChat(sessionId, {
+      text: leftBehind.join("\n\n"),
+      attachments: [],
+    });
     toast({
       title: "Follow-up not sent",
       description:
@@ -756,7 +760,13 @@ function useCopilotPageChat(
         metadata,
         timing,
       ).catch((err: unknown) =>
-        recoverFailedDeferredSend(trimmed, [], err, chatOrganizationId),
+        recoverFailedDeferredSend(
+          sessionId,
+          trimmed,
+          [],
+          err,
+          chatOrganizationId,
+        ),
       );
       return;
     }

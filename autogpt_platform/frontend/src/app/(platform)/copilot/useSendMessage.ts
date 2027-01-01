@@ -1,6 +1,6 @@
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { pendingUploadKey, useCopilotStreamStore } from "./copilotStreamStore";
-import { backInComposer } from "./helpers/backInComposer";
+import { backInComposer, giveBackToChat } from "./helpers/backInComposer";
 import type { ReplyTimingStart } from "./helpers/replyTiming";
 import { toastSendFailure } from "./helpers/sendFailureToast";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
@@ -121,7 +121,13 @@ export function useSendMessage({
       .catch((error: unknown) => {
         // A kickoff is no one's message to hand back.
         if (send.metadata?.kind === "expert_kickoff") return;
-        recoverFailedDeferredSend(send.text, parts, error, chatOrganizationId);
+        recoverFailedDeferredSend(
+          sessionId,
+          send.text,
+          parts,
+          error,
+          chatOrganizationId,
+        );
       });
   }, [isSessionScopeReady, isTierKnown, sessionId, chatOrganizationId]);
 
@@ -246,13 +252,15 @@ export function useSendMessage({
  * restored, they only ever existed in that unmounted host.
  */
 export function recoverFailedDeferredSend(
+  sessionId: string,
   text: string,
   parts: StoredAttachmentPart[],
   error: unknown,
   organizationId?: string | null,
 ) {
-  const recovery = text ? backInComposer() : "your files were not sent";
-  if (text) useCopilotUIStore.getState().restoreDraft(text);
+  const recovery = text
+    ? backInComposer(giveBackToChat(sessionId, { text, attachments: [] }))
+    : "your files were not sent";
   if (parts.length > 0)
     useCopilotStreamStore.getState().setPendingFileParts(parts);
   toastSendFailure({

@@ -59,14 +59,20 @@ export function toastIfPlanRequired(
 
 /** The plan toast for a refused connect. ChatGPT needs Max or higher, so
  *  "needs an active plan" would tell a paying user they have no plan; a
- *  named subscription says which one was refused. */
-export function toastIfConnectPlanRequired(error: unknown, provider: string) {
+ *  named subscription says which one was refused. `refusedOrgID` is as in
+ *  `toastIfPlanRequired`, and has to be said: a sign-in takes minutes. */
+export function toastIfConnectPlanRequired(
+  error: unknown,
+  provider: string,
+  refusedOrgID: string | null,
+) {
   if (provider !== CHATGPT_PROVIDER) {
     return toastIfPlanRequired(
       error,
       Object.hasOwn(NAMED_CONNECT_TITLES, provider)
         ? NAMED_CONNECT_TITLES[provider]
         : "Connecting a service needs an active plan",
+      refusedOrgID,
     );
   }
   if (!isPaywallError(error)) return false;

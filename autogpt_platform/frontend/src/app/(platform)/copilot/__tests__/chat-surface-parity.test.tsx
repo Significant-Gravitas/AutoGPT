@@ -40,7 +40,9 @@ import {
 const voice = vi.hoisted(() => ({ isOn: false }));
 
 vi.mock("@/app/(platform)/copilot/components/ChatInput/ChatInput", () => ({
-  ChatInput: () => <textarea aria-label="Chat input" />,
+  ChatInput: ({ sessionId }: { sessionId?: string | null }) => (
+    <textarea aria-label="Chat input" data-session={sessionId} />
+  ),
 }));
 
 vi.mock(
@@ -354,6 +356,16 @@ afterEach(() => {
 
 // Each card mounts five full chat surfaces and the coverage checks read every
 // source file under app/ — well past the 5s default on a loaded runner.
+// A message the server refuses comes back to the box that names its chat.
+it.each([MAIN, ...OTHER_SURFACES])(
+  "tells its message box which chat it writes to: $name",
+  async ({ mount }) => {
+    mount([]);
+    const box = await screen.findByLabelText("Chat input");
+    expect(box.dataset.session).toBe(SESSION_ID);
+  },
+);
+
 describe("chat surface parity", { timeout: 30_000 }, () => {
   it("covers every chat that renders the shared thread", () => {
     expect(filesRendering("ChatMessagesContainer")).toEqual(

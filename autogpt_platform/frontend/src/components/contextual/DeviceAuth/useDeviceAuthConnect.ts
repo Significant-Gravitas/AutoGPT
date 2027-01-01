@@ -18,8 +18,12 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
-import { pinToOpenOrg } from "@/services/org-team/headers";
+import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 import { getMicrosoftSetupReason } from "@/lib/microsoft-setup";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
+import { OAUTH_ERROR_FLOW_TIMED_OUT } from "@/lib/oauth-popup";
+import { clearSignInFailure, toastSignInFailure } from "@/lib/sign-in-failure";
+import { signInNameOf } from "@/components/contextual/IntegrationsPanel/helpers";
 
 interface Args {
   provider: string;
@@ -105,6 +109,7 @@ export function useDeviceAuthConnect({
 
         if (status === "approved") {
           const release = hold();
+          clearSignInFailure();
           setPhase("done");
           stopPolling();
           if (!isForOthers)
@@ -144,17 +149,12 @@ export function useDeviceAuthConnect({
             );
             return;
           }
-          toast({
-            title:
-              status === "denied"
-                ? "Authorization denied"
-                : "Authorization expired",
-            description:
-              status === "denied"
-                ? "The authorization request was denied."
-                : "The authorization request expired. Please try again.",
-            variant: "destructive",
-          });
+          toastSignInFailure(
+            status === "denied"
+              ? new OAuthCallbackError("canceled", null)
+              : new Error(OAUTH_ERROR_FLOW_TIMED_OUT),
+            signInNameOf(provider),
+          );
           return;
         }
 
@@ -190,12 +190,7 @@ export function useDeviceAuthConnect({
           onError(error);
           return;
         }
-        toast({
-          title: "Device auth polling failed",
-          description:
-            error instanceof Error ? error.message : "Unexpected error",
-          variant: "destructive",
-        });
+        toastSignInFailure(error, signInNameOf(provider));
       }
     },
     [
@@ -219,6 +214,7 @@ export function useDeviceAuthConnect({
     // Approving can take minutes.
     const request = pinToOpenOrg();
     setPhase("awaiting_user");
+    clearSignInFailure();
     try {
       let wanted = scopes;
       if (isForOthers) {
@@ -262,18 +258,14 @@ export function useDeviceAuthConnect({
     } catch (error) {
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
       setPhase("error");
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(request)))
+        return;
       if (saidNotBegun(error)) return;
       if (onError) {
         onError(error);
         return;
       }
-      toast({
-        title: "Device auth initiation failed",
-        description:
-          error instanceof Error ? error.message : "Unexpected error",
-        variant: "destructive",
-      });
+      toastSignInFailure(error, signInNameOf(provider));
     }
   }
 
