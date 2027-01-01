@@ -10,8 +10,15 @@ import {
   getPostV1ExecuteGraphAgentMockHandler,
   getPostV1ExecuteGraphAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import {
+  getPostV1CreateExecutionScheduleMockHandler,
+  getPostV1CreateExecutionScheduleResponseMock,
+} from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { DESIGN, ORG_ID } from "@/app/(platform)/teams/__tests__/fixtures";
-import { STRIPE } from "@/app/(platform)/teams/[teamId]/__tests__/experts";
+import {
+  GOOGLE,
+  STRIPE,
+} from "@/app/(platform)/teams/[teamId]/__tests__/experts";
 import {
   GRACE,
   serveTeam,
@@ -45,6 +52,9 @@ interface Args {
   mine?: unknown[];
   shared?: unknown[];
   isRequired?: boolean;
+  /** The services it can run with, one of them. */
+  services?: string[];
+  inputSchema?: object;
   purpose?: "run" | "schedule";
 }
 
@@ -56,18 +66,21 @@ function openRunDialog({
   mine = [],
   shared = [STRIPE],
   isRequired = true,
+  services = ["stripe"],
+  inputSchema,
   purpose = "run",
 }: Args) {
   serveTeam();
+  const scheduled: { credentials?: Record<string, { id: string }> }[] = [];
   const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
   const sharedAskedFor: (string | null)[] = [];
   useGraphStore.setState({
-    inputSchema: null,
+    inputSchema: inputSchema ?? null,
     credentialsInputSchema: {
       type: "object",
       properties: {
         [FIELD]: {
-          credentials_provider: ["stripe"],
+          credentials_provider: services,
           credentials_types: ["api_key"],
           title: "Credentials",
           type: "object",
@@ -78,7 +91,12 @@ function openRunDialog({
   });
   server.use(
     http.get("*/api/integrations/providers", () =>
-      HttpResponse.json([{ name: "stripe", description: "stripe" }]),
+      HttpResponse.json(
+        ["stripe", "google", "anthropic"].map((name) => ({
+          name,
+          description: name,
+        })),
+      ),
     ),
     http.get("*/api/integrations/providers/system", () =>
       HttpResponse.json([]),
@@ -94,6 +112,12 @@ function openRunDialog({
         id: "builder-run",
         graph_id: "graph-1",
       });
+    }),
+  );
+  server.use(
+    getPostV1CreateExecutionScheduleMockHandler(async ({ request }) => {
+      scheduled.push((await request.json()) as (typeof scheduled)[number]);
+      return getPostV1CreateExecutionScheduleResponseMock();
     }),
   );
   const { searchParams } = new URL(
@@ -115,7 +139,7 @@ function openRunDialog({
       </CredentialsProvider>
     </NuqsTestingAdapter>,
   );
-  return { started, sharedAskedFor };
+  return { started, scheduled, sharedAskedFor };
 }
 
 function isOff(name: string) {
@@ -159,7 +183,7 @@ test("a run of a team's workflow can change from the person's own connection to 
     }),
   );
   await userEvent.click(
-    await screen.findByRole("menuitem", { name: /Acme payments/ }),
+    await screen.findByRole("menuitem", { name: /^Acme payments/ }),
   );
   await screen.findByRole("button", {
     name: "Stripe: Design's, Acme payments",
@@ -215,3 +239,102 @@ test("a run of the person's own workflow keeps to their own credentials", async 
   expect(screen.queryByText("It runs with these connections.")).toBeNull();
   expect(sharedAskedFor).toEqual([]);
 });
+
+async function schedule() {
+  await waitFor(() => expect(isOff("Schedule Run")).toBe(false));
+  await userEvent.click(screen.getByRole("button", { name: "Schedule Run" }));
+  await userEvent.type(
+    await screen.findByLabelText("Schedule Name"),
+    "Every morning",
+  );
+  await userEvent.click(screen.getByRole("button", { name: /^Schedule/ }));
+}
+
+test.each([
+  [
+    "the person's own before the team's",
+    [MY_STRIPE],
+    "Stripe: Yours, Grace's test key",
+    MY_STRIPE.id,
+  ],
+  [
+    "the team's without one",
+    [],
+    "Anthropic: Design's, Acme payments",
+    "anthropic-1",
+  ],
+])(
+  "a run and a schedule open to two services start on %s",
+  async (_, mine, name, id) => {
+    const either = {
+      ...IN_DESIGN,
+      services: ["anthropic", "stripe"],
+      mine,
+      shared: [{ ...STRIPE, id: "anthropic-1", provider: "anthropic" }],
+    };
+    const { started } = openRunDialog(either);
+    await screen.findByRole("button", { name });
+    await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(started[0].credentials_inputs?.[FIELD].id).toBe(id);
+    cleanup();
+
+    const { scheduled } = openRunDialog({ ...either, purpose: "schedule" });
+    await screen.findByRole("button", { name });
+    await schedule();
+    await waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(scheduled[0].credentials?.[FIELD].id).toBe(id);
+  },
+);
+
+const DRIVE = "https://www.googleapis.com/auth/drive.file";
+const CHOOSE = "Choose file(s) from Google Drive";
+const MY_GOOGLE = {
+  id: "mine-2",
+  provider: "google",
+  type: "oauth2",
+  title: GRACE.email,
+  username: GRACE.email,
+  scopes: [DRIVE],
+  is_system: false,
+};
+const A_FILE = {
+  type: "object",
+  properties: {
+    file: {
+      title: "Invoices",
+      type: "object",
+      format: "google-drive-picker",
+      google_drive_picker_config: { multiselect: false, scopes: [DRIVE] },
+    },
+  },
+};
+
+test.each(["run", "schedule"] as const)(
+  "a %s picks files with the person's own Google only",
+  async (purpose) => {
+    const picking = {
+      ...IN_DESIGN,
+      inputSchema: A_FILE,
+      shared: [STRIPE, { ...GOOGLE, scopes: [DRIVE] }],
+      purpose,
+    };
+    openRunDialog({ ...picking, mine: [MY_GOOGLE] });
+    // The team's are here by now.
+    await screen.findByRole("button", {
+      name: "Stripe: Design's, Acme payments",
+    });
+    expect(await screen.findByRole("button", { name: CHOOSE })).toBeDefined();
+    expect(screen.queryByText(/design@acme\.test/)).toBeNull();
+    cleanup();
+
+    openRunDialog(picking);
+    await screen.findByRole("button", {
+      name: "Stripe: Design's, Acme payments",
+    });
+    expect(
+      await screen.findByRole("button", { name: /^(Add|Connect|Sign in)/ }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: CHOOSE })).toBeNull();
+  },
+);
