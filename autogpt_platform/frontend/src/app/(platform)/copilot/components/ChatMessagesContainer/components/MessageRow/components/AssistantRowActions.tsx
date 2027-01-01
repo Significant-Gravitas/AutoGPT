@@ -9,6 +9,7 @@ interface Props {
   readOnly: boolean;
   copyText: string;
   sessionID?: string | null;
+  organizationID: string | null;
   savedMessageId?: string | null;
 }
 
@@ -18,6 +19,7 @@ export function AssistantRowActions({
   readOnly,
   copyText,
   sessionID,
+  organizationID,
   savedMessageId,
 }: Props) {
   if (!readOnly) {
@@ -25,6 +27,7 @@ export function AssistantRowActions({
       <AssistantMessageActions
         message={message}
         sessionID={sessionID ?? null}
+        organizationID={organizationID}
         savedMessageId={savedMessageId}
         reveal={isLastAssistant ? undefined : "hover"}
       />

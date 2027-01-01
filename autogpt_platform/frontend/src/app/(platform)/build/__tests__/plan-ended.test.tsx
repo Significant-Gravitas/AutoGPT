@@ -9,6 +9,7 @@ import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/
 import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
 import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
@@ -158,10 +159,10 @@ function openWorkflowInAcme(
   workInAcme(planStatus(status));
   serveChatConnections(false);
   server.use(
+    ...(answer ? [answer()] : []),
     getGetV1GetSpecificGraphMockHandler200(SAVED_WORKFLOW),
     getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
     getGetV1ListUserGraphsMockHandler200([]),
-    ...(answer ? [answer()] : []),
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -177,6 +178,7 @@ function openWorkflowInAcme(
           <TooltipProvider>
             <BuilderPage />
             <PlanStateProbe />
+            <Toaster />
           </TooltipProvider>
         </OnboardingProvider>
       </NuqsTestingAdapter>
@@ -262,6 +264,50 @@ test("while the canvas has changes that aren't saved, the line says how long the
 
   setFirstBlockInput("hello");
   await waitFor(() => expect(notice.textContent).toBe(SAVED));
+});
+
+const LISTENS = /Your workflow will listen for its trigger/;
+const startsFromTrigger = () =>
+  getGetV2GetSpecificBlocksMockHandler200([
+    { ...STORE_VALUE_BLOCK, uiType: "Webhook" },
+  ]);
+
+test("a workflow that starts from a trigger, which has no toolbar, has the line too", async () => {
+  openWorkflowInAcme({ state: "ended" }, startsFromTrigger);
+
+  await screen.findByText(
+    "You are building a Trigger Workflow",
+    undefined,
+    LOAD_WAIT,
+  );
+  const notice = await screen.findByTestId("builder-plan-notice");
+  await waitFor(() => expect(notice.textContent).toBe(SAVED));
+  await waitFor(() =>
+    expect(useGraphStore.getState().savedCanvas).not.toBeNull(),
+  );
+
+  // It doesn't run on its trigger now, so the banner doesn't say that it will.
+  expect(screen.queryByText(LISTENS)).toBeNull();
+  expect(screen.getByRole("link", { name: "Workflow Library" })).toBeDefined();
+
+  setFirstBlockInput("changed");
+  await waitFor(() => expect(notice.textContent).toBe(UNSAVED));
+});
+
+test("in the grace days it says until when everything works", async () => {
+  openWorkflowInAcme(
+    { state: "grace", full_access_until: new Date("2027-01-23T00:00:00Z") },
+    startsFromTrigger,
+  );
+
+  expect(
+    await screen.findByText(
+      /^The plan ended on Jan 15\. Full access until Jan 22\./,
+      undefined,
+      LOAD_WAIT,
+    ),
+  ).toBeDefined();
+  expect(screen.getByText(LISTENS)).toBeDefined();
 });
 
 const DRAFT = {
@@ -388,7 +434,10 @@ test.each([
     openWorkflowInAcme({ state }, () =>
       http.put("*/api/graphs/:graphId", () => {
         sent += 1;
-        return HttpResponse.json(SAVED_WORKFLOW);
+        return HttpResponse.json({
+          graph: { ...SAVED_WORKFLOW, version: 2 },
+          skipped_webhook_presets: [],
+        });
       }),
     );
     await waitFor(() => {
@@ -405,8 +454,12 @@ test.each([
     });
 
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
-    if (saves > 0) await waitFor(() => expect(sent).toBe(saves));
-    else {
+    if (saves > 0) {
+      expect(
+        await screen.findByText("Workflow saved successfully"),
+      ).toBeDefined();
+      expect(sent).toBe(saves);
+    } else {
       // Sent after the shortcut and through the same client, so a save would
       // have landed by then.
       await act(async () => {
