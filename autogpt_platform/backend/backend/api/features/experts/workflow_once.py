@@ -22,12 +22,11 @@ from backend.api.features.library._add_to_library import (
 from backend.data import graph as graph_db
 from backend.data.db import prisma as db
 from backend.data.db import transaction
-from backend.data.tenancy import lock_agent_graph_shared
+from backend.data.tenancy import lock_agent_graph_shared, lock_expert_workflows
 from backend.util.exceptions import ConflictError, NotFoundError
 
 CHANGED_MEANWHILE = (
-    "This workflow changed in the library at the same moment, so it wasn't added. Try "
-    "again."
+    "This workflow changed at the same moment, so it wasn't added. Try again."
 )
 
 
@@ -73,11 +72,11 @@ async def attach_marketplace_workflow(
     # Once more if the entry is gone by the time the expert would get it.
     for _ in range(2):
         # In the library first, and that is committed before the expert's row is
-        # written. Each write takes the entry's row and then the workflow's, as every
-        # other one does; in one transaction, two installs on two experts would each
-        # hold what the other waits for. Nor is anything held meanwhile, which would
-        # keep one connection while this waits for another. Refuses a listing that
-        # can't be installed.
+        # written. Each of the two transactions takes the workflow's shared lock, then
+        # the entry's row, then the workflow's rows, as every other write does; in one
+        # transaction, two installs on two experts would each hold what the other waits
+        # for. Nor is anything held meanwhile, which would keep one connection while
+        # this waits for another. Refuses a listing that can't be installed.
         entry = await library_db.add_store_agent_to_library(
             store_listing_version_id,
             user_id,
@@ -122,7 +121,7 @@ async def attach_library_workflow(
         await _hold(tx, expert_id, entry.agentGraphId)
         current = await entry_to_attach(tx, entry.id)
         if current is None:
-            raise NotFoundError(f"Library agent #{entry.id} not found")
+            raise NotFoundError(library_db.NOT_IN_LIBRARY)
         graph_id, version = current.agentGraphId, current.agentGraphVersion
         if there := await find_workflow(tx, expert_id, graph_id, version):
             return there
@@ -166,10 +165,7 @@ async def _hold(tx: Prisma, expert_id: str, graph_id: str) -> None:
     """Until *tx* ends, the workflow can be attached, and one workflow is put on this
     expert at a time. All in *tx*, so that an install takes one connection."""
     await lock_agent_graph_shared(tx, graph_id)
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"expert-workflows:{expert_id}",
-    )
+    await lock_expert_workflows(tx, expert_id)
 
 
 async def find_workflow(
