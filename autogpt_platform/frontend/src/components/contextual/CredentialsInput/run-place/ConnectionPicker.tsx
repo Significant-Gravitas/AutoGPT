@@ -2,6 +2,7 @@
 
 import { PlusSignIcon, UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import {
@@ -13,6 +14,8 @@ import {
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
+
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { getCredentialDisplayName } from "../helpers";
 import { ConnectionGroup, type PickedConnection } from "./ConnectionGroup";
@@ -60,6 +63,8 @@ export function ConnectionPicker({
   onClear,
   onAdd,
 }: Props) {
+  // The server connects nothing new once the plan has stopped.
+  const { offReason } = useOrgWork(place.orgID);
   const short = whatFallsShort({
     all: allConnections,
     fitting: connections,
@@ -75,6 +80,7 @@ export function ConnectionPicker({
         serviceName={serviceName}
         isOptional={isOptional}
         short={short?.sentence}
+        offReason={offReason}
         onAdd={onAdd}
       />
     );
@@ -82,7 +88,9 @@ export function ConnectionPicker({
   const chosen = connections.find(({ id }) => id === selected?.id);
   const name = (connection: PickedConnection) =>
     getCredentialDisplayName(connection, serviceName);
-  const hasOwn = connections.some((each) => whoseIs(each) === "yours");
+  const connectLabel = connections.some((each) => whoseIs(each) === "yours")
+    ? "Connect another of mine"
+    : `Connect my own ${serviceName}`;
 
   return (
     <div className="flex flex-col gap-2">
@@ -151,14 +159,20 @@ export function ConnectionPicker({
           {isOptional ? (
             <DropdownMenuItem onSelect={onClear}>None</DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem onSelect={onAdd}>
-            <span className="flex items-center gap-2">
-              <Icon icon={PlusSignIcon} size={16} />
-              {hasOwn
-                ? "Connect another of mine"
-                : `Connect my own ${serviceName}`}
-            </span>
-          </DropdownMenuItem>
+          {offReason ? (
+            <OffMenuItem
+              label={connectLabel}
+              reason={offReason}
+              icon={PlusSignIcon}
+            />
+          ) : (
+            <DropdownMenuItem onSelect={onAdd}>
+              <span className="flex items-center gap-2">
+                <Icon icon={PlusSignIcon} size={16} />
+                {connectLabel}
+              </span>
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

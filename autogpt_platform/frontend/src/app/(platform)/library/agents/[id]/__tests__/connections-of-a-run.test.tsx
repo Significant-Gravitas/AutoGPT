@@ -23,6 +23,7 @@ import {
   GOOGLE,
   SLACK,
   STRIPE,
+  servePlanStopped,
 } from "@/app/(platform)/teams/[teamId]/__tests__/experts";
 import {
   GRACE,
@@ -378,6 +379,33 @@ describe("Whose connection a run uses", () => {
     expect(
       await within(await screen.findByRole("menu")).findByText(unread),
     ).toBeDefined();
+  });
+
+  it("connects nothing new once the plan has stopped", async () => {
+    servePlanStopped("none");
+    await openRunForm({
+      needs: {
+        webflow: field("webflow", "api_key"),
+        google: field("google", "oauth2"),
+      },
+      mine: [MY_GOOGLE],
+    });
+    const webflow = within(
+      await screen.findByRole("region", { name: "Webflow" }),
+    );
+    await waitFor(() =>
+      expect(
+        webflow.getByRole("button", { name: "Connect my own Webflow" }),
+      ).toHaveProperty("disabled", true),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Google: Yours/ }),
+    );
+    const connect = await screen.findByRole("menuitem", {
+      name: /^Connect another of mine/,
+    });
+    expect(connect.getAttribute("aria-disabled")).toBe("true");
+    expect(connect.textContent).toContain("Starts when Acme has a plan");
   });
 
   it("says what is missing, and whom to ask", async () => {

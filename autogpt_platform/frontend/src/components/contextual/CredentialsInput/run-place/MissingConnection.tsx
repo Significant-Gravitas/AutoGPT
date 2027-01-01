@@ -6,6 +6,7 @@ import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { joinNames, personName } from "@/app/(platform)/teams/people";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { MissingService } from "@/components/contextual/ExpertConnections/MissingService";
 
 import { couldNotLoad, type RunPlace } from "./helpers";
@@ -18,6 +19,8 @@ interface Props {
   isOptional: boolean;
   /** What the one that is there lacks. */
   short: string | undefined;
+  /** Why nothing new can be connected. */
+  offReason: string | null;
   onAdd: () => void;
 }
 
@@ -29,6 +32,7 @@ export function MissingConnection({
   serviceName,
   isOptional,
   short,
+  offReason,
   onAdd,
 }: Props) {
   const people = useWhoConnects(place);
@@ -59,15 +63,18 @@ export function MissingConnection({
       sentence={sentence}
     >
       <div className="flex flex-col items-start gap-1.5">
-        <Button
-          type="button"
-          variant="secondary"
-          size="small"
-          leadingIcon={PlusSignIcon}
-          onClick={onAdd}
-        >
-          Connect my own {serviceName}
-        </Button>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="small"
+            disabled={offReason !== null}
+            leadingIcon={PlusSignIcon}
+            onClick={onAdd}
+          >
+            Connect my own {serviceName}
+          </Button>
+        </ReadOnlyReasonTooltip>
         <Text variant="small" tone="muted">
           Only you could use it.
         </Text>
