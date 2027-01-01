@@ -102,11 +102,6 @@ export function sayLeftOut(local: string, timeZone: string) {
   const asUTC = Date.parse(`${local}Z`);
   if (Number.isNaN(asUTC) || readClock(asUTC, timeZone).exists) return null;
   const shown = new Date(asUTC);
-  const day = shown.toLocaleDateString("en-US", {
-    timeZone: "UTC",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
-  return `There is no ${formatHour(shown, { timeZone: "UTC" })} on ${day}: the clocks go forward then. Pick another time.`;
+  const clock = { timeZone: "UTC" };
+  return `There is no ${formatHour(shown, clock)} on ${formatDay(shown, clock)}: the clocks go forward then. Pick another time.`;
 }

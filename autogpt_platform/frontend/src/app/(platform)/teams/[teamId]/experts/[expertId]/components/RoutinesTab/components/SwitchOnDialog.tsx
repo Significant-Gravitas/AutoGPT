@@ -117,7 +117,7 @@ export function SwitchOnDialog({
                   tone="warning"
                   role="status"
                 >
-                  {sayRemoved(connection)}
+                  {sayRemoved(connection, expertName)}
                 </Text>
               ))}
               {connections?.length === 0 ? (

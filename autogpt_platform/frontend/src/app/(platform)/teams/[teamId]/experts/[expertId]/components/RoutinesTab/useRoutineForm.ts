@@ -110,7 +110,6 @@ export function useRoutineForm({
     /** Over the fields, once somebody else has changed the routine. */
     change: routine && {
       line: sayChange({
-        name: routine.title,
         isOther: routine.version !== openedOn,
         isTextBehind: title.isBehind() || prompt.isBehind(),
         isTimeBehind,
@@ -144,21 +143,19 @@ function timeOf({ crons, timezone, run_at }: TeamExpertRoutine) {
 }
 
 interface Change {
-  name: string;
   isOther: boolean;
   isTextBehind: boolean;
   isTimeBehind: boolean;
 }
 
-function sayChange({ name, isOther, isTextBehind, isTimeBehind }: Change) {
-  const changed = `“${name}” has changed since you opened this.`;
+function sayChange({ isOther, isTextBehind, isTimeBehind }: Change) {
+  if (!isOther) return null;
+  const changed = "It has changed since you opened this.";
   if (isTextBehind) {
-    return `${changed} Saving replaces the newer text with yours. Canceling throws your text away.`;
+    const what = isTimeBehind ? "text and time" : "text";
+    return `${changed} Saving replaces the newer ${what} with yours. Canceling throws your text away.`;
   }
-  if (isTimeBehind) {
-    return `${changed} Saving replaces the newer time with yours. Canceling keeps the newer one.`;
-  }
-  return isOther
-    ? "It has changed since you opened this. Here is how it is now."
-    : null;
+  return isTimeBehind
+    ? `${changed} Saving replaces the newer time with yours. Canceling keeps the newer one.`
+    : `${changed} Here is how it is now.`;
 }

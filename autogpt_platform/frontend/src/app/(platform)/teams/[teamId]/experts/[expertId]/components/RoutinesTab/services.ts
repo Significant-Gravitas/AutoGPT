@@ -15,7 +15,10 @@ export function nameService(connection: TeamExpertConnection) {
 }
 
 /** Of one that was ticked, and that somebody took from the expert since. */
-export function sayRemoved(connection: TeamExpertConnection) {
+export function sayRemoved(
+  connection: TeamExpertConnection,
+  expertName: string,
+) {
   const title = connection.title ? ` (${connection.title})` : "";
-  return `${nameService(connection)}${title} was removed meanwhile, so it isn't ticked any more.`;
+  return `${expertName} can't use ${nameService(connection)}${title} any more, so it is off this list.`;
 }

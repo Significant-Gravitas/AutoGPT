@@ -18,6 +18,7 @@ import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotic
 import type { RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useRoutineForm } from "../useRoutineForm";
+import { Instructions } from "./Instructions";
 import { Part } from "./Part";
 
 interface Props {
@@ -194,15 +195,7 @@ function ChangeLine({ line, stops }: ChangeLineProps) {
 
 /** What somebody else has saved there, under what was typed. */
 function NewerText({ text }: { text: string | null }) {
-  return text === null ? null : (
-    <Text
-      variant="small"
-      tone="secondary"
-      className="break-words whitespace-pre-line"
-    >
-      It now says: {text}
-    </Text>
-  );
+  return text === null ? null : <Instructions text={`Now: ${text}`} />;
 }
 
 function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
