@@ -25,15 +25,10 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   preOpenOAuthPopup: vi.fn(() => null),
-  OAUTH_ERROR_WINDOW_CLOSED: "Sign-in window was closed",
-  OAUTH_ERROR_FLOW_CANCELED: "OAuth flow was canceled",
-  OAUTH_ERROR_FLOW_TIMED_OUT: "OAuth flow timed out",
-  OAUTH_ERROR_POPUP_BLOCKED: "Popup blocked — opened in a new tab instead.",
-  OAUTH_ERROR_POPUP_BLOCKED_NO_TAB:
-    "Popup blocked. Allow popups for this site and retry.",
 }));
 vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2InitiateOauthLoginForAnMcpServer: vi.fn(),
@@ -45,8 +40,10 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import {
   openOAuthPopup,
+  OAUTH_ERROR_FLOW_CANCELED,
   OAUTH_ERROR_FLOW_TIMED_OUT,
   OAUTH_ERROR_POPUP_BLOCKED_NO_TAB,
+  OAUTH_ERROR_WINDOW_CLOSED,
 } from "@/lib/oauth-popup";
 
 const mockUseCredentials = useCredentials as unknown as ReturnType<
@@ -179,7 +176,37 @@ describe("credential connect failures the card reports instead of throwing", () 
       title: "The Google sign-in wasn't finished in time",
       description: "Nothing changed. Try again whenever you like.",
       duration: Infinity,
+      replaceKey: "sign-in-failure",
     });
+  });
+
+  it.each([
+    ["says in a message", "was closed", OAUTH_ERROR_WINDOW_CLOSED, 1],
+    ["says nothing", "was canceled here", OAUTH_ERROR_FLOW_CANCELED, 0],
+  ])("%s when the sign-in %s", async (_, __, reason, messages) => {
+    const promise = rejectLater(reason);
+    mockOpenOAuthPopup.mockReturnValue({
+      promise,
+      cleanup: { abort: vi.fn() },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    });
+
+    renderCard();
+    await waitFor(() => expect(mockOpenOAuthPopup).toHaveBeenCalled());
+    await expect(promise).rejects.toThrow();
+    // Once it is over, the window that waits for it goes.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(messages));
+
+    if (messages)
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "The Google sign-in wasn't finished",
+        }),
+      );
+    expect(screen.queryByText(/sign-in (wasn't|didn't)/)).toBeNull();
+    expect(capture).not.toHaveBeenCalled();
   });
 
   it("counts a credential stored with narrower scopes than the card requires", async () => {

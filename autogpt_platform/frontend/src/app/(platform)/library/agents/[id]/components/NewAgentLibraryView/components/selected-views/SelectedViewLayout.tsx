@@ -39,7 +39,7 @@ export function SelectedViewLayout(props: Props) {
             />
           </div>
           {/* Taller than the line it stands beside, which keeps its height. */}
-          <div className="-my-2 shrink-0">
+          <div className="-my-2 shrink-0 max-md:-mr-2">
             <AgentSettingsModal agent={props.agent} />
           </div>
         </div>

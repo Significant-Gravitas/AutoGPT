@@ -1,24 +1,17 @@
+import { toast } from "@/components/molecules/Toast/use-toast";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
   OAUTH_ERROR_FLOW_CANCELED,
   OAUTH_ERROR_FLOW_TIMED_OUT,
   OAUTH_ERROR_POPUP_BLOCKED,
   OAUTH_ERROR_POPUP_BLOCKED_NO_TAB,
+  OAUTH_ERROR_UNSAFE_LOGIN_URL,
   OAUTH_ERROR_WINDOW_CLOSED,
 } from "@/lib/oauth-popup";
 import { getErrorMessage } from "@/lib/mcp-errors";
 
-/** What the callback pages report when somebody comes back from the service
- *  without a sign-in. */
-const CANCELED_THERE = "The sign-in was canceled";
-const REFUSED_THERE = "The service refused the sign-in";
-const CAME_BACK_EMPTY = "The sign-in didn't work";
-
-/** For the `error` a service sent somebody back with; its "Cancel" sends
- *  `access_denied` (RFC 6749, 4.1.2.1). Null when it sent none, nor a code. */
-export function reportedByService(error: string | null) {
-  if (!error) return CAME_BACK_EMPTY;
-  return error === "access_denied" ? CANCELED_THERE : REFUSED_THERE;
-}
+// The next try's message takes the place of one that stays.
+const REPLACE_KEY = "sign-in-failure";
 
 interface SignInFailure {
   title: string;
@@ -27,6 +20,7 @@ interface SignInFailure {
   variant?: "destructive";
   /** Without one it goes by itself. */
   duration?: number;
+  replaceKey: string;
 }
 
 /**
@@ -38,42 +32,63 @@ export function signInFailure(
   error: unknown,
   service: string,
 ): SignInFailure | null {
-  switch (error instanceof Error ? error.message : error) {
+  if (error instanceof OAuthCallbackError) {
+    if (error.reason === "canceled" && !error.explanation)
+      return notFinished(service);
+    if (error.reason === "refused" && !error.explanation)
+      return wentWrong(
+        `${service} refused the sign-in`,
+        "Nothing changed. Try again, or sign in with another account.",
+      );
+    return didNotWork(service, error.explanation);
+  }
+  const reason = error instanceof Error ? error.message : error;
+  switch (reason) {
     case OAUTH_ERROR_FLOW_CANCELED:
       return null;
-    case CANCELED_THERE:
     case OAUTH_ERROR_WINDOW_CLOSED:
-      return {
-        title: `The ${service} sign-in wasn't finished`,
-        description: "Nothing changed. Try again whenever you like.",
-      };
+      return notFinished(service);
     // Closing a service's window mostly ends here too: the page can't see it.
     case OAUTH_ERROR_FLOW_TIMED_OUT:
       return {
         title: `The ${service} sign-in wasn't finished in time`,
         description: "Nothing changed. Try again whenever you like.",
         duration: Infinity,
+        replaceKey: REPLACE_KEY,
       };
-    case REFUSED_THERE:
-      return wentWrong(
-        `${service} refused the sign-in`,
-        "Nothing changed. Try again, or sign in with another account.",
-      );
     case OAUTH_ERROR_POPUP_BLOCKED_NO_TAB:
-      return wentWrong(
-        "Your browser blocked the sign-in window",
-        OAUTH_ERROR_POPUP_BLOCKED_NO_TAB,
-      );
+      return wentWrong("Your browser blocked the sign-in window", reason);
+    // Trying again doesn't help there.
+    case OAUTH_ERROR_UNSAFE_LOGIN_URL:
+      return didNotWork(service, reason);
     default:
-      return wentWrong(
-        `The ${service} sign-in didn't work`,
-        serverReason(error) ?? "Nothing changed. Please try again.",
-      );
+      return didNotWork(service, serverReason(error));
   }
 }
 
+function notFinished(service: string): SignInFailure {
+  return {
+    title: `The ${service} sign-in wasn't finished`,
+    description: "Nothing changed. Try again whenever you like.",
+    replaceKey: REPLACE_KEY,
+  };
+}
+
+function didNotWork(service: string, why: string | null) {
+  return wentWrong(
+    `The ${service} sign-in didn't work`,
+    why ?? "Nothing changed. Please try again.",
+  );
+}
+
 function wentWrong(title: string, description: string): SignInFailure {
-  return { title, description, variant: "destructive", duration: Infinity };
+  return {
+    title,
+    description,
+    variant: "destructive",
+    duration: Infinity,
+    replaceKey: REPLACE_KEY,
+  };
 }
 
 // An answer of our server carries a status or its body; anything else thrown on
@@ -85,8 +100,23 @@ function serverReason(error: unknown) {
 }
 
 /** Both sentences as one line, where a message stands in the page itself. */
-export function inOneLine({ title, description }: SignInFailure) {
+export function inOneLine({
+  title,
+  description,
+}: Pick<SignInFailure, "title" | "description">) {
   return `${title}. ${description}`;
+}
+
+/** Says so where the sign-in was started: what went wrong through `sayInPage`,
+ *  what nobody did wrong as a message. */
+export function showSignInFailure(
+  error: unknown,
+  service: string,
+  sayInPage: (line: string) => void,
+) {
+  const failure = signInFailure(error, service);
+  if (failure?.variant === "destructive") sayInPage(inOneLine(failure));
+  else if (failure) toast(failure);
 }
 
 /** The sign-in opened in a tab, because the browser blocked its window. */

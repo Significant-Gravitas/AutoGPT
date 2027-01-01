@@ -257,7 +257,7 @@ export function NewAgentLibraryView() {
                   ]}
                 />
               </div>
-              <div className="shrink-0 max-md:-my-2">
+              <div className="shrink-0 max-md:-my-2 max-md:-mr-2">
                 <AgentSettingsModal agent={agent} />
               </div>
             </div>

@@ -24,9 +24,8 @@ import {
   validateMCPAuthCredential,
   type MCPAuthScheme,
 } from "@/lib/mcp-auth";
-import { toast } from "@/components/molecules/Toast/use-toast";
 import { getErrorMessage } from "@/lib/mcp-errors";
-import { inOneLine, signInFailure } from "@/lib/sign-in-failure";
+import { showSignInFailure } from "@/lib/sign-in-failure";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
@@ -388,9 +387,7 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
         setError(getErrorMessage(error));
         return;
       }
-      const failure = signInFailure(error, service);
-      if (failure?.variant === "destructive") setError(inOneLine(failure));
-      else if (failure) toast(failure);
+      showSignInFailure(error, service, setError);
     }
   }
 

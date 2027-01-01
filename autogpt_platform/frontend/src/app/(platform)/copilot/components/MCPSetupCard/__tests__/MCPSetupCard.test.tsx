@@ -1,3 +1,4 @@
+import { OAuthCallbackError } from "@/lib/oauth-callback";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
@@ -617,18 +618,18 @@ describe("MCPSetupCard", () => {
   it.each([
     [
       "was refused",
-      "The service refused the sign-in",
+      new OAuthCallbackError("refused", undefined),
       /refused the sign-in\. Nothing changed\./,
     ],
     [
       "broke off without a known cause",
-      "OAuth authentication failed",
+      new OAuthCallbackError("failed", undefined),
       /sign-in didn't work\. Nothing changed\./,
     ],
   ])("says so when the sign-in %s", async (_, reason, words) => {
     loginOnce("https://example.com/oauth", "s1");
 
-    popupOnce(Promise.reject(new Error(reason)));
+    popupOnce(Promise.reject(reason));
 
     render(<MCPSetupCard output={makeSetupOutput()} />);
     fireEvent.click(

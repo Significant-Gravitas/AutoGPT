@@ -6,6 +6,8 @@
  * sever the window.opener relationship.
  */
 
+import { OAuthCallbackError } from "@/lib/oauth-callback";
+
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const LOCAL_CALLBACK_GRACE_MS = 500;
 
@@ -231,7 +233,7 @@ export function openOAuthPopup(
       handled = true;
 
       if (!data.success) {
-        reject(new Error(data.message || "OAuth authentication failed"));
+        reject(new OAuthCallbackError(data.reason, data.message));
       } else {
         resolve({
           code: data.code,

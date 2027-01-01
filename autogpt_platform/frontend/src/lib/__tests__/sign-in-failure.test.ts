@@ -6,21 +6,24 @@ import {
   OAUTH_ERROR_FLOW_CANCELED,
   OAUTH_ERROR_FLOW_TIMED_OUT,
   OAUTH_ERROR_POPUP_BLOCKED_NO_TAB,
+  OAUTH_ERROR_UNSAFE_LOGIN_URL,
   OAUTH_ERROR_WINDOW_CLOSED,
 } from "../oauth-popup";
-import {
-  inOneLine,
-  reportedByService,
-  serverNameOf,
-  signInFailure,
-} from "../sign-in-failure";
+import { callbackFailureOf, OAuthCallbackError } from "../oauth-callback";
+import { inOneLine, serverNameOf, signInFailure } from "../sign-in-failure";
 
 const AGAIN = "Nothing changed. Try again whenever you like.";
+const ONE_AT_A_TIME = { replaceKey: "sign-in-failure" };
 const UNFINISHED = {
   title: "The Google sign-in wasn't finished",
   description: AGAIN,
+  ...ONE_AT_A_TIME,
 };
-const RED = { variant: "destructive", duration: Infinity };
+const RED = {
+  variant: "destructive",
+  duration: Infinity,
+  ...ONE_AT_A_TIME,
+};
 const DID_NOT_WORK = {
   title: "The Google sign-in didn't work",
   description: "Nothing changed. Please try again.",
@@ -31,27 +34,13 @@ describe("What somebody reads whose sign-in came to nothing", () => {
   it.each([
     ["they closed the window", OAUTH_ERROR_WINDOW_CLOSED, UNFINISHED],
     [
-      "they canceled at the service",
-      reportedByService("access_denied"),
-      UNFINISHED,
-    ],
-    [
       "no answer came in time",
       OAUTH_ERROR_FLOW_TIMED_OUT,
       {
         title: "The Google sign-in wasn't finished in time",
         description: AGAIN,
         duration: Infinity,
-      },
-    ],
-    [
-      "the service refused",
-      reportedByService("server_error"),
-      {
-        title: "Google refused the sign-in",
-        description:
-          "Nothing changed. Try again, or sign in with another account.",
-        ...RED,
+        ...ONE_AT_A_TIME,
       },
     ],
     [
@@ -64,13 +53,48 @@ describe("What somebody reads whose sign-in came to nothing", () => {
       },
     ],
     [
-      "the service sent neither a code nor a reason",
-      reportedByService(null),
-      DID_NOT_WORK,
+      "the sign-in's address isn't a web address",
+      OAUTH_ERROR_UNSAFE_LOGIN_URL,
+      { ...DID_NOT_WORK, description: OAUTH_ERROR_UNSAFE_LOGIN_URL },
     ],
     ["the cause isn't known", "Failed to fetch", DID_NOT_WORK],
   ])("%s", (_, reason, message) => {
     expect(signInFailure(new Error(reason), "Google")).toEqual(message);
+  });
+
+  it.each([
+    ["access_denied", UNFINISHED],
+    ["user_cancelled_authorize", UNFINISHED],
+    [
+      "admin_policy_enforced",
+      {
+        title: "Google refused the sign-in",
+        description:
+          "Nothing changed. Try again, or sign in with another account.",
+        ...RED,
+      },
+    ],
+    ["temporarily_unavailable", DID_NOT_WORK],
+    ["server_error", DID_NOT_WORK],
+    ["invalid_client", DID_NOT_WORK],
+    ["invalid_scope", DID_NOT_WORK],
+    ["something_new", DID_NOT_WORK],
+    [null, DID_NOT_WORK],
+  ])("the service sent them back with %s", (code, message) => {
+    const error = new OAuthCallbackError(callbackFailureOf(code), undefined);
+    expect(signInFailure(error, "Google")).toEqual(message);
+  });
+
+  it("keeps what the callback page says itself", () => {
+    const said = "Microsoft access was declined. Ask your administrator.";
+    for (const reason of ["canceled", "failed"]) {
+      expect(
+        signInFailure(new OAuthCallbackError(reason, said), "Microsoft"),
+      ).toMatchObject({
+        title: "The Microsoft sign-in didn't work",
+        description: said,
+      });
+    }
   });
 
   it("is nothing when they ended it on our own page", () => {

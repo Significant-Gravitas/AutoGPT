@@ -28,9 +28,8 @@ import {
   postV2DiscoverAvailableToolsOnAnMcpServer,
   postV2StoreABearerTokenForAnMcpServer,
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
-import { toast } from "@/components/molecules/Toast/use-toast";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
-import { inOneLine, serverNameOf, signInFailure } from "@/lib/sign-in-failure";
+import { serverNameOf, showSignInFailure } from "@/lib/sign-in-failure";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { MCPAuthSchemeField } from "@/components/contextual/MCPAuthSchemeField/MCPAuthSchemeField";
 import {
@@ -322,9 +321,7 @@ export function MCPToolDialog({
       const status = getErrorStatus(error);
       const message = getErrorMessage(error, "Failed to complete sign-in");
       if (!isSignedIn) {
-        const failure = signInFailure(error, serverNameOf(serverUrl.trim()));
-        if (failure?.variant === "destructive") setError(inOneLine(failure));
-        else if (failure) toast(failure);
+        showSignInFailure(error, serverNameOf(serverUrl.trim()), setError);
       } else if (status === 401 || status === 403) {
         setError(
           "Authentication succeeded but the server still rejected the request. " +

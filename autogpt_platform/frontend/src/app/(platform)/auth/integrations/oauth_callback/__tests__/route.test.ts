@@ -58,18 +58,21 @@ describe("Microsoft callback recovery", () => {
 
 describe("A sign-in the service sent back without a code", () => {
   it.each([
-    ["access_denied", "The sign-in was canceled"],
-    ["server_error", "The service refused the sign-in"],
-  ])("%s is reported without the service's own text", async (error, words) => {
-    const response = await GET(
-      new Request(
-        `https://app.example/auth/integrations/oauth_callback?state=flow-state&error=${error}&error_description=private-upstream-text`,
-      ),
-    );
-    const html = await response.text();
-    expect(html).toContain(words);
-    expect(html).not.toContain("private-upstream-text");
-  });
+    ["access_denied", '"reason":"canceled"'],
+    ["server_error", '"reason":"failed"'],
+  ])(
+    "%s is reported as a reason, without the service's own text",
+    async (error, reason) => {
+      const response = await GET(
+        new Request(
+          `https://app.example/auth/integrations/oauth_callback?state=flow-state&error=${error}&error_description=private-upstream-text`,
+        ),
+      );
+      const html = await response.text();
+      expect(html).toContain(reason);
+      expect(html).not.toContain("private-upstream-text");
+    },
+  );
 });
 
 describe("Sign-in started by the mobile app", () => {

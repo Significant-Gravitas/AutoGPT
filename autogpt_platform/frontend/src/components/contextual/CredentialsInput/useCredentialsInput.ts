@@ -14,10 +14,9 @@ import {
   preOpenOAuthPopup,
 } from "@/lib/oauth-popup";
 import {
-  inOneLine,
   serverNameOf,
+  showSignInFailure,
   SIGN_IN_OPENED_IN_TAB,
-  signInFailure,
 } from "@/lib/sign-in-failure";
 import { trackCredentialConnectionFailure } from "@/services/credentials/connection-analytics";
 import { useEffect, useRef, useState } from "react";
@@ -457,15 +456,11 @@ export function useCredentialsInput({
           provider,
         });
       }
-      const failure = signInFailure(
+      showSignInFailure(
         error,
         isMCP ? serverNameOf(discriminatorValue!) : providerName,
+        setOAuthError,
       );
-      if (failure?.variant === "destructive") {
-        setOAuthError(inOneLine(failure));
-      } else if (failure) {
-        toast(failure);
-      }
     } finally {
       // A superseded flow must not tear down the newer flow's state —
       // nulling oauthAbortRef here would orphan the newer popup's abort
