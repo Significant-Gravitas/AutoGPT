@@ -28,6 +28,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 
 const params = new URLSearchParams(location.search);
 const kind = params.get("kind");
+const offlineAt = params.get("offline");
 
 function Fixture() {
   const [open, setOpen] = useState(true);
@@ -35,8 +36,12 @@ function Fixture() {
   const [undone, setUndone] = useState(0);
 
   function handleSave() {
-    if (params.has("offline")) {
-      sonner("You're offline", { position: "top-center", duration: Infinity });
+    if (offlineAt) {
+      const offline = sonner("You're offline", {
+        position: offlineAt === "top" ? "top-center" : undefined,
+        duration: Infinity,
+      });
+      window.addEventListener("online", () => sonner.dismiss(offline));
     }
     toast({
       // Only the test about its time lets it go by itself.

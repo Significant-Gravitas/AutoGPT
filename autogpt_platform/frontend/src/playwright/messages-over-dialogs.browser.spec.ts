@@ -135,6 +135,7 @@ for (const viewport of SIZES) {
       for (const key of ["Tab", "Shift+Tab"]) {
         test(`lets ${key} go round, back into the form`, async ({ page }) => {
           const message = await openHalfFilledForm(page, kind);
+          await page.getByLabel("Name").focus();
           const visited = ["form"];
           for (let i = 0; i < 12; i += 1) {
             await page.keyboard.press(key);
@@ -171,7 +172,9 @@ test("is still reached once a hint inside the dialog has closed", async ({
 test("goes from one message to the next, wherever on the page they show", async ({
   page,
 }) => {
-  await page.goto("/src/playwright/messages/index.html?kind=dialog&offline");
+  await page.goto(
+    "/src/playwright/messages/index.html?kind=dialog&offline=top",
+  );
   await page.getByRole("button", { name: "Save" }).click();
   const messages = page.locator('[data-sonner-toast][data-mounted="true"]');
   await expect(messages).toHaveCount(2);
@@ -226,4 +229,30 @@ test("is reached while a hint is open beside the focus", async ({ page }) => {
   expect(await isInMessage(message)).toBe(true);
   await page.keyboard.press("Shift+Tab");
   await expect(opensHint).toBeFocused();
+});
+
+test("stays while the focus is in it, also when another one goes", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto(
+    "/src/playwright/messages/index.html?kind=dialog&goes&offline=beside",
+  );
+  await page.getByRole("button", { name: "Save" }).click();
+  const saved = page.locator("[data-sonner-toast]", { hasText: "Saved" });
+  const offline = page.locator("[data-sonner-toast]", { hasText: "offline" });
+  await expect(offline).toHaveAttribute("data-mounted", "true");
+  await expect(saved).toHaveAttribute("data-mounted", "true");
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+  await tabIntoMessage(page, saved);
+  await expect(saved).toHaveAttribute("data-expanded", "true");
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(async () => {
+    await passTime(page, 1);
+    await expect(offline).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+  await passTime(page, 10);
+  await expect(saved).toHaveCount(1);
+  expect(await isInMessage(saved)).toBe(true);
 });

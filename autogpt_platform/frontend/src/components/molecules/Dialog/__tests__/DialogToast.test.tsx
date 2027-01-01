@@ -207,14 +207,18 @@ it("is reached with Tab over a dialog that isn't one of ours", async () => {
   expect(document.activeElement).toBe(done);
 });
 
-// What registers a message with a dialog has to be the dialog's own copy.
+// What registers a message with a dialog has to be the dialog's own copy. The
+// lockfile names each version once, and then each copy of it: one version is
+// there twice when two packages bring different peers.
 it.each(["react-dismissable-layer", "react-focus-scope"])(
   "has one copy of @radix-ui/%s installed",
   (name) => {
-    const lockfile = readFileSync("pnpm-lock.yaml", "utf8");
-    const copies = lockfile.match(
-      new RegExp(`^  '@radix-ui/${name}@[^(']+':$`, "gm"),
-    );
+    const [versions, copies] = readFileSync("pnpm-lock.yaml", "utf8")
+      .split("\nsnapshots:\n")
+      .map((part) =>
+        part.match(new RegExp(`^  '@radix-ui/${name}@.+':$`, "gm")),
+      );
+    expect(versions).toHaveLength(1);
     expect(copies).toHaveLength(1);
   },
 );

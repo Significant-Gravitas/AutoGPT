@@ -2,6 +2,8 @@ import { type FocusEvent, useEffect, useRef } from "react";
 
 import { getOpenSurface, getTabStops, useMessageLayer } from "./helpers";
 
+const CLOCK_RUNS = '[data-sonner-toast][data-expanded="false"]';
+
 /**
  * While the focus is in a message, messages that go by themselves wait, and
  * when the message goes with the focus in it, the focus goes back to where it
@@ -16,9 +18,13 @@ export function useFocusInMessages() {
   useEffect(() => {
     if (!layer) return;
     const observer = new MutationObserver(() => {
-      const isLost =
-        isInside.current && document.activeElement === document.body;
-      if (!isLost) return;
+      if (!isInside.current) return;
+      if (document.activeElement !== document.body) {
+        // Sonner starts the clock again when the mouse leaves, and when only
+        // one message is left. The focus is still there.
+        if (layer.querySelector(CLOCK_RUNS)) tell(layer, "mousemove");
+        return;
+      }
       isInside.current = false;
       tell(layer, "mouseout");
       const surface = getOpenSurface(cameFrom.current);
@@ -27,7 +33,11 @@ export function useFocusInMessages() {
         : surface && getTabStops(surface)[0];
       target?.focus();
     });
-    observer.observe(layer, { childList: true, subtree: true });
+    observer.observe(layer, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-expanded"],
+    });
     return () => observer.disconnect();
   }, [layer]);
 
@@ -44,10 +54,6 @@ export function useFocusInMessages() {
       if (currentTarget.contains(relatedTarget)) return;
       isInside.current = false;
       tell(currentTarget, "mouseout");
-    },
-    /** A mouse that only passes by doesn't start the clock again. */
-    onMouseLeave() {
-      if (layer && isInside.current) tell(layer, "mousemove");
     },
   };
   return { cameFrom, handlers };
