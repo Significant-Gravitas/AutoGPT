@@ -315,6 +315,23 @@ describe("The Connections tab", () => {
     expect(gap.queryByRole("button")).toBeNull();
   });
 
+  it("sends a member to nobody for the first one while the plan has stopped", async () => {
+    openPage({
+      permissions: MEMBER,
+      connections: [],
+      tab: "?tab=connections",
+    });
+    servePlan("ended");
+
+    const tab = await region("What Maria can use");
+    expect(
+      await tab.findByText(
+        "A connection made for Design can be used by everyone in it.",
+      ),
+    ).toBeDefined();
+    expect(tab.queryByText(/can connect one/)).toBeNull();
+  });
+
   it("shows eight of many, and all on request; a used or needed one is always there", async () => {
     const many = Array.from({ length: 12 }, (_, index) =>
       ofDesign(

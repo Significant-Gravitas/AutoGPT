@@ -51,7 +51,7 @@ export function MissingParts({
           : `${isWithout} ${whoCan(adminNames, "connect another Google account that allows everything")}`
       }
       more={
-        canConnect
+        canConnect && !isStopped
           ? `${isOne ? "It" : "They"} can't be added to this connection yet. For now, connect another Google account for ${teamName} and allow everything Google asks for.`
           : null
       }

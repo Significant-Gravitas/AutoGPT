@@ -83,7 +83,7 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={team.name}
               sentence={
-                canConnect
+                canConnect || column.stopped
                   ? whatOneIsFor(inSentence, canChoose)
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
@@ -138,7 +138,7 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={orgName}
               sentence={
-                canConnectOrg
+                canConnectOrg || column.stopped
                   ? `A connection made for ${orgName} can be used by everyone in it.`
                   : `${orgName}'s owner and admins can connect one.`
               }

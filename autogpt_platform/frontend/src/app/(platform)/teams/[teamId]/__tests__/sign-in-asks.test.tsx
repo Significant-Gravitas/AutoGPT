@@ -577,6 +577,23 @@ describe("A sign-in to Google that left something out", () => {
     expect(sheet.queryByText(/can't be added/)).toBeNull();
   });
 
+  it("gives an admin no advice that is off while the plan has stopped", async () => {
+    servePlanStopped();
+    const quinn = expertWith(workflow("Month-end pack", CALENDAR));
+    openTab({
+      experts: [quinn],
+      connections: [google(GMAIL)],
+      uses: { [quinn.id]: [GOOGLE.id] },
+    });
+    const sheet = await openSheet(/Needs Google Calendar$/);
+    expect(
+      await sheet.findByText(
+        "Design's Google is connected without Calendar. Month-end pack waits for it.",
+      ),
+    ).toBeDefined();
+    await waitFor(() => expect(sheet.queryByText(/can't be added/)).toBeNull());
+  });
+
   it("points at another connection that allows it", async () => {
     const quinn = expertWith(workflow("Month-end pack", CALENDAR));
     const other = google(ALL, { id: "google-2", username: "pm@acme.test" });

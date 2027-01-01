@@ -167,7 +167,7 @@ export function ExpertConnections({
             <NothingConnected
               name={team.name}
               sentence={
-                canConnect
+                canConnect || stoppedPlan
                   ? whatOneIsFor(inSentence, canChoose)
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
