@@ -11,7 +11,6 @@ Two strictly disjoint static catalogs:
 """
 
 import functools
-from dataclasses import replace
 from typing import TypeVar
 
 from publicsuffixlist import PublicSuffixList
@@ -52,6 +51,7 @@ def _server(
     category: str,
     *,
     dedicated_query: bool = False,
+    mails_outsiders: bool = False,
 ) -> SupportedToolEntry:
     """A tool connected only through the MCP catalog's server *name*."""
     return SupportedToolEntry(
@@ -61,73 +61,83 @@ def _server(
         category=category,
         mcp_name=name,
         dedicated_query=dedicated_query,
+        mails_outsiders=mails_outsiders,
     )
 
 
-# Servers whose vendors also mail people outside their own accounts
-# (``mails_outsiders``).
+_mails_outsiders = functools.partial(_server, mails_outsiders=True)
+
+# Servers whose vendors also mail people outside their own accounts.
 _SERVERS_THAT_MAIL_OUTSIDERS: tuple[SupportedToolEntry, ...] = (
     # Shops, shipping and bookings: a buyer, or a guest.
-    _server(
+    _mails_outsiders(
         "mcp_shiprocket", "Shiprocket", ("shiprocket.in", "shiprocket.com"), "shipping"
     ),
-    _server("mcp_shippo", "Shippo", ("goshippo.com", "shippo.com"), "shipping"),
-    _server("mcp_detrack", "Detrack", ("detrack.com",), "shipping"),
-    _server("mcp_loop_returns", "Loop", ("loopreturns.com",), "ecommerce"),
-    _server(
+    _mails_outsiders(
+        "mcp_shippo", "Shippo", ("goshippo.com", "shippo.com"), "shipping"
+    ),
+    _mails_outsiders("mcp_detrack", "Detrack", ("detrack.com",), "shipping"),
+    _mails_outsiders("mcp_loop_returns", "Loop", ("loopreturns.com",), "ecommerce"),
+    _mails_outsiders(
         "mcp_recharge",
         "Recharge",
         ("rechargeapps.com", "rechargepayments.com", "getrecharge.com"),
         "ecommerce",
     ),
-    _server("mcp_gorgias", "Gorgias", ("gorgias.com",), "support"),
-    _server("mcp_katana", "Katana", ("katanamrp.com",), "operations"),
-    _server("mcp_cal_com", "Cal.com", ("cal.com",), "scheduling"),
-    _server("mcp_hospitable", "Hospitable", ("hospitable.com",), "property"),
-    _server("mcp_wisk", "WISK", ("wisk.ai",), "operations"),
+    _mails_outsiders("mcp_gorgias", "Gorgias", ("gorgias.com",), "support"),
+    _mails_outsiders("mcp_katana", "Katana", ("katanamrp.com",), "operations"),
+    _mails_outsiders("mcp_cal_com", "Cal.com", ("cal.com",), "scheduling"),
+    _mails_outsiders("mcp_hospitable", "Hospitable", ("hospitable.com",), "property"),
+    _mails_outsiders("mcp_wisk", "WISK", ("wisk.ai",), "operations"),
     # Money: whoever is billed or paid.
-    _server("mcp_cashfree", "Cashfree", ("cashfree.com",), "payments"),
-    _server("mcp_stax", "Stax", ("staxpayments.com",), "payments"),
-    _server("mcp_tabs", "Tabs", ("tabs.com",), "finance"),
-    _server("mcp_found", "Found", ("found.com",), "finance"),
-    _server("mcp_lili", "Lili", ("lili.co",), "finance"),
-    _server("mcp_mercury", "Mercury", ("mercury.com",), "finance"),
-    _server("mcp_ramp", "Ramp", ("ramp.com",), "finance"),
-    _server("mcp_ottimate", "Ottimate", ("ottimate.com",), "finance"),
-    _server("mcp_avalara", "Avalara", ("avalara.com",), "finance"),
+    _mails_outsiders("mcp_cashfree", "Cashfree", ("cashfree.com",), "payments"),
+    _mails_outsiders("mcp_stax", "Stax", ("staxpayments.com",), "payments"),
+    _mails_outsiders("mcp_tabs", "Tabs", ("tabs.com",), "finance"),
+    _mails_outsiders("mcp_found", "Found", ("found.com",), "finance"),
+    _mails_outsiders("mcp_lili", "Lili", ("lili.co",), "finance"),
+    _mails_outsiders("mcp_mercury", "Mercury", ("mercury.com",), "finance"),
+    _mails_outsiders("mcp_ramp", "Ramp", ("ramp.com",), "finance"),
+    _mails_outsiders("mcp_ottimate", "Ottimate", ("ottimate.com",), "finance"),
+    _mails_outsiders("mcp_avalara", "Avalara", ("avalara.com",), "finance"),
     # Proposals, jobs and files: the client they are sent to.
-    _server("mcp_proposify", "Proposify", ("proposify.com",), "sales"),
-    _server("mcp_qwilr", "Qwilr", ("qwilr.com",), "sales"),
-    _server("mcp_ignition", "Ignition", ("ignitionapp.com",), "sales"),
-    _server("mcp_productive", "Productive", ("productive.io",), "project_management"),
-    _server(
+    _mails_outsiders("mcp_proposify", "Proposify", ("proposify.com",), "sales"),
+    _mails_outsiders("mcp_qwilr", "Qwilr", ("qwilr.com",), "sales"),
+    _mails_outsiders("mcp_ignition", "Ignition", ("ignitionapp.com",), "sales"),
+    _mails_outsiders(
+        "mcp_productive", "Productive", ("productive.io",), "project_management"
+    ),
+    _mails_outsiders(
         "mcp_harvest",
         "Harvest",
         ("harvestapp.com", "getharvest.com"),
         "project_management",
     ),
-    _server("mcp_lofty", "Lofty", ("lofty.com",), "crm"),
-    _server("mcp_servicem8", "ServiceM8", ("servicem8.com",), "field_service"),
-    _server("mcp_quoteiq", "QuoteIQ", ("myquoteiq.com",), "field_service"),
-    _server("mcp_handoff", "Handoff", ("handoff.ai",), "field_service"),
-    _server("mcp_albi", "Albi", ("albiware.com",), "field_service"),
-    _server("mcp_stack", "STACK", ("stackct.com",), "field_service"),
+    _mails_outsiders("mcp_lofty", "Lofty", ("lofty.com",), "crm"),
+    _mails_outsiders("mcp_servicem8", "ServiceM8", ("servicem8.com",), "field_service"),
+    _mails_outsiders("mcp_quoteiq", "QuoteIQ", ("myquoteiq.com",), "field_service"),
+    _mails_outsiders("mcp_handoff", "Handoff", ("handoff.ai",), "field_service"),
+    _mails_outsiders("mcp_albi", "Albi", ("albiware.com",), "field_service"),
+    _mails_outsiders("mcp_stack", "STACK", ("stackct.com",), "field_service"),
     # Requests, forms and messages: whoever sent or got one.
-    _server("mcp_msg91", "MSG91", ("msg91.com",), "communication"),
-    _server("mcp_efax", "eFax", ("efax.com",), "communication"),
-    _server("mcp_jotform", "Jotform", ("jotform.com",), "forms", dedicated_query=True),
-    _server(
+    _mails_outsiders("mcp_msg91", "MSG91", ("msg91.com",), "communication"),
+    _mails_outsiders("mcp_efax", "eFax", ("efax.com",), "communication"),
+    _mails_outsiders(
+        "mcp_jotform", "Jotform", ("jotform.com",), "forms", dedicated_query=True
+    ),
+    _mails_outsiders(
         "mcp_maintainx",
         "MaintainX",
         ("maintainx.com", "getmaintainx.com"),
         "operations",
     ),
-    _server("mcp_limble", "Limble", ("limblecmms.com",), "operations"),
-    _server("mcp_cisco_meraki", "Meraki", ("meraki.com",), "infra"),
+    _mails_outsiders("mcp_limble", "Limble", ("limblecmms.com",), "operations"),
+    _mails_outsiders("mcp_cisco_meraki", "Meraki", ("meraki.com",), "infra"),
     # People looked up or hired: the person themselves.
-    _server("mcp_greenhouse", "Greenhouse", ("greenhouse.io",), "recruiting"),
-    _server("mcp_recruit_crm", "Recruit CRM", ("recruitcrm.io",), "recruiting"),
-    _server("mcp_zoominfo", "ZoomInfo", ("zoominfo.com",), "sales"),
+    _mails_outsiders("mcp_greenhouse", "Greenhouse", ("greenhouse.io",), "recruiting"),
+    _mails_outsiders(
+        "mcp_recruit_crm", "Recruit CRM", ("recruitcrm.io",), "recruiting"
+    ),
+    _mails_outsiders("mcp_zoominfo", "ZoomInfo", ("zoominfo.com",), "sales"),
 )
 
 # Supported AutoGPT integrations: native connectable providers + official MCP catalog.
@@ -834,7 +844,7 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
     _server("mcp_wheelhouse", "Wheelhouse", ("usewheelhouse.com",), "property"),
     _server("mcp_scalepad", "ScalePad", ("scalepad.com",), "operations"),
     _server("mcp_teamviewer", "TeamViewer", ("teamviewer.com",), "operations"),
-    *(replace(entry, mails_outsiders=True) for entry in _SERVERS_THAT_MAIL_OUTSIDERS),
+    *_SERVERS_THAT_MAIL_OUTSIDERS,
 )
 
 # Static allowlist of popular SaaS tools nobody can connect to AutoGPT in one
