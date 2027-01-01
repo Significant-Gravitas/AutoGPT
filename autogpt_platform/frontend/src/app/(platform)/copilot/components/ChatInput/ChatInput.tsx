@@ -5,6 +5,7 @@ import {
   PromptInputSubmit,
 } from "@/components/organisms/PromptInput/PromptInput";
 import { isGuidedPrompt } from "@/components/contextual/guidedPrompts";
+import { ReportedSendError } from "../../helpers/reportedSendError";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import {
   InputGroup,
@@ -131,7 +132,12 @@ interface Props {
   /** A strip on top of the card composer's box, inside its border. */
   topStrip?: ReactNode;
   /** Starts voice mode from the + menu. Absent when the flag is off. */
-  voiceMode?: { onStart: () => void; disabled?: boolean };
+  voiceMode?: {
+    onStart: () => void;
+    disabled?: boolean;
+    /** Why it can't start, said in the menu. */
+    offReason?: string | null;
+  };
   /** The chat's approval-mode selector. Absent when the flag is off. */
   modeSelector?: ReactNode;
   /**
@@ -157,6 +163,9 @@ interface Props {
   /** Out of AutoPilot budget with a reset ahead: the text stays editable and
    *  submitting sets it to send at the reset. Text only. */
   atReset?: { onSchedule: (message: string) => Promise<void> };
+  /** Why no file can be uploaded into this chat, by the menu, a paste or a
+   *  drop. Files of the workspace can still be used. */
+  uploadOffReason?: string | null;
   /** For a host whose `onSend` takes text alone: no + menu, and neither a
    *  paste nor `@` adds a file. */
   textOnly?: boolean;
@@ -201,6 +210,7 @@ export const ChatInput = memo(function ChatInput({
   assistantName = null,
   canAttachWhileStreaming = false,
   atReset,
+  uploadOffReason = null,
   textOnly = false,
   submitOnTouchEnter = false,
 }: Props) {
@@ -249,6 +259,10 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handleFilesSelected(newFiles: File[]) {
+    if (uploadOffReason) {
+      toast({ title: uploadOffReason });
+      return;
+    }
     addAttachments(newFiles.map(toLocalAttachment));
   }
 
@@ -259,7 +273,7 @@ export const ChatInput = memo(function ChatInput({
   // Merge files dropped onto the chat window into internal state.
   useEffect(() => {
     if (droppedFiles && droppedFiles.length > 0) {
-      addAttachments(droppedFiles.map(toLocalAttachment));
+      handleFilesSelected(droppedFiles);
       onDroppedFilesConsumed?.();
     }
   }, [droppedFiles, onDroppedFilesConsumed]);
@@ -277,6 +291,11 @@ export const ChatInput = memo(function ChatInput({
   async function sendWithAttachments(message: string) {
     const { localFiles, workspaceAttachments } =
       partitionAttachments(attachments);
+    // Attached before the plan stopped, or before that was known.
+    if (localFiles.length > 0 && uploadOffReason) {
+      toast({ title: uploadOffReason });
+      throw new ReportedSendError(uploadOffReason);
+    }
     // Chips clear eagerly for the same reason the text does (see
     // useChatInput.handleSend); a failed send restores them unless the
     // user already attached new ones in the meantime.
@@ -457,6 +476,7 @@ export const ChatInput = memo(function ChatInput({
             label: "Voice mode",
             icon: VoiceIcon,
             disabled: voiceMode.disabled,
+            offReason: voiceMode.offReason,
             onSelect: voiceMode.onStart,
           },
         ]
@@ -600,6 +620,7 @@ export const ChatInput = memo(function ChatInput({
                   onClearGuidedPrompt={handleClearGuidedPrompt}
                   disabled={isBusy || !!atReset}
                   isAtCap={isAtCap}
+                  uploadOffReason={uploadOffReason}
                   extraItems={plusMenuItems}
                   className={
                     stacked

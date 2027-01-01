@@ -19,7 +19,7 @@ import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCar
 import { SpendApprovalCard } from "./components/SpendApprovalCard/SpendApprovalCard";
 import { spendSummary } from "./components/SpendApprovalCard/helpers";
 import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { waitsUntil } from "@/services/org-team/plan-status";
 import { useOrgWork } from "@/services/org-team/useOrgWork";

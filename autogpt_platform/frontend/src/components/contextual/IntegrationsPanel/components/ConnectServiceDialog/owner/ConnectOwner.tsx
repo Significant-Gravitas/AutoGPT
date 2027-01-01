@@ -45,6 +45,7 @@ interface ConnectOwnerChoice
   ownListRead: () => Promise<void>;
   /** "Just you" is no answer. */
   isForOthers: boolean;
+  orgID: string;
 }
 
 /** Has a dialog ask whose a new connection is going to be. */
@@ -102,6 +103,7 @@ export function ConnectOwnerProvider({
         isSettled: running > 0,
         setRunning,
         ownListRead,
+        orgID,
       }}
     >
       {children}

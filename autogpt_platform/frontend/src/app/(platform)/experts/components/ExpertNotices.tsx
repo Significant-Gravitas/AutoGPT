@@ -1,4 +1,4 @@
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -28,8 +28,7 @@ export function ExpertNotices({
       <SetupStatus
         expert={expert}
         isRetrying={isRetryingSetup}
-        // Setting up hires one's own expert again, which needs no plan.
-        offReason={null}
+        offReason={offReason}
         onRetry={onRetrySetup}
       />
       {expert.schedules_paused_at ? (

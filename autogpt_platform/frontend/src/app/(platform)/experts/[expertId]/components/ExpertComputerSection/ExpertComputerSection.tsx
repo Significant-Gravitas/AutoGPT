@@ -1,6 +1,7 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
@@ -35,6 +36,8 @@ interface Props {
 export function ExpertComputerSection({ expertId, expertName }: Props) {
   const { computer, isLoading, refetch, stream, openDesktop, isOpening } =
     useExpertComputerSection({ expertId });
+
+  const { offReason } = useOrgWork();
 
   if (isLoading) {
     return (
@@ -106,7 +109,8 @@ export function ExpertComputerSection({ expertId, expertName }: Props) {
             {/* A finished turn suspends the machine and ends this stream, so
                 the way back in stays next to it. */}
             <div className="flex justify-end px-1 pb-1">
-              <Button
+              <WorkButton
+                offReason={offReason}
                 variant="secondary"
                 size="small"
                 textSize="body-md"
@@ -115,7 +119,7 @@ export function ExpertComputerSection({ expertId, expertName }: Props) {
                 onClick={openDesktop}
               >
                 Reconnect desktop
-              </Button>
+              </WorkButton>
             </div>
           </div>
         ) : (
@@ -155,7 +159,8 @@ export function ExpertComputerSection({ expertId, expertName }: Props) {
             >
               {formatScreen(computer)}
             </Text>
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="secondary"
               size="xs"
               shape="sharp"
@@ -165,7 +170,7 @@ export function ExpertComputerSection({ expertId, expertName }: Props) {
               onClick={openDesktop}
             >
               {desktopActionLabel(computer)}
-            </Button>
+            </WorkButton>
           </div>
         )}
       </div>

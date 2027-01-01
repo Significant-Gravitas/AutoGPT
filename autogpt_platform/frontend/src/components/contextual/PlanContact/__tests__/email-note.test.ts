@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { planOf } from "@/app/(platform)/settings/billing/__tests__/org-billing-fixtures";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import { emailNote } from "../autogpt-message";
 

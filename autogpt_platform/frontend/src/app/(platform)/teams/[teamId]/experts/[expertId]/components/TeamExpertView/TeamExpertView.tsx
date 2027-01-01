@@ -4,12 +4,14 @@ import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
+  PlayIcon,
+  PlugSocketIcon,
   RepeatIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { notFound, usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
@@ -40,10 +42,12 @@ import {
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
 import { BackLink } from "../BackLink";
+import { ConnectionsTab } from "../ConnectionsTab";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
+import { RunsTab } from "../RunsTab/RunsTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab/WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
@@ -54,7 +58,9 @@ const PAGE_CLASS =
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
   basics: { label: "Overview", icon: DashboardSquare01Icon },
   routines: { label: "Routines", icon: RepeatIcon },
+  runs: { label: "Runs", icon: PlayIcon },
   workflows: { label: "Workflows", icon: WorkflowSquare01Icon },
+  connections: { label: "Connections", icon: PlugSocketIcon },
   limits: { label: "Limits", icon: CoinsDollarIcon },
 };
 
@@ -158,6 +164,11 @@ function Shown({
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
+  const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
+  // Not for a later way back to Runs, or a link to it.
+  useEffect(() => {
+    if (tab !== "runs") setIsTabOpenedHere(false);
+  }, [tab]);
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
@@ -180,10 +191,18 @@ function Shown({
     <OverviewTab
       expert={expert}
       team={team}
+      orgName={orgName}
       canManage={permissions.can_manage}
       limitsUsed={limitsUsed}
       onReadSoul={openSoul}
-      onOpenTab={isInTeam ? openTab : undefined}
+      onOpenTab={
+        isInTeam
+          ? (...to) => {
+              setIsTabOpenedHere(true);
+              openTab(...to);
+            }
+          : undefined
+      }
     />
   );
 
@@ -234,10 +253,25 @@ function Shown({
                 canManage={permissions.can_manage}
               />
             </TabsLineContent>
+            <TabsLineContent value="runs">
+              <RunsTab
+                expert={expert}
+                team={team}
+                isOpenedHere={isTabOpenedHere}
+              />
+            </TabsLineContent>
             <TabsLineContent value="workflows">
               <WorkflowsTab
                 expert={expert}
                 teamName={team.name}
+                canManage={permissions.can_manage}
+              />
+            </TabsLineContent>
+            <TabsLineContent value="connections">
+              <ConnectionsTab
+                expert={expert}
+                team={team}
+                orgName={orgName}
                 canManage={permissions.can_manage}
               />
             </TabsLineContent>

@@ -650,6 +650,54 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
 
 
 @pytest.mark.parametrize(
+    "name, url, method",
+    [
+        ("mcp_7shifts", "https://developers.7shifts.com/mcp", "bearer"),
+        ("mcp_cisco_meraki", "https://mcp.meraki.com/mcp", "bearer"),
+        ("mcp_efax", "https://mcp.efax.com/mcp", "bearer"),
+        ("mcp_highergov", "https://www.highergov.com/mcp", "bearer"),
+        # Limble's other documented form is two headers of its own. Basic, with the
+        # Client ID and Secret as the pair, is the one this client can send.
+        ("mcp_limble", "https://mcp.limblecmms.com/mcp", "basic"),
+        ("mcp_stax", "https://docs.staxpayments.com/mcp", "bearer"),
+    ],
+)
+def test_services_that_take_a_key_ask_for_it_at_their_hosted_url(name, url, method):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == [method]
+
+
+@pytest.mark.parametrize(
+    "name, path, method",
+    [
+        ("mcp_odoo", "/mcp", "bearer"),
+        ("mcp_wordpress", "/wp-json/mcp/mcp-adapter-default-server", "basic"),
+    ],
+)
+def test_services_on_the_customers_own_address_say_what_to_enter(name, path, method):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.server_url is None
+    assert entry.mcp_server.auth_methods == [method]
+    assert f"address followed by {path}" in entry.mcp_server.setup_instructions
+
+
+@pytest.mark.parametrize("name", ["mcp_limble", "mcp_wordpress"])
+def test_a_basic_key_is_described_as_the_encoded_pair(name):
+    # A pasted "user:password" pair is refused, so the setup text has to say so.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert "paste the base64 of" in entry.mcp_server.setup_instructions.lower()
+
+
+def test_ergo_next_quotes_without_an_account():
+    entry = get_mcp_catalog_entry_for_url("https://quote-mcp.nextinsurance.com/mcp")
+    assert entry is not None and entry.name == "mcp_ergo_next"
+    assert entry.mcp_server.auth_methods == ["none"]
+
+
+@pytest.mark.parametrize(
     "host,url,name,provider,auth_methods",
     [
         (
@@ -664,6 +712,13 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
             "https://mcp.asana.com/v2/mcp",
             "mcp_asana",
             "asana",
+            ["oauth"],
+        ),
+        (
+            "api.xero.com",
+            "https://api.xero.com/mcp/v1",
+            "mcp_xero",
+            "xero",
             ["oauth"],
         ),
     ],
@@ -701,6 +756,31 @@ def test_asana_effect_map_names_exactly_the_listed_tools():
     assert len(ASANA_TOOLS) == 52
     assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
         ASANA_TOOLS
+    )
+
+
+# The tools https://developer.xero.com/documentation/guides/remote-mcp/overview/
+# published as generally available on 2026-12-31.
+XERO_TOOLS = """
+authorise_invoice create_bank_transaction create_contact create_credit_note
+create_invoice create_item create_manual_journal create_payment create_quote
+create_tracking_category create_tracking_options get_connected_tenants
+list_accounts list_aged_payables_by_contact list_aged_receivables_by_contact
+list_bank_transactions list_contacts list_credit_notes list_invoices list_items
+list_manual_journals list_organisation_details list_payments
+list_profit_and_loss list_quotes list_report_balance_sheet list_tax_rates
+list_tracking_categories list_trial_balance update_bank_transaction
+update_contact update_credit_note update_invoice update_item
+update_manual_journal update_quote update_tracking_category
+update_tracking_options void_invoice
+""".split()
+
+
+def test_xero_effect_map_names_exactly_the_published_tools():
+    effects = get_mcp_effect_maps()["mcp_xero"]
+    assert len(XERO_TOOLS) == 39
+    assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
+        XERO_TOOLS
     )
 
 
@@ -1559,6 +1639,7 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 
 
 SMALL_BUSINESS_SERVERS = [
+    "mcp_7shifts",
     "mcp_activecampaign",
     "mcp_albi",
     "mcp_avalara",
@@ -1571,12 +1652,15 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_bsport",
     "mcp_buffer",
     "mcp_cal_com",
+    "mcp_cisco_meraki",
     "mcp_databox",
     "mcp_deel",
     "mcp_detrack",
     "mcp_dext",
     "mcp_dial",
     "mcp_drata",
+    "mcp_efax",
+    "mcp_ergo_next",
     "mcp_dsers",
     "mcp_duda",
     "mcp_egnyte",
@@ -1594,6 +1678,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_gorgias",
     "mcp_handoff",
     "mcp_harvest",
+    "mcp_highergov",
     "mcp_helium_10",
     "mcp_highlevel",
     "mcp_honeybook",
@@ -1607,6 +1692,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_kit",
     "mcp_lawnpro",
     "mcp_lili",
+    "mcp_limble",
     "mcp_lofty",
     "mcp_loop_returns",
     "mcp_magicplan",
@@ -1639,6 +1725,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_smartsheet",
     "mcp_spectora",
     "mcp_stack",
+    "mcp_stax",
     "mcp_syncro",
     "mcp_synder",
     "mcp_tabs",
@@ -1711,6 +1798,7 @@ READ_WORDS = {
 # report feedback to the vendor, start, stop or test the vendor's own assistant
 # on a draft or preview, or only prepare a change that another tool applies.
 RISKY_SOUNDING_SAFE_TOOLS = {
+    ("mcp_7shifts", "send-feedback"),
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
     ("mcp_activecampaign", "create_form_optin_email"),
@@ -1764,6 +1852,7 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_sellerboard", "bulk_job_list"),
     ("mcp_sellerboard", "bulk_job_status"),
     ("mcp_slack", "slack_send_message_draft"),
+    ("mcp_stax", "Terminal-void-or-refund-routing"),
 }
 
 

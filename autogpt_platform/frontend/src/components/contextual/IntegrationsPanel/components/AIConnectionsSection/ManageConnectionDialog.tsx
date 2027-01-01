@@ -1,5 +1,6 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { useState } from "react";
 import { useGetV1CodexAccount } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
@@ -18,6 +19,8 @@ interface Props {
   credential?: CredentialsMetaResponse;
   credentialsFailed?: boolean;
   onRetryCredentials?: () => void;
+  /** Why it can't be connected again, if so. */
+  offReason: string | null;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -32,6 +35,7 @@ export function ManageConnectionDialog({
   credential,
   credentialsFailed,
   onRetryCredentials,
+  offReason,
   onOpenChange,
 }: Props) {
   if (connection?.auth_provider === "microsoft_365_copilot") {
@@ -60,6 +64,7 @@ export function ManageConnectionDialog({
     <ChatGPTConnectionDialog
       connection={connection}
       credential={credential}
+      offReason={offReason}
       onOpenChange={onOpenChange}
     />
   );
@@ -166,6 +171,7 @@ function GrokConnectionDialog({
 function ChatGPTConnectionDialog({
   connection,
   credential,
+  offReason,
   onOpenChange,
 }: Props) {
   const credentialId = connection?.credential_id ?? null;
@@ -284,15 +290,17 @@ function ChatGPTConnectionDialog({
             </Text>
 
             <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:justify-end">
-              <Button
-                variant="secondary"
-                size="small"
-                onClick={connect}
-                loading={isReconnecting}
-                disabled={isDisconnecting}
-              >
-                Reconnect
-              </Button>
+              <ReadOnlyReasonTooltip reason={offReason}>
+                <Button
+                  variant="secondary"
+                  size="small"
+                  onClick={connect}
+                  loading={isReconnecting}
+                  disabled={isDisconnecting || offReason !== null}
+                >
+                  Reconnect
+                </Button>
+              </ReadOnlyReasonTooltip>
               <Button
                 variant="destructive"
                 size="small"

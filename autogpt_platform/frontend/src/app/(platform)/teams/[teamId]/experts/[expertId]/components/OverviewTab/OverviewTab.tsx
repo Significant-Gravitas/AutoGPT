@@ -17,25 +17,29 @@ import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
 import { describeSpentTile } from "../../helpers";
 import { useTeamRoutines } from "../../useTeamRoutines";
-import type { TeamExpertTab } from "../../useTeamExpertTab";
+import type { useTeamExpertTab } from "../../useTeamExpertTab";
 import { describeRoutineTile } from "../RoutinesTab/helpers";
+import { LatestRuns, RunsTile } from "./RunsOverview";
 import { useOverviewLine } from "./useOverviewLine";
+import { WorksWith } from "./WorksWith";
 
 interface Props {
   expert: TeamExpert;
   team: TeamResponse;
+  orgName: string;
   canManage: boolean;
   /** Null when it isn't known. */
   limitsUsed: TeamExpertLimitsUsed | null;
   onReadSoul: () => void;
   /** Left out for somebody outside the team, who has no tabs. */
-  onOpenTab?: (tab: TeamExpertTab) => void;
+  onOpenTab?: ReturnType<typeof useTeamExpertTab>["openTab"];
 }
 
 /** What the expert says of itself, and who brought it or who to ask. */
 export function OverviewTab({
   expert,
   team,
+  orgName,
   canManage,
   limitsUsed,
   onReadSoul,
@@ -82,15 +86,30 @@ export function OverviewTab({
         ) : null}
       </div>
       {onOpenTab ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <RoutinesTile expert={expert} onOpen={() => onOpenTab("routines")} />
-          <StatTile
-            label="Spent this week"
-            icon={CoinsDollarIcon}
-            {...describeSpentTile(expert.budgets, limitsUsed)}
-            onOpen={() => onOpenTab("limits")}
-          />
-        </div>
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <RoutinesTile
+              expert={expert}
+              onOpen={() => onOpenTab("routines")}
+            />
+            <RunsTile expert={expert} onOpenTab={onOpenTab} />
+            <StatTile
+              label="Spent this week"
+              icon={CoinsDollarIcon}
+              {...describeSpentTile(expert.budgets, limitsUsed)}
+              onOpen={() => onOpenTab("limits")}
+            />
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <LatestRuns expert={expert} onOpenTab={onOpenTab} />
+            <WorksWith
+              expert={expert}
+              orgName={orgName}
+              teamName={team.name}
+              onOpenTab={onOpenTab}
+            />
+          </div>
+        </>
       ) : null}
     </div>
   );

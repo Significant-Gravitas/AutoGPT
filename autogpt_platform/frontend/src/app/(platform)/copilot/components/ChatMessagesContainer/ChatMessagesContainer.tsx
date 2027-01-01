@@ -20,7 +20,7 @@ import { useStickToBottomContext } from "use-stick-to-bottom";
 import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
-import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
+import { ChatReviews } from "../CopilotPendingReviews/ChatReviews";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
@@ -63,6 +63,8 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import { useChatExtras } from "../../useChatExtras";
+import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
@@ -330,6 +332,7 @@ export function ChatMessagesContainer({
     ownOrganizationId === undefined
       ? surroundingScope
       : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
+  const { voiceOffReason } = useChatExtras(organizationId);
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
@@ -678,16 +681,9 @@ export function ChatMessagesContainer({
               </MessageContent>
             </Message>
           )}
-          {!readOnly && reviewTargets.runs.length > 0 && (
-            <CopilotPendingReviews
+          {!readOnly && (
+            <ChatReviews
               runs={reviewTargets.runs}
-              hasPlanLine={hasPlanLine}
-              organizationId={organizationId}
-              teamId={teamId}
-            />
-          )}
-          {!readOnly && sessionID && (
-            <CopilotPendingReviews
               chatSessionId={sessionID}
               hasPlanLine={hasPlanLine}
               organizationId={organizationId}
@@ -746,11 +742,14 @@ export function ChatMessagesContainer({
 
   // Every chat surface renders through here, so the pending-answer state
   // (clarifying questions, a hire's onboarding, held calls) lives here too
-  // instead of in each host. Read-only viewers receive saved answers only.
+  // instead of in each host, and so does why the server reads nothing aloud.
+  // Read-only viewers receive saved answers only.
   return (
-    <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
-      {thread}
-    </PendingAnswerContexts>
+    <VoiceOffReasonContext value={voiceOffReason}>
+      <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
+        {thread}
+      </PendingAnswerContexts>
+    </VoiceOffReasonContext>
   );
 }
 

@@ -63,6 +63,7 @@ import type { AutopilotMode } from "../../autopilotModeStore";
 import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSelector/AutopilotModeSelector";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatExtras } from "../../useChatExtras";
 import { useChatPlan } from "../../useChatPlan";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
@@ -377,6 +378,7 @@ export const ChatContainer = ({
     isReconnecting,
     isFinishProbing,
     sessionId,
+    organizationId: sessionOrganizationId,
     silenceTimeoutMs,
     onSend: guardedOnSend,
   });
@@ -400,14 +402,21 @@ export const ChatContainer = ({
   const downloadVoiceUtterance = useStableCallback(
     voice.downloadFailedUtterance,
   );
+  const { uploadOffReason, voiceOffReason } = useChatExtras(
+    sessionOrganizationId ?? null,
+  );
   const isVoiceModeDisabled =
     isInputDisabled || isSendLocked || voice.isStarting;
   const voiceMode = useMemo(
     () =>
       isVoiceModeEnabled
-        ? { onStart: toggleVoice, disabled: isVoiceModeDisabled }
+        ? {
+            onStart: toggleVoice,
+            disabled: isVoiceModeDisabled,
+            offReason: voiceOffReason,
+          }
         : undefined,
-    [isVoiceModeEnabled, toggleVoice, isVoiceModeDisabled],
+    [isVoiceModeEnabled, toggleVoice, isVoiceModeDisabled, voiceOffReason],
   );
   const voiceBar = useMemo(
     () =>
@@ -760,6 +769,7 @@ export const ChatContainer = ({
                               modeSelector={modeSelector}
                               expertName={expertIdentity?.name ?? null}
                               assistantName={expertIdentity?.name ?? null}
+                              uploadOffReason={uploadOffReason}
                               voiceMode={voiceMode}
                               voiceBar={voiceBar}
                             />

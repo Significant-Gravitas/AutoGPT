@@ -59,61 +59,55 @@ export function organizationRefusalMessage(status: number, body: unknown) {
 }
 
 /**
- * Asked as a request goes out: whether a refusal of it may close the
- * organization it names. Not while another one is open: the person can be
- * back in this one, and have it open, before the answer comes. Before any is
- * open, the first requests name the one that opens.
+ * Called as a request from the browser goes out, with the organization and team
+ * it names; gives back what handles a refusal of it. When the server no longer
+ * lets the caller act in that organization and it is the open one, the personal
+ * one opens in its place at once, before the request's caller sees the error: a
+ * retry, a poll or a refetch goes out there, never to the organization again.
+ * When it no longer lets them act in that team and it is the open one, the
+ * organization's home opens in its place the same way.
+ *
+ * A request that went out while another organization was open closes nothing:
+ * the person can be back in this one, and have it open, before the answer
+ * comes. Before any is open, the first requests name the one that opens.
  */
-export function isSentFromOpenOrganization(orgID: string | undefined) {
-  const { activeOrgID } = useOrgTeamStore.getState();
-  return activeOrgID === null || activeOrgID === orgID;
-}
-
-/**
- * A refused request from the browser, with the organization and team it
- * named. When the server no longer lets the caller act in that organization
- * and it is the open one, the personal one opens in its place at once, before
- * the request's caller sees the error: a retry, a poll or a refetch goes out
- * there, never to the organization again. When it no longer lets them act in
- * that team and it is the open one, the organization's home opens in its
- * place the same way.
- */
-export function handleRefusedScope(
-  status: number,
-  body: unknown,
-  orgID: string | undefined,
-  teamID?: string,
+export function watchForRefusal(
+  orgID: string | null | undefined,
+  teamID?: string | null,
 ) {
-  if (!orgID) return;
-  const reason = lostOrganizationReason(status, body);
-  if (reason) {
-    useOrgTeamStore.getState().loseOrg(orgID, reason === "deleted");
-  } else if (teamID && isLostTeamResponse(status, body)) {
-    useOrgTeamStore.getState().loseTeam(orgID, teamID);
-  }
+  const { activeOrgID } = useOrgTeamStore.getState();
+  const isFromOpen = activeOrgID === null || activeOrgID === orgID;
+
+  return function handleRefusedScope(status: number, body: unknown) {
+    if (!orgID || !isFromOpen) return;
+    const reason = lostOrganizationReason(status, body);
+    if (reason) {
+      useOrgTeamStore.getState().loseOrg(orgID, reason === "deleted");
+    } else if (teamID && isLostTeamResponse(status, body)) {
+      useOrgTeamStore.getState().loseTeam(orgID, teamID);
+    }
+  };
 }
 
 /**
  * `fetch` with the API client's handling of a refused request
- * (`handleRefusedScope`), for requests made outside it, such as a
- * chat's stream: the organization and team refused are the ones the request
- * named.
+ * (`watchForRefusal`), for requests made outside it, such as a chat's stream:
+ * the organization and team refused are the ones the request named.
  */
 export function withRefusedScopeHandling(inner: typeof fetch): typeof fetch {
   return async (input, init) => {
+    const sent = new Headers(init?.headers);
+    const handleRefusedScope = watchForRefusal(
+      sent.get(ORG_HEADER_NAME),
+      sent.get(TEAM_HEADER_NAME),
+    );
     const response = await inner(input, init);
     if (response.status === 403) {
       const body: unknown = await response
         .clone()
         .json()
         .catch(() => null);
-      const sent = new Headers(init?.headers);
-      handleRefusedScope(
-        response.status,
-        body,
-        sent.get(ORG_HEADER_NAME) ?? undefined,
-        sent.get(TEAM_HEADER_NAME) ?? undefined,
-      );
+      handleRefusedScope(response.status, body);
     }
     return response;
   };

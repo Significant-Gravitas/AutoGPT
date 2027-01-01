@@ -49,7 +49,7 @@ export function planStatus(overrides: Partial<OrgPlanStatus>): OrgPlanStatus {
 }
 
 // The plan itself, as the server says it beside *status*.
-function planOf(status: OrgPlanStatus): OrgPlanResponse {
+export function planOf(status: OrgPlanStatus): OrgPlanResponse {
   const hasEnded = status.state === "ended" || status.state === "grace";
   return {
     org_id: status.org_id,
@@ -98,9 +98,6 @@ export function workInAcme(
     ),
   );
 }
-
-export const READ_ONLY_REASON =
-  "Acme's plan ended on Jan 15. Workflows and chats are read-only until it's renewed.";
 
 // Shows the plan state the app has read, so a test can wait until it is known
 // before saying something is not shown, stays on, or was never asked:

@@ -88,7 +88,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // another chat, or the page unmounts, comes back with the next chat of the
   // same memory, which says why when it does. A closed panel shows no chat,
   // and opening it again starts a new one, so it sends into none.
-  const { onSend, queuedMessages } = useBuilderChatSend({
+  const { onSend, pendingSend, queuedMessages } = useBuilderChatSend({
     tenantScope: { organizationId: organizationID, teamId: null },
     sessionId: isOpen ? sessionId : null,
     status,
@@ -198,6 +198,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     error,
     stop,
     onSend,
+    pendingSend,
     followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,

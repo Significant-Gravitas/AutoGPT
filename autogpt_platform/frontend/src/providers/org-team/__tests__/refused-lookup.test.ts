@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { watchForRefusal } from "@/services/org-team/lost-organization";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { handleRefusedLookup } from "../helpers";
@@ -30,8 +31,7 @@ describe("a refused workspace lookup", () => {
   it("opens the organization's home in place of the team it named, when that team is lost", async () => {
     const accountRefused = await handleRefusedLookup(
       refusal(LOST_TEAM),
-      "org-acme",
-      "team-squad",
+      watchForRefusal("org-acme", "team-squad"),
     );
 
     expect(accountRefused).toBe(false);
@@ -42,7 +42,10 @@ describe("a refused workspace lookup", () => {
   });
 
   it("leaves the open team alone when the lookup named none", async () => {
-    await handleRefusedLookup(refusal(LOST_TEAM), "org-acme", "");
+    await handleRefusedLookup(
+      refusal(LOST_TEAM),
+      watchForRefusal("org-acme", ""),
+    );
 
     expect(useOrgTeamStore.getState()).toMatchObject({
       activeOrgID: "org-acme",

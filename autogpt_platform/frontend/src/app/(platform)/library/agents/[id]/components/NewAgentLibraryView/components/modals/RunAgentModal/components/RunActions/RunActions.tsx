@@ -1,6 +1,6 @@
 import React from "react";
 import { Button } from "@/components/atoms/Button/Button";
-import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { RunVariant } from "../../useAgentRunModal";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";

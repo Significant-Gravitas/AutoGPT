@@ -13,9 +13,10 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { RunPlaceProvider } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useEffect, useRef, useState } from "react";
-import { ReadOnlyReasonTooltip } from "../../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
 import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
 import { shouldShowSafetyPopup } from "./components/AIAgentSafetyPopup/helpers";
@@ -53,7 +54,19 @@ interface Props {
 
 const NO_FIELDS_TO_PICK: Record<string, string> = {};
 
-export function RunAgentModal({
+export function RunAgentModal(props: Props) {
+  return (
+    <RunPlaceProvider
+      organizationID={props.agent.organization_id}
+      teamID={props.agent.team_id}
+      trigger={props.agent.trigger_setup_info}
+    >
+      <RunAgentForm {...props} />
+    </RunPlaceProvider>
+  );
+}
+
+function RunAgentForm({
   triggerSlot,
   agent,
   initialInputValues,

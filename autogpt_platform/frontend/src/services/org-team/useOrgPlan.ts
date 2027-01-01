@@ -10,8 +10,7 @@ import { useOrgTeamStore } from "./store";
 // A team organization's plan, not the person's own: the active one's, or
 // `organizationOverride`'s, such as the one a workflow belongs to. A personal
 // organization has none and never asks. Asked again at the plan's next boundary,
-// and every few minutes for a change staff make, as useOrgPlanStatus asks for the
-// banner.
+// and every few minutes for a change staff make, as useOrgPlanStatus asks.
 export function useOrgPlan(organizationOverride?: string | null) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const organizationID =

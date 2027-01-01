@@ -8,16 +8,25 @@ from backend.copilot.scheduled_chats.notices import (
     BILLING_PATH,
     INTEGRATIONS_PATH,
     NOTICE_METADATA_KIND,
+    PlanOrganization,
     notice_message_id,
+    plan_organization,
     post_notice,
     schedule_title,
     skip_notice,
 )
 from backend.copilot.turn_queue import TurnRefusal
+from backend.data.org_plan import OrgPlanSnapshot
+from backend.util.testing import DroppedCancel
 
+_NOTICES = "backend.copilot.scheduled_chats.notices"
+_ENTITLEMENT = "backend.data.entitlement"
 _NOW = datetime(2026, 10, 11, 14, 9, tzinfo=timezone.utc)
 _MIDNIGHT = datetime(2026, 10, 12, tzinfo=timezone.utc)
 _MONDAY = datetime(2026, 10, 12, tzinfo=timezone.utc)
+
+_ENDED = TurnRefusal(reason="'s plan has ended", kind="plan_ended")
+_UNREAD = PlanOrganization(certain=False)
 
 
 def _usage(window: str, resets_at: datetime | None = _MIDNIGHT) -> TurnRefusal:
@@ -194,6 +203,165 @@ def test_no_plan_offers_a_plan(refusal, headline):
     assert [(a.label, a.href) for a in notice.actions] == [
         ("Choose a plan", BILLING_PATH)
     ]
+
+
+@pytest.mark.parametrize(
+    ("run", "organization", "after"),
+    [
+        (
+            "recurring",
+            PlanOrganization(name="Acme"),
+            "Scheduled chats start again once Acme has a plan.",
+        ),
+        (
+            "dropped",
+            PlanOrganization(name="Acme"),
+            "Scheduled chats need a plan. Ask for it again once Acme has one.",
+        ),
+        (
+            "recurring",
+            PlanOrganization(),
+            "Scheduled chats start again once your organization has a plan.",
+        ),
+        (
+            "dropped",
+            PlanOrganization(),
+            "Scheduled chats need a plan. Ask for it again once your organization "
+            "has one.",
+        ),
+        (
+            "dropped",
+            None,
+            "Scheduled chats need a plan. Ask for it again once you have one.",
+        ),
+        (
+            "recurring",
+            _UNREAD,
+            "Scheduled chats start again once there is a plan.",
+        ),
+        (
+            "dropped",
+            _UNREAD,
+            "Scheduled chats need a plan. Ask for it again once there is one.",
+        ),
+    ],
+)
+def test_a_missing_plan_says_whose_and_what_to_do(run, organization, after):
+    notice = skip_notice(
+        TurnRefusal(reason="paywalled", kind="no_plan"),
+        title="Briefing",
+        now=_NOW,
+        run=run,
+        organization=organization,
+    )
+
+    assert notice is not None
+    assert notice.headline == "Skipped: scheduled chats need a plan"
+    assert notice.body == f"“Briefing” didn't run. {after}"
+
+
+@pytest.mark.parametrize(
+    ("personal", "name", "expected"),
+    [
+        (False, "Acme", PlanOrganization(name="Acme")),
+        (False, None, PlanOrganization()),
+        (False, RuntimeError("unreadable"), PlanOrganization()),
+        (True, "Ann's place", None),
+    ],
+    ids=["named", "no-name", "unreadable-name", "ones-own-place"],
+)
+@pytest.mark.asyncio
+async def test_the_organization_is_the_one_whose_plan_is_missing(
+    personal, name, expected
+):
+    refusal = TurnRefusal(reason="paywalled", kind="no_plan")
+    snapshot = OrgPlanSnapshot(
+        org_id="org-1", exists=True, is_personal=personal, is_live=True
+    )
+    members = MagicMock(query_org_name=AsyncMock(side_effect=[name]))
+    with (
+        patch(
+            f"{_ENTITLEMENT}.get_org_plan_snapshot", AsyncMock(return_value=snapshot)
+        ),
+        patch(f"{_NOTICES}.org_plan_db", return_value=members),
+    ):
+        assert await plan_organization(refusal, "org-1") == expected
+        # An ended plan is named once the chat has waited its days out.
+        members.query_org_name.side_effect = [name]
+        assert await plan_organization(_ENDED, "org-1") is None
+        assert await plan_organization(_ENDED, "org-1", run="waited_out") == expected
+        # A used-up limit isn't about a plan, so nothing is read for it.
+        assert await plan_organization(_usage("daily"), "org-1") is None
+        assert await plan_organization(refusal, None) is None
+    assert members.query_org_name.await_count == (0 if personal else 2)
+
+
+@pytest.mark.asyncio
+async def test_what_cant_be_read_isnt_called_an_organization():
+    with patch(
+        f"{_ENTITLEMENT}.get_org_plan_snapshot",
+        AsyncMock(side_effect=RuntimeError("unreadable")),
+    ):
+        refusal = TurnRefusal(reason="paywalled", kind="no_plan")
+        assert await plan_organization(refusal, "org-1") == _UNREAD
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_drops_the_time_limits_cancel_is_still_the_last(
+    monkeypatch,
+):
+    slow = DroppedCancel()
+    members = MagicMock(query_org_name=AsyncMock(return_value="Acme"))
+    monkeypatch.setattr(f"{_NOTICES}._ORGANIZATION_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(f"{_NOTICES}.team_org_snapshot", slow.call)
+    monkeypatch.setattr(f"{_NOTICES}.org_plan_db", lambda: members)
+
+    refusal = TurnRefusal(reason="paywalled", kind="no_plan")
+    assert await plan_organization(refusal, "org-1") == _UNREAD
+    assert slow.dropped
+    members.query_org_name.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("organization", "whose"),
+    [
+        (PlanOrganization(name="Acme"), "Acme's"),
+        (PlanOrganization(), "your organization's"),
+        (_UNREAD, "your organization's"),
+    ],
+)
+def test_a_chat_that_waited_out_the_renewal_is_told(organization, whose):
+    notice = skip_notice(
+        _ENDED, title="Briefing", now=_NOW, run="waited_out", organization=organization
+    )
+
+    assert notice is not None
+    assert notice.reason == "no_plan"
+    assert notice.headline == "Skipped: waited 90 days for the plan to be renewed"
+    assert notice.body == (
+        f"“Briefing” never ran. Ask for it again once {whose} plan is renewed."
+    )
+    assert [(a.label, a.href) for a in notice.actions] == [
+        ("Choose a plan", BILLING_PATH)
+    ]
+
+
+@pytest.mark.parametrize("run", ["recurring", "waits_for_reset", "dropped"])
+def test_nothing_else_is_told_about_an_ended_plan(run):
+    assert skip_notice(_ENDED, title="Briefing", now=_NOW, run=run) is None
+
+
+def test_a_single_chat_a_used_up_trial_stopped_says_what_to_do():
+    notice = skip_notice(
+        _usage("trial", _NOW), title="Briefing", now=_NOW, run="dropped"
+    )
+
+    assert notice is not None
+    assert notice.headline == "Skipped: your trial's usage limit is used up"
+    assert notice.body == (
+        "“Briefing” didn't run. Scheduled chats need a plan. Ask for it again once "
+        "you have one."
+    )
 
 
 def test_a_lost_chatgpt_connection_points_at_settings():

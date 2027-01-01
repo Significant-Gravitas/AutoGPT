@@ -32,16 +32,10 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   preOpenOAuthPopup: vi.fn(() => null),
-  OAUTH_ERROR_WINDOW_CLOSED: "Sign-in window was closed",
-  OAUTH_ERROR_FLOW_CANCELED: "OAuth flow was canceled",
-  OAUTH_ERROR_FLOW_TIMED_OUT: "OAuth flow timed out",
-  OAUTH_ERROR_POPUP_BLOCKED:
-    "Popup blocked — the sign-in window opened in a new tab instead. If you don't see it, allow popups for this site and retry.",
-  OAUTH_ERROR_POPUP_BLOCKED_NO_TAB:
-    "Popup blocked. Allow popups for this site and retry.",
 }));
 vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2InitiateOauthLoginForAnMcpServer: vi.fn(),
@@ -349,7 +343,7 @@ describe("CredentialsInput – OAuth flow", () => {
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Popup blocked" }),
+        expect.objectContaining({ title: "The sign-in opened in a new tab" }),
       ),
     );
     // The waiting modal must direct the user to the fallback tab instead of

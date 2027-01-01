@@ -5253,6 +5253,88 @@
       "submit_ci_job_input"
     ]
   },
+  "mcp_7shifts": {
+    "source": "https://developers.7shifts.com/docs/mcp-server",
+    "read": [
+      "fetch",
+      "get-endpoint",
+      "list-endpoints",
+      "search",
+      "search-endpoints"
+    ],
+    "external": [
+      "execute-request",
+      "send-feedback"
+    ]
+  },
+  "mcp_cisco_meraki": {
+    "source": "https://developer.cisco.com/meraki/api-v1/mcp-server/",
+    "read": [
+      "execute_api",
+      "semantic_search"
+    ]
+  },
+  "mcp_efax": {
+    "source": "https://www.efax.com/integrations/fax-api",
+    "read": [
+      "get-fax-content",
+      "get-fax-status",
+      "list-cover-pages",
+      "list-faxes"
+    ],
+    "irreversible": [
+      "send-fax"
+    ]
+  },
+  "mcp_ergo_next": {
+    "source": "https://www.nextinsurance.com/mcp/",
+    "external": [
+      "get_early_quote"
+    ]
+  },
+  "mcp_highergov": {
+    "source": "https://docs.highergov.com/import-and-export/highergov-mcp",
+    "read": [
+      "get_awardee_detail",
+      "get_opportunity_documents",
+      "search_awardees",
+      "search_federal_contracts",
+      "search_federal_grants",
+      "search_federal_idvs",
+      "search_federal_subcontracts",
+      "search_federal_subgrants",
+      "search_labor_pricing",
+      "search_nsn",
+      "search_opportunities",
+      "search_state_local_awards"
+    ]
+  },
+  "mcp_limble": {
+    "source": "https://help.limblecmms.com/en/articles/12902567-limble-mcp-user-setup-guide",
+    "read": [
+      "get_current_customer_info",
+      "get_tasks",
+      "help",
+      "list_mcp_tools"
+    ]
+  },
+  "mcp_stax": {
+    "source": "https://docs.staxpayments.com/docs/mcp",
+    "read": [
+      "Integrating-cnp-payment",
+      "Integrating-terminal-payment",
+      "Terminal-void-or-refund-routing",
+      "fetch",
+      "get-endpoint",
+      "get_application_status",
+      "list-endpoints",
+      "search",
+      "search-endpoints"
+    ],
+    "irreversible": [
+      "execute-request"
+    ]
+  },
   "mcp_buddy_punch": {
     "source": "https://docs.buddypunch.com/en/articles/15925391-how-to-connect-buddy-punch-to-claude-ai-assistant",
     "read": [
@@ -8057,6 +8139,54 @@
       "create_construction_estimate",
       "create_project",
       "update_project"
+    ]
+  },
+  "mcp_xero": {
+    "source": "https://developer.xero.com/documentation/guides/remote-mcp/overview/#tools",
+    "read": [
+      "get_connected_tenants",
+      "list_accounts",
+      "list_aged_payables_by_contact",
+      "list_aged_receivables_by_contact",
+      "list_bank_transactions",
+      "list_contacts",
+      "list_credit_notes",
+      "list_invoices",
+      "list_items",
+      "list_manual_journals",
+      "list_organisation_details",
+      "list_payments",
+      "list_profit_and_loss",
+      "list_quotes",
+      "list_report_balance_sheet",
+      "list_tax_rates",
+      "list_tracking_categories",
+      "list_trial_balance"
+    ],
+    "external": [
+      "create_contact",
+      "create_credit_note",
+      "create_invoice",
+      "create_item",
+      "create_quote",
+      "create_tracking_category",
+      "create_tracking_options",
+      "update_contact",
+      "update_credit_note",
+      "update_invoice",
+      "update_item",
+      "update_quote",
+      "update_tracking_category",
+      "update_tracking_options"
+    ],
+    "irreversible": [
+      "authorise_invoice",
+      "create_bank_transaction",
+      "create_manual_journal",
+      "create_payment",
+      "update_bank_transaction",
+      "update_manual_journal",
+      "void_invoice"
     ]
   }
 }

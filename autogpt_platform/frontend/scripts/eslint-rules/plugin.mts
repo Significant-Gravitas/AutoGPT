@@ -321,9 +321,86 @@ const noIsVisibleTimeout: Rule.RuleModule = {
   },
 };
 
+const EFFECTS = new Set([
+  "AssignmentExpression",
+  "AwaitExpression",
+  "CallExpression",
+  "ContinueStatement",
+  "ImportExpression",
+  "NewExpression",
+  "ReturnStatement",
+  "TSEnumDeclaration",
+  "TaggedTemplateExpression",
+  "ThrowStatement",
+  "UpdateExpression",
+  "YieldExpression",
+]);
+
+/** The first part of `tree` that has an effect, or leaves the case for good.
+ *  `break`, types and functions that are only declared don't. What a `const` or
+ *  `let` does is looked at only with `inDeclarations`. */
+function findEffect(tree: unknown, inDeclarations: boolean): Node | null {
+  if (Array.isArray(tree)) {
+    for (const part of tree) {
+      const effect = findEffect(part, inDeclarations);
+      if (effect) return effect;
+    }
+    return null;
+  }
+  if (typeof tree !== "object" || tree === null || !("type" in tree))
+    return null;
+  const node = tree as Node;
+  if (FUNCTION_TYPES.has(node.type)) return null;
+  if (EFFECTS.has(node.type)) return node;
+  if (node.type === "UnaryExpression" && node.operator === "delete")
+    return node;
+  if (
+    !inDeclarations &&
+    node.type === "VariableDeclaration" &&
+    node.kind !== "var"
+  )
+    return null;
+  const { parent: _parent, ...parts } = node;
+  return findEffect(Object.values(parts), inDeclarations);
+}
+
+/**
+ * The minifier of Next 15.5.28 (SWC) can drop a switch case that does nothing
+ * outside its `const` and `let` declarations, and with it what those do: when
+ * only empty cases follow and one of its variables is used in a declaration, its
+ * own included, as in `const message = toast({ onClick: () => message.dismiss()
+ * })`. Tests run the code unminified and pass. What exactly is dropped is the
+ * minifier's affair, so every such case is named. Drop this rule once it keeps
+ * them.
+ */
+const noDeclarationOnlyCase: Rule.RuleModule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Disallow a switch case that acts only in its declarations",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      SwitchCase(node) {
+        if (findEffect(node.consequent, false)) return;
+        const effect = findEffect(node.consequent, true);
+        if (!effect) return;
+        context.report({
+          node: effect,
+          message:
+            "All that this switch case does is inside a `const` or `let`, and the production build can drop such a case without a word. End it with `return`, `throw` or `continue`, or use the value in a statement after it. `break` doesn't help.",
+        });
+      },
+    };
+  },
+};
+
 const plugin = {
   meta: { name: "autogpt" },
   rules: {
+    "no-declaration-only-case": noDeclarationOnlyCase,
     "no-hookless-use-function": noHooklessUseFunction,
     "no-is-visible-timeout": noIsVisibleTimeout,
     "no-manual-memo": noManualMemo,

@@ -35,6 +35,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   asReadBy,
@@ -42,7 +43,6 @@ import {
   NICHOLAS,
   PEOPLE,
   planForMember,
-  planOf,
   SAM,
   TODAY,
 } from "../../../settings/billing/__tests__/org-billing-fixtures";
@@ -165,10 +165,15 @@ function lineWords() {
 describe("The line of a plan that has stopped", () => {
   it.each<[PlanLinePlace, boolean]>([
     ["page", true],
+    ["files", true],
+    ["skills", true],
+    ["memory", true],
+    ["submissions", true],
     ["chat", true],
     ["run", false],
     ["schedule", false],
     ["connect", false],
+    ["get", false],
     ["switches", false],
   ])("on a %s is read aloud by itself: %s", async (place, isRead) => {
     open({ plan: planForMember(ENDED), place });
@@ -234,6 +239,10 @@ describe("The line of a plan that has stopped", () => {
       "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed. Removing still works.",
     ],
     [
+      "get",
+      "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed.",
+    ],
+    [
       "switches",
       "Acme's plan ended on Dec 20, so nothing new can be turned on until it's renewed. Turning one off still works.",
     ],
@@ -244,6 +253,27 @@ describe("The line of a plan that has stopped", () => {
     expect(
       screen.getByText("Read-only until Acme's plan is renewed"),
     ).toBeDefined();
+  });
+
+  it.each<[PlanLinePlace, string]>([
+    ["files", "Files can be added"],
+    ["skills", "Skills can be added, changed and published"],
+    ["memory", "Skills can be changed"],
+    ["submissions", "Workflows can be submitted"],
+  ])("says what is off on a page of %s", async (place, canBe) => {
+    open({ plan: planForMember(NONE), place });
+    await waitFor(() =>
+      expect(lineWords()).toBe(
+        `Acme has no plan yet. ${canBe} when it has one. Ask Nicholas`,
+      ),
+    );
+    cleanup();
+    open({ plan: planForMember(CANCELED), place });
+    await waitFor(() =>
+      expect(lineWords()).toBe(
+        `Acme's plan was canceled. ${canBe} again with a new plan. Ask Nicholas`,
+      ),
+    );
   });
 
   it.each([
@@ -534,7 +564,16 @@ describe("The line of a plan that has stopped", () => {
     expect(refused).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["connect", "switches", "chat"] as const)(
+  it.each([
+    "connect",
+    "get",
+    "switches",
+    "chat",
+    "files",
+    "skills",
+    "memory",
+    "submissions",
+  ] as const)(
     "by a %s doesn't ask what the reader's chats run on",
     async (place) => {
       const asked = vi.fn();
