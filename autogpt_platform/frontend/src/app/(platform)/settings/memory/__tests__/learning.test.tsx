@@ -313,7 +313,6 @@ describe("Settings memory page — learning", () => {
     expect(whatIsOff()).toEqual([
       "View my summary",
       "Forget a topic…",
-      "Keep current",
       "Apply change",
     ]);
     expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
@@ -322,7 +321,7 @@ describe("Settings memory page — learning", () => {
   it("says once that nothing can be decided where graph memory is off", async () => {
     vi.stubEnv("NEXT_PUBLIC_GRAPH_MEMORY", "disabled");
     await openInCompany("canceled");
-    expect(whatIsOff()).toEqual(["Keep current", "Apply change"]);
+    expect(whatIsOff()).toEqual(["Apply change"]);
     expect(
       screen.getAllByText(
         /^Acme's plan was canceled\. Skills can be changed again with a new plan\./,
@@ -398,7 +397,6 @@ describe("Settings memory page — learning", () => {
       [
         "Summary",
         [
-          "Keep current",
           "Apply change",
           "Apply edited alternative",
           "Edit skill",
@@ -424,7 +422,7 @@ describe("Settings memory page — learning", () => {
         /^Acme has no plan yet\. Skills can be changed when it has one\./,
       ),
     ).toBeDefined();
-    expect(whatIsOff()).toEqual(["Keep current", "Apply change"]);
+    expect(whatIsOff()).toEqual(["Apply change"]);
   });
 
   it("opens a personal skill's exact version from history and restores it without an expert id", async () => {
