@@ -1,5 +1,8 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { Key, storage } from "@/services/storage/local-storage";
 import { render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
@@ -56,7 +59,13 @@ function startOnMachine() {
 describe("ExecutionTargetPicker with saved projects", () => {
   beforeEach(() => {
     storage.set(Key.COPILOT_LOCAL_PC_WARNING_ACKED, "user-1");
+    // The flags are asked for once the session has loaded.
+    useAuthStore.setState({ user: null, isUserLoading: false });
     server.use(
+      getGetFeatureFlagsMockHandler({
+        flags: { [Flag.LOCAL_PC_PROJECTS]: true },
+        configured: true,
+      }),
       http.get(EXECUTORS_URL, () =>
         HttpResponse.json({ executors: [MACHINE] }),
       ),
@@ -79,12 +88,30 @@ describe("ExecutionTargetPicker with saved projects", () => {
     vi.restoreAllMocks();
   });
 
+  it("offers no projects with projects off", async () => {
+    server.use(
+      getGetFeatureFlagsMockHandler({
+        flags: { [Flag.LOCAL_PC_PROJECTS]: false },
+        configured: true,
+      }),
+    );
+    startOnMachine();
+    render(<ExecutionTargetPicker />);
+
+    expect(
+      await screen.findByRole("button", { name: "Choose folder" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Use a project" })).toBeNull();
+  });
+
   it("picks a project without choosing any folder", async () => {
     const user = userEvent.setup();
     startOnMachine();
     render(<ExecutionTargetPicker />);
 
-    await user.click(screen.getByRole("button", { name: "Use a project" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Use a project" }),
+    );
     await user.click(
       await screen.findByRole("menuitemradio", { name: /^Storefront/ }),
     );
@@ -108,7 +135,9 @@ describe("ExecutionTargetPicker with saved projects", () => {
     startOnMachine();
     render(<ExecutionTargetPicker />);
 
-    await user.click(screen.getByRole("button", { name: "Use a project" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Use a project" }),
+    );
 
     expect(
       await screen.findByRole("menuitemradio", { name: /^Storefront/ }),
@@ -163,7 +192,9 @@ describe("ExecutionTargetPicker with saved projects", () => {
     startOnMachine();
     render(<ExecutionTargetPicker />);
 
-    await user.click(screen.getByRole("button", { name: "Use a project" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Use a project" }),
+    );
     const retry = await screen.findByRole("menuitem", { name: "Retry" });
     retry.focus();
     await user.keyboard("{Enter}");

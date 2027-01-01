@@ -37,7 +37,7 @@ export const MEMBERS: SettingsNavItem = {
   Icon: UserMultiple02Icon,
 };
 
-// Only with Local PC on.
+// Only with Local PC and projects on.
 export const PROJECTS: SettingsNavItem = {
   label: "Projects",
   href: "/settings/projects",

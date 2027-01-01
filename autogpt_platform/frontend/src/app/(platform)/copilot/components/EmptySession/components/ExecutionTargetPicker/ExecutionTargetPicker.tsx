@@ -93,7 +93,8 @@ export function ExecutionTargetPicker() {
               aria-hidden="true"
               className="h-4 w-px shrink-0 bg-separator"
             />
-            {chosen ? (
+            {/* A project already chosen keeps its menu, to be dropped by. */}
+            {chosen && (picker.isProjectsEnabled || projectID) ? (
               <ProjectMenu
                 projects={picker.projects}
                 chosenID={projectID}

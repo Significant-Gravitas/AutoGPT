@@ -29,11 +29,13 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
   const org = isInOrganization ? active : null;
   const { data: profile } = useOwnProfile();
   const isLocalPcEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
+  const isProjectsFlagOn = useGetFlag(Flag.LOCAL_PC_PROJECTS);
+  const hasProjects = isLocalPcEnabled && isProjectsFlagOn;
 
   function withActive(items: SectionNavLink[]) {
     return items
       .filter((item) => item.href !== BILLING.href || isBillingEnabled)
-      .filter((item) => item.href !== PROJECTS.href || isLocalPcEnabled)
+      .filter((item) => item.href !== PROJECTS.href || hasProjects)
       .map((item) => ({
         ...item,
         isActive: matchesRoute(pathname, item.href),

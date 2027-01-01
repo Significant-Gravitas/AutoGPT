@@ -19,6 +19,7 @@ const defaultFlags = {
   [Flag.MARKETPLACE_SEARCH_TERMS]: DEFAULT_SEARCH_TERMS,
   [Flag.CHAT_MODE_OPTION]: false,
   [Flag.LOCAL_PC_EXECUTOR]: false,
+  [Flag.LOCAL_PC_PROJECTS]: false,
   [Flag.WORKFLOW_RECORDING]: false,
   [Flag.GENERIC_TRIGGER_AGENTS]: false,
   [Flag.CHAT_WORKSPACE_FILES]: false,
@@ -75,6 +76,8 @@ function readEnvOverride(flag: Flag): string | undefined {
       return process.env.NEXT_PUBLIC_FORCE_FLAG_CHAT_MODE_OPTION;
     case Flag.LOCAL_PC_EXECUTOR:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_LOCAL_PC_EXECUTOR;
+    case Flag.LOCAL_PC_PROJECTS:
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_LOCAL_PC_PROJECTS;
     case Flag.WORKFLOW_RECORDING:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_WORKFLOW_RECORDING;
     case Flag.GENERIC_TRIGGER_AGENTS:

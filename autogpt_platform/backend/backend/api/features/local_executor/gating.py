@@ -13,6 +13,13 @@ async def is_local_executor_enabled(user_id: str) -> bool:
     return await is_feature_enabled(Flag.LOCAL_PC_EXECUTOR, user_id, default=False)
 
 
+async def is_local_projects_enabled(user_id: str) -> bool:
+    """Whether this user may keep projects and start chats from them."""
+    return await is_local_executor_enabled(user_id) and await is_feature_enabled(
+        Flag.LOCAL_PC_PROJECTS, user_id, default=False
+    )
+
+
 async def local_executor_turned_off(user_id: str) -> bool:
     """Whether the rollout flag has turned the Local PC executor off for this
     user, for a connection opened while it was on. A flag read that fails

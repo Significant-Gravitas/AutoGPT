@@ -10,6 +10,7 @@ import pytest_mock
 from fastapi import HTTPException
 
 from backend.api.features.chat import routes as chat_routes
+from backend.api.features.local_executor import gating
 from backend.api.features.local_executor import routes as executor_routes
 from backend.copilot import local_projects
 from backend.copilot.local_projects import LocalProject, LocalProjectInput
@@ -24,6 +25,7 @@ from backend.copilot.tools.local_pc_machine import (
     MachineSessionBinding,
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
+from backend.util.feature_flag import Flag
 
 FOLDERS = ["/work/api", "/work/web", "/work/docs"]
 
@@ -121,6 +123,7 @@ class _World:
         base = "backend.api.features.chat.routes."
         for name, value in {
             "is_local_executor_enabled": AsyncMock(return_value=True),
+            "is_local_projects_enabled": AsyncMock(return_value=True),
             "get_machine_presence": AsyncMock(return_value=self.presence),
             "attach_machine_session": AsyncMock(side_effect=_attach),
             "detach_machine_session": AsyncMock(side_effect=_detach),
@@ -558,7 +561,7 @@ class _Store:
             "get_project": _get,
             "update_project": _update,
             "delete_project": _delete,
-            "is_local_executor_enabled": AsyncMock(return_value=True),
+            "is_local_projects_enabled": AsyncMock(return_value=True),
         }.items():
             mocker.patch(base + name, value)
 
@@ -630,14 +633,59 @@ async def test_settings_routes_follow_the_rollout_flag(
 ):
     _Store(mocker)
     mocker.patch(
-        "backend.api.features.local_executor.routes.is_local_executor_enabled",
+        "backend.api.features.local_executor.routes.is_local_projects_enabled",
+        AsyncMock(return_value=False),
+    )
+
+    for call in (
+        executor_routes.list_local_projects("user-1"),
+        executor_routes.create_local_project(_body(), "user-1"),
+        executor_routes.get_local_project("p1", "user-1"),
+        executor_routes.update_local_project("p1", _body(), "user-1"),
+        executor_routes.delete_local_project("p1", "user-1"),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await call
+        assert refused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_project_does_not_start_a_chat_with_projects_off(
+    world: _World, mocker: pytest_mock.MockerFixture
+):
+    world.add_project()
+    mocker.patch(
+        "backend.api.features.chat.routes.is_local_projects_enabled",
         AsyncMock(return_value=False),
     )
 
     with pytest.raises(HTTPException) as refused:
-        await executor_routes.list_local_projects("user-1")
+        await world.start()
 
-    assert refused.value.status_code == 404
+    assert _code(refused.value) == "PROJECT_UNAVAILABLE"
+    assert world.attached == {}
+    assert world.rows == {}
+
+
+@pytest.mark.parametrize(
+    "on, enabled",
+    [
+        (set(), False),
+        ({Flag.LOCAL_PC_EXECUTOR}, False),
+        ({Flag.LOCAL_PC_PROJECTS}, False),
+        ({Flag.LOCAL_PC_EXECUTOR, Flag.LOCAL_PC_PROJECTS}, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_projects_need_local_pc_and_their_own_flag(
+    mocker: pytest_mock.MockerFixture, on: set[Flag], enabled: bool
+):
+    async def _is_on(flag, user_id, default=False):
+        return flag in on
+
+    mocker.patch.object(gating, "is_feature_enabled", side_effect=_is_on)
+
+    assert await gating.is_local_projects_enabled("user-1") is enabled
 
 
 @pytest.mark.asyncio

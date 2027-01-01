@@ -37,7 +37,10 @@ from backend.api.features.chat.removed_chat import (
     chat_removed_error,
 )
 from backend.api.features.experts import experts_db
-from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.gating import (
+    is_local_executor_enabled,
+    is_local_projects_enabled,
+)
 from backend.api.features.local_executor.organization import require_computers
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
@@ -953,6 +956,8 @@ async def _resolve_project_start(
     chat's project note, so the chat starts with the rest.
     """
     assert target.project_id is not None
+    if not await is_local_projects_enabled(user_id):
+        raise _project_unavailable("Projects aren't available on your account.")
     project = await get_project(user_id, target.project_id)
     if project is None:
         raise _project_unavailable("That project no longer exists.")

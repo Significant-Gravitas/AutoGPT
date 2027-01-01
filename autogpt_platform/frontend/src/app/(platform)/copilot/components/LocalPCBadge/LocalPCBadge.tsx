@@ -23,6 +23,7 @@ import {
 } from "../Projects/helpers";
 import { ProjectEditorDialog } from "../Projects/ProjectEditorDialog";
 import { useLocalProjects } from "../Projects/useLocalProjects";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useChatFolders } from "./useChatFolders";
 
 const PLATFORM_DISPLAY: Record<string, string> = {
@@ -51,6 +52,7 @@ export function LocalPCBadge({
 }: Props) {
   const chatFolders = useChatFolders({ sessionID, machineID });
   const projects = useLocalProjects(false);
+  const isProjectsEnabled = useGetFlag(Flag.LOCAL_PC_PROJECTS);
   // The draft is captured when the editor opens, so folders refreshing behind
   // it (a removal finishing) never reset what the person has typed.
   const [projectDraft, setProjectDraft] = useState<ProjectDraft | null>(null);
@@ -245,7 +247,7 @@ export function LocalPCBadge({
                   </div>
                 ) : null}
               </div>
-            ) : machineID ? (
+            ) : machineID && isProjectsEnabled ? (
               <Button
                 type="button"
                 variant="secondary"

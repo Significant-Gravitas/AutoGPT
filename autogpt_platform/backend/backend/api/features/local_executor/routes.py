@@ -14,6 +14,7 @@ from backend.api.features.local_executor.consent import set_computer_use_consent
 from backend.api.features.local_executor.gating import (
     is_computer_use_enabled,
     is_local_executor_enabled,
+    is_local_projects_enabled,
     is_workflow_recording_enabled,
     local_executor_turned_off,
 )
@@ -407,7 +408,7 @@ async def list_local_projects(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> list[LocalProject]:
     """This user's saved projects."""
-    await _require_local_executor_enabled(user_id)
+    await _require_local_projects_enabled(user_id)
     return await list_projects(user_id)
 
 
@@ -423,7 +424,7 @@ async def create_local_project(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> LocalProject:
     """Save folders and environments to pick when starting a conversation."""
-    await _require_local_executor_enabled(user_id)
+    await _require_local_projects_enabled(user_id)
     try:
         return await create_project(user_id, body)
     except TooManyProjectsError as exc:
@@ -441,7 +442,7 @@ async def get_local_project(
     project_id: ProjectID,
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> LocalProject:
-    await _require_local_executor_enabled(user_id)
+    await _require_local_projects_enabled(user_id)
     return _found(await get_project(user_id, project_id))
 
 
@@ -457,7 +458,7 @@ async def update_local_project(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> LocalProject:
     """Change a project. Conversations already running keep what they had."""
-    await _require_local_executor_enabled(user_id)
+    await _require_local_projects_enabled(user_id)
     return _found(await update_project(user_id, project_id, body))
 
 
@@ -470,7 +471,7 @@ async def delete_local_project(
     project_id: ProjectID,
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> None:
-    await _require_local_executor_enabled(user_id)
+    await _require_local_projects_enabled(user_id)
     if not await delete_project(user_id, project_id):
         raise _project_not_found()
 
@@ -709,6 +710,14 @@ def _told(refusal: OrganizationRefusedError) -> OrganizationRefusal:
         ),
         message=refusal.message,
     )
+
+
+async def _require_local_projects_enabled(user_id: str) -> None:
+    if not await is_local_projects_enabled(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Projects are not enabled",
+        )
 
 
 async def _require_local_executor_enabled(user_id: str) -> None:

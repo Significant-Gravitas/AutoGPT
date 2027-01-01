@@ -297,7 +297,10 @@ describe("LocalPCBadge and the Local PC rollout", () => {
 
 describe("LocalPCBadge and saved projects", () => {
   beforeEach(() => {
-    serveRolloutFlag({ [Flag.LOCAL_PC_EXECUTOR]: true });
+    serveRolloutFlag({
+      [Flag.LOCAL_PC_EXECUTOR]: true,
+      [Flag.LOCAL_PC_PROJECTS]: true,
+    });
     server.use(
       getGetExperimentalGetSessionExecutorMockHandler200({
         kind: "none",
@@ -355,6 +358,29 @@ describe("LocalPCBadge and saved projects", () => {
     await vi.waitFor(() =>
       expect(screen.queryByRole("button", { name: "Save project" })).toBeNull(),
     );
+  });
+
+  test("offers no project to save with projects off", async () => {
+    const user = userEvent.setup();
+    serveRolloutFlag({
+      [Flag.LOCAL_PC_EXECUTOR]: true,
+      [Flag.LOCAL_PC_PROJECTS]: false,
+    });
+    render(
+      <LocalPCBadge
+        sessionID={SESSION_ID}
+        machineID="machine-1"
+        allowedRoot="/work/api"
+      />,
+    );
+
+    await openDetails(user);
+
+    expect(
+      screen.queryByRole("button", {
+        name: "Save these folders as a project",
+      }),
+    ).toBeNull();
   });
 
   test("names the chat's project and the folders it started without", async () => {

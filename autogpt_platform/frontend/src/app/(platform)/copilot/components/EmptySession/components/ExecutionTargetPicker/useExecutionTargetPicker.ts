@@ -7,6 +7,7 @@ import {
   MAX_CHAT_FOLDERS,
   useCopilotUIStore,
 } from "@/app/(platform)/copilot/store";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useEffect, useState } from "react";
 import { projectsForMachine } from "../../../Projects/helpers";
 import { useLocalProjects } from "../../../Projects/useLocalProjects";
@@ -79,6 +80,7 @@ export function useExecutionTargetPicker() {
   // Asked for only when the person opens the project menu, so a chat that
   // never uses projects never asks for them.
   const [isProjectMenuOpen, setProjectMenuOpen] = useState(false);
+  const isProjectsEnabled = useGetFlag(Flag.LOCAL_PC_PROJECTS);
   const savedProjects = useLocalProjects(isLocal && isProjectMenuOpen);
   const projects = projectsForMachine(
     savedProjects.projects,
@@ -266,6 +268,7 @@ export function useExecutionTargetPicker() {
     selectProject,
     clearProject,
     projects,
+    isProjectsEnabled,
     setProjectMenuOpen,
     isLoadingProjects: savedProjects.isLoading,
     isProjectsError: savedProjects.isError,

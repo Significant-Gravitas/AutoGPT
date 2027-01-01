@@ -7,7 +7,8 @@ import { Flag } from "@/services/feature-flags/use-get-flag";
 import { render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { Component, type ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsProjectsPage from "../page";
 
 const EXECUTORS_URL = "http://localhost:3000/api/proxy/api/copilot/executors";
@@ -54,13 +55,31 @@ async function readInput(request: Request) {
   return input;
 }
 
+class ShowsThrownError extends Component<
+  { children: ReactNode },
+  { message: string | null }
+> {
+  state = { message: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { message: error.message };
+  }
+
+  render() {
+    return this.state.message ?? this.props.children;
+  }
+}
+
 describe("Settings > Projects", () => {
   beforeEach(() => {
     saved = [];
     sent = [];
     server.use(
       getGetFeatureFlagsMockHandler({
-        flags: { [Flag.LOCAL_PC_EXECUTOR]: true },
+        flags: {
+          [Flag.LOCAL_PC_EXECUTOR]: true,
+          [Flag.LOCAL_PC_PROJECTS]: true,
+        },
         configured: true,
       }),
       http.get(EXECUTORS_URL, () =>
@@ -82,6 +101,28 @@ describe("Settings > Projects", () => {
         return new HttpResponse(null, { status: 204 });
       }),
     );
+  });
+
+  it("is not found with projects off", async () => {
+    server.use(
+      getGetFeatureFlagsMockHandler({
+        flags: {
+          [Flag.LOCAL_PC_EXECUTOR]: true,
+          [Flag.LOCAL_PC_PROJECTS]: false,
+        },
+        configured: true,
+      }),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <ShowsThrownError>
+        <SettingsProjectsPage />
+      </ShowsThrownError>,
+    );
+
+    expect(
+      await screen.findByText("NEXT_HTTP_ERROR_FALLBACK;404"),
+    ).toBeDefined();
   });
 
   it("saves a new project with its folders and an environment", async () => {

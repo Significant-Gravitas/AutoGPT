@@ -203,8 +203,8 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/settings/projects": {
     reason:
-      "Projects: only a person with Local PC on has the page, and anyone else gets the not-found page. The crawl's people have the flag off.",
-    onlyWithFlag: "local-pc-executor",
+      "Projects: only a person with Local PC and projects on has the page, and anyone else gets the not-found page. The crawl's people have the flags off.",
+    onlyWithFlag: "local-pc-projects",
   },
   "/settings/spend": {
     reason:
