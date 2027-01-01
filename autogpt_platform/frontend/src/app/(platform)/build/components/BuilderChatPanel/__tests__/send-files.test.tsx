@@ -1,0 +1,194 @@
+import type { ChatStatus, UIMessage } from "ai";
+import { useState } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
+
+import { useBuilderChatSend } from "../useBuilderChatSend";
+
+// A file attached in the builder's chat goes out with its message, or comes
+// back with a word.
+
+const uploadFileDirect = vi.hoisted(() => vi.fn());
+const toast = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/direct-upload", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/direct-upload")>()),
+  uploadFileDirect,
+}));
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  toast,
+}));
+
+const SCOPE = { organizationId: "org-acme", teamId: "team-design" };
+const PRICES = new File(["x"], "prices.pdf", { type: "application/pdf" });
+const UPLOADED = {
+  file_id: "file-1",
+  name: "prices.pdf",
+  mime_type: "application/pdf",
+};
+const WORKSPACE_FILE = {
+  kind: "workspace" as const,
+  fileId: "file-2",
+  name: "notes.txt",
+  mimeType: "text/plain",
+};
+
+interface StreamState {
+  sessionId: string | null;
+  status: ChatStatus;
+  isFinishProbing: boolean;
+}
+
+const sendMessage = vi.fn();
+
+function renderChat(initial: Partial<StreamState> = {}) {
+  let stream: StreamState = {
+    sessionId: "session-1",
+    status: "ready",
+    isFinishProbing: false,
+    ...initial,
+  };
+  const view = renderHook(
+    (props: StreamState) => {
+      const [messages, setMessages] = useState<UIMessage[]>([]);
+      return useBuilderChatSend({
+        ...props,
+        isReconnecting: false,
+        tenantScope: SCOPE,
+        messages,
+        setMessages,
+        sendMessage,
+      });
+    },
+    { initialProps: stream },
+  );
+  return {
+    chat: () => view.result.current,
+    update(next: Partial<StreamState>) {
+      stream = { ...stream, ...next };
+      view.rerender(stream);
+    },
+    unmount: view.unmount,
+    send(
+      ...message: Parameters<ReturnType<typeof useBuilderChatSend>["onSend"]>
+    ) {
+      let sent!: Promise<void>;
+      act(() => {
+        sent = view.result.current.onSend(...message);
+      });
+      return sent;
+    },
+  };
+}
+
+beforeEach(() => {
+  uploadFileDirect.mockResolvedValue(UPLOADED);
+  useCopilotUIStore.getState().clearRecoveredDraft();
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  window.sessionStorage.clear();
+});
+
+it("uploads the file where the workflow is, and sends it with the message", async () => {
+  const view = renderChat();
+  const sent = view.send("Use these prices", [PRICES]);
+
+  await waitFor(() =>
+    expect(view.chat().pendingSend).toMatchObject({
+      text: "Use these prices",
+      attachments: [{ name: "prices.pdf", isUploading: true }],
+    }),
+  );
+  await act(() => sent);
+
+  expect(uploadFileDirect).toHaveBeenCalledWith(PRICES, "session-1", SCOPE);
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  expect(sendMessage.mock.calls[0][0]).toMatchObject({
+    text: "Use these prices",
+    files: [{ type: "file", filename: "prices.pdf" }],
+  });
+  expect(view.chat().pendingSend).toBeNull();
+});
+
+it.each([
+  ["a file without a word", "", [PRICES], [], "prices.pdf"],
+  ["a file of the workspace", "Read it", [], [WORKSPACE_FILE], "notes.txt"],
+])("sends %s", async (_, text, files, workspaceFiles, filename) => {
+  const view = renderChat();
+  await act(() => view.send(text, files, workspaceFiles));
+
+  expect(sendMessage.mock.calls[0][0]).toMatchObject({ files: [{ filename }] });
+});
+
+it("waits until the last answer has settled", async () => {
+  const view = renderChat({ isFinishProbing: true });
+  const sent = view.send("Use these prices", [PRICES]);
+  await waitFor(() => expect(uploadFileDirect).toHaveBeenCalled());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(sendMessage).not.toHaveBeenCalled();
+
+  view.update({ isFinishProbing: false });
+  await act(() => sent);
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it("fails aloud when nothing could be uploaded, for the composer to put it back", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  uploadFileDirect.mockRejectedValue(new Error("offline"));
+  const view = renderChat();
+
+  await act(() => expect(view.send("Prices", [PRICES])).rejects.toThrow());
+  expect(sendMessage).not.toHaveBeenCalled();
+});
+
+it("sends nothing into another workflow's chat, keeps the words and says so", async () => {
+  const upload = Promise.withResolvers<typeof UPLOADED>();
+  uploadFileDirect.mockReturnValue(upload.promise);
+  const view = renderChat();
+  const sent = view.send("Use these prices", [PRICES]);
+
+  view.update({ sessionId: "session-2" });
+  upload.resolve(UPLOADED);
+  await act(() => sent);
+
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(useCopilotUIStore.getState().recoveredDraft).toBeNull();
+  expect(toast).toHaveBeenCalledWith({
+    title: "Message not sent",
+    description:
+      "You opened another workflow before it went out. Its text will be back in its chat's composer; attach the files again.",
+  });
+
+  view.update({ sessionId: "session-1" });
+  await waitFor(() =>
+    expect(useCopilotUIStore.getState().recoveredDraft).toBe(
+      "Use these prices",
+    ),
+  );
+});
+
+it("keeps the words when the builder was left while the file uploaded", async () => {
+  const upload = Promise.withResolvers<typeof UPLOADED>();
+  uploadFileDirect.mockReturnValue(upload.promise);
+  const left = renderChat();
+  const sent = left.send("Use these prices", [PRICES]);
+
+  left.unmount();
+  upload.resolve(UPLOADED);
+  await act(() => sent);
+  expect(sendMessage).not.toHaveBeenCalled();
+
+  renderChat();
+  await waitFor(() =>
+    expect(useCopilotUIStore.getState().recoveredDraft).toBe(
+      "Use these prices",
+    ),
+  );
+});

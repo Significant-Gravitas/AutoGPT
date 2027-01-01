@@ -1,10 +1,20 @@
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
+import {
+  hasAttachments,
+  type OutgoingMessage,
+} from "@/app/(platform)/copilot/helpers/sendWithAttachments";
+import {
+  buildStoredAttachmentParts,
+  type WorkspaceAttachment,
+} from "@/app/(platform)/copilot/helpers/workspaceAttachments";
+import type { SendInput } from "@/app/(platform)/copilot/stream/turnRuntime";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useSettleGate } from "@/app/(platform)/copilot/useSettleGate";
 import * as Sentry from "@sentry/nextjs";
 import type { ChatStatus } from "ai";
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { isQueueRefusal } from "./helpers";
+import { useAttachmentSend } from "./useAttachmentSend";
 import {
   chatShownUnder,
   noteFailedSetAside,
@@ -25,7 +35,7 @@ interface Args {
   isFinishProbing: boolean;
   messages: ChipArgs["messages"];
   setMessages: NonNullable<ChipArgs["setMessages"]>;
-  sendMessage: (message: { text: string }) => unknown;
+  sendMessage: (message: SendInput) => unknown;
   /** Where a held follow-up's copy waits (see `useHeldFollowUps`). Omitted,
    *  it is the session; null keeps copies under their own session, and no
    *  chat takes them back when it opens. */
@@ -87,12 +97,34 @@ export function useBuilderChatSend({
     setMessages,
   });
   const held = useHeldFollowUps(sessionId, heldKey);
+  const { pendingSend, sendFiles } = useAttachmentSend({
+    sessionId,
+    tenantScope,
+    waitForTurn,
+    dispatch,
+    setAside: keepForItsChat,
+    leftReason: setAsideReason ?? "You left the chat before it went out.",
+  });
 
-  async function onSend(message: string, _files?: File[]) {
+  async function onSend(
+    message: string,
+    files: File[] = [],
+    workspaceFiles: WorkspaceAttachment[] = [],
+  ) {
     const text = message.trim();
-    if (!text || !sessionId) return;
+    if (!sessionId) return;
+    const outgoing: OutgoingMessage = {
+      text,
+      files,
+      parts: buildStoredAttachmentParts(workspaceFiles),
+    };
+    if (hasAttachments(outgoing)) {
+      await sendFiles(sessionId, outgoing);
+      return;
+    }
+    if (!text) return;
     if (!isInFlightRef.current) {
-      dispatch(text);
+      dispatch({ text });
       return;
     }
     try {
@@ -120,6 +152,19 @@ export function useBuilderChatSend({
   function hasMovedOnUnderSameKey(forSessionId: string) {
     const shown = heldKey === null ? undefined : chatShownUnder(heldKey);
     return shown !== undefined && shown !== forSessionId;
+  }
+
+  async function waitForTurn(forSessionId: string) {
+    while (sessionIdRef.current === forSessionId && (await waitUntilSettled()))
+      if (!isInFlightRef.current) return sessionIdRef.current === forSessionId;
+    return false;
+  }
+
+  /** In the composer when a chat under its `heldKey` opens, or in the one that
+   *  has opened since. */
+  function keepForItsChat(forSessionId: string, text: string) {
+    if (chatShownUnder(heldKey ?? forSessionId)) returnLeftBehind(text);
+    else held.setAside(held.hold(forSessionId, text));
   }
 
   /**
@@ -160,7 +205,7 @@ export function useBuilderChatSend({
       if (!isSettled) return;
       if (!isInFlightRef.current) {
         held.release(followUp);
-        dispatch(followUp.text);
+        dispatch({ text: followUp.text });
         return;
       }
       // Another held follow-up started a turn in this same settle.
@@ -194,14 +239,15 @@ export function useBuilderChatSend({
     return isMountedRef.current && sessionIdRef.current === followUp.sessionId;
   }
 
-  function dispatch(text: string) {
+  function dispatch(input: SendInput) {
     isInFlightRef.current = true;
     markUnsettled();
-    sendMessage({ text });
+    sendMessage(input);
   }
 
   return {
     onSend,
+    pendingSend,
     queuedMessages:
       held.texts.length > 0
         ? [...chips.queuedMessages, ...held.texts]
