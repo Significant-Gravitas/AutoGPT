@@ -50312,7 +50312,7 @@
               { "$ref": "#/components/schemas/TeamExpertRoutine" },
               { "type": "null" }
             ],
-            "description": "With that code, the routine as it is now."
+            "description": "With that code, the routine as it is now. None if it was removed in the same moment."
           }
         },
         "type": "object",
