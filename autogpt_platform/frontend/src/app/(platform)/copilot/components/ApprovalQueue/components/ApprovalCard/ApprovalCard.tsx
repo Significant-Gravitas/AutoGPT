@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { cn } from "@/lib/utils";
 import {
   type ApprovalItem,
@@ -30,6 +31,8 @@ interface Props {
   expertName: string | null;
   onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
   onReject: () => void;
+  // Why it can't be answered now; both answers are then off.
+  offReason?: string | null;
   // Outside the chat: why a mode-held call asks.
   note?: string | null;
   // Home's dialog pins them in its own footer.
@@ -43,6 +46,7 @@ export function ApprovalCard({
   expertName,
   onApprove,
   onReject,
+  offReason = null,
   note = null,
   hideActions = false,
 }: Props) {
@@ -55,6 +59,7 @@ export function ApprovalCard({
       item={item}
       status={status}
       expertName={expertName}
+      offReason={offReason}
       onApprove={onApprove}
       onReject={onReject}
     />
@@ -101,10 +106,14 @@ export function ApprovalCard({
   );
 }
 
+// On a phone each answer fills its half of the row, its tooltip's frame included.
+const FILLED = "min-w-0 [&>*]:flex-1";
+
 interface ActionsProps {
   item: ApprovalItem;
   status: CardStatus;
   expertName: string | null;
+  offReason: string | null;
   onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
   onReject: () => void;
   aside?: ReactNode;
@@ -114,12 +123,13 @@ export function ApprovalActions({
   item,
   status,
   expertName,
+  offReason,
   onApprove,
   onReject,
   aside = null,
 }: ActionsProps) {
   const read = isHeldRead(item);
-  const busy = status !== "idle";
+  const isOff = status !== "idle" || offReason !== null;
   return (
     <div
       className={cn(
@@ -128,29 +138,33 @@ export function ApprovalActions({
         item.approveCoversChat ? "flex flex-wrap" : "grid grid-cols-2",
       )}
     >
-      <ApproveSplitButton
-        label={read ? `Release to ${item.reader}` : approveLabel(item)}
-        subjectName={ruleSubjectName(item.subject)}
-        expertName={expertName}
-        rules={read || item.spend ? [] : item.chatRulesAllowed}
-        loading={status === "approving"}
-        disabled={busy}
-        onApprove={onApprove}
-      />
-      <Button
-        size="small"
-        variant="secondary"
-        className="min-w-0"
-        loading={status === "rejecting"}
-        disabled={busy}
-        onClick={onReject}
-      >
-        {status === "rejecting"
-          ? "Rejecting…"
-          : read
-            ? "Keep it out"
-            : "Reject"}
-      </Button>
+      <ReadOnlyReasonTooltip reason={offReason} className={FILLED}>
+        <ApproveSplitButton
+          label={read ? `Release to ${item.reader}` : approveLabel(item)}
+          subjectName={ruleSubjectName(item.subject)}
+          expertName={expertName}
+          rules={read || item.spend ? [] : item.chatRulesAllowed}
+          loading={status === "approving"}
+          disabled={isOff}
+          onApprove={onApprove}
+        />
+      </ReadOnlyReasonTooltip>
+      <ReadOnlyReasonTooltip reason={offReason} className={FILLED}>
+        <Button
+          size="small"
+          variant="secondary"
+          className="min-w-0"
+          loading={status === "rejecting"}
+          disabled={isOff}
+          onClick={onReject}
+        >
+          {status === "rejecting"
+            ? "Rejecting…"
+            : read
+              ? "Keep it out"
+              : "Reject"}
+        </Button>
+      </ReadOnlyReasonTooltip>
       {aside && (
         <div className="col-span-2 flex justify-end sm:ml-auto sm:self-center">
           {aside}

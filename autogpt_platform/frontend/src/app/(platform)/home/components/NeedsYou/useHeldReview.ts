@@ -14,6 +14,7 @@ import {
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { headlineButtonId, isHeldCall, receiptText } from "./helpers";
+import { useRowsByPlan } from "./useRowsByPlan";
 
 export interface HeldReceipt {
   outcome: "approved" | "rejected" | "elsewhere";
@@ -52,6 +53,8 @@ export function useHeldReview({ items }: Args) {
   const order = useRef<string[]>([]);
 
   const rows = orderRows(order.current, items, seen.current, receipts);
+  // What waits for a plan is shown below the rest.
+  const { split, ordered } = useRowsByPlan(rows);
 
   useEffect(() => {
     order.current = rows.map((row) => row.item.id);
@@ -202,7 +205,7 @@ export function useHeldReview({ items }: Args) {
   }
 
   function focusNextAfter(ids: string[]) {
-    const current = order.current;
+    const current = ordered.map((row) => row.item.id);
     const last = Math.max(...ids.map((id) => current.indexOf(id)));
     // Only a held call's row has a headline button; setup and question rows do not.
     const next = current
@@ -216,6 +219,8 @@ export function useHeldReview({ items }: Args) {
 
   return {
     rows,
+    split,
+    ordered,
     pendingCount: items.filter((item) => !receipts[item.id]).length,
     statusOf: (itemID: string): CardStatus => statuses[itemID] ?? "idle",
     hasFailed: (itemID: string) => failed.includes(itemID),

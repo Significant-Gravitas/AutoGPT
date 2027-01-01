@@ -8,7 +8,7 @@ import { whoToAsk } from "./owner-message";
 
 export function useAskOwner(organizationID?: string | null) {
   const { plan, orgName } = useOrgPlan(organizationID);
-  const { members, viewer, isLoading, refetch } = useOrgPeople(organizationID);
+  const { members, viewer, isAnswered, refetch } = useOrgPeople(organizationID);
   const [isAsking, setIsAsking] = useState(false);
 
   async function askOwner() {
@@ -26,8 +26,9 @@ export function useAskOwner(organizationID?: string | null) {
 
   const recipients = plan ? whoToAsk(plan, members) : [];
   return {
-    // The button waits for the members, but stays while it reads them again.
-    plan: isLoading && !isAsking ? undefined : plan,
+    // The button waits for the members, but not through one failed try after
+    // another: the plan names the owner too, and a press reads them again.
+    plan: isAnswered || isAsking ? plan : undefined,
     orgName,
     viewer,
     recipients,

@@ -9,6 +9,7 @@ import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { vi } from "vitest";
 
@@ -116,4 +117,11 @@ export function PlanStateProbe({
   const state =
     isResolved && !isLoading ? (status?.state ?? "none") : "unknown";
   return <output data-testid="plan-state">{state}</output>;
+}
+
+// The plan itself, as `useOrgPlan` has it: what switches a control off goes by
+// this, so a test that says one stays on waits for it first.
+export function OrgPlanProbe() {
+  const { plan } = useOrgPlan(ACME.id);
+  return <output data-testid="org-plan">{plan?.state ?? "unknown"}</output>;
 }

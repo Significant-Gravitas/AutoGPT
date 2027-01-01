@@ -456,6 +456,7 @@ function homeRow(
           primary_action: { label: action, href: "/copilot?sessionId=s1" },
         }}
         isProcessing={false}
+        offReason={null}
         onDecision={() => undefined}
       />
     </div>
