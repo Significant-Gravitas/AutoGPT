@@ -7,18 +7,14 @@ import {
   RUNNING,
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@/tests/integrations/test-utils";
+import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
 import { EMPTY_DRAFT } from "../helpers";
 import RaisePage from "../page";
@@ -46,25 +42,22 @@ beforeEach(() => {
 
 afterEach(leaveCompany);
 
-it.each(STOPPED)("asks nobody anything for nothing (%s)", async (state) => {
-  servePlan(state);
-  render(<RaisePage />);
+async function open(state: Parameters<typeof servePlan>[0]) {
+  const queryClient = new QueryClient();
+  const asked = servePlan(state);
+  render(<RaisePage />, { queryClient });
+  await untilPlanDrawn(asked, queryClient);
+}
 
-  expect(await screen.findByText(/^Acme('s plan| has no plan)/)).toBeDefined();
-  await screen.findByRole("button", { name: /^Create Expert/ });
+it.each(STOPPED)("asks nobody anything for nothing (%s)", async (state) => {
+  await open(state);
+  expect(screen.getByText(/^Acme('s plan| has no plan)/)).toBeDefined();
   expect(whatIsOff(["Back"])).toEqual(["Create Expert"]);
 });
 
 it.each(RUNNING)("starts while the plan is %s", async (state) => {
-  const queryClient = new QueryClient();
-  const asked = servePlan(state);
-  render(<RaisePage />, { queryClient });
-  await waitFor(() => {
-    expect(asked).toHaveBeenCalled();
-    expect(queryClient.isFetching()).toBe(0);
-  });
-
-  const start = await screen.findByRole("button", { name: /^Create Expert/ });
+  await open(state);
+  const start = screen.getByRole("button", { name: /^Create Expert/ });
   expect(start).toHaveProperty("disabled", false);
   expect(screen.queryByText(/^Acme('s plan| has no plan)/)).toBeNull();
 });

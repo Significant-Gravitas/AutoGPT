@@ -1,5 +1,6 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import type { MemoryFact } from "@/app/api/__generated__/models/memoryFact";
 import { Button } from "@/components/atoms/Button/Button";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
@@ -10,6 +11,8 @@ interface Props {
   facts: MemoryFact[];
   isLoading: boolean;
   forgettingUuid: string | null;
+  // Why "Forget a topic…" is off: it starts a chat.
+  chatOffReason: string | null;
   onForget: (uuid: string) => void;
   onForgetTopic: () => void;
 }
@@ -18,6 +21,7 @@ export function RecentMemoriesCard({
   facts,
   isLoading,
   forgettingUuid,
+  chatOffReason,
   onForget,
   onForgetTopic,
 }: Props) {
@@ -74,9 +78,14 @@ export function RecentMemoriesCard({
       </div>
 
       <div className="mt-3">
-        <Button variant="secondary" size="small" onClick={onForgetTopic}>
+        <WorkButton
+          offReason={chatOffReason}
+          variant="secondary"
+          size="small"
+          onClick={onForgetTopic}
+        >
           Forget a topic…
-        </Button>
+        </WorkButton>
       </div>
     </div>
   );
