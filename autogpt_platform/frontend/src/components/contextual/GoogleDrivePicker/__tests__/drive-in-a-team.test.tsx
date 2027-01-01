@@ -1,4 +1,5 @@
 import { http, HttpResponse } from "msw";
+import { useContext } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DESIGN, ORG_ID } from "@/app/(platform)/teams/__tests__/fixtures";
@@ -11,8 +12,10 @@ import {
 } from "@/app/(platform)/teams/[teamId]/__tests__/place";
 import { RunPlaceProvider } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { server } from "@/mocks/mock-server";
-import CredentialsProvider from "@/providers/agent-credentials/credentials-provider";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import CredentialsProvider, {
+  CredentialsProvidersContext,
+} from "@/providers/agent-credentials/credentials-provider";
+import { render, screen } from "@/tests/integrations/test-utils";
 
 import { GoogleDrivePicker } from "../GoogleDrivePicker";
 
@@ -30,8 +33,19 @@ const MINE = {
 beforeEach(() => signInAs(GRACE));
 afterEach(signOut);
 
-async function openPicker(mine: unknown[]) {
-  const askedShared = vi.fn();
+/** Says when the team's connections have come to the pickers beside it. */
+function TeamsAreHere() {
+  const google = useContext(CredentialsProvidersContext)?.google;
+  return google?.savedCredentials.some(({ id }) => id === GOOGLE.id) ? (
+    <p>The team has Google</p>
+  ) : null;
+}
+
+function openPicker(
+  mine: unknown[],
+  shared: () => Promise<Response> = async () =>
+    HttpResponse.json([{ ...GOOGLE, scopes: [DRIVE] }]),
+) {
   serveTeam();
   server.use(
     http.get("*/api/integrations/providers", () =>
@@ -41,14 +55,12 @@ async function openPicker(mine: unknown[]) {
       HttpResponse.json([]),
     ),
     http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
-    http.get("*/api/integrations/shared-credentials", () => {
-      askedShared();
-      return HttpResponse.json([{ ...GOOGLE, scopes: [DRIVE] }]);
-    }),
+    http.get("*/api/integrations/shared-credentials", shared),
   );
   render(
     <CredentialsProvider>
       <RunPlaceProvider organizationID={ORG_ID} teamID={DESIGN.id}>
+        <TeamsAreHere />
         <GoogleDrivePicker
           scopes={[DRIVE]}
           onPicked={vi.fn()}
@@ -58,12 +70,12 @@ async function openPicker(mine: unknown[]) {
       </RunPlaceProvider>
     </CredentialsProvider>,
   );
-  await waitFor(() => expect(askedShared).toHaveBeenCalled());
 }
 
 // The server opens Drive with the person's own sign-in only.
 it("asks for the person's own Google where only the team has one", async () => {
-  await openPicker([]);
+  openPicker([]);
+  await screen.findByText("The team has Google");
   expect(
     await screen.findByRole("button", { name: /^(Add|Connect|Sign in)/ }),
   ).toBeDefined();
@@ -73,7 +85,21 @@ it("asks for the person's own Google where only the team has one", async () => {
 });
 
 it("opens the person's own, without a choice beside it", async () => {
-  await openPicker([MINE]);
+  openPicker([MINE]);
+  await screen.findByText("The team has Google");
   expect(await screen.findByRole("button", { name: CHOOSE })).toBeDefined();
   expect(screen.getAllByRole("button")).toHaveLength(1);
+});
+
+it("doesn't wait for the team's, which it never uses", async () => {
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  openPicker([MINE], async () => {
+    await held;
+    return HttpResponse.json([]);
+  });
+  expect(await screen.findByRole("button", { name: CHOOSE })).toBeDefined();
+  answer();
 });

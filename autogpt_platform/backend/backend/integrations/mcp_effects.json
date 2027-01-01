@@ -8048,6 +8048,107 @@
       "update_page_status"
     ]
   },
+  "mcp_cashfree": {
+    "source": "https://www.cashfree.com/docs/tools-ai/mcp-server",
+    "read": [
+      "download_report",
+      "fetch_payment_link_details",
+      "get_business_performance_trends",
+      "get_customer_insights",
+      "get_eligible_payment_methods",
+      "get_instant_settlement_rates",
+      "get_merchant_free_trial_credits",
+      "get_merchant_pg_config",
+      "get_next_settlement_date",
+      "get_on_demand_charges",
+      "get_on_demand_daily_limit",
+      "get_on_demand_eligible_funds",
+      "get_on_demand_settlement_activation_status",
+      "get_order",
+      "get_order_extended",
+      "get_orders_for_a_payment_link",
+      "get_payment_by_id",
+      "get_payment_modes",
+      "get_payment_performance",
+      "get_payments_for_an_order",
+      "get_refund",
+      "get_report_status",
+      "get_settlement_recon_routes",
+      "get_settlement_summary",
+      "get_standard_settlement_details",
+      "get_transaction_details",
+      "get_unsettled_amount",
+      "get_vendor_settlement_details",
+      "list_reports",
+      "search_disputes",
+      "search_offers",
+      "search_on_demand_settlements",
+      "search_orders",
+      "search_payment_links",
+      "search_product_docs",
+      "search_refunds",
+      "search_standard_settlements",
+      "search_transactions",
+      "search_vendor_settlements"
+    ],
+    "external": [
+      "create_order",
+      "generate_recon_report",
+      "generate_summary_report",
+      "report_feedback"
+    ],
+    "irreversible": [
+      "cancel_payment_link",
+      "create_offer",
+      "create_payment_link"
+    ]
+  },
+  "mcp_fleetx": {
+    "source": "https://www.npmjs.com/package/@fleetx_io/fleetx-mcp-server",
+    "read": [
+      "fetch_tagsfor_a_given_account",
+      "get_trip_history_by_vehicle_within_a_given_time_range",
+      "job_status_api",
+      "real_time_analytics_api_by_vehicle_number",
+      "vehicle_listing",
+      "vehicle_realtime_api"
+    ],
+    "external": [
+      "create_job"
+    ]
+  },
+  "mcp_msg91": {
+    "source": "https://github.com/walkover-mcp/msg91",
+    "read": [
+      "get_msg91_api_docs",
+      "quickstart-msg91",
+      "search_msg91_docs"
+    ],
+    "irreversible": [
+      "call_any_api_of_msg91"
+    ]
+  },
+  "mcp_shiprocket": {
+    "source": "https://apidocs.shiprocket.in/guides/mcp/",
+    "read": [
+      "list_pickup_addresses",
+      "order_detail",
+      "order_list",
+      "order_track",
+      "shipping_rate_calculator"
+    ],
+    "external": [
+      "create_order",
+      "generate_shipment_label"
+    ],
+    "irreversible": [
+      "cancel_order",
+      "order_exchange",
+      "return_order",
+      "schedule_pickup",
+      "ship_order"
+    ]
+  },
   "mcp_asana": {
     "source": "https://developers.asana.com/docs/using-asanas-mcp-server",
     "read": [
