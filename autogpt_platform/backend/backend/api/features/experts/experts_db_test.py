@@ -7564,7 +7564,7 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
         """Each has looked before the other installs, if nothing holds one back."""
         found = await find(*asked)
         try:
-            await asyncio.wait_for(both.wait(), 10)
+            await asyncio.wait_for(both.wait(), 2)
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
         return found

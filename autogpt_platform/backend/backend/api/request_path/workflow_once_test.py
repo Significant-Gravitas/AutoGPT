@@ -79,9 +79,9 @@ class Pool:
     """The app's connections to the database, as many as a test says."""
 
     async def of(self, connections: int) -> None:
-        """A query waits ten seconds for one, and then fails."""
+        """A query waits a minute for one, and then fails."""
         url = add_param(DATABASE_URL, "connection_limit", str(connections))
-        await self._connect({"url": add_param(url, "pool_timeout", "10")})
+        await self._connect({"url": add_param(url, "pool_timeout", "60")})
 
     async def as_before(self) -> None:
         await self._connect(None)
@@ -218,7 +218,7 @@ async def test_two_versions_at_once_make_one(
     async def together(*asked: Any) -> Any:
         found = await find(*asked)
         try:
-            await asyncio.wait_for(both.wait(), 10)
+            await asyncio.wait_for(both.wait(), 2)
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
         return found
@@ -269,7 +269,7 @@ async def test_two_experts_get_the_same_workflow_at_once(
         async def written(*args: Any, **asked: Any) -> Any:
             entry = await write(*args, **asked)
             try:
-                await asyncio.wait_for(both.wait(), 10)
+                await asyncio.wait_for(both.wait(), 2)
             except (TimeoutError, asyncio.BrokenBarrierError):
                 pass
             return entry

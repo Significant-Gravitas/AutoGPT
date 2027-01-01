@@ -169,4 +169,6 @@ async def test_neither_waits_for_the_other_in_vain(
         assert answer.status_code == 200, answer.text
     else:
         assert answer.status_code in (404, 409), answer.text
-        assert "An operation failed" not in answer.text
+        gone = "This workflow is no longer in your library."
+        meanwhile = "This workflow changed at the same moment"
+        assert gone in answer.text or meanwhile in answer.text
