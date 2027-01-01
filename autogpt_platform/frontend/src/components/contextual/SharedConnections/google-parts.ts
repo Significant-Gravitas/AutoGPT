@@ -62,11 +62,13 @@ export function withoutWhat(
   const allowed = allowedBy(connection);
   if (!allowed) return "";
   const needed = missingFrom(allowed, scopesNeeded(workflows));
-  const without = GOOGLE_SERVICES.flatMap((part) =>
-    allowsNothing(allowed, part)
-      ? [shortName(part)]
-      : needed.filter(({ scopes }) => isOf(part, scopes)).map((p) => p.short),
-  );
+  const without = [
+    ...GOOGLE_SERVICES.filter((part) => allowsNothing(allowed, part)).map(
+      shortName,
+    ),
+    // Last, or "sending in Gmail, Drive" would read as sending in both.
+    ...needed.filter(({ isWhole }) => !isWhole).map(({ short }) => short),
+  ];
   return without.length > 0 ? ` · without ${NAMES.format(without)}` : "";
 }
 
@@ -88,8 +90,9 @@ export function gapsIn(
   workflows: ExpertWorkflowRef[],
   connections: Connection[],
 ): Gap[] {
+  // None of our steps runs with a key there.
   const google = connections.filter(
-    ({ provider }) => provider === GOOGLE_PROVIDER,
+    ({ provider, type }) => provider === GOOGLE_PROVIDER && type === "oauth2",
   );
   const known = google.flatMap((connection) => {
     const allowed = allowedBy(connection);

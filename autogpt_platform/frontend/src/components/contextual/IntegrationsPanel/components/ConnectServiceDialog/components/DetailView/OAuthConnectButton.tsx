@@ -40,7 +40,6 @@ export function OAuthConnectButton({
     buttonLabel ?? `Continue with ${providerName}`,
   );
 
-  // It says first what the service is going to ask for.
   const choice = useConnectOwner();
 
   function handleClick() {
@@ -62,6 +61,7 @@ export function OAuthConnectButton({
         size="large"
         onClick={handleClick}
         loading={isPending}
+        // Until what the service is going to ask for is read, and said above.
         disabled={choice?.areAsksLoading}
         rightIcon={<Icon icon={LinkSquare01Icon} size={18} />}
       >

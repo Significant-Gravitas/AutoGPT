@@ -33,7 +33,8 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 
 const connecting = vi.hoisted(() => ({
   isForOthers: false,
-  scopesToAsk: () => Promise.resolve(["wallet", "profile"]),
+  scopesToAsk: (): Promise<string[] | undefined> =>
+    Promise.resolve(["wallet", "profile"]),
   hold: () => () => {},
   readyToMake: () => Promise.resolve(),
 }));
@@ -459,5 +460,31 @@ describe("useDeviceAuthConnect", () => {
     );
     expect(upsertSpy).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("asks for what its caller needs when nothing is known of the service for others", async () => {
+    connecting.isForOthers = true;
+    const { scopesToAsk } = connecting;
+    connecting.scopesToAsk = () => Promise.resolve(undefined);
+    onTestFinished(() => {
+      connecting.isForOthers = false;
+      connecting.scopesToAsk = scopesToAsk;
+    });
+    initiate.mockResolvedValue(initiated());
+    const { result } = renderHook(() =>
+      useDeviceAuthConnect({
+        provider: "stripe_link",
+        scopes: ["wallet"],
+        onSuccess: vi.fn(),
+      }),
+    );
+    await act(async () => {
+      await result.current.connect();
+    });
+    expect(initiate).toHaveBeenLastCalledWith(
+      "stripe_link",
+      { scopes: "wallet" },
+      expect.anything(),
+    );
   });
 });

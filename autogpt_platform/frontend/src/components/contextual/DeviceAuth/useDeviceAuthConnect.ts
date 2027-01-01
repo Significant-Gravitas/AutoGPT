@@ -222,7 +222,7 @@ export function useDeviceAuthConnect({
     try {
       let wanted = scopes;
       if (isForOthers) {
-        wanted = await scopesToAsk(provider);
+        wanted = (await scopesToAsk(provider)) ?? wanted;
         if (isUnmountedRef.current || runId !== runIdRef.current) return;
       }
       const response = await postV1InitiateDeviceCodeOauthFlow(

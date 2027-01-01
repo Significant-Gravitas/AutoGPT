@@ -199,6 +199,11 @@ describe("What a sign-in for a team asks for", () => {
       "Linear will ask to read everything that account can open, and to create issues and comments there. It offers no smaller choice.",
     ],
     [
+      "Linear without reading",
+      ask("linear", ["issues:create"], "needs_these"),
+      "Linear will ask to create issues with that account. It offers no smaller choice.",
+    ],
+    [
       "Reddit with moderation",
       ask("reddit", ["read", "modposts", "modmail"], "needs_these"),
       "Reddit will ask to manage the communities that account moderates: their posts and moderator mail. It offers no smaller choice.",
@@ -457,6 +462,11 @@ describe("A sign-in to Google that left something out", () => {
         ),
       ).toBeDefined();
       expect(sheet.getAllByText("Quinn needs it")).toHaveLength(1);
+      expect(
+        sheet.getByText(
+          "Signs in as pm@acme.test · without Drive, Calendar and reading in Gmail",
+        ),
+      ).toBeDefined();
     });
 
     it("needs nothing when one of them allows it all", async () => {
@@ -699,7 +709,21 @@ describe("A sign-in to Google that left something out", () => {
       connections: [connection("google-3", "google", { title: "A key" })],
       uses: { [quinn.id]: ["google-3"] },
     });
-    await openSheet(/What can Quinn use\?$/);
+    const sheet = await openSheet(/What can Quinn use\?$/);
+    await sheet.findByRole("switch", { name: /^Quinn can use Google, / });
     expect(screen.queryByText(/without/)).toBeNull();
+  });
+
+  it("isn't silenced by a key beside the sign-in", async () => {
+    const quinn = expertWith(workflow("Month-end pack", CALENDAR));
+    openTab({
+      experts: [quinn],
+      connections: [
+        google(GMAIL),
+        connection("google-3", "google", { title: "A key" }),
+      ],
+      uses: { [quinn.id]: [GOOGLE.id, "google-3"] },
+    });
+    await openSheet(/Needs Google Calendar$/);
   });
 });

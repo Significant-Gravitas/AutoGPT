@@ -245,6 +245,73 @@ describe("Switching what a team's expert can use", () => {
     );
   });
 
+  it.each([
+    [402, "Acme's plan has ended. Ask its owner to renew it."],
+    [403, "Only Design's team admins manage its experts."],
+  ])(
+    "says the server's reason after the list was closed: %i",
+    async (status, detail) => {
+      const { sheet, stripe } = await openSheet();
+      const { open, opened } = gate();
+      server.use(
+        http.delete(`${PATH}/:id`, async () => {
+          await opened;
+          return HttpResponse.json({ detail }, { status });
+        }),
+      );
+      await userEvent.click(stripe);
+      await userEvent.click(sheet.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      open();
+      await waitFor(() =>
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: REFUSED[0],
+            description: `Stripe is as it was. ${detail}`,
+          }),
+        ),
+      );
+    },
+  );
+
+  it("forgets what it said once the message is closed, and names a service once", async () => {
+    const shown = () =>
+      (
+        toastSpy.mock.calls as unknown as [
+          { description: string; onDismiss: () => void },
+        ][]
+      ).map(([each]) => each);
+    async function failAfterClosing(
+      sheet: ReturnType<typeof within>,
+      name: RegExp,
+    ) {
+      const count = shown().length;
+      const { open, opened } = gate();
+      async function refuse() {
+        await opened;
+        return HttpResponse.json({ detail: "No" }, { status: 400 });
+      }
+      server.use(http.post(PATH, refuse), http.delete(`${PATH}/:id`, refuse));
+      await userEvent.click(await sheet.findByRole("switch", { name }));
+      await userEvent.click(sheet.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      open();
+      await waitFor(() => expect(shown()).toHaveLength(count + 1));
+    }
+    async function openAgain() {
+      await userEvent.click(await screen.findByTitle("What can Quinn use?"));
+      return within(await screen.findByRole("dialog"));
+    }
+
+    const { sheet } = await openSheet();
+    await failAfterClosing(sheet, /^Quinn can use Slack, /);
+    await failAfterClosing(await openAgain(), /^Quinn can use Slack, /);
+    expect(shown().at(-1)?.description).toBe("Slack is as it was.");
+    shown().at(-1)?.onDismiss();
+    await failAfterClosing(await openAgain(), /^Quinn can use Stripe, /);
+    expect(shown().at(-1)?.description).toBe("Stripe is as it was.");
+  });
+
   it("leaves another switch alone when an older answer comes after it", async () => {
     const { slack, stripe } = await openSheet();
     const { open, opened } = gate();
