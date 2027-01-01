@@ -161,6 +161,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
     expect(whatIsOff()).toEqual([
       "Create an expert",
       "Hire expert",
+      "Retry setup",
       "Resume schedules",
       "Install workflow",
     ]);
@@ -196,6 +197,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
       "Hire expert",
       "Chat with Otto",
       "Chat with Frankie",
+      "Retry setup",
       "Resume schedules",
     ]);
   });
