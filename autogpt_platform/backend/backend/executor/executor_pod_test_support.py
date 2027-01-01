@@ -8,7 +8,7 @@ import socket
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import httpx
 import psutil
@@ -66,8 +66,10 @@ async def run_pod(
     listening = asyncio.create_task(_listen(pod.stdout, printed))
     try:
         async with asyncio.timeout(POD_DEADLINE_SECONDS):
-            pod.stdin.write(entry.encode() + b"\n")
-            await pod.stdin.drain()
+            # One that has ended already hears nothing, and its exit code says it.
+            with suppress(ConnectionError):
+                pod.stdin.write(entry.encode() + b"\n")
+                await pod.stdin.drain()
             if talk is not None:
                 await _talk_until_it_ends(pod, talk(pod.stdin))
             pod.stdin.close()

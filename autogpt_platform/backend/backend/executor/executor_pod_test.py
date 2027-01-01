@@ -5,6 +5,7 @@ import asyncio
 import socket
 import textwrap
 
+import psutil
 import pytest
 
 from backend.executor import executor_pod_test_support as pods
@@ -63,14 +64,33 @@ async def test_what_a_pod_leaves_behind_does_not_hold_its_test(
     monkeypatch.setattr(pods, "LAST_WORDS_SECONDS", 1)
     leaves_one = """
         import subprocess, sys
-        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        print("done")
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        print(left.pid)
         """
 
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(30):
         code, printed = await pods.run_pod(textwrap.dedent(leaves_one), "", {})
 
-    assert (code, printed.strip()) == (0, "done")
+    left = psutil.Process(int(printed))
+    try:
+        assert code == 0 and left.is_running()
+    finally:
+        left.kill()
+        left.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_pod_that_ends_before_it_is_told_anything_still_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def finds_it_gone(_: asyncio.StreamWriter) -> None:
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(asyncio.StreamWriter, "drain", finds_it_gone)
+
+    code, printed = await pods.run_pod("import sys; print('no'); sys.exit(4)", "", {})
+
+    assert (code, printed.strip()) == (4, "no")
 
 
 @pytest.mark.asyncio

@@ -42,7 +42,11 @@ from backend.data.execution import (
 )
 from backend.data.org_access import forget_org_access
 from backend.executor import utils as executor_utils
-from backend.executor.executor_pod_test_support import SHOWN, run_pod
+from backend.executor.executor_pod_test_support import (
+    POD_DEADLINE_SECONDS,
+    SHOWN,
+    run_pod,
+)
 from backend.util.test import SpinTestServer
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -588,11 +592,12 @@ async def _step_running(
 ) -> None:
     """Return once the run's step of *block_id* is running on *pod*, which ends by
     itself in time (`run_pod`)."""
-    while not await _step_is_running(graph_exec_id, block_id):
-        if pod.done():
-            code, printed = pod.result()
-            raise AssertionError(f"The pod ended with {code}:\n{printed[-SHOWN:]}")
-        await asyncio.sleep(0.2)
+    async with asyncio.timeout(POD_DEADLINE_SECONDS):
+        while not await _step_is_running(graph_exec_id, block_id):
+            if pod.done():
+                code, printed = pod.result()
+                raise AssertionError(f"The pod ended with {code}:\n{printed[-SHOWN:]}")
+            await asyncio.sleep(0.2)
 
 
 async def _step_is_running(graph_exec_id: str, block_id: str) -> bool:
