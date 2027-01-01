@@ -110,7 +110,8 @@ export function SwitchOnDialog({
               ) : null}
               {connections?.length === 0 ? (
                 <Text variant="small" tone="muted">
-                  {expertName} can use no connection yet.
+                  {expertName} can use no connection yet. Choose them on the
+                  Connections tab.
                 </Text>
               ) : null}
               {connections === null && isConnectionsError ? (

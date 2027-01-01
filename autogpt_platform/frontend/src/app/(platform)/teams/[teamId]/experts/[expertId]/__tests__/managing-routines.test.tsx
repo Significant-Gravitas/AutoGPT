@@ -219,6 +219,32 @@ describe("Managing the routines of a team's expert", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("says where to choose connections when there are none yet", async () => {
+    server.use(
+      getListTeamExpertConnectionsMockHandler({
+        connections: [],
+        permissions: MANAGER,
+      }),
+    );
+    routines = [off("Report")];
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = await findDialog("Switch on “Report”?");
+    expect(
+      await within(dialog).findByText(
+        "Maria can use no connection yet. Choose them on the Connections tab.",
+      ),
+    ).toBeDefined();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it on" }),
+    );
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { what: "on", body: { version: "v1", connection_ids: [] } },
+      ]),
+    );
+  });
+
   it("shows what another choice means once it is on, and can undo it", async () => {
     routines = [off("Report", { connection_ids: ["c1"] })];
     renderPage();
