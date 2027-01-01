@@ -88,17 +88,22 @@ _NOTICE_CALL_TIMEOUT_S = 5.0
 
 
 async def skip_invalid_run(
-    args: "GraphExecutionJobArgs", error: GraphValidationError
+    args: "GraphExecutionJobArgs",
+    error: GraphValidationError,
+    tried_version: int | None = None,
 ) -> None:
-    """The run failed the workflow's checks: a key, an input."""
-    await _skip(args, diagnose_invalid_run(error))
+    """The run failed the workflow's checks: a key, an input. *tried_version* is the
+    one it was to run, where that isn't the schedule's own."""
+    await _skip(args, diagnose_invalid_run(error), tried_version)
 
 
 async def skip_run_of_disabled_step(
-    args: "GraphExecutionJobArgs", error: BlockDisabledError
+    args: "GraphExecutionJobArgs",
+    error: BlockDisabledError,
+    tried_version: int | None = None,
 ) -> None:
     """The workflow's version this schedule runs uses a switched-off block."""
-    await _skip(args, diagnose_disabled_step(error))
+    await _skip(args, diagnose_disabled_step(error), tried_version)
 
 
 async def note_run_started(args: "GraphExecutionJobArgs") -> None:
@@ -148,7 +153,9 @@ def _owed_no_more(schedule_id: str) -> None:
         _unreleased.pop(schedule_id, None)
 
 
-async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None:
+async def _skip(
+    args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis, tried_version: int | None
+) -> None:
     schedule_id = args.schedule_id
     if schedule_id is None:
         logger.info(
@@ -181,6 +188,9 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
     notice = _next_notice(seen, diagnosis)
     if not await _mark(args, notice):
         return  # No notice, so no alert: a run of what it is now tells.
+    if tried_version is not None:
+        # Only now: the notice is written by what the schedule itself holds.
+        args = args.model_copy(update={"graph_version": tried_version})
     await _raise_and_confirm(args, schedule_id, notice, diagnosis)
 
 

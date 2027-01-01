@@ -16,7 +16,10 @@ from starlette.status import (
 from backend.api.features.experts import experts_db
 from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
-from backend.api.features.schedule_visibility import visible_graph_schedules
+from backend.api.features.schedule_visibility import (
+    as_they_run,
+    visible_graph_schedules,
+)
 from backend.api.features.schedules.model import (
     ResumeScheduledChatResponse,
     ScheduleCreationRequest,
@@ -655,6 +658,7 @@ async def update_graph_execution_schedule(
     except (NotFoundError, NotAuthorizedError):
         raise _schedule_not_found(schedule_id)
 
+    [result] = await as_they_run([result])
     if result.next_run_time:
         result.next_run_time = convert_utc_time_to_user_timezone(
             result.next_run_time, result.timezone

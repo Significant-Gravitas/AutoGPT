@@ -9,6 +9,7 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel
 
 from backend.api.features.schedule_visibility import (
+    as_they_run,
     hidden_expert_ids,
     is_visible_schedule,
 )
@@ -255,9 +256,10 @@ class ListSchedulesTool(BaseTool):
         # cannot then delete or resume is worse than not showing it.
         in_scope = [job for job in jobs if _is_in_session_scope(job, session)]
         hidden = await hidden_expert_ids(in_scope, user_id)
-        schedules = [
-            _to_summary(job) for job in in_scope if is_visible_schedule(job, hidden)
-        ]
+        visible = [job for job in in_scope if is_visible_schedule(job, hidden)]
+        workflows = [job for job in visible if isinstance(job, GraphExecutionJobInfo)]
+        running = {job.id: job for job in await as_they_run(workflows)}
+        schedules = [_to_summary(running.get(job.id, job)) for job in visible]
 
         message = (
             f"Found {len(schedules)} schedule(s)."

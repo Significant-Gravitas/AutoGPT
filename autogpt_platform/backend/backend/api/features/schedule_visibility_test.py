@@ -4,6 +4,7 @@ import pytest
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.schedule_visibility import (
+    as_they_run,
     is_visible_schedule,
     visible_graph_schedules,
 )
@@ -141,3 +142,27 @@ async def test_both_readers_apply_the_same_rule():
     assert is_visible_schedule(paused_archived, hidden) is False
     # No expert and no next run: paused by the owner, and theirs to resume.
     assert is_visible_schedule(paused_owner, hidden) is True
+
+
+@pytest.mark.asyncio
+async def test_schedules_show_as_stored_while_their_versions_cannot_be_asked():
+    schedule = GraphExecutionJobInfo(
+        id="schedule",
+        name="QA",
+        next_run_time="2026-12-15T09:00:00+00:00",
+        user_id="owner",
+        graph_id="graph",
+        graph_version=1,
+        organization_id="org",
+        cron="0 9 * * *",
+        input_data={},
+    )
+    older_release = MagicMock(
+        versions_to_run=AsyncMock(side_effect=RuntimeError("no such method"))
+    )
+    with patch(
+        "backend.api.features.schedule_visibility.schedule_versions_db",
+        return_value=older_release,
+    ):
+        assert await as_they_run([schedule]) == [schedule]
+    older_release.versions_to_run.assert_awaited_once()

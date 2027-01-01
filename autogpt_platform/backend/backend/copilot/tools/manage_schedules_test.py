@@ -955,3 +955,24 @@ async def test_list_schedules_checks_paused_experts_without_prisma(
     copilot_executor_db.active_expert_ids.assert_awaited_once_with(
         _USER, {"expert-live", "expert-gone"}
     )
+
+
+@pytest.mark.asyncio
+async def test_list_schedules_names_the_version_each_runs_now_without_prisma(
+    list_tool, session, copilot_executor_db
+):
+    session.organization_id = "org-1"
+    given = _make_graph_info().model_copy(update={"organization_id": "org-1"})
+    followup = _make_copilot_info().model_copy(update={"organization_id": "org-1"})
+    scheduler = AsyncMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[given, followup])
+    copilot_executor_db.versions_to_run = AsyncMock(return_value=[4])
+
+    with patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=scheduler):
+        result = await list_tool._execute(user_id=_USER, session=session)
+
+    assert isinstance(result, ScheduleListResponse)
+    assert [(s.schedule_id, s.graph_version) for s in result.schedules] == [
+        ("sched-1", 4),
+        ("cop-1", None),
+    ]
