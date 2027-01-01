@@ -68,7 +68,9 @@ export function RunDetailHeader({
                   </Text>
                 </div>
               ) : null}
-              <Text variant="h2">{agent.name}</Text>
+              <Text variant="h2" className="[overflow-wrap:anywhere]">
+                {agent.name}
+              </Text>
             </div>
           </div>
           {run ? (

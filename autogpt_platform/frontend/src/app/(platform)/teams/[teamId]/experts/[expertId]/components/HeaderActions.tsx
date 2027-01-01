@@ -1,6 +1,6 @@
 import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons";
 
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";

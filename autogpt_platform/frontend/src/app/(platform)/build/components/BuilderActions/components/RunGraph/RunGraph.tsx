@@ -6,6 +6,7 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { useShallow } from "zustand/react/shallow";
+import { OffFrame } from "../OffFrame";
 import { RunInputDialog } from "../RunInputDialog/RunInputDialog";
 import { useRunGraph } from "./useRunGraph";
 import { cn } from "@/lib/utils";
@@ -84,26 +85,30 @@ export const RunGraph = ({
       {!isGraphRunning && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              size="icon"
-              variant="ghost"
-              tone="quiet-warning"
-              aria-label={simulateLabel}
-              withTooltip={false}
-              data-id="simulate-graph-button"
-              onClick={() => void handleRunGraph({ dryRun: true })}
-              disabled={!flowID || isLoading || isBlocked}
-              className="group"
-            >
-              <Icon
-                icon={FlaskConicalIcon}
-                motion="transform"
-                className="size-4 group-hover:scale-110"
-              />
-            </Button>
+            <OffFrame isOff={isBlocked}>
+              <Button
+                size="icon"
+                variant="ghost"
+                tone="quiet-warning"
+                aria-label={simulateLabel}
+                withTooltip={false}
+                data-id="simulate-graph-button"
+                onClick={() => void handleRunGraph({ dryRun: true })}
+                disabled={!flowID || isLoading || isBlocked}
+                className="group"
+              >
+                <Icon
+                  icon={FlaskConicalIcon}
+                  motion="transform"
+                  className="size-4 group-hover:scale-110"
+                />
+              </Button>
+            </OffFrame>
           </TooltipTrigger>
           <TooltipContent>
-            {simulateLabel} (no real execution — LLM-generated outputs)
+            {isBlocked
+              ? blockedReason
+              : `${simulateLabel} (no real execution — LLM-generated outputs)`}
           </TooltipContent>
         </Tooltip>
       )}
@@ -111,22 +116,26 @@ export const RunGraph = ({
       {/* Run / Stop button */}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
-            size="icon"
-            variant={isGraphRunning ? "destructive" : "primary"}
-            aria-label={runLabel}
-            withTooltip={false}
-            data-id={isGraphRunning ? "stop-graph-button" : "run-graph-button"}
-            onClick={
-              isGraphRunning ? handleStopGraph : () => void handleRunGraph()
-            }
-            disabled={!flowID || isLoading || isBlocked}
-            className="group"
-          >
-            {renderIcon()}
-          </Button>
+          <OffFrame isOff={isBlocked}>
+            <Button
+              size="icon"
+              variant={isGraphRunning ? "destructive" : "primary"}
+              aria-label={runLabel}
+              withTooltip={false}
+              data-id={
+                isGraphRunning ? "stop-graph-button" : "run-graph-button"
+              }
+              onClick={
+                isGraphRunning ? handleStopGraph : () => void handleRunGraph()
+              }
+              disabled={!flowID || isLoading || isBlocked}
+              className="group"
+            >
+              {renderIcon()}
+            </Button>
+          </OffFrame>
         </TooltipTrigger>
-        <TooltipContent>{runLabel}</TooltipContent>
+        <TooltipContent>{isBlocked ? blockedReason : runLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
         isOpen={openRunInputDialog}

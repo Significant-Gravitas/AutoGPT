@@ -1,4 +1,4 @@
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { SplitButton } from "@/components/atoms/SplitButton/SplitButton";
 import type { Org } from "@/services/org-team/store";
