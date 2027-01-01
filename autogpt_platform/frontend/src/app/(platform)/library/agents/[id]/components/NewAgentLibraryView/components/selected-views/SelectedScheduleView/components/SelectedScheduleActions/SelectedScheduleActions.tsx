@@ -39,7 +39,7 @@ export function SelectedScheduleActions({
     isDeleting,
     handleRunNow,
     isRunning,
-    runNowBlockedReason,
+    offReason = null,
   } = useSelectedScheduleActions({
     agent,
     scheduleId,
@@ -51,14 +51,14 @@ export function SelectedScheduleActions({
   return (
     <>
       <SelectedActionsWrap>
-        <ReadOnlyReasonTooltip reason={runNowBlockedReason ?? null}>
+        <ReadOnlyReasonTooltip reason={offReason}>
           <Button
             variant="icon"
             size="icon"
             aria-label="Run now"
-            withTooltip={!runNowBlockedReason}
+            withTooltip={!offReason}
             onClick={handleRunNow}
-            disabled={isRunning || !schedule || Boolean(runNowBlockedReason)}
+            disabled={isRunning || !schedule || offReason !== null}
           >
             {isRunning ? (
               <LoadingSpinner size="small" />
@@ -85,6 +85,7 @@ export function SelectedScheduleActions({
             schedule={schedule}
             agent={agent}
             iconOnly
+            offReason={offReason}
           />
         )}
         {canDelete ? (
