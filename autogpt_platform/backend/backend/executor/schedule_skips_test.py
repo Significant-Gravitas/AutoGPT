@@ -102,6 +102,7 @@ class _Alerts:
         self.runs: list[datetime] = []
         self.before_raise: Callable[[], Awaitable[None]] | None = None
         self.raise_alert_condition = AsyncMock(side_effect=self._raise)
+        self.update_alert_data = AsyncMock(side_effect=self._update)
         self.resolve_alert_condition = AsyncMock(side_effect=self._resolve)
         self.get_schedules_run_since = AsyncMock(side_effect=self._run_since)
         self.get_graph_metadata = AsyncMock(return_value=SimpleNamespace(name="Digest"))
@@ -120,6 +121,9 @@ class _Alerts:
         self.status[cause_key] = "live"
         self.data[cause_key] = data
         self.raised_at.setdefault(cause_key, datetime.now(timezone.utc))
+
+    async def _update(self, *, user_id, cause_key, data) -> None:
+        self.data[cause_key] = data
 
     async def _resolve(self, user_id: str, cause_key: str) -> bool:
         if self.status.get(cause_key) != "live":
@@ -388,6 +392,7 @@ async def test_a_run_on_a_removed_key_tells_the_owner_which_key_and_where(
         "key_title": "Work",
         "step": None,
         "for_expert": False,
+        "ended_share": None,
     }
 
 
@@ -608,6 +613,45 @@ async def test_a_schedule_without_an_id_is_kept_but_has_nothing_to_tell_by(
     alerts.raise_alert_condition.assert_not_awaited()
     assert "saved without an id" in caplog.text
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_the_same_problem_on_another_version_moves_the_link_and_tells_nobody(
+    alerts, scheduler
+):
+    """A share can put the schedule on another version, which has the same step, and
+    close the one the owner's alert links to."""
+
+    async def skip(version: int) -> str:
+        await skip_run_of_disabled_step(_fired(scheduler), off, version)
+        told = _notice(scheduler)
+        assert told is not None and told.state == "told"
+        return alerts.data[_key(told)]["cta_path"]
+
+    off = BlockDisabledError("switched off", block_id=StoreValueBlock().id)
+    links = [await skip(version) for version in (3, 4, 4, 3)]
+
+    assert [link.rpartition("=")[2] for link in links] == ["3", "4", "4", "3"]
+    alerts.raise_alert_condition.assert_awaited_once()
+    # Only when the version changes.
+    assert alerts.update_alert_data.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_could_not_be_moved_is_moved_by_the_next_skip(
+    alerts, scheduler
+):
+    off = BlockDisabledError("switched off", block_id=StoreValueBlock().id)
+    await skip_run_of_disabled_step(_fired(scheduler), off, 3)
+    alerts.update_alert_data.side_effect = ConnectionError("no answer")
+    await skip_run_of_disabled_step(_fired(scheduler), off, 4)
+    alerts.update_alert_data.side_effect = alerts._update
+
+    await skip_run_of_disabled_step(_fired(scheduler), off, 4)
+
+    [data] = alerts.data.values()
+    assert data["cta_path"].endswith("flowVersion=4")
+    alerts.raise_alert_condition.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1259,7 +1303,12 @@ async def test_the_job_keeps_a_schedule_whose_run_fails_the_checks(
         new=AsyncMock(side_effect=error),
     )
     db = _job_db()
+    db.versions_to_run = AsyncMock(return_value=[_args().graph_version])
     mocker.patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=db)
+    mocker.patch(
+        "backend.executor.scheduled_run.get_database_manager_async_client",
+        return_value=db,
+    )
     unschedule = MagicMock(delete_schedule=AsyncMock())
     mocker.patch(f"{_SCHEDULER}.get_scheduler_client", return_value=unschedule)
     skip = mocker.patch.object(scheduler_module.schedule_skips, handler, AsyncMock())
@@ -1267,7 +1316,7 @@ async def test_the_job_keeps_a_schedule_whose_run_fails_the_checks(
 
     await _execute_graph(**args.model_dump(mode="json"))
 
-    skip.assert_awaited_once_with(args, error)
+    skip.assert_awaited_once_with(args, error, args.graph_version)
     unschedule.delete_schedule.assert_not_awaited()
     db.increment_onboarding_runs.assert_not_awaited()
 

@@ -905,7 +905,13 @@ def test_a_listed_schedule_carries_its_skipped_runs_view_not_the_notice(
     [listed] = response.json()
     assert "runs_skipped" not in listed
     assert listed["skipped_runs"] == (
-        {"problem": "key_removed", "since": "2026-11-28T09:00:00Z"} if shown else None
+        {
+            "problem": "key_removed",
+            "since": "2026-11-28T09:00:00Z",
+            "ended_share": None,
+        }
+        if shown
+        else None
     )
 
 

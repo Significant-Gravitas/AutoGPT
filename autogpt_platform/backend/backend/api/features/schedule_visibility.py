@@ -1,12 +1,20 @@
 import logging
+from typing import TYPE_CHECKING, Union
 
 from backend.data.db_accessors import experts_db, schedule_versions_db
 from backend.data.schedule_versions import ScheduledWorkflow
-from backend.executor.scheduler_models import CopilotTurnJobInfo, GraphExecutionJobInfo
+
+if TYPE_CHECKING:
+    # Only for its types: processes that run no schedules read the Library too, and
+    # mustn't load the executor for it.
+    from backend.executor.scheduler_models import (
+        CopilotTurnJobInfo,
+        GraphExecutionJobInfo,
+    )
 
 logger = logging.getLogger(__name__)
 
-Job = GraphExecutionJobInfo | CopilotTurnJobInfo
+Job = Union["GraphExecutionJobInfo", "CopilotTurnJobInfo"]
 
 
 async def hidden_expert_ids(jobs: list[Job], user_id: str) -> set[str]:
@@ -28,15 +36,15 @@ async def hidden_expert_ids(jobs: list[Job], user_id: str) -> set[str]:
 
 
 async def visible_graph_schedules(
-    schedules: list[GraphExecutionJobInfo], user_id: str
-) -> list[GraphExecutionJobInfo]:
+    schedules: list["GraphExecutionJobInfo"], user_id: str
+) -> list["GraphExecutionJobInfo"]:
     hidden = await hidden_expert_ids(list(schedules), user_id)
     return await as_they_run([s for s in schedules if is_visible_schedule(s, hidden)])
 
 
 async def as_they_run(
-    schedules: list[GraphExecutionJobInfo],
-) -> list[GraphExecutionJobInfo]:
+    schedules: list["GraphExecutionJobInfo"],
+) -> list["GraphExecutionJobInfo"]:
     """*schedules*, each naming the version it runs now: where a share with its team
     decides, that isn't the one it was made on. As they are stored while that can't be
     asked."""

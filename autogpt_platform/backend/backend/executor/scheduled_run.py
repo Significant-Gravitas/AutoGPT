@@ -5,25 +5,20 @@ share with their team: then it runs what the team has now (`schedule_versions`).
 """
 
 import logging
-from typing import TYPE_CHECKING
 
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.schedule_versions import ScheduledWorkflow
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler_models import GraphExecutionJobArgs
+from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import GraphNotAccessibleError
-
-if TYPE_CHECKING:
-    from backend.data.db_manager import DatabaseManagerAsyncClient
 
 logger = logging.getLogger(__name__)
 
 
 class ScheduledRun:
-    def __init__(
-        self, db: "DatabaseManagerAsyncClient", args: GraphExecutionJobArgs
-    ) -> None:
-        self._db, self._args = db, args
+    def __init__(self, args: GraphExecutionJobArgs) -> None:
+        self._args = args
         # The one that was tried last, for whoever tells why a run didn't start.
         self.graph_version = args.graph_version
 
@@ -31,11 +26,11 @@ class ScheduledRun:
         """Start the run. The share is checked again where the run is written, which a
         change of it waits for: a run refused there because the share changed meanwhile
         starts on what the team has since, once."""
-        self.graph_version = await version_now(self._db, self._args)
+        self.graph_version = await version_now(self._args)
         try:
             return await self._start()
         except GraphNotAccessibleError:
-            since = await version_now(self._db, self._args)
+            since = await version_now(self._args)
             if since == self.graph_version:
                 raise
         logger.info(
@@ -63,12 +58,12 @@ class ScheduledRun:
         )
 
 
-async def version_now(
-    db: "DatabaseManagerAsyncClient", args: GraphExecutionJobArgs
-) -> int:
+async def version_now(args: GraphExecutionJobArgs) -> int:
     """The version a run of this schedule starts on. The one it was made on while that
     can't be asked, also of a database service on an older release: the run's own check
-    decides whether it may start."""
+    decides whether it may start. Asked once, without the retries of other calls, which
+    would hold each start and edit for minutes while that service is being released."""
+    db = get_database_manager_async_client(should_retry=False)
     try:
         [version] = await db.versions_to_run(
             [

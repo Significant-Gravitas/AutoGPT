@@ -136,6 +136,7 @@ from backend.data.alerts import (
     resolve_alert_condition,
     resolve_alert_conditions_by_ids,
     resolve_alert_conditions_for_scopes,
+    update_alert_data,
 )
 from backend.data.analytics import (
     get_accuracy_trends_and_alerts,
@@ -825,6 +826,7 @@ class DatabaseManager(AppService):
     # ============ Alerts ============ #
     get_alert_condition = _(get_alert_condition)
     raise_alert_condition = _(raise_alert_condition)
+    update_alert_data = _(update_alert_data)
     resolve_alert_condition = _(resolve_alert_condition)
     # The notification service drives the Alert and Briefing passes from here;
     # it owns no Prisma connection of its own.
@@ -1509,6 +1511,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Alerts ============ #
     get_alert_condition = d.get_alert_condition
     raise_alert_condition = d.raise_alert_condition
+    update_alert_data = d.update_alert_data
     resolve_alert_condition = d.resolve_alert_condition
     count_scheduled_agents = d.count_scheduled_agents
     get_recent_daily_spend = d.get_recent_daily_spend

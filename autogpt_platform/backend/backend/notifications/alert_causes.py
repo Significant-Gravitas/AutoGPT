@@ -233,7 +233,9 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
             )
         if self.ended_share:
             ended = _share_ended(self.ended_share)
-            return f"{ended.replace('it is', 'It is', 1)}, so {schedule} can’t start a run."
+            if self.ended_share.problem == "not_shared":
+                ended = f"I{ended[1:]}"
+            return f"{ended}, so {schedule} can’t start a run."
         step = f"Its step “{self.step}”" if self.step else "One of its steps"
         return f"{step} is switched off, so {schedule} can’t start a run."
 
