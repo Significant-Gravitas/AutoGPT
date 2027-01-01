@@ -1,3 +1,4 @@
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { SkillLearningSheet } from "@/components/organisms/SkillLearningSheet/SkillLearningSheet";
 import { learningSheetScope } from "../helpers";
@@ -18,6 +19,7 @@ export function MemoryLearningSection({ learning, experts }: Props) {
     experts.some((expert) => expert.id === record.expertId);
   return (
     <>
+      {learning.decisions.length > 0 ? <PlanLine /> : null}
       <OpenDecisionsCard
         decisions={learning.decisions}
         experts={experts}

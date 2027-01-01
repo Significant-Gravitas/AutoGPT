@@ -1,9 +1,10 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { DecisionRequestAction } from "@/app/api/__generated__/models/decisionRequestAction";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
-import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { skillDetailHref } from "@/services/skill-learning/helpers";
 import Link from "next/link";
@@ -24,6 +25,7 @@ export function OpenDecisionsCard({
   isDeciding,
   onDecide,
 }: Props) {
+  const { offReason } = useOrgWork();
   if (decisions.length === 0) return null;
   return (
     <div
@@ -64,22 +66,24 @@ export function OpenDecisionsCard({
               </Text>
             </div>
             <div className="flex shrink-0 gap-2">
-              <Button
+              <WorkButton
+                offReason={offReason}
                 variant="secondary"
                 size="small"
                 disabled={isDeciding}
                 onClick={() => onDecide(proposal, "keep_current")}
               >
                 Keep current
-              </Button>
-              <Button
+              </WorkButton>
+              <WorkButton
+                offReason={offReason}
                 variant="primary"
                 size="small"
                 disabled={isDeciding}
                 onClick={() => onDecide(proposal, "apply")}
               >
                 Apply change
-              </Button>
+              </WorkButton>
             </div>
           </li>
         ))}

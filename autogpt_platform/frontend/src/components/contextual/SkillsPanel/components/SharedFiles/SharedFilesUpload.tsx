@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Button } from "@/components/atoms/Button/Button";
 import { Folder01Icon, Upload03Icon } from "@hugeicons/core-free-icons";
 import { useRef } from "react";
@@ -10,6 +12,7 @@ const FOLDER_PICKER = { webkitdirectory: "" };
 
 export function SharedFilesUpload() {
   const { upload, progress } = useSharedFileUpload();
+  const { offReason } = useOrgWork();
   const filesRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
 
@@ -38,7 +41,8 @@ export function SharedFilesUpload() {
         onChange={handleChange}
         data-testid="shared-folder-input"
       />
-      <Button
+      <WorkButton
+        offReason={offReason}
         variant="secondary"
         size="small"
         disabled={progress !== null}
@@ -46,8 +50,9 @@ export function SharedFilesUpload() {
         onClick={() => filesRef.current?.click()}
       >
         Add files
-      </Button>
-      <Button
+      </WorkButton>
+      <WorkButton
+        offReason={offReason}
         variant="secondary"
         size="small"
         loading={progress !== null}
@@ -55,7 +60,7 @@ export function SharedFilesUpload() {
         onClick={() => folderRef.current?.click()}
       >
         {progress ?? "Add folder"}
-      </Button>
+      </WorkButton>
     </div>
   );
 }
