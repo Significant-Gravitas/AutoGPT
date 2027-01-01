@@ -3,7 +3,9 @@ its test waiting."""
 
 import asyncio
 import socket
+import sys
 import textwrap
+from contextlib import suppress
 
 import psutil
 import pytest
@@ -51,17 +53,18 @@ async def test_a_pod_that_hangs_shows_the_last_it_printed(
 ) -> None:
     monkeypatch.setattr(pods, "POD_DEADLINE_SECONDS", 10)
 
-    with pytest.raises(AssertionError, match="TimeoutError.*\\n.*as far as this"):
+    with pytest.raises(AssertionError, match="didn't end in time.*\\n.*as far as this"):
         await pods.run_pod(
             "import time; print('as far as this', flush=True); time.sleep(600)", "", {}
         )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows has no process groups to end"
+)
 @pytest.mark.asyncio
-async def test_what_a_pod_leaves_behind_does_not_hold_its_test(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(pods, "LAST_WORDS_SECONDS", 1)
+async def test_what_a_pod_leaves_behind_ends_with_it() -> None:
+    """And doesn't hold its test, by the stdout that it keeps open."""
     leaves_one = """
         import subprocess, sys
         left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -71,12 +74,24 @@ async def test_what_a_pod_leaves_behind_does_not_hold_its_test(
     async with asyncio.timeout(30):
         code, printed = await pods.run_pod(textwrap.dedent(leaves_one), "", {})
 
-    left = psutil.Process(int(printed))
-    try:
-        assert code == 0 and left.is_running()
-    finally:
-        left.kill()
-        left.wait()
+    assert code == 0
+    await _gone(int(printed))
+
+
+@pytest.mark.asyncio
+async def test_talking_that_fails_is_said_with_what_the_pod_did() -> None:
+    async def fails(_: asyncio.StreamWriter) -> None:
+        raise ValueError("the test's own")
+
+    async def finds_it_gone(_: asyncio.StreamWriter) -> None:
+        raise ConnectionResetError()
+
+    with pytest.raises(AssertionError, match=r"Talking to the pod failed \(ValueError"):
+        await pods.run_pod("input(); input()", "", {}, talk=fails)
+    with pytest.raises(AssertionError, match="The pod ended with exit code 5"):
+        await pods.run_pod(
+            "import sys, time; time.sleep(1); sys.exit(5)", "", {}, talk=finds_it_gone
+        )
 
 
 @pytest.mark.asyncio
@@ -125,6 +140,14 @@ def test_a_port_that_is_taken_is_passed_over(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch.setattr(pods, "_PORTS", [taken, free])
 
         assert {pods.free_port() for _ in range(20)} == {free}
+
+
+async def _gone(pid: int) -> None:
+    """The system needs a moment to end what was killed, and its parent to hear of it."""
+    async with asyncio.timeout(10):
+        with suppress(psutil.NoSuchProcess):
+            while psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+                await asyncio.sleep(0.05)
 
 
 def _can_be_bound(port: int) -> bool:

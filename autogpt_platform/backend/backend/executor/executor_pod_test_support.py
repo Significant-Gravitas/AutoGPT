@@ -4,6 +4,7 @@ in it, beside a database service that it starts itself."""
 import asyncio
 import os
 import random
+import signal
 import socket
 import sys
 import time
@@ -42,6 +43,8 @@ async def run_pod(
     """Run *script* to its end with *entry* as the first line of its stdin, and return
     its exit code and what it printed. *talk* says more to it before stdin is closed.
 
+    Whatever it started ends with it.
+
     Raises:
         AssertionError: it didn't end in time, or *talk* failed; with the last it
             printed.
@@ -59,13 +62,16 @@ async def run_pod(
             "DATABASE_API_PORT": str(free_port()),
             **env,
         },
+        # A group of its own, which names what it started also when it has ended.
+        start_new_session=True,
     )
     assert pod.stdin is not None and pod.stdout is not None
     printed = bytearray()
     # Read as it runs, or a full pipe would stall it.
     listening = asyncio.create_task(_listen(pod.stdout, printed))
+    deadline = asyncio.timeout(POD_DEADLINE_SECONDS)
     try:
-        async with asyncio.timeout(POD_DEADLINE_SECONDS):
+        async with deadline:
             # One that has ended already hears nothing, and its exit code says it.
             with suppress(ConnectionError):
                 pod.stdin.write(entry.encode() + b"\n")
@@ -74,19 +80,31 @@ async def run_pod(
                 await _talk_until_it_ends(pod, talk(pod.stdin))
             pod.stdin.close()
             code = await _exit_code(pod)
-        # Something it started and left behind can keep its stdout open.
-        await asyncio.wait({listening}, timeout=LAST_WORDS_SECONDS)
     except Exception as error:
+        if isinstance(error, ConnectionError):
+            # Nobody listens any more, so it is about to end and say why.
+            with suppress(TimeoutError):
+                await asyncio.wait_for(_exit_code(pod), LAST_WORDS_SECONDS)
+        if deadline.expired():
+            what = "The pod didn't end in time"
+        elif pod.returncode is not None:
+            what = f"The pod ended with exit code {pod.returncode} as the test talked to it"
+        else:
+            what = "Talking to the pod failed"
         said = printed.decode(errors="replace")[-SHOWN:]
         raise AssertionError(
-            f"The pod didn't end ({type(error).__name__}). The last it printed:\n{said}"
+            f"{what} ({type(error).__name__}). The last it printed:\n{said}"
         ) from error
     finally:
-        # Neither it nor the database service it started outlives the test.
-        if pod.returncode is None:
-            _kill_process_tree(pod.pid)
-            await _exit_code(pod)
-        listening.cancel()
+        # Neither it nor anything it started, as its database service, outlives the test.
+        pod.stdin.close()
+        _kill_with_what_it_started(pod.pid)
+        # Nobody has its stdout open any more: all it printed is read, and its
+        # transport closes.
+        with suppress(TimeoutError):
+            await asyncio.wait_for(
+                asyncio.gather(listening, pod.wait()), LAST_WORDS_SECONDS
+            )
     return code, printed.decode(errors="replace")
 
 
@@ -98,7 +116,8 @@ def database_service() -> Iterator[None]:
         RuntimeError: it ended instead. What it printed says why.
     """
     with DatabaseManager() as service:
-        while not _answers():
+        url = f"http://{service.get_host()}:{service.get_port()}/health_check"
+        while not _answers(url):
             if service.process is None or not service.process.is_alive():
                 raise RuntimeError("The pod's database service ended as it started")
             time.sleep(0.2)
@@ -116,8 +135,7 @@ def free_port() -> int:
     raise RuntimeError(f"No port of {_PORTS} is free")
 
 
-def _answers() -> bool:
-    url = f"http://localhost:{DatabaseManager.get_port()}/health_check"
+def _answers(url: str) -> bool:
     try:
         return httpx.get(url, timeout=5).is_success
     except httpx.HTTPError:
@@ -152,7 +170,13 @@ async def _listen(stdout: asyncio.StreamReader, printed: bytearray) -> None:
         printed.extend(said)
 
 
-def _kill_process_tree(pid: int) -> None:
+def _kill_with_what_it_started(pid: int) -> None:
+    """Also when the pod itself has ended: its group still names what it left behind.
+    Windows has no such group, so there that only ends with a pod that still runs."""
+    if sys.platform != "win32":
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+        return
     try:
         root = psutil.Process(pid)
         # Collected before any kill: a killed parent's children are reparented
@@ -161,7 +185,5 @@ def _kill_process_tree(pid: int) -> None:
     except psutil.NoSuchProcess:
         return
     for process in processes:
-        try:
+        with suppress(psutil.NoSuchProcess):
             process.kill()
-        except psutil.NoSuchProcess:
-            pass
