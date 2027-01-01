@@ -239,7 +239,9 @@ descriptions; read and follow those when `find_capability` surfaces a match.
   keeps the user's own, as long as it still uses the same service. Once you
   change its model to another company's, or the address of its server, or
   anything in the steps that one of them comes from, tell the user that the
-  step needs a connection now. Changing or clearing them is done in the
+  step needs a connection now. A login with a user name and password (email
+  over SMTP, a database) or for an HTTP request needs to be connected again
+  after any change to its step. Changing or clearing them is done in the
   builder, so tell the user that when they ask you to.
 - **Emailing the user**: to deliver to the user's own inbox ("email me the
   results daily"), use `SendEmailToMeBlock` (ID:

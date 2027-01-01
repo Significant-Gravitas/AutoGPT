@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from copy import deepcopy
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -16,8 +17,11 @@ from backend.api.features.library import db as library_db
 from backend.api.features.library.own_connections import own_connections_left_out
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks._base import Block
+from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.anysearch.search import AnySearchBlock
 from backend.blocks.basic import StoreValueBlock
+from backend.blocks.email_block import SendEmailBlock
+from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock, FalModel
 from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.github.pull_requests import GithubListPullRequestsBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
@@ -25,6 +29,7 @@ from backend.blocks.http import SendAuthenticatedWebRequestBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.llm import DEFAULT_LLM_MODEL, AITextGeneratorBlock, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
+from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot import gate, tools
 from backend.copilot.model import create_chat_session
@@ -38,6 +43,7 @@ from backend.data.model import (
     Credentials,
     HostScopedCredentials,
     OAuth2Credentials,
+    UserPasswordCredentials,
 )
 from backend.executor import utils as execution_utils
 from backend.integrations.creds_manager import IntegrationCredentialsManager
@@ -306,6 +312,7 @@ async def test_a_model_that_there_is_none_of_leaves_the_key_out(
         ("the step it is from", False),
         ("the step before that", False),
         ("the first of them all", False),
+        ("the workflow before it", False),
         ("the step it is from is another block", False),
         ("another step feeds the one it is from", False),
         ("nothing feeds the one it is from", False),
@@ -318,8 +325,9 @@ async def test_a_model_that_comes_over_a_link(
     api: httpx.AsyncClient, scene: Scene, change: str, stays: bool
 ) -> None:
     """Which one it will be is known only as it runs, so nothing that it comes from may
-    have changed. "asked", with a connection too, feeds "first", that feeds "one", and
-    that feeds the step and "first" again."""
+    have changed. "one" feeds the step, and "first" feeds "one", which feeds "first" in
+    turn. That also takes something from "asked", which has a connection too, from
+    "video", with a length that is filled in as it is read, and from a workflow."""
     key = APIKeyCredentials(provider="openai", api_key=SecretStr("k"))
     linked = change != "a link now"
     graph = await _workflow(
@@ -340,6 +348,8 @@ async def test_a_model_that_comes_over_a_link(
         _step(graph, "first")["input_default"]["format"] = ANTHROPIC
     elif change == "the first of them all":
         _step(graph, "asked")["input_default"]["prompt"] = "Changed"
+    elif change == "the workflow before it":
+        _step(graph, "runs")["input_default"]["inputs"] = {"Topic": "Sports"}
     elif change == "the step it is from is another block":
         _step(graph, "one")["block_id"] = StoreValueBlock().id
     elif change == "another step feeds the one it is from":
@@ -354,31 +364,145 @@ async def test_a_model_that_comes_over_a_link(
     assert await _key_of_work(api, scene, graph) == (key.id if stays else None)
 
 
-@pytest.mark.parametrize("changed", [False, True])
-@pytest.mark.parametrize("step", ["an HTTP request", "an MCP server"])
-async def test_a_login_for_one_address_isnt_kept_for_another(
-    api: httpx.AsyncClient, scene: Scene, step: str, changed: bool
+@pytest.mark.parametrize(
+    "change, stays", [("nothing", True), ("the tool", True), ("the server", False)]
+)
+async def test_a_login_for_an_mcp_server_isnt_kept_for_another(
+    api: httpx.AsyncClient, scene: Scene, change: str, stays: bool
 ) -> None:
-    if step == "an HTTP request":
-        block: Block = SendAuthenticatedWebRequestBlock()
-        address, other = "url", {"method": "POST"}
-        login: Credentials = HostScopedCredentials(provider="http", host="a.example")
-    else:
-        block = MCPToolBlock()
-        address, other = "server_url", {"selected_tool": "search"}
-        login = OAuth2Credentials(
-            provider="mcp", access_token=SecretStr("t"), scopes=[]
-        )
-    values = {address: "https://a.example/v1"}
-    graph = await _workflow(api, scene, block.id, values, login)
-    _step(graph, "work")["input_default"] = {
-        address: "https://b.example/v1" if changed else values[address],
-        **other,
-    }
+    login = OAuth2Credentials(provider="mcp", access_token=SecretStr("t"), scopes=[])
+    values = {"server_url": "https://a.example/v1"}
+    graph = await _workflow(api, scene, MCPToolBlock().id, values, login)
+    sent = _step(graph, "work")["input_default"]
+    sent.pop("credentials")
+    sent |= {
+        "nothing": {},
+        "the tool": {"selected_tool": "search"},
+        "the server": {"server_url": "https://b.example/v1"},
+    }[change]
+
+    await _saves_as_otto(scene, graph)
+
+    assert await _key_of_work(api, scene, graph) == (login.id if stays else None)
+
+
+def _password(provider: str) -> Credentials:
+    """Saved before a login said for which server it is."""
+    return UserPasswordCredentials(
+        provider=provider, username=SecretStr("me"), password=SecretStr("p")
+    )
+
+
+SMTP = {"smtp_server": "mail.example", "smtp_port": 587}
+EMAIL = {"to_email": "a@b.example", "subject": "Hi", "body": "Ho", "config": SMTP}
+DATABASE = {"query": "SELECT 1", "database_type": "postgres", "host": "db.example"}
+
+
+@pytest.mark.parametrize(
+    "block, login, values, changed",
+    [
+        (SendEmailBlock, _password("smtp"), EMAIL, {}),
+        (
+            SendEmailBlock,
+            _password("smtp"),
+            EMAIL,
+            {"config": SMTP | {"smtp_server": "b.example"}},
+        ),
+        # Not worth telling apart from the server: the person is asked once more.
+        (SendEmailBlock, _password("smtp"), EMAIL, {"subject": "Changed"}),
+        (SQLQueryBlock, _password("database"), DATABASE, {}),
+        (SQLQueryBlock, _password("database"), DATABASE, {"host": "b.example"}),
+        (
+            SendAuthenticatedWebRequestBlock,
+            HostScopedCredentials(provider="http", host="a.example"),
+            {"url": "https://a.example/v1"},
+            {},
+        ),
+        (
+            SendAuthenticatedWebRequestBlock,
+            HostScopedCredentials(provider="http", host="a.example"),
+            {"url": "https://a.example/v1"},
+            {"url": "https://b.example/v1"},
+        ),
+    ],
+)
+async def test_a_login_for_any_server_stays_in_an_untouched_step(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    block: type[Block],
+    login: Credentials,
+    values: dict[str, Any],
+    changed: dict[str, Any],
+) -> None:
+    login = login.model_copy(update={"id": str(uuid4())})
+    graph = await _workflow(api, scene, block().id, values, login)
+    sent = _step(graph, "work")["input_default"]
+    for unread in ("credentials", "host"):
+        sent.pop(unread, None)
+    sent |= changed
 
     await _saves_as_otto(scene, graph)
 
     assert await _key_of_work(api, scene, graph) == (None if changed else login.id)
+
+
+@pytest.mark.parametrize("step", ["email", "request", "model over a link"])
+async def test_an_untouched_step_keeps_its_login_through_the_tool(
+    api: httpx.AsyncClient, scene: Scene, step: str
+) -> None:
+    """Otto's tool corrects what it wrote before it saves, which counts as a change."""
+    block, values, login = {
+        "email": (SendEmailBlock, EMAIL, _password("smtp")),
+        "request": (
+            SendAuthenticatedWebRequestBlock,
+            {"url": "https://a.example/v1"},
+            HostScopedCredentials(provider="http", host="a.example"),
+        ),
+        "model over a link": (
+            AITextGeneratorBlock,
+            _asks(OPENAI),
+            APIKeyCredentials(provider="openai", api_key=SecretStr("k")),
+        ),
+    }[step]
+    graph = await _workflow(
+        api, scene, block().id, values, login, step == "model over a link"
+    )
+    written = {
+        name: deepcopy(graph[name])
+        for name in ("name", "description", "nodes", "links")
+    }
+    for node in written["nodes"]:
+        node["input_default"].pop("credentials", None)
+        if "user_id" in node["input_default"]:
+            node["input_default"]["user_id"] = ""
+    _step(written, "two")["input_default"]["format"] = "Changed"
+
+    said = await _edits(scene, written, graph["id"])
+
+    assert said["type"] == "agent_builder_saved", said
+    assert await _key_of_work(api, scene, graph) == login.id
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_a_login_goes_with_what_its_step_is_fed(
+    api: httpx.AsyncClient, scene: Scene, changed: bool
+) -> None:
+    login = _password("smtp")
+    graph = await _workflow(api, scene, SendEmailBlock().id, EMAIL, login)
+    graph["links"].append(_link(graph, "two", "work", "config_#_smtp_server"))
+    made = await api.put(
+        f"/api/graphs/{graph['id']}", json=graph, headers=scene.person.headers()
+    )
+    assert made.status_code == 200, made.text
+    graph = made.json()["graph"]
+    _step(graph, "work")["input_default"].pop("credentials")
+    if changed:
+        _step(graph, "two")["input_default"]["format"] = "b.example"
+
+    await _saves_as_otto(scene, graph, version=3)
+
+    named = await _key_of_work(api, scene, graph, version=3)
+    assert named == (None if changed else login.id)
 
 
 @pytest.mark.parametrize("usable", [True, False])
@@ -423,6 +547,7 @@ async def _workflow(
             _node("first", text, {"values": {}, "format": OPENAI}),
             _node("one", text, {"values": {}, "format": OPENAI}),
             _node("two", text, {"values": {}, "format": ANTHROPIC}),
+            _node("topic", AgentInputBlock().id, {"name": "Topic"}),
             _node("end", AgentOutputBlock().id, {"name": "Found"}),
         ],
         "links": [],
@@ -432,12 +557,27 @@ async def _workflow(
         _link(graph, "one", "first", "values_#_again"),
     ]
     if model_linked:
-        values = {"prompt": "Which one?", "model": OPENAI, "credentials": meta}
-        graph["nodes"].append(_node("asked", AITextGeneratorBlock().id, values))
+        asked = {"prompt": "Which one?", "model": OPENAI, "credentials": meta}
+        video = {"prompt": "A dog", "model": FalModel.VEO3.value}
+        runs = {
+            "user_id": person.user_id,
+            "graph_id": scene.graph["id"],
+            "graph_version": scene.graph["version"],
+            "inputs": {},
+            "input_schema": scene.graph["input_schema"],
+            "output_schema": scene.graph["output_schema"],
+        }
+        graph["nodes"] += [
+            _node("asked", AITextGeneratorBlock().id, asked),
+            _node("video", AIVideoGeneratorBlock().id, video),
+            _node("runs", AgentExecutorBlock().id, runs),
+        ]
         graph["links"] += [
             _link(graph, "one", "work", "model"),
-            _link(graph, "asked", "first", "values_#_asked")
-            | {"source_name": "response"},
+            _link(graph, "asked", "first", "values_#_asked", "response"),
+            _link(graph, "video", "first", "values_#_video", "video_url"),
+            _link(graph, "runs", "first", "values_#_runs", "Found"),
+            _link(graph, "topic", "runs", "Topic", "result"),
         ]
     made = await api.post(
         "/api/graphs",
@@ -445,19 +585,25 @@ async def _workflow(
         headers=person.headers(),
     )
     assert made.status_code == 200, made.text
-    return made.json()
+    read = await api.get(
+        f"/api/graphs/{made.json()['id']}/versions/1", headers=person.headers()
+    )
+    assert read.status_code == 200, read.text
+    return read.json()
 
 
-def _link(graph: dict[str, Any], source: str, sink: str, name: str) -> dict[str, Any]:
+def _link(
+    graph: dict[str, Any], source: str, sink: str, name: str, output: str = "output"
+) -> dict[str, Any]:
     return {
         "source_id": _step(graph, source)["id"],
-        "source_name": "output",
+        "source_name": output,
         "sink_id": _step(graph, sink)["id"],
         "sink_name": name,
     }
 
 
-async def _saves_as_otto(scene: Scene, graph: dict[str, Any]) -> None:
+async def _saves_as_otto(scene: Scene, graph: dict[str, Any], version: int = 2) -> None:
     """What `edit_agent` calls once it has checked what Otto wrote, which could move a
     step to another model."""
     saved, _ = await library_db.update_graph_in_library(
@@ -466,14 +612,14 @@ async def _saves_as_otto(scene: Scene, graph: dict[str, Any]) -> None:
         organization_id=scene.person.org_id,
         team_id=scene.person.team_id,
     )
-    assert saved.version == 2
+    assert saved.version == version
 
 
 async def _key_of_work(
-    api: httpx.AsyncClient, scene: Scene, graph: dict[str, Any]
+    api: httpx.AsyncClient, scene: Scene, graph: dict[str, Any], version: int = 2
 ) -> str | None:
     read = await api.get(
-        f"/api/graphs/{graph['id']}/versions/2", headers=scene.person.headers()
+        f"/api/graphs/{graph['id']}/versions/{version}", headers=scene.person.headers()
     )
     assert read.status_code == 200, read.text
     named = _step(read.json(), "work")["input_default"].get("credentials")
@@ -509,7 +655,9 @@ def _as_otto_reads_it(graph: dict[str, Any]) -> dict[str, Any]:
     return written
 
 
-async def _edits(scene: Scene, written: dict[str, Any]) -> dict[str, Any]:
+async def _edits(
+    scene: Scene, written: dict[str, Any], graph_id: str | None = None
+) -> dict[str, Any]:
     person = scene.person
     chat = await create_chat_session(
         person.user_id,
@@ -517,7 +665,7 @@ async def _edits(scene: Scene, written: dict[str, Any]) -> dict[str, Any]:
         organization_id=person.org_id,
         team_id=person.team_id,
     )
-    asked = {"agent_id": scene.graph["id"], "agent_json": written}
+    asked = {"agent_id": graph_id or scene.graph["id"], "agent_json": written}
     answered = await tools.execute_tool(
         "run_capability",
         {"id": "tool:edit_agent", "input": asked},

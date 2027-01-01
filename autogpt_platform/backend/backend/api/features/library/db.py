@@ -1932,6 +1932,8 @@ async def update_graph_in_library(
     ``move_webhook_presets`` False leaves the user's webhook presets on the
     versions they run now.
     A graph ID belonging to somebody else is saved as the caller's own copy.
+    Only for what Otto saves: a step sent without its connection gets it back
+    (`own_connections_left_out`), so nobody could clear one here.
 
     The version is built and its credentials checked, refreshing a token that
     has expired, before its database writes and outside their barrier
