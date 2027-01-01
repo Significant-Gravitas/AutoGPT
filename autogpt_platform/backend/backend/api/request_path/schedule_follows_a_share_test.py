@@ -16,8 +16,8 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import OwnerType, SubmissionStatus
-from prisma.models import AgentGraphExecution, AlertCondition
+from prisma.enums import OwnerType, SubmissionStatus, TeamJoinPolicy
+from prisma.models import AgentGraphExecution, AlertCondition, Team
 from pydantic import BaseModel, SecretStr
 from pytest_mock import MockerFixture
 
@@ -33,6 +33,7 @@ from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobArgs, _execute_graph
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.notifications.alert_causes import ScheduleSkippedCause
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.test import SpinTestServer
 
@@ -269,6 +270,85 @@ async def test_one_whose_maker_may_not_run_it_starts_nothing_and_is_kept(
     assert [each["schedule_id"] for each in await _stored(shared, shared.maker)] == [
         made
     ]
+
+
+@pytest.mark.parametrize("only_to_view", [False, True])
+@pytest.mark.parametrize("whose", ["an open team's", "a private team's", "a person's"])
+async def test_its_maker_is_told_once_that_the_share_ended_and_it_runs_again_with_one(
+    api: httpx.AsyncClient, shared: Shared, whose: str, only_to_view: bool
+):
+    alpha, design = [
+        (await Team.prisma().find_unique_or_raise(where={"id": id})).name
+        for id in (shared.alpha, shared.design)
+    ]
+    who = f"a team admin of {alpha}"
+    if whose == "a private team's":
+        await prisma.team.update(
+            where={"id": shared.alpha}, data={"joinPolicy": TeamJoinPolicy.PRIVATE}
+        )
+        who = "whoever shares it"
+    elif whose == "a person's":
+        await prisma.agentgraph.update_many(
+            where={"id": shared.graph_id},
+            data={"ownerType": OwnerType.USER, "userId": shared.owner.user_id},
+        )
+        await prisma.user.update(
+            where={"id": shared.owner.user_id}, data={"name": "Lee"}
+        )
+        who = "Lee"
+    await _share(api, shared, version=1)
+    made = await _schedule(api, shared)
+    if only_to_view:
+        await _share(api, shared, version=1, capability="VIEW")
+    else:
+        await prisma.agentgraphgrant.delete_many(
+            where={"agentGraphId": shared.graph_id}
+        )
+
+    await _start(shared)
+    await _start(shared)
+
+    [told] = await AlertCondition.prisma().find_many(
+        where={"userId": shared.maker.user_id}
+    )
+    cause = ScheduleSkippedCause.model_validate(told.data)
+    assert cause.subject_line == "Weekly brief is skipping its scheduled runs: " + (
+        f"{design} can only view it now"
+        if only_to_view
+        else f"it is no longer shared with {design}"
+    )
+    assert cause.body.endswith(
+        f"until {design} can run it again: ask {who}, or delete the schedule."
+    )
+    # It can be reached, to be deleted, though its workflow may not be.
+    every = await api.get("/api/schedules", headers=shared.in_design())
+    [listed] = [each for each in every.json() if each["id"] == made]
+    assert listed["skipped_runs"]["problem"] == (
+        "only_to_view" if only_to_view else "not_shared"
+    )
+    assert listed["skipped_runs"]["ended_share"]["team"] == design
+
+    await _share(api, shared, version=1)
+    await _start(shared)
+    assert await _runs(shared) == [1]
+
+
+async def test_one_from_the_marketplace_says_nothing_of_a_share(
+    api: httpx.AsyncClient, shared: Shared
+):
+    await _add_from_the_marketplace(shared)
+    await _schedule(api, shared)
+    await prisma.libraryagent.update_many(
+        where={"userId": shared.maker.user_id, "agentGraphId": shared.graph_id},
+        data={"isDeleted": True},
+    )
+
+    await _start(shared)
+
+    assert await _runs(shared) == []
+    assert (
+        await AlertCondition.prisma().count(where={"userId": shared.maker.user_id}) == 0
+    )
 
 
 async def test_a_share_changed_after_it_was_asked_starts_the_run_on_the_new_version(

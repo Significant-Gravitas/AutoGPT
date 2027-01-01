@@ -494,7 +494,9 @@ async def _execute_graph(**kwargs):
     except GraphNotFoundError as e:
         await _handle_graph_not_available(e, args, start_time)
     except GraphNotInLibraryError as e:
-        await _handle_graph_not_available(e, args, start_time)
+        # On the Marketplace too, so it isn't out of reach: kept all the same.
+        if not await schedule_skips.skip_run_of_ended_share(args):
+            await _handle_graph_not_available(e, args, start_time)
     except GraphValidationError as e:
         if e.credentials_lookup_failed:
             # The owner's keys couldn't be read, so none is known to be
@@ -539,10 +541,11 @@ async def _execute_graph(**kwargs):
             "expert unavailable"
         )
     except NotAuthorizedError:
-        logger.warning(
-            "Skipping scheduled graph %s because execution access was revoked",
-            args.graph_id,
-        )
+        if not await schedule_skips.skip_run_of_ended_share(args):
+            logger.warning(
+                "Skipping scheduled graph %s because execution access was revoked",
+                args.graph_id,
+            )
     except Exception as e:
         _log_failed_run(args, start_time, e)
 

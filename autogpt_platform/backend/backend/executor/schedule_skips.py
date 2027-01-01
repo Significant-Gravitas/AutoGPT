@@ -46,10 +46,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+from backend.data.schedule_versions import ScheduledWorkflow
 from backend.executor.schedule_skip_diagnosis import (
     SkipDiagnosis,
     alert_cause,
     diagnose_disabled_step,
+    diagnose_ended_share,
     diagnose_invalid_run,
 )
 from backend.executor.schedule_skip_notice import RunsSkipped
@@ -104,6 +106,32 @@ async def skip_run_of_disabled_step(
 ) -> None:
     """The workflow's version this schedule runs uses a switched-off block."""
     await _skip(args, diagnose_disabled_step(error), tried_version)
+
+
+async def skip_run_of_ended_share(args: "GraphExecutionJobArgs") -> bool:
+    """The run was refused. Whether that is because its team may no longer run the
+    workflow, or only view it: then the run is skipped like the others here. Not where
+    that can't be asked, also of a database service on an older release."""
+    try:
+        ended = await get_database_manager_async_client().ended_share(
+            ScheduledWorkflow(
+                user_id=args.user_id,
+                graph_id=args.graph_id,
+                graph_version=args.graph_version,
+                organization_id=args.organization_id or None,
+                team_id=args.team_id,
+            )
+        )
+    except Exception as e:
+        logger.warning(
+            f"Could not ask whether the workflow of schedule {args.schedule_id} is "
+            f"still shared with its team: {type(e).__name__}: {e}"
+        )
+        return False
+    if ended is None:
+        return False
+    await _skip(args, diagnose_ended_share(ended, args.team_id), None)
+    return True
 
 
 async def note_run_started(args: "GraphExecutionJobArgs") -> None:
@@ -328,6 +356,7 @@ def _next_notice(seen: RunsSkipped | None, diagnosis: SkipDiagnosis) -> RunsSkip
         ),
         generation=generation,
         state="raising",
+        ended_share=diagnosis.ended_share,
     )
 
 

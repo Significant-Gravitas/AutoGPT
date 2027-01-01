@@ -18,6 +18,7 @@ export function SkippedRunsNotice({ skippedRuns, timezone, forExpert }: Props) {
   const { reason, fix } = skippedRunsCopy({
     problem: skippedRuns.problem,
     forExpert,
+    endedShare: skippedRuns.ended_share,
   });
   const since = formatInTimezone(skippedRuns.since, timezone, {
     year: "numeric",

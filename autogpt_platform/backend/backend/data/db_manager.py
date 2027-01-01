@@ -68,6 +68,7 @@ from backend.api.features.orgs.db import (
     resolve_default_tenancy,
     resolve_member_tenancy,
 )
+from backend.api.features.orgs.ended_shares import ended_share
 from backend.api.features.search.embeddings import (
     cleanup_orphaned_embeddings,
     delete_content_embedding,
@@ -764,6 +765,7 @@ class DatabaseManager(AppService):
     update_graph_in_library = _(update_graph_in_library)
     validate_graph_execution_permissions = _(validate_graph_execution_permissions)
     versions_to_run = _(versions_to_run)
+    ended_share = _(ended_share)
     setup_triggered_preset = _(setup_triggered_preset)
     update_triggered_preset = _(update_triggered_preset)
     delete_preset_with_webhook_cleanup = _(delete_preset_with_webhook_cleanup)
@@ -1566,6 +1568,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_graph_in_library = d.update_graph_in_library
     validate_graph_execution_permissions = d.validate_graph_execution_permissions
     versions_to_run = d.versions_to_run
+    ended_share = d.ended_share
     setup_triggered_preset = d.setup_triggered_preset
     update_triggered_preset = d.update_triggered_preset
     delete_preset_with_webhook_cleanup = d.delete_preset_with_webhook_cleanup

@@ -20,7 +20,11 @@ from backend.executor.utils import (
     CRED_ERR_UNKNOWN_PREFIX,
     is_credential_validation_error_message,
 )
-from backend.notifications.alert_causes import ScheduleProblem, ScheduleSkippedCause
+from backend.notifications.alert_causes import (
+    EndedShare,
+    ScheduleProblem,
+    ScheduleSkippedCause,
+)
 from backend.util.exceptions import BlockDisabledError, GraphValidationError
 
 if TYPE_CHECKING:
@@ -35,6 +39,7 @@ class SkipDiagnosis(BaseModel):
     fingerprint: str
     removed_key_ids: list[str] = []
     step_block_id: str | None = None
+    ended_share: EndedShare | None = None
 
 
 def diagnose_invalid_run(error: GraphValidationError) -> SkipDiagnosis:
@@ -80,6 +85,16 @@ def diagnose_disabled_step(error: BlockDisabledError) -> SkipDiagnosis:
     )
 
 
+def diagnose_ended_share(ended: EndedShare, team_id: str | None) -> SkipDiagnosis:
+    """The schedule's team may no longer run the workflow, or only view it."""
+    return SkipDiagnosis(
+        problem=ended.problem,
+        # By the team's id: a team renamed isn't news.
+        fingerprint=_fingerprint(ended.problem, [team_id or ""]),
+        ended_share=ended,
+    )
+
+
 def alert_cause(
     args: "GraphExecutionJobArgs",
     schedule_id: str,
@@ -108,6 +123,7 @@ def alert_cause(
         key_title=removed.title if removed else None,
         step=step.display_name if step else None,
         for_expert=args.expert_id is not None,
+        ended_share=diagnosis.ended_share,
     )
 
 

@@ -98,6 +98,25 @@ describe("a schedule that skips its runs", () => {
     },
   );
 
+  test.each([
+    [
+      { problem: "not_shared", team: "Sales", from_team: "Platform" },
+      "This workflow is no longer shared with Sales. The schedule is kept and skips each run until Sales can run it again: ask a team admin of Platform, or delete the schedule.",
+    ],
+    [
+      { problem: "only_to_view", team: "Sales", from_person: "Lee" },
+      "Sales can only view this workflow now. The schedule is kept and skips each run until Sales can run it again: ask Lee, or delete the schedule.",
+    ],
+    [
+      { problem: "only_to_view", team: "Sales" },
+      "Sales can only view this workflow now. The schedule is kept and skips each run until Sales can run it again: ask whoever shares it, or delete the schedule.",
+    ],
+  ])("says that the share ended, and whom to ask", async (ended, text) => {
+    showSchedule({ ...view(ended.problem), ended_share: ended });
+
+    expect(await screen.findByText(text)).toBeDefined();
+  });
+
   // The backend is deployed apart from this page and can name one first.
   test("a problem this page has no copy for still shows, and so does the schedule", async () => {
     showSchedule(view("a_problem_named_later"));
