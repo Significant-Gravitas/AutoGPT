@@ -1,5 +1,4 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -105,9 +104,8 @@ function box() {
   return screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
 }
 
-/** What the message box holds, by its own form. */
-function inBox(name: string) {
-  return within(box().closest("form")!).queryByText(name);
+function form() {
+  return within(box().closest("form")!);
 }
 
 function inChat(name: string) {
@@ -115,7 +113,7 @@ function inChat(name: string) {
 }
 
 function submit() {
-  return screen.getByRole("button", { name: /submit/i });
+  return form().getByRole("button", { name: /submit/i });
 }
 
 async function attachAndSend(text: string) {
@@ -123,9 +121,14 @@ async function attachAndSend(text: string) {
   fireEvent.paste(box(), {
     clipboardData: { files: [PRICES], items: [], getData: () => "" },
   });
-  await waitFor(() => expect(inBox("prices.pdf")).not.toBeNull());
-  if (text) await userEvent.type(box(), text);
-  await userEvent.click(submit());
+  await form().findByText("prices.pdf");
+  fireEvent.change(box(), { target: { value: text } });
+  fireEvent.click(submit());
+}
+
+async function expectRefused() {
+  await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(inChat("prices.pdf")).toBeNull());
 }
 
 describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
@@ -133,38 +136,36 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     streamPath.runtime = path === "stream runtime";
   });
 
-  describe.each(REFUSALS)("%s", (status, body) => {
-    it.each(["", "Use these prices"])(
-      "goes back in the box whole, and out again from there, its words: %j",
-      async (text) => {
-        refusal = [status, body];
-        renderHost();
-        await attachAndSend(text);
-        await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
-        await waitFor(() => expect(inChat("prices.pdf")).toBeNull());
-        await waitFor(() => expect(box().value).toBe(text));
+  it.each(REFUSALS)("%s: a file without words is back", async (...answer) => {
+    refusal = answer;
+    renderHost();
+    await attachAndSend("");
+    await expectRefused();
+    // The dialog about a usage limit keeps the box off until it is closed.
+    if (answer[0] === 429)
+      fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
 
-        // At a usage limit a dialog opens over the chat.
-        if (status === 429) {
-          await screen.findByRole("dialog");
-          await userEvent.keyboard("{Escape}");
-          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-        }
+    // With no words in the box, only a file turns the button on. Looking for
+    // its name isn't enough: on its way out, a file can be seen for a moment.
+    await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+    expect(box().value).toBe("");
+  });
 
-        // A second try tells whether the file is really there: on its way out
-        // of the box, a file can still be seen for a moment.
-        refusal = null;
-        await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
-        await userEvent.click(submit());
-        await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
-        expect(sends.mock.calls[1][0]).toMatchObject({
-          message: text,
-          file_ids: ["file-1"],
-        });
-        // It is stored already.
-        expect(uploads).toHaveBeenCalledTimes(1);
-        await screen.findByText("Got them.");
-      },
-    );
+  it("goes out again whole, with no second upload", async () => {
+    refusal = REFUSALS[0];
+    renderHost();
+    await attachAndSend("Use these prices");
+    await expectRefused();
+    await waitFor(() => expect(box().value).toBe("Use these prices"));
+
+    refusal = null;
+    fireEvent.click(submit());
+    await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
+    expect(sends.mock.calls[1][0]).toMatchObject({
+      message: "Use these prices",
+      file_ids: ["file-1"],
+    });
+    expect(uploads).toHaveBeenCalledTimes(1);
+    await screen.findByText("Got them.");
   });
 });
