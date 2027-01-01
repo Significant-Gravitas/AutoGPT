@@ -1,5 +1,5 @@
 import { Calendar03Icon } from "@hugeicons/core-free-icons";
-import { usePausedUntil } from "@/app/(platform)/components/PlanLine/usePausedUntil";
+import { useNextRun } from "@/app/(platform)/components/PlanLine/useNextRun";
 import type { HomeUpcomingTask } from "@/app/api/__generated__/models/homeUpcomingTask";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -12,8 +12,10 @@ interface Props {
 }
 
 export function UpcomingRow({ item }: Props) {
-  const pausedByPlan = usePausedUntil(undefined, {
-    isChat: item.kind === "followup",
+  const isChat = item.kind === "followup";
+  const { paused, onlyIf } = useNextRun(undefined, {
+    isChat,
+    canBeOnce: isChat,
   });
   return (
     <div
@@ -39,12 +41,17 @@ export function UpcomingRow({ item }: Props) {
             </span>
           ) : null}
         </Text>
-        <Text variant="body" tone="muted" className="truncate">
+        <Text
+          variant="body"
+          tone="muted"
+          // What the run hangs on stays in sight.
+          className={onlyIf ? "break-words" : "truncate"}
+        >
           {item.expert?.name ??
             (item.kind === "followup" ? "Follow-up" : "Scheduled task")}
           <span aria-hidden="true"> · </span>
           <span className="tabular-nums">
-            {pausedByPlan ?? formatUntil(item.next_run_time)}
+            {paused ?? `${formatUntil(item.next_run_time)}${onlyIf}`}
           </span>
         </Text>
       </div>

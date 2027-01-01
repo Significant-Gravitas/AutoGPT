@@ -42,13 +42,23 @@ it.each([
   },
 );
 
-it.each([
-  ["on the person's own AI connection, which goes on", "0 9 * * *", true],
-  ["that runs once, which isn't kept for a plan", null, false],
-] as const)(
-  "without a plan a chat %s keeps its next run",
-  async (_, cron, hasOwnConnection) => {
-    const asked = servePlan("canceled", { hasOwnConnection });
+it.each(["canceled", "none"] as const)(
+  "a chat that runs once says on what its run hangs (%s)",
+  async (state) => {
+    servePlan(state);
+    render(<FollowupListItem followup={followup(null)} />);
+
+    const next = await screen.findByText(
+      "Next in about 1 hour, if Acme has a plan by then",
+    );
+    expect(next.title).toMatch(/^Next run: .+, if Acme has a plan by then$/);
+  },
+);
+
+it.each(["0 9 * * *", null])(
+  "on the person's own AI connection a chat keeps its next run without a plan (%s)",
+  async (cron) => {
+    const asked = servePlan("canceled", { hasOwnConnection: true });
     render(<FollowupListItem followup={followup(cron)} />);
 
     await waitFor(() => expect(asked).toHaveBeenCalled());

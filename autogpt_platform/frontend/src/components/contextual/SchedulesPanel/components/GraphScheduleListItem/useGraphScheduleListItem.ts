@@ -1,4 +1,4 @@
-import { usePausedUntil } from "@/app/(platform)/components/PlanLine/usePausedUntil";
+import { useNextRun } from "@/app/(platform)/components/PlanLine/useNextRun";
 import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { useRelativeTime } from "@/components/atoms/RelativeTime/useRelativeTime";
@@ -25,9 +25,9 @@ export function useGraphScheduleListItem({ schedule }: Args) {
       request: getTenantRequestInit(schedule.organization_id, schedule.team_id),
     });
 
-  const planPause = usePausedUntil(schedule.organization_id);
+  const { paused } = useNextRun(schedule.organization_id);
   // One paused by itself stays "Paused": a plan wouldn't start it again.
-  const pausedByPlan = schedule.next_run_time ? planPause : null;
+  const pausedByPlan = schedule.next_run_time ? paused : null;
   const nextRunDate = schedule.next_run_time
     ? new Date(schedule.next_run_time)
     : null;

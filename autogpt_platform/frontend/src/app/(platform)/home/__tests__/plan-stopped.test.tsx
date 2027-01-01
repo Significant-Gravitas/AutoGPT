@@ -380,36 +380,66 @@ describe("Needs you while the plan has stopped", () => {
 });
 
 describe("what comes next", () => {
-  const NEXT = new Date(Date.now() + 3 * 3_600_000);
+  const NEXT = new Date(Date.now() + 3 * 3_600_000 + 60_000);
+  const RENEWED = "Paused until the plan is renewed";
+  const HAS_ONE = "Paused until Acme has a plan";
 
   test.each([
-    ["ended", "Paused until the plan is renewed"],
-    ["canceled", "Paused until Acme has a plan"],
-    ["none", "Paused until Acme has a plan"],
-  ] as const)("promises no run while the plan is %s", async (state, paused) => {
-    servePlan(state);
-    render(
-      <>
-        <UpcomingRow
-          item={{
-            id: "next-1",
-            title: "Weekly follow-ups",
-            kind: "agent",
-            next_run_time: NEXT,
-          }}
-        />
-        <AgentRow
-          agent={{
-            expert: ada,
-            status: "ready",
-            detail: "Ready.",
-            next_run_time: NEXT,
-          }}
-        />
-      </>,
-    );
+    ["ended", RENEWED, RENEWED, RENEWED],
+    [
+      "canceled",
+      HAS_ONE,
+      /^in 3h.*, if Acme has a plan by then$/,
+      /^Next run in 3h.*, if Acme has a plan by then$/,
+    ],
+    [
+      "none",
+      HAS_ONE,
+      /^in 3h.*, if Acme has a plan by then$/,
+      /^Next run in 3h.*, if Acme has a plan by then$/,
+    ],
+  ])(
+    "promises no run while the plan is %s",
+    async (state, workflow, chat, expert) => {
+      servePlan(state as OrgPlanResponse["state"]);
+      render(
+        <>
+          <section aria-label="workflow">
+            <UpcomingRow
+              item={{ id: "1", title: "A", kind: "agent", next_run_time: NEXT }}
+            />
+          </section>
+          <section aria-label="chat">
+            <UpcomingRow
+              item={{
+                id: "2",
+                title: "B",
+                kind: "followup",
+                next_run_time: NEXT,
+              }}
+            />
+          </section>
+          <section aria-label="expert">
+            <AgentRow
+              agent={{
+                expert: ada,
+                status: "ready",
+                detail: "Ready.",
+                next_run_time: NEXT,
+              }}
+            />
+          </section>
+        </>,
+      );
 
-    await waitFor(() => expect(screen.getAllByText(paused)).toHaveLength(2));
-    expect(screen.queryByText(/in 3 hours|^Next run/)).toBeNull();
-  });
+      for (const [name, words] of [
+        ["workflow", workflow],
+        ["chat", chat],
+        ["expert", expert],
+      ] as const)
+        expect(
+          await within(screen.getByRole("region", { name })).findByText(words),
+        ).toBeDefined();
+    },
+  );
 });
