@@ -726,6 +726,34 @@ describe("A team's expert's page", () => {
       ).toBeDefined();
     });
 
+    it("is still known when the panel can't read the expert again", async () => {
+      const sent: unknown[] = [];
+      server.use(
+        http.patch(`${EXPERT_URL}/profile`, async ({ request }) => {
+          sent.push(await request.json());
+          return HttpResponse.json({ expert, permissions });
+        }),
+      );
+      renderPage();
+      const edit = await screen.findByRole("button", { name: "Edit Soul" });
+      expert = { ...expert, boundaries: "Ask before you publish." };
+      await userEvent.click(edit);
+      const boundaries = () =>
+        screen.getByLabelText<HTMLTextAreaElement>("Boundaries").value;
+      await waitFor(() => expect(boundaries()).toBe("Ask before you publish."));
+      await press("Close Soul panel");
+
+      status = 500;
+      await press("Edit Soul");
+      await userEvent.type(voice(), "Crisp.");
+      await press("Save Soul");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toMatchObject({
+        voice_preferences: "Crisp.",
+        boundaries: "Ask before you publish.",
+      });
+    });
+
     it("stands beside the waiting text when it is another field", async () => {
       const sent: unknown[] = [];
       server.use(

@@ -1,0 +1,237 @@
+import { describe, expect, it } from "vitest";
+import {
+  hasSoulClash,
+  isSoulWaiting,
+  nextSoul,
+  type SoulEvent,
+  type SoulState,
+  soulToShow,
+  UNKNOWN_SOUL,
+} from "./kept-souls";
+
+const OLD = {
+  name: "Maria",
+  identity: "You help.",
+  voice_preferences: "A",
+  boundaries: "Ask.",
+};
+
+/** One after the other, each at its own time, on the voice unless it says
+ *  otherwise:
+ *  "type B" · "read C" (somebody else saved it) · "read fails" · "late read C"
+ *  (a page's older copy) · "send" · "saved" and "refused" (the oldest save on
+ *  its way; "saved 2" the second) · "open" · "close" · "cancel" ·
+ *  "read boundaries No." */
+function run(story: string[]) {
+  let state: SoulState = nextSoul(UNKNOWN_SOUL, {
+    type: "read",
+    soul: OLD,
+    at: 1,
+  });
+  state = nextSoul(state, { type: "opened" });
+  let server = OLD;
+  story.forEach((step, index) => {
+    const at = index + 2;
+    const [what, ...rest] = step.split(" ");
+    const said = rest.join(" ");
+    const tell = (event: SoulEvent) => {
+      state = nextSoul(state, event);
+    };
+    if (what === "type") {
+      tell({ type: "typed", field: "voice_preferences", text: said });
+    } else if (step.startsWith("read boundaries ")) {
+      server = { ...server, boundaries: said.replace("boundaries ", "") };
+      tell({ type: "read", soul: server, at });
+    } else if (what === "read" && said !== "fails") {
+      server = { ...server, voice_preferences: said };
+      tell({ type: "read", soul: server, at });
+    } else if (what === "late") {
+      const soul = { ...OLD, voice_preferences: said.replace("read ", "") };
+      tell({ type: "read", soul, at: 0 });
+    } else if (what === "send") {
+      tell({ type: "sent", soul: soulToShow(state) ?? OLD });
+    } else if (what === "saved") {
+      const soul = state.sent[said ? Number(said) - 1 : 0];
+      server = soul;
+      tell({ type: "saved", soul, at });
+    } else if (what === "refused") {
+      tell({ type: "refused", soul: state.sent[0] });
+    } else if (what === "open") {
+      tell({ type: "opened" });
+    } else if (what === "close") {
+      tell({ type: "closed" });
+    } else if (what === "cancel") {
+      tell({ type: "cancelled" });
+    }
+  });
+  return {
+    shows: soulToShow(state)?.voice_preferences,
+    boundaries: soulToShow(state)?.boundaries,
+    waits: isSoulWaiting(state),
+    clashes: hasSoulClash(state),
+  };
+}
+
+describe("a Soul's text, in the order things happen", () => {
+  it.each<[string, string[], string, { waits?: true; clashes?: true }]>([
+    ["nothing typed: it follows the server", ["read C"], "C", {}],
+    ["typed: it waits", ["type B", "close"], "B", { waits: true }],
+    ["typed back: nothing waits", ["type B", "type A"], "A", {}],
+    ["cancelled", ["type B", "cancel"], "A", {}],
+    ["saved", ["type B", "send", "saved"], "B", {}],
+    ["refused", ["type B", "send", "refused"], "B", { waits: true }],
+
+    // Somebody else.
+    [
+      "somebody else saved the same field",
+      ["type B", "read C"],
+      "B",
+      { waits: true, clashes: true },
+    ],
+    ["somebody else saved the same text", ["type B", "read B"], "B", {}],
+    [
+      "and the person saves over it",
+      ["type B", "read C", "send", "saved"],
+      "B",
+      {},
+    ],
+    [
+      "somebody else brings back what was there before the person's save",
+      ["type B", "send", "type D", "saved", "read A"],
+      "D",
+      { waits: true, clashes: true },
+    ],
+
+    // 1. A failed read says nothing, and a page's older copy neither.
+    ["a failed read after a good one", ["read C", "read fails"], "C", {}],
+    ["an older copy after a good read", ["read C", "late read A"], "C", {}],
+    [
+      "saved, but it can't be read again",
+      ["type B", "send", "saved", "read fails", "late read A"],
+      "B",
+      {},
+    ],
+    // 2. What the server has caught up with doesn't come back.
+    [
+      "the server had the text, then a newer one",
+      ["type B", "close", "read B", "read C", "open"],
+      "C",
+      {},
+    ],
+    // 3. Spaces around it.
+    ["a space at the end while typing", ["type A "], "A ", { waits: true }],
+    [
+      "only spaces were added, and it is closed",
+      ["type  A ", "close"],
+      "A",
+      {},
+    ],
+    [
+      "and somebody else saves later",
+      ["type  A ", "close", "read C", "open"],
+      "C",
+      {},
+    ],
+    ["saved with a space at its end", ["type B ", "send", "saved"], "B ", {}],
+    // 4. A failed save compares with what the server has by then.
+    [
+      "typed back to the start, while somebody else saved and the save failed",
+      ["type B", "send", "read C", "type A", "refused"],
+      "A",
+      { waits: true, clashes: true },
+    ],
+    [
+      "typed back to the start, and the save failed",
+      ["type B", "send", "type A", "refused"],
+      "A",
+      {},
+    ],
+    [
+      "typed back to the start, and the save went through",
+      ["type B", "send", "type A", "saved"],
+      "A",
+      { waits: true },
+    ],
+    // 5. Two saves at once.
+    [
+      "the first save's text typed again, while the second is on its way",
+      ["type B", "send", "type D", "send", "type B", "saved", "saved"],
+      "B",
+      { waits: true },
+    ],
+    [
+      "the same, answered the other way round",
+      ["type B", "send", "type D", "send", "type B", "saved 2", "saved"],
+      "B",
+      {},
+    ],
+  ])("%s", (_, story, shows, { waits = false, clashes = false }) => {
+    expect(run(story)).toMatchObject({ shows, waits, clashes });
+  });
+
+  it("sends what the server has for a field that nobody typed in", () => {
+    const after = run(["type B", "read boundaries No."]);
+    expect(after).toEqual({
+      shows: "B",
+      boundaries: "No.",
+      waits: true,
+      clashes: false,
+    });
+  });
+});
+
+describe("a Soul's text, in every order of up to six events", () => {
+  // The promise in plain words, without the store's own state: what was typed
+  // last stands there until the person cancels, or until the server has it and
+  // no save is on its way.
+  const STEPS = [
+    "type B",
+    "type A",
+    "read C",
+    "read B",
+    "send",
+    "saved",
+    "refused",
+    "cancel",
+  ];
+
+  function promise(story: string[]) {
+    let server = "A";
+    let typed: string | null = null;
+    const sent: string[] = [];
+    for (const step of story) {
+      const [what, said] = step.split(" ");
+      if (what === "type") typed = said;
+      if (what === "read") server = said;
+      if (what === "send") sent.push(typed ?? server);
+      if (what === "saved") server = sent.shift() ?? server;
+      if (what === "refused") sent.shift();
+      if (what === "cancel") typed = null;
+      if (sent.length === 0 && typed === server) typed = null;
+    }
+    return { shows: typed ?? server, waits: typed !== null };
+  }
+
+  it("loses nothing and hides nothing", () => {
+    const broken: string[] = [];
+    let count = 0;
+    function go(story: string[], pending: number) {
+      count += 1;
+      const { shows, waits } = run(story);
+      const promised = promise(story);
+      if (shows !== promised.shows || waits !== promised.waits) {
+        broken.push(story.join(", "));
+      }
+      if (story.length === 6) return;
+      for (const step of STEPS) {
+        const isAnswer = step === "saved" || step === "refused";
+        if (isAnswer && pending === 0) continue;
+        const change = step === "send" ? 1 : isAnswer ? -1 : 0;
+        go([...story, step], pending + change);
+      }
+    }
+    go([], 0);
+    expect(broken).toEqual([]);
+    expect(count).toBeGreaterThan(50_000);
+  });
+});

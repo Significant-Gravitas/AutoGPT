@@ -13,7 +13,10 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getExpertSchedules, msUntilLimitReset } from "../helpers";
-import { useIsSoulWaiting } from "../components/SoulDrawer/useKeptSoul";
+import {
+  useIsSoulWaiting,
+  useReadSouls,
+} from "../components/SoulDrawer/useKeptSoul";
 
 interface Args {
   expertId: string;
@@ -46,7 +49,8 @@ export function useExpertDetailPage({ expertId }: Args) {
   const [isFireOpen, setIsFireOpen] = useState(false);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulDrawerKey, setSoulDrawerKey] = useState(0);
-  const isSoulWaiting = useIsSoulWaiting(expert);
+  const isSoulWaiting = useIsSoulWaiting(expertId);
+  useReadSouls(expert ? [expert] : [], expertQuery.dataUpdatedAt);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
   const [chatSeed, setChatSeed] = useState<string | null>(null);

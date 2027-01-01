@@ -55,7 +55,7 @@ export function ExpertTeamCard({
   onEditSoul,
   onChat,
 }: Props) {
-  const isSoulWaiting = useIsSoulWaiting(expert);
+  const isSoulWaiting = useIsSoulWaiting(expert.id);
   const weeklySpend = getWeeklySpend(expert);
   const {
     handleResume,

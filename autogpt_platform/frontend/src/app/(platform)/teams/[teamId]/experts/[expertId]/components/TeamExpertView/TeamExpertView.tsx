@@ -147,7 +147,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulKey, setSoulKey] = useState(0);
-  const isSoulWaiting = useIsSoulWaiting(expert);
+  const isSoulWaiting = useIsSoulWaiting(expert.id);
 
   // Whoever has gone elsewhere meanwhile stays there.
   function leave() {

@@ -45,7 +45,7 @@ export function TeamExpertItem({
   onEditSoul,
   isRow,
 }: Props) {
-  const isSoulWaiting = useIsSoulWaiting(expert);
+  const isSoulWaiting = useIsSoulWaiting(expert.id);
   const actions = useTeamExpertActions(expert);
   const { offReason } = useOrgWork(expert.organization_id);
   const [isInstalling, setIsInstalling] = useState(false);

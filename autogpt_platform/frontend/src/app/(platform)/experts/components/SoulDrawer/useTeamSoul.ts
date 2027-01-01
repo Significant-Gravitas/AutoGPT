@@ -7,7 +7,6 @@ import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { useQueryClient } from "@tanstack/react-query";
-import { newestOf } from "./helpers";
 import { useSoulForm } from "./useSoulForm";
 
 interface Args {
@@ -19,7 +18,6 @@ export function useTeamSoul({ expert, onClose }: Args) {
   const queryClient = useQueryClient();
   const request = getTenantRequestInit(expert.organization_id, null);
   const { mutateAsync, isPending } = useUpdateTeamExpertProfile({ request });
-  // Another manager may have saved it since the page read it.
   const atOpening = useGetTeamExpert(
     expert.organization_id,
     expert.team_id,
@@ -27,7 +25,8 @@ export function useTeamSoul({ expert, onClose }: Args) {
     { query: { select: okData, refetchOnMount: "always" }, request },
   );
   const form = useSoulForm({
-    expert: newestOf(atOpening, atOpening.data?.expert) ?? expert,
+    expert,
+    read: { expert: atOpening.data?.expert, at: atOpening.dataUpdatedAt },
     onClose,
     send: (soul) =>
       mutateAsync({

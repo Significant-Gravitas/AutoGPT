@@ -82,8 +82,8 @@ import {
 } from "../helpers";
 import {
   forgetKeptSouls,
-  keepSoul,
   soulKey,
+  tellSoul,
   useKeptSoulStore,
 } from "@/services/experts/kept-souls";
 import { useAuthStore } from "../useAuthStore";
@@ -680,9 +680,16 @@ describe("useAuthStore unsaved Souls", () => {
   const kept = () => Object.keys(useKeptSoulStore.getState().souls);
 
   beforeEach(() => {
-    const typed = { identity: { text: "Crisp.", basedOn: [] } };
-    keepSoul(mine, { typed, isSaving: false });
-    keepSoul(theirs, { typed, isSaving: false });
+    for (const key of [mine, theirs]) {
+      const soul = {
+        name: "Maria",
+        identity: "You help.",
+        voice_preferences: "",
+        boundaries: "",
+      };
+      tellSoul(key, { type: "read", soul, at: 1 });
+      tellSoul(key, { type: "typed", field: "identity", text: "Crisp." });
+    }
   });
 
   afterEach(async () => {

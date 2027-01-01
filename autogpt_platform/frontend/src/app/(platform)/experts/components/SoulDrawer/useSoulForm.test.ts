@@ -25,6 +25,7 @@ it("says that it is saved, also when it can't be read again", async () => {
   const { result } = renderHook(() =>
     useSoulForm({
       expert: MARIA,
+      read: { expert: MARIA, at: 1 },
       send: () => Promise.resolve(),
       readAgain: () => Promise.reject(new Error("Down")),
       onClose,

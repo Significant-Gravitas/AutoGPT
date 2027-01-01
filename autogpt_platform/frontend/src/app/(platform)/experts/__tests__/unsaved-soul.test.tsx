@@ -19,6 +19,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -79,11 +80,12 @@ const MANAGER = {
   can_chat: false,
 };
 
-function renderPage() {
+function renderPage(queryClient?: QueryClient) {
   return render(
     <NuqsTestingAdapter hasMemory>
       <ExpertsPage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -110,10 +112,12 @@ async function type(name: string, text: string) {
 let asked: string[];
 // As they are by now, which the lists don't know.
 let saved: Record<string, string>;
+let isListNew: boolean;
 
 beforeEach(() => {
   asked = [];
   saved = {};
+  isListNew = false;
   window.localStorage.clear();
   openCompany();
   useOrgTeamStore.setState({
@@ -132,7 +136,12 @@ beforeEach(() => {
   server.use(
     http.get("*/api/experts", () => {
       asked.push("yours");
-      return HttpResponse.json([ownExpert("Maria"), ownExpert("Zara")]);
+      return HttpResponse.json(
+        ["Maria", "Zara"].map((name) => ({
+          ...ownExpert(name),
+          identity: (isListNew && saved[name]) || SOUL.identity,
+        })),
+      );
     }),
     ...["Maria", "Zara"].map((name) =>
       http.get(`*/api/experts/own-${name}`, () => {
@@ -267,6 +276,29 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
       expect(asked).toEqual([name]);
     },
   );
+
+  it("doesn't come back over a newer Soul once the server has had it", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    isListNew = true;
+    const view = renderPage(queryClient);
+    await type("Maria", "Crisp.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    const card = await findCard("Maria");
+    await card.findByRole("button", { name: WAITING });
+
+    saved.Maria = "Crisp.";
+    await act(() => queryClient.refetchQueries());
+    await card.findByRole("button", { name: "Edit Soul" });
+    saved.Maria = "Newer.";
+    await act(() => queryClient.refetchQueries());
+    await userEvent.click(card.getByRole("button", { name: "Edit Soul" }));
+    await waitFor(() => expect(identity().value).toBe("Newer."));
+    view.unmount();
+  });
 
   it("is still there after another page, and not in another organization", async () => {
     const page = renderPage();

@@ -4,7 +4,10 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
 import { SETUP_POLL_MS } from "@/services/experts/useTeamExperts";
-import { useIsSoulWaiting } from "./components/SoulDrawer/useKeptSoul";
+import {
+  useIsSoulWaiting,
+  useReadSouls,
+} from "./components/SoulDrawer/useKeptSoul";
 import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
@@ -34,14 +37,16 @@ export function useTeamPage() {
     query: { select: (res) => okData(res) ?? [] },
   });
   const hiredExperts = getHiredExperts(expertsQuery.data ?? []);
-  const isChatSoulWaiting = useIsSoulWaiting(
-    hiredExperts.find(({ id }) => id === chatTarget?.expertId) ?? null,
-  );
+  const isChatSoulWaiting = useIsSoulWaiting(chatTarget?.expertId ?? null);
   const schedules = schedulesQuery.data ?? [];
   const companyExperts = useCompanyExperts({
     hiredCount: hiredExperts.length,
     isLoading: expertsQuery.isPending,
   });
+
+  const { teamSection } = companyExperts;
+  useReadSouls(hiredExperts, expertsQuery.dataUpdatedAt);
+  useReadSouls(teamSection.experts, teamSection.readAt);
 
   function schedulesForExpert(expert: Expert) {
     return getExpertSchedules(expert, schedules);

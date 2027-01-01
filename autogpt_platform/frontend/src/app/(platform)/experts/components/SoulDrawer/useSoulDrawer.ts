@@ -5,7 +5,6 @@ import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-exp
 import { useUpdateExpertSoul } from "@/services/experts/scoped-mutations";
 import { useGetExpert } from "@/services/experts/scoped-queries";
 import { useQueryClient } from "@tanstack/react-query";
-import { newestOf } from "./helpers";
 import { useSoulForm } from "./useSoulForm";
 
 interface Args {
@@ -16,12 +15,12 @@ interface Args {
 export function useSoulDrawer({ expert, onClose }: Args) {
   const queryClient = useQueryClient();
   const { mutateAsync: updateSoul, isPending } = useUpdateExpertSoul();
-  // It may have been saved elsewhere since the page read it.
   const atOpening = useGetExpert(expert.id, {
     query: { select: okData, refetchOnMount: "always" },
   });
   const form = useSoulForm({
-    expert: newestOf(atOpening, atOpening.data) ?? expert,
+    expert,
+    read: { expert: atOpening.data, at: atOpening.dataUpdatedAt },
     onClose,
     send: (soul) => updateSoul({ expertId: expert.id, data: soul }),
     readAgain: () =>
