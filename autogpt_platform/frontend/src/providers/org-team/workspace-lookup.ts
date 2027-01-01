@@ -1,6 +1,8 @@
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import {
+  getGetV2GetPersonalOrganizationContextQueryKey,
   getGetV2ListWorkspacesQueryKey,
+  type getV2GetPersonalOrganizationContextResponse,
   type getV2ListWorkspacesResponse,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -76,6 +78,8 @@ export interface PersonalWorkspace {
   // The team organization whose plan covers the caller, the one they joined
   // last if several do: where a device with nothing saved opens.
   coveringOrgID: string | null;
+  // The whole answer, for the screens that read more of it.
+  answer: DefaultOrgResponse;
 }
 
 /**
@@ -109,6 +113,7 @@ function toPersonalWorkspace(body: DefaultOrgResponse) {
     org: normalizeOrg(body),
     defaultTeam: toDefaultTeam(body.default_team),
     coveringOrgID: body.covering_org_id ?? null,
+    answer: transformDates(body),
   };
 }
 
@@ -170,6 +175,27 @@ export function shareTeamList(
     headers: new Headers(),
   });
   return teams;
+}
+
+/**
+ * Leaves the answer about the caller's own organization where the screens that
+ * show more of it read it (the plan gate, the account menu), so they don't ask
+ * again. As old as the request, sent at `askedAt`: who needs to know of a company
+ * joined since then asks anew, and a newer answer stays.
+ */
+export function sharePersonalWorkspace(
+  answer: DefaultOrgResponse,
+  askedAt: number,
+) {
+  const queryKey = getGetV2GetPersonalOrganizationContextQueryKey();
+  const queryClient = getQueryClient();
+  const read = queryClient.getQueryState(queryKey);
+  if (read?.data && read.dataUpdatedAt > askedAt) return;
+  queryClient.setQueryData<getV2GetPersonalOrganizationContextResponse>(
+    queryKey,
+    { data: answer, status: 200, headers: new Headers() },
+    { updatedAt: askedAt },
+  );
 }
 
 /**

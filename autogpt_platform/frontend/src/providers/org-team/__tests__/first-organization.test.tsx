@@ -225,6 +225,25 @@ describe("what has loaded when a page's first organization opens", () => {
     expect(loaded()).toEqual(Object.keys(STAYS));
   });
 
+  it("is waited for where it is on its way, and not asked for twice", async () => {
+    await showPage(<p>Any page</p>);
+    const { isOut, letOut } = hold();
+    const read = vi.fn(async () => {
+      await isOut;
+      return "their profile";
+    });
+    const profile = getQueryClient().fetchQuery({
+      queryKey: getGetV2GetUserProfileQueryKey(),
+      queryFn: read,
+    });
+
+    await openHeld(ACME.id);
+    letOut();
+
+    expect(await profile).toBe("their profile");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("is asked for again where it had failed", async () => {
     await showPage(<p>Any page</p>);
     const profile = {

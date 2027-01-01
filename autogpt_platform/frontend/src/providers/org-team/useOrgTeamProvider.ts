@@ -37,6 +37,7 @@ import {
   type Lookup,
   type PersonalWorkspace,
   readSavedOrg,
+  sharePersonalWorkspace,
 } from "./workspace-lookup";
 
 interface PersonalScope {
@@ -102,6 +103,7 @@ export function useOrgTeamProvider() {
 
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
+      const askedAt = Date.now();
       const lookup = { key, answer: fetchPersonalWorkspace() };
       personalLookup.current = lookup;
       // Where a lost organization gives way to: the user's own, as the
@@ -112,6 +114,7 @@ export function useOrgTeamProvider() {
       void lookup.answer.then((workspace) => {
         if (workspace.ok && personalLookup.current === lookup) {
           useOrgTeamStore.getState().setPersonalOrgID(workspace.value.org.id);
+          sharePersonalWorkspace(workspace.value.answer, askedAt);
         }
       });
     }
