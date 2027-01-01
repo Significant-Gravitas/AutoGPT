@@ -656,6 +656,48 @@ def test_asana_deletes_ask_first_and_reversible_changes_run(tool: str, asks: boo
     assert needs_review(tool, catalog_server=True, server_url=url) is asks
 
 
+# The tools https://developer.xero.com/documentation/guides/remote-mcp/overview/
+# published as generally available on 2026-12-31.
+XERO_TOOLS = """
+authorise_invoice create_bank_transaction create_contact create_credit_note
+create_invoice create_item create_manual_journal create_payment create_quote
+create_tracking_category create_tracking_options get_connected_tenants
+list_accounts list_aged_payables_by_contact list_aged_receivables_by_contact
+list_bank_transactions list_contacts list_credit_notes list_invoices list_items
+list_manual_journals list_organisation_details list_payments
+list_profit_and_loss list_quotes list_report_balance_sheet list_tax_rates
+list_tracking_categories list_trial_balance update_bank_transaction
+update_contact update_credit_note update_invoice update_item
+update_manual_journal update_quote update_tracking_category
+update_tracking_options void_invoice
+""".split()
+
+
+def test_xero_effect_map_names_exactly_the_published_tools():
+    effects = get_mcp_effect_maps()["mcp_xero"]
+    assert len(XERO_TOOLS) == 39
+    assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
+        XERO_TOOLS
+    )
+
+
+@pytest.mark.parametrize(
+    "tool,asks",
+    [
+        ("authorise_invoice", True),
+        ("void_invoice", True),
+        ("create_payment", True),
+        ("create_manual_journal", True),
+        ("create_invoice", False),
+        ("update_contact", False),
+        ("list_invoices", False),
+    ],
+)
+def test_xero_money_and_invoice_status_changes_ask_first(tool: str, asks: bool):
+    url = "https://api.xero.com/mcp/v1"
+    assert needs_review(tool, catalog_server=True, server_url=url) is asks
+
+
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
 # listed on 2026-12-23.
 SLACK_MCP_RESOURCE_SCOPES = """
