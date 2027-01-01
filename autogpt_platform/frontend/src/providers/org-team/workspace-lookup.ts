@@ -151,6 +151,11 @@ export function fetchTeams(orgID: string) {
   );
 }
 
+// As the generated hooks keep a successful answer.
+function asAnswer<T>(data: T) {
+  return { data, status: 200 as const, headers: new Headers() };
+}
+
 /**
  * Leaves the team list the provider loaded where the screens that show it
  * read it (the sidebar's count of teams), so opening an organization asks for
@@ -169,11 +174,10 @@ export function shareTeamList(
   if (read?.data?.status === 200 && read.dataUpdatedAt > askedAt) {
     return read.data.data;
   }
-  queryClient.setQueryData<getV2ListWorkspacesResponse>(queryKey, {
-    data: teams,
-    status: 200,
-    headers: new Headers(),
-  });
+  queryClient.setQueryData<getV2ListWorkspacesResponse>(
+    queryKey,
+    asAnswer(teams),
+  );
   return teams;
 }
 
@@ -193,7 +197,7 @@ export function sharePersonalWorkspace(
   if (read?.data && read.dataUpdatedAt > askedAt) return;
   queryClient.setQueryData<getV2GetPersonalOrganizationContextResponse>(
     queryKey,
-    { data: answer, status: 200, headers: new Headers() },
+    asAnswer(answer),
     { updatedAt: askedAt },
   );
 }

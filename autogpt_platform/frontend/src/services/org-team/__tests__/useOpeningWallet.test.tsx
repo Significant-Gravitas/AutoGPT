@@ -82,14 +82,51 @@ it("waits for the company that was open last, and asks for its balance alone", a
 
 it("asks for and shows somebody's own balance at once where their own place was open last", async () => {
   storage.set(Key.ACTIVE_ORG, "own-sam");
+  useOrgTeamStore.setState({ personalOrgID: "own-sam" });
   render(<Balance />);
 
   expect(await screen.findByText("Balance: 1200")).toBeDefined();
   expect(useOrgTeamStore.getState().isLoaded).toBe(false);
 });
 
-it("does the same where organizations are off", async () => {
+it("shows nothing where only an id is saved, until it is known to be their own", async () => {
+  storage.set(Key.ACTIVE_ORG, "own-sam");
+  renderWithOwnBalance();
+  expectNoBalance();
+
+  act(() => useOrgTeamStore.setState({ personalOrgID: "own-sam" }));
+
+  expect(await screen.findByText("Balance: 1200")).toBeDefined();
+});
+
+it("never shows it where the saved id is a company's, whose balance comes next", async () => {
+  storage.set(Key.ACTIVE_ORG, ACME.id);
+  renderWithOwnBalance();
+  expectNoBalance();
+
+  act(() => useOrgTeamStore.setState({ personalOrgID: "own-sam" }));
+  expectNoBalance();
+  openAcme();
+
+  expect(await screen.findByText("Balance: 70000")).toBeDefined();
+  expect(asked.at(-1)).toBe(ACME.id);
+});
+
+it("asks for nothing of their own once the saved id is known to be a company's", async () => {
+  storage.set(Key.ACTIVE_ORG, ACME.id);
+  useOrgTeamStore.setState({ personalOrgID: "own-sam" });
+  render(<Balance />);
+  expectNoBalance();
+
+  openAcme();
+
+  expect(await screen.findByText("Balance: 70000")).toBeDefined();
+  expect(asked).toEqual([ACME.id]);
+});
+
+it("does the same where organizations are off, even with a company still remembered", async () => {
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
+  storage.set(Key.LAST_ORGANIZATION, JSON.stringify(ACME));
   render(<Balance />);
 
   expect(await screen.findByText("Balance: 1200")).toBeDefined();
