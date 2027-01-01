@@ -45,6 +45,10 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import ExpertsPage from "../page";
 
 const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
@@ -1038,6 +1042,106 @@ describe("One team's experts on the Experts page", () => {
     expect(await within(section).findByText(line)).toBeDefined();
     expect(within(section).queryByRole("article")).toBeNull();
   });
+
+  it("installs a workflow on the card's expert, for the team's managers", async () => {
+    const added: unknown[] = [];
+    server.use(
+      http.get("*/api/library/agents", ({ request }) =>
+        HttpResponse.json({
+          agents:
+            request.headers.get("X-Team-Id") === "design"
+              ? [
+                  {
+                    id: "library-seo",
+                    graph_id: "g-seo",
+                    name: "SEO report",
+                    description: "",
+                    owner_type: "TEAM",
+                    can_access_graph: true,
+                  },
+                ]
+              : [],
+          pagination: {
+            total_items: 1,
+            total_pages: 1,
+            current_page: 1,
+            page_size: 10,
+          },
+        }),
+      ),
+      http.post(
+        `${EXPERTS_URL}/:expertID/workflows`,
+        async ({ request, params }) => {
+          added.push([params.expertID, await request.json()]);
+          experts.design = [
+            teamExpert("Maria", {
+              workflows: [
+                {
+                  id: "w-seo",
+                  name: "SEO report",
+                  description: null,
+                  store_listing_version_id: null,
+                  library_agent_id: "library-seo",
+                  graph_id: "g-seo",
+                },
+              ],
+            }),
+          ];
+          return HttpResponse.json({ expert: experts.design[0], permissions });
+        },
+      ),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    const card = await within(section).findByRole("article", { name: "Maria" });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Install workflow" }),
+    );
+    const picker = await screen.findByRole("dialog", {
+      name: "Install a workflow on Maria",
+    });
+    await userEvent.click(
+      await within(picker).findByRole("button", { name: "Install SEO report" }),
+    );
+
+    expect(await screen.findByText("Installed on Maria")).toBeDefined();
+    expect(added).toEqual([
+      ["expert-maria", { library_agent_id: "library-seo" }],
+    ]);
+    await waitFor(() => expect(card.textContent).toContain("1Workflows"));
+  });
+
+  it("leaves installing out for whoever doesn't manage the experts", async () => {
+    permissions = MEMBER;
+    renderPage();
+    const section = await findSection("Design");
+    const card = await within(section).findByRole("article", { name: "Maria" });
+    expect(
+      within(card).queryByRole("button", { name: "Install workflow" }),
+    ).toBeNull();
+  });
+
+  it.each(STOPPED)(
+    "installs nothing once the plan is %s, and says why",
+    async (state, reason) => {
+      servePlan(state);
+      renderPage();
+      const section = await findSection("Design");
+      const card = await within(section).findByRole("article", {
+        name: "Maria",
+      });
+      const off = await within(card).findByTestId("read-only-reason");
+      expect(
+        within(off)
+          .getByRole("button", { name: "Install workflow" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await userEvent.hover(off);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        reason,
+      );
+    },
+  );
 
   it("is a row on a phone, and the list of teams a drawer", async () => {
     setScreenWidth(390);
