@@ -1398,8 +1398,17 @@ class TestOAuthCallback:
             "This sign-in is no longer valid, so nothing changed. Please try again."
         )
 
+    @pytest.mark.parametrize(
+        "error, logged",
+        [
+            (RuntimeError("the server's answer"), "RuntimeError"),
+            (HTTPClientError("the server's answer", 401), "HTTPClientError 401"),
+        ],
+    )
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_oauth_callback_token_exchange_fails(self, client):
+    async def test_oauth_callback_token_exchange_fails(
+        self, client, caplog, error, logged
+    ):
         with (
             patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
             patch("backend.api.features.mcp.routes.settings") as mock_settings,
@@ -1418,9 +1427,7 @@ class TestOAuthCallback:
             mock_cm.store.verify_state_token = AsyncMock(return_value=mock_state)
 
             handler_instance = MockHandler.return_value
-            handler_instance.exchange_code_for_tokens = AsyncMock(
-                side_effect=RuntimeError("Token exchange failed")
-            )
+            handler_instance.exchange_code_for_tokens = AsyncMock(side_effect=error)
 
             response = await client.post(
                 "/oauth/callback",
@@ -1431,6 +1438,8 @@ class TestOAuthCallback:
         assert response.json()["detail"] == (
             "We couldn't finish the sign-in, so nothing changed. Please try again."
         )
+        assert f"failed for mcp.example.com: {logged}" in caplog.text
+        assert "the server's answer" not in caplog.text
 
 
 def _probe_client(error: Exception | None = None):

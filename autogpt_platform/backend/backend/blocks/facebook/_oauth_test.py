@@ -135,6 +135,16 @@ async def test_sharing_no_page_says_what_to_do(handler: FacebookOAuthHandler):
             await handler.exchange_code_for_tokens("code", [], None)
 
 
+async def test_sharing_too_many_pages_says_what_to_do(handler: FacebookOAuthHandler):
+    page = {"id": "1", "name": "Shop"}
+    more = {"cursors": {"after": "x"}, "next": "https://x"}
+    with fake_facebook() as facebook:
+        _signs_in(facebook)
+        facebook.serve(PAGES, lambda request: {"data": [page], "paging": more})
+        with pytest.raises(SignInAdvice, match="share only the Pages you need"):
+            await handler.exchange_code_for_tokens("code", [], None)
+
+
 @pytest.mark.parametrize("step", [EXCHANGE, INSPECT, PAGES])
 @pytest.mark.parametrize(
     "answer",

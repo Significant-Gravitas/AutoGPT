@@ -606,8 +606,13 @@ async def mcp_oauth_callback(
                 request.code, valid_state.scopes, valid_state.code_verifier
             )
         except Exception as e:
+            # Not the error's own text, which quotes the server's answer.
+            failure = type(e).__name__
+            if isinstance(e, (HTTPClientError, HTTPServerError)):
+                failure = f"{failure} {e.status_code}"
             logger.warning(
-                f"MCP token exchange failed for {server_host(meta['server_url'])}: {e}"
+                "MCP token exchange failed for "
+                f"{server_host(meta['server_url'])}: {failure}"
             )
             raise fastapi.HTTPException(
                 status_code=400, detail=SIGN_IN_NOT_FINISHED
