@@ -569,8 +569,10 @@ def _is_saved(
             return False
         if (row.crons, row.timezone) != (times, timezone):
             return False
-    # Also of one that is off: it keeps who was responsible as it was paused.
-    theirs = row.responsibleUserId in (None, change.user_id)
+    # As the change leaves it: on, it is the caller's; off, nobody else's, and one that
+    # is off keeps who was responsible as it was paused.
+    nobodys = row.responsibleUserId is None and not TeamExpertRoutine.of(row).enabled
+    theirs = nobodys or row.responsibleUserId == change.user_id
     return (
         bool(wanted.changed)
         and wanted.title in (None, row.title)

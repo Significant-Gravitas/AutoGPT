@@ -681,6 +681,14 @@ async def test_a_change_sent_again_finds_itself_saved(
     late = await _change(api, scene, expert_id, opened["id"], mine)
     assert late.status_code == 409, late.text
 
+    # On with nobody responsible, as their account is gone, it would become the caller's.
+    await db.expertroutine.update(
+        where={"id": opened["id"]},
+        data={"enabledAt": datetime.now(UTC), "Responsible": {"disconnect": True}},
+    )
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert late.status_code == 409, late.text
+
 
 async def test_a_new_name_or_a_single_time_sent_again_finds_itself_saved_too(
     api: httpx.AsyncClient, scene: Scene
