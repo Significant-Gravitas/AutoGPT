@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { getGetV2ListLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2ListLibraryAgentsMockHandler,
@@ -148,6 +149,7 @@ function captureAddHeader() {
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  servePlan("active");
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -649,6 +651,40 @@ describe("AddToLibraryButton", () => {
     expect(useOrgTeamStore.getState().teamRetries).toBe(before + 1);
     expect(openCard).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["the only Add", "false"],
+    ["Add to a team", "true"],
+  ])(
+    "keeps a press on what the plan switched off from the card behind it: %s",
+    async (_what, picksTeam) => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", picksTeam);
+      servePlan("ended");
+      seedTeams([GENERAL, TEAM_A]);
+      const openCard = vi.fn();
+      render(
+        <div onKeyDown={openCard} onClick={openCard}>
+          <AddToLibraryButton
+            creatorSlug="creator"
+            agentSlug="agent"
+            agentName="Test Agent"
+            agentGraphID="graph-1"
+          />
+        </div>,
+        { queryClient },
+      );
+      const off = await screen.findByTestId("read-only-reason");
+      expect(
+        screen.queryByRole("button", { name: "Change the team" }) !== null,
+      ).toBe(picksTeam === "true");
+
+      // The button itself takes no pointer: what is around it gets the press.
+      fireEvent.click(off);
+      act(() => off.focus());
+      await userEvent.keyboard("{Enter} ");
+      expect(openCard).not.toHaveBeenCalled();
+    },
+  );
 
   it("undoes an install with the returned destination scope after nav changes", async () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B], TEAM_A.id);
