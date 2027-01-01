@@ -115,6 +115,31 @@ describe("Setting up a customer", () => {
       CREDITS_MAY,
     ],
     ["who names it", {}, null, MADE, THEIRS, CREDITS],
+    // The server asks for a name.
+    [
+      "who names it, and owns one with a plan",
+      { organizations: [owned("Lab", PLAN)] },
+      null,
+      MADE,
+      "They have an organization with a plan already, so this one may need a name.",
+      CREDITS,
+    ],
+    [
+      "who names it, and is banned",
+      { banned: true },
+      null,
+      BANNED,
+      "Nothing is given while the account is banned.",
+      CREDITS,
+    ],
+    [
+      "who names it, and whose account is closed",
+      { closed: true },
+      null,
+      CLOSED,
+      "Nothing is given while the account is closed.",
+      CREDITS,
+    ],
     [
       "who hasn't proved the address",
       { emailVerified: false },

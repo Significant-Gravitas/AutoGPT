@@ -41,7 +41,7 @@ interface MemberLine {
   ownerOf: string | null;
   // The team was made in the last minutes.
   isNewTeam: boolean;
-  // They were in it first, so they made it.
+  // They joined as the server made the team.
   isMaker: boolean;
   now: number;
 }

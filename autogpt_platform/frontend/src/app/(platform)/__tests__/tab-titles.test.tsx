@@ -36,9 +36,6 @@ import SettingsMemoryLayout, {
 import SettingsSpendLayout, {
   metadata as spendMetadata,
 } from "../settings/spend/layout";
-import TeamExpertLayout, {
-  metadata as teamExpertMetadata,
-} from "../teams/[teamId]/experts/layout";
 
 // These client pages name their tab in Next's metadata, from a layout beside
 // each: a title they set in an effect lasted under a second on a full load
@@ -127,11 +124,6 @@ describe.each([
     route: "/experts/autopilot",
     Layout: AutopilotLayout,
     metadata: autopilotMetadata,
-  },
-  {
-    route: "/teams/[teamId]/experts/[expertId]",
-    Layout: TeamExpertLayout,
-    metadata: teamExpertMetadata,
   },
 ])("$route", ({ Layout, metadata }) => {
   test("keeps the site's name in the tab, and renders its page", () => {

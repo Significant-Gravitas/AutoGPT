@@ -43,6 +43,10 @@ test.each([
       skills: [],
       weekly_budget: organization === open.id ? budget : 9900,
       weekly_spend: 1200,
+      daily_budget: null,
+      daily_spend: 0,
+      five_hour_budget: null,
+      five_hour_spend: 0,
       // A setup that is under way makes the page poll, which would hide a list
       // that a save doesn't refresh.
       setup_status: "ready",
