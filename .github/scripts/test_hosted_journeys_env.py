@@ -56,9 +56,7 @@ class HostedJourneysEnvTests(unittest.TestCase):
         # organizations on for one account with a grant.
         flags = json.loads(DEFAULT_FLAGS_FILE.read_text(encoding="utf-8"))
         lines = hosted_env_lines(flags)
-        self.assertFalse(
-            [line for line in lines if "SHOW_ORG_SETTINGS" in line], lines
-        )
+        self.assertFalse([line for line in lines if "SHOW_ORG_SETTINGS" in line], lines)
 
     def test_the_plans_are_priced_with_the_fake_stripes_prices(self):
         settings = dict(line.split("=", 1) for line in hosted_env_lines({}))

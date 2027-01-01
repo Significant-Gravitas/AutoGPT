@@ -17,7 +17,7 @@ independent validation (``r3-ingestion-independent.py``, ``mid_add_race``;
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_inflight_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_inflight_integration_test.py
 """
 
 import asyncio

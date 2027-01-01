@@ -1,0 +1,65 @@
+name: Set up platform Python
+description: Install Python, uv and the locked packages of a platform project. Needs a checkout.
+
+inputs:
+  python-version:
+    description: The version of Python to use
+    default: "3.12"
+  project:
+    description: The folder with the project's pyproject.toml and uv.lock
+    default: autogpt_platform/backend
+  no-dev:
+    description: Leave out the dev packages ("true" or "false")
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        # Keep this the same as in the backend's, the single-container and the
+        # .oss-scanner Dockerfile, and fuzz/build.sh. The checksum is the one that the
+        # release has for uv-x86_64-unknown-linux-gnu.tar.gz.
+        version: "0.13.15"
+        checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+        require-checksums: "true"
+        python-version: ${{ inputs.python-version }}
+        working-directory: ${{ inputs.project }}
+        # The packages take 1.5 GB per Python version, too much of the Actions cache
+        # for what a download from PyPI costs. Two of the callers publish, too, and
+        # must not use a cache that other workflows can write to.
+        enable-cache: "false"
+
+    # `--locked` fails when uv.lock doesn't fit pyproject.toml, or autogpt_libs'.
+    - name: Install Python dependencies
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      env:
+        UV_NO_DEV: ${{ inputs.no-dev }}
+        # uv drops a connection that is silent for 30 s, and tries again. Its default
+        # of 3 retries can be over in 5 s, though; 8 of them last more than a minute.
+        UV_HTTP_RETRIES: "8"
+        ATTEMPT_SECONDS: "150"
+      run: |
+        # uv's own time limit misses a download that still gets a few bytes now and
+        # then, so limit each attempt. What it has downloaded stays in its cache.
+        for attempt in 1 2 3; do
+          status=0
+          timeout --kill-after=10 "$ATTEMPT_SECONDS" uv sync --locked || status=$?
+          # 124 and 137 are from timeout. Another failure would only happen again.
+          if [[ "$status" != 124 && "$status" != 137 ]]; then
+            break
+          fi
+          echo "::warning title=Python install stuck::Stopped uv sync after ${ATTEMPT_SECONDS} s (attempt ${attempt} of 3)."
+        done
+        if [[ "$status" != 0 ]]; then
+          exit "$status"
+        fi
+        # Every later `uv run` uses these packages as they are.
+        echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"

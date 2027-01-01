@@ -6,7 +6,7 @@ come back.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/falkordb_projection_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/falkordb_projection_integration_test.py
 """
 
 from typing import Any

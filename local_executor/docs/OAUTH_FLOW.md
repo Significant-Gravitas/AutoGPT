@@ -84,7 +84,7 @@ public-client support, which a deployment has from #13050 on (see
 **On a self-hosted install, automatically.** `setup-autogpt.sh` (and
 `setup-autogpt.bat`) register the app once the backend answers, by running
 `python -m backend.cli.register_local_executor_app` in the `rest_server`
-container (`poetry run register-local-executor-app` from
+container (outside Docker: `uv run register-local-executor-app` from
 `autogpt_platform/backend`). No account exists yet at that point, so the app
 has no owner. It is the same definition as below, and running it again changes
 nothing. The platform knows the app by its client ID, the one its Local PC
@@ -129,7 +129,7 @@ registration from their seed.
 container prints SQL for the same row:
 
 ```bash
-poetry run oauth-tool generate-app \
+oauth-tool generate-app \
     --name "AutoGPT Local PC Connection" \
     --client-id "autogpt-local-executor" \
     --public \

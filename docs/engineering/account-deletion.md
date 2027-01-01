@@ -28,7 +28,7 @@ An erasure that started and did not finish (a step that keeps failing, a service
 Two ways, the same routine (`routine.erase_account`):
 
 - **The periodic job**, `erase_closed_accounts`, every hour (`ACCOUNT_ERASURE_SWEEP_INTERVAL_SECS`). It is **off by default**: set `ACCOUNT_ERASURE_SWEEP_ENABLED=true` on the scheduler to turn it on. The scheduler has no database connection, so the job only starts the sweep over RPC; the sweep itself runs inside the **database manager** (`start_account_erasure_sweep`), like the PostHog lifecycle sweep. It erases every account whose 14 days are over and that is not erased yet, oldest first; one that is blocked or fails is logged and left for the next run, and one the owner kept in the meantime is skipped. Each run also purges the ban records past their date (below).
-- **The CLI**, `poetry run cli erase-account`, for one account or every pending one, also only once the 14 days are over. Dry run unless `--apply`.
+- **The CLI**, `cli erase-account`, for one account or every pending one, also only once the 14 days are over. Dry run unless `--apply`.
 
 ### Before turning the job on
 
@@ -43,11 +43,11 @@ The database manager runs every step, so **the database manager pod needs every 
 - **`BAN_RECORD_HASH_KEY`**, the same value the REST API pods have: the ban record's hash is keyed with it, and sign-up (on the REST API pods) checks the hash with the same key. **Never rotate it**: the records kept under the old key stop matching, and those addresses can sign up again. Without it the ban record step fails for an account with a ban in force, and that erasure stops before the rows go; set it and run again. An account with no ban in force needs no record, and its erasure goes through without the key.
 - It also reaches the scheduler and the notification manager over RPC, and Redis and RabbitMQ (the work stop), as the other services do.
 
-A step is skipped only when its service is not configured on this stack at all. On a stack that uses the service, a skipped step **stops the erasure** there: the step is reported failed, the request stays open, the sweep logs an error, and the next run retries. Any error fails the step the same way. The request is never marked done while a service's data may be left. Fix the setting and run again. If the service can't be set up in time, delete the person's data there by hand, then run `erase-account` once with that service in `ACCOUNT_ERASURE_UNUSED_SERVICES`, for example `ACCOUNT_ERASURE_UNUSED_SERVICES='["posthog"]' poetry run cli erase-account <user ID> --apply`. Pass the user ID: the PostHog step runs after the account's rows are gone, so the email no longer finds the account then. The value is a JSON list: a bare `posthog` is rejected, and in `backend/.env` it would stop every service from starting. A stack that doesn't use a service at all, such as a self-hosted stack without PostHog, MailerLite or FalkorDB, lists it there for good: any of `buckets`, `e2b`, `falkordb`, `posthog`, `mailerlite`, `stripe`, or `postmark` for a stack that sends no email (the confirmation is then not sent). The confirmation to an address the mail provider won't deliver to (an earlier bounce or suppression) is not retried: the erasure goes on without it, since the address can never receive it. With no private bucket configured the files step sweeps the pod's local data directory and counts as `buckets` skipped, so a stack that keeps files on disk lists `buckets`. The files step sweeps every configured bucket, and also the pod's local data directory whenever the private bucket is unset, since workspace files are kept on disk then. The erasure's PostHog and MailerLite calls make at most three attempts on a 5xx, 429 or 408, then fail the step.
+A step is skipped only when its service is not configured on this stack at all. On a stack that uses the service, a skipped step **stops the erasure** there: the step is reported failed, the request stays open, the sweep logs an error, and the next run retries. Any error fails the step the same way. The request is never marked done while a service's data may be left. Fix the setting and run again. If the service can't be set up in time, delete the person's data there by hand, then run `erase-account` once with that service in `ACCOUNT_ERASURE_UNUSED_SERVICES`, for example `ACCOUNT_ERASURE_UNUSED_SERVICES='["posthog"]' cli erase-account <user ID> --apply`. Pass the user ID: the PostHog step runs after the account's rows are gone, so the email no longer finds the account then. The value is a JSON list: a bare `posthog` is rejected, and in `backend/.env` it would stop every service from starting. A stack that doesn't use a service at all, such as a self-hosted stack without PostHog, MailerLite or FalkorDB, lists it there for good: any of `buckets`, `e2b`, `falkordb`, `posthog`, `mailerlite`, `stripe`, or `postmark` for a stack that sends no email (the confirmation is then not sent). The confirmation to an address the mail provider won't deliver to (an earlier bounce or suppression) is not retried: the erasure goes on without it, since the address can never receive it. With no private bucket configured the files step sweeps the pod's local data directory and counts as `buckets` skipped, so a stack that keeps files on disk lists `buckets`. The files step sweeps every configured bucket, and also the pod's local data directory whenever the private bucket is unset, since workspace files are kept on disk then. The erasure's PostHog and MailerLite calls make at most three attempts on a 5xx, 429 or 408, then fail the step.
 
 ## Who runs the CLI, and where
 
-The production operator, from a shell in a production **database manager** pod (`kubectl exec -it deploy/<database manager deployment> -n prod-agpt -- poetry run cli erase-account …`): the CLI needs the production database, Redis, RabbitMQ, the scheduler and notification services, FalkorDB, the buckets, Stripe, PostHog and MailerLite. The database manager is the pod that has the PostHog personal key and the MailerLite token, as the job runs there; other backend pods lack them, so the erasure would stop at those steps. `POSTHOG_APP_HOST` defaults to the EU cloud (`https://eu.posthog.com`); a project in the US cloud sets `https://us.posthog.com`. Each cloud refuses the other's keys, so a wrong host fails the step instead of finding no person.
+The production operator, from a shell in a production **database manager** pod (`kubectl exec -it deploy/<database manager deployment> -n prod-agpt -- cli erase-account …`): the CLI needs the production database, Redis, RabbitMQ, the scheduler and notification services, FalkorDB, the buckets, Stripe, PostHog and MailerLite. The database manager is the pod that has the PostHog personal key and the MailerLite token, as the job runs there; other backend pods lack them, so the erasure would stop at those steps. `POSTHOG_APP_HOST` defaults to the EU cloud (`https://eu.posthog.com`); a project in the US cloud sets `https://us.posthog.com`. Each cloud refuses the other's keys, so a wrong host fails the step instead of finding no person.
 
 In production, run it with care, as the pod serves every other service's database calls:
 
@@ -67,8 +67,8 @@ Every command is a dry run unless it has `--apply`, and prints counts only, neve
 3. **Close.** Pass the email or the user ID. Dry run first:
 
    ```sh
-   poetry run cli erase-account sam@example.com --close
-   poetry run cli erase-account sam@example.com --close --apply
+   cli erase-account sam@example.com --close
+   cli erase-account sam@example.com --close --apply
    ```
 
    `--close` only closes the account, the way Settings does, with source `EMAIL`, and prints the date the 14 days end. The confirmation email is the one Settings sends, with its own reason line: "You asked us by email to delete your account." The owner can sign in and keep the account until that date, as from Settings. Closing also sends the anonymous `account_deletion_completed` count, with `surface: email`, which the tracking plan does not list yet. If Stripe refuses the plan cancel, nothing is closed: run it again. On an account already closed (from Settings, say) `--close` changes nothing and prints its date.
@@ -77,15 +77,15 @@ Every command is a dry run unless it has `--apply`, and prints counts only, neve
    **When the owner asked to be erased at once**, skip the 14 days: `--close --now` closes the account if it is open (the confirmation email then says it is being erased, with no date to keep it) or, for one closed already, ends its 14 days now, and erases it in the same run, dry run first. It checks the blockers before it closes anything, so a blocked account is left open, not closed and stuck:
 
    ```sh
-   poetry run cli erase-account sam@example.com --close --now
-   poetry run cli erase-account sam@example.com --close --now --apply
+   cli erase-account sam@example.com --close --now
+   cli erase-account sam@example.com --close --now --apply
    ```
 
    **Without the email**, when nobody should hear from us about it (`--no-email`, only with `--close --now`): closing sends no confirmation and records that on the request (`confirmationSkipped`), so the erasure sends none late either. On an account closed already whose confirmation has not gone out, it marks the request the same way. If the owner closed it themselves seconds before, their own confirmation may still be on its way, so the CLI says only that the erasure sends none. Everything else runs as above:
 
    ```sh
-   poetry run cli erase-account sam@example.com --close --now --no-email
-   poetry run cli erase-account sam@example.com --close --now --no-email --apply
+   cli erase-account sam@example.com --close --now --no-email
+   cli erase-account sam@example.com --close --now --no-email --apply
    ```
 
    The owner can no longer keep the account after that. Then go on to step 5.
@@ -94,8 +94,8 @@ Every command is a dry run unless it has `--apply`, and prints counts only, neve
 4. **Erase**, after the 14 days. The job does it within the hour. To run it by hand:
 
    ```sh
-   poetry run cli erase-account sam@example.com
-   poetry run cli erase-account sam@example.com --apply
+   cli erase-account sam@example.com
+   cli erase-account sam@example.com --apply
    ```
 
    It refuses while a blocker remains, and nothing is deleted then:
@@ -115,8 +115,8 @@ Every command is a dry run unless it has `--apply`, and prints counts only, neve
 To erase every closed account by hand (when the job is off, or to see what it would do):
 
 ```sh
-poetry run cli erase-account --pending
-poetry run cli erase-account --pending --apply
+cli erase-account --pending
+cli erase-account --pending --apply
 ```
 
 The apply erases the accounts the dry run listed as unblocked.
@@ -229,9 +229,9 @@ It is a dry run unless `--apply`, and prints counts per bucket and prefix (folde
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt top pod --sort-by=memory | grep database-manager
 POD=autogpt-database-manager-xxxxx   # that pod's name
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec -i "$POD" -- \
-  poetry run python -u - < scripts/delete_orphan_bucket_folders.py
+  python -u - < scripts/delete_orphan_bucket_folders.py
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec -i "$POD" -- \
-  poetry run python -u - --apply < scripts/delete_orphan_bucket_folders.py
+  python -u - --apply < scripts/delete_orphan_bucket_folders.py
 ```
 
 Then run the dry run again: every prefix should show 0 orphans, apart from the folders kept. The apply exits non-zero when a file failed to delete or a prefix stopped on an error (it prints the error's type and status, never the folder); run it again. A run that stopped after some deletes may leave a folder partly deleted; the next run finishes it.
@@ -248,9 +248,9 @@ It is a dry run unless `--apply`, and prints counts per bucket (files and MB), n
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt top pod --sort-by=memory | grep database-manager
 POD=autogpt-database-manager-xxxxx   # that pod's name
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec -i "$POD" -- \
-  poetry run python -u - < scripts/delete_chat_transcripts_folder.py
+  python -u - < scripts/delete_chat_transcripts_folder.py
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec -i "$POD" -- \
-  poetry run python -u - --apply < scripts/delete_chat_transcripts_folder.py
+  python -u - --apply < scripts/delete_chat_transcripts_folder.py
 ```
 
 The apply exits non-zero when a file failed to delete or a bucket stopped on an error (it prints the error's type and status, never the file); run it again. A dry run afterwards should show 0 files. Deleted files can stay recoverable for as long as the bucket's own settings keep deleted objects, and are gone for good only after that.

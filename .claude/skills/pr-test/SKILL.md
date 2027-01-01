@@ -324,7 +324,7 @@ trap 'kill "$HEARTBEAT_PID" 2>/dev/null; rm -f "$LOCK"' EXIT INT TERM
 
 The lock guards **test execution**, not **app lifecycle**. Once Step 5 (record results) and Step 6 (post PR comment) are complete, release the lock IMMEDIATELY — even if:
 
-- The native `poetry run app` / `pnpm dev` processes are still running so the user can keep poking at the app manually.
+- The native `uv run app` / `pnpm dev` processes are still running so the user can keep poking at the app manually.
 - You're leaving docker containers up.
 - You're tailing logs for a minute or two.
 
@@ -341,7 +341,7 @@ echo "$(date -u +%Y-%m-%dT%H:%MZ) [pr-${PR_NUMBER}] released lock (app may still
     >> $REPO_ROOT/.ign.testing.log
 # 3. Optionally leave the app running and note it so the user knows:
 echo "Native stack still running on :3000 / :8006 for manual poking. Kill with:"
-echo "  pkill -9 -f 'poetry run app'; pkill -9 -f 'next-server|next dev'"
+echo "  pkill -f 'uv run app'; pkill -9 -f 'next-server|next dev'"
 ```
 
 If a sibling agent's `/pr-test` needs to take over, it'll do the kill+rebuild dance from Step 3c/3e-native on its own — your only job is to not hold the lock file past the end of your test.
@@ -473,7 +473,7 @@ docker ps --format "{{.Names}}" | grep -E "rest_server|executor|copilot|websocke
 done
 ```
 
-**Native mode also:** when running the app natively (see 3e-native), kill any stray host processes and free the app ports before starting — otherwise `poetry run app` and `pnpm dev` will fail to bind.
+**Native mode also:** when running the app natively (see 3e-native), kill any stray host processes and free the app ports before starting — otherwise `uv run app` and `pnpm dev` will fail to bind.
 
 **Kill by port, not by broad process pattern.** A pattern-based
 `pkill -f "python.*backend"` (or anything matching by worktree cwd) is too
@@ -503,14 +503,14 @@ Native mode runs infra (postgres, supabase, redis, rabbitmq, clamav) in docker b
 **When to prefer native mode (default for this skill):**
 - Iterative dev/debug loops where you're editing backend or frontend code between test runs
 - Any PR that touches Python/TS source but not Dockerfiles, compose config, or infra images
-- Fast repro of a failing scenario — restart `poetry run app` in a couple of seconds
+- Fast repro of a failing scenario — restart `uv run app` in a couple of seconds
 
 **When to prefer docker mode (3e fallback):**
 - Testing changes to `Dockerfile`, `docker-compose.yml`, or base images
 - Production-parity smoke tests (exact container env, networking, volumes)
 - CI-equivalent runs where you need the exact image that'll ship
 
-**Note on 3b (copilot auth):** no npm install anywhere. `poetry install` pulls in `claude_agent_sdk`, which ships its own Claude CLI binary — available on `PATH` whenever you run commands via `poetry run` (native) OR whenever the copilot_executor container is built from its Poetry lockfile (docker). The OAuth token extraction still applies (same `refresh_claude_token.sh` call).
+**Note on 3b (copilot auth):** no npm install anywhere. `uv sync` pulls in `claude_agent_sdk`, which ships its own Claude CLI binary — available on `PATH` whenever you run commands via `uv run` (native) OR whenever the copilot_executor container is built from `uv.lock` (docker). The OAuth token extraction still applies (same `refresh_claude_token.sh` call).
 
 **Preamble:** before starting native, run the kill-stray + free-ports block from 3c's "Native mode also" subsection.
 
@@ -525,10 +525,10 @@ This brings up postgres/supabase/redis/rabbitmq/clamav and skips all app service
 **2. Start the backend natively:**
 
 ```bash
-cd $BACKEND_DIR && (poetry run app 2>&1 | tee .ign.application.logs) &
+cd $BACKEND_DIR && (uv run app 2>&1 | tee .ign.application.logs) &
 ```
 
-`poetry run app` spawns **all** app subprocesses — `rest_server`, `executor`, `copilot_executor`, `websocket`, `scheduler`, `notification_server`, `database_manager` — inside ONE parent process. No separate containers, no separate terminals. The `.ign.application.logs` prefix is already gitignored.
+`uv run app` spawns **all** app subprocesses — `rest_server`, `executor`, `copilot_executor`, `websocket`, `scheduler`, `notification_server`, `database_manager` — inside ONE parent process. Stop it with a plain `kill` or Ctrl+C, which uv passes on to the app; `kill -9` on `uv run` leaves the app running. No separate containers, no separate terminals. The `.ign.application.logs` prefix is already gitignored.
 
 **3. Wait for the backend on :8006 BEFORE starting the frontend.** This ordering matters — the frontend's `pnpm dev` startup invokes `generate-api-queries`, which fetches `/openapi.json` from the backend. If the backend isn't listening yet, `pnpm dev` fails immediately.
 
@@ -843,7 +843,7 @@ const { chromium } = require('@playwright/test');
 
 ### Checking logs
 
-**Native mode:** when running via `poetry run app` + `pnpm dev`, all app logs stream to the `.ign.*.logs` files written by the `tee` pipes in 3e-native. `rest_server`, `executor`, `copilot_executor`, `websocket`, `scheduler`, `notification_server`, and `database_manager` are all subprocesses of the single `poetry run app` parent, so their output is interleaved in `.ign.application.logs`.
+**Native mode:** when running via `uv run app` + `pnpm dev`, all app logs stream to the `.ign.*.logs` files written by the `tee` pipes in 3e-native. `rest_server`, `executor`, `copilot_executor`, `websocket`, `scheduler`, `notification_server`, and `database_manager` are all subprocesses of the single `uv run app` parent, so their output is interleaved in `.ign.application.logs`.
 
 ```bash
 # Backend (all app subprocesses interleaved)
@@ -1355,7 +1355,7 @@ not just the token itself.
 
 ### Problem: Claude CLI not found in copilot_executor container
 **Symptom:** Copilot logs say `claude: command not found` or similar when starting an SDK turn.
-**Cause:** Image was built without `poetry install` (stale base layer, or Dockerfile bypass). The SDK CLI ships inside the `claude_agent_sdk` Poetry dep — it is NOT an npm package.
+**Cause:** Image was built without `uv sync` (stale base layer, or Dockerfile bypass). The SDK CLI ships inside the `claude_agent_sdk` Python package — it is NOT an npm package.
 **Fix:** Rebuild the image cleanly: `docker compose build --no-cache copilot_executor && docker compose up -d copilot_executor`. Do NOT `docker exec ... npm install -g @anthropic-ai/claude-code` — that is outdated guidance and will pollute the container with a second CLI that the SDK won't use.
 
 ### Problem: agent-browser screenshot hangs / times out

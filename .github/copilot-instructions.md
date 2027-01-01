@@ -13,9 +13,9 @@ This file provides comprehensive onboarding information for GitHub Copilot codin
 
 **Primary Languages & Frameworks:**
 
-- **Backend**: Python 3.10-3.13, FastAPI, Prisma ORM, PostgreSQL, RabbitMQ
+- **Backend**: Python 3.11-3.13, FastAPI, Prisma ORM, PostgreSQL, RabbitMQ
 - **Frontend**: TypeScript, Next.js 15, React, Tailwind CSS, Radix UI
-- **Development**: Docker, Poetry, pnpm, Playwright, Storybook
+- **Development**: Docker, uv, pnpm, Playwright, Storybook
 
 ## Build and Validation Instructions
 
@@ -37,9 +37,9 @@ This file provides comprehensive onboarding information for GitHub Copilot codin
 
    ```bash
    cd autogpt_platform/backend
-   poetry install                    # Install dependencies
-   poetry run prisma migrate dev     # Run database migrations
-   poetry run prisma generate        # Generate Prisma client
+   uv sync                    # Install dependencies
+   uv run prisma migrate dev     # Run database migrations
+   uv run prisma generate        # Generate Prisma client
    ```
 
 3. **Frontend Setup** (always run before frontend development):
@@ -56,7 +56,7 @@ This file provides comprehensive onboarding information for GitHub Copilot codin
 cd autogpt_platform && docker compose --profile local up deps --build --detach
 ```
 
-**Python Version:** Use Python 3.11 (required; managed by Poetry via pyproject.toml)
+**Python Version:** 3.11, 3.12 or 3.13. uv picks one that fits `pyproject.toml`, and downloads it if there is none
 **Node.js Version:** Use Node.js 21+ with pnpm package manager
 
 ### Development Commands
@@ -65,11 +65,11 @@ cd autogpt_platform && docker compose --profile local up deps --build --detach
 
 ```bash
 cd autogpt_platform/backend
-poetry run serve                     # Start development server (port 8000)
-poetry run test                      # Run all tests (requires ~5 minutes)
-poetry run pytest path/to/test.py    # Run specific test
-poetry run format                    # Format code (Black + isort) - always run first
-poetry run lint                      # Lint code (ruff) - run after format
+uv run serve                     # Start development server (port 8000)
+uv run test                      # Run all tests (requires ~5 minutes)
+uv run pytest path/to/test.py    # Run specific test
+uv run format                    # Format code (Black + isort) - always run first
+uv run lint                      # Lint code (ruff) - run after format
 ```
 
 **Frontend Development:**
@@ -88,8 +88,8 @@ pnpm storybook                      # Start component development server
 
 **Backend Tests:**
 
-- **Block Tests**: `poetry run pytest backend/blocks/test/test_block.py -xvs` (validates all blocks)
-- **Specific Block**: `poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[BlockName]' -xvs`
+- **Block Tests**: `uv run pytest backend/blocks/test/test_block.py -xvs` (validates all blocks)
+- **Specific Block**: `uv run pytest 'backend/blocks/test/test_block.py::test_available_blocks[BlockName]' -xvs`
 - **Snapshot Tests**: Use `--snapshot-update` when output changes, always review with `git diff`
 
 **Frontend Tests:**
@@ -101,14 +101,14 @@ pnpm storybook                      # Start component development server
 
 **Before committing changes:**
 
-1. Run `poetry run format` (backend) and `pnpm format` (frontend)
+1. Run `uv run format` (backend) and `pnpm format` (frontend)
 2. Ensure all tests pass in modified areas
 3. Verify Docker services are still running
 4. Check that database migrations apply cleanly
 
 **Common Issues & Workarounds:**
 
-- **Prisma issues**: Run `poetry run prisma generate` after schema changes
+- **Prisma issues**: Run `uv run prisma generate` after schema changes
 - **Permission errors**: Ensure Docker has proper permissions
 - **Port conflicts**: Check the `docker-compose.yml` file for the current list of exposed ports. You can list all mapped ports with:
 - **Test timeouts**: Backend tests can take 5+ minutes, use `-x` flag to stop on first failure
@@ -223,7 +223,7 @@ Agents are built using a visual block-based system where each block performs a s
 2. Add/update Pydantic models in same directory
 3. Write tests alongside route files
 4. For `data/*.py` changes, validate user ID checks
-5. Run `poetry run test` to verify changes
+5. Run `uv run test` to verify changes
 
 ### Frontend Development
 
@@ -296,7 +296,7 @@ Agents are built using a visual block-based system where each block performs a s
 
 The repository has comprehensive CI workflows that test:
 
-- **Backend**: Python 3.11-3.13, services (Redis/RabbitMQ/ClamAV), Prisma migrations, Poetry lock validation
+- **Backend**: Python 3.11-3.13, services (Redis/RabbitMQ/ClamAV), Prisma migrations, uv lock validation
 - **Frontend**: Node.js 21, pnpm, Playwright with Docker Compose stack, API schema validation
 - **Integration**: Full-stack type checking and E2E testing
 

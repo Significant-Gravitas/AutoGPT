@@ -15,7 +15,7 @@ write.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_provenance_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_provenance_integration_test.py
 """
 
 import asyncio

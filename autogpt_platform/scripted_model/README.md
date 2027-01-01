@@ -458,5 +458,5 @@ Tests, with the backend's environment (they use the real `anthropic` and
 
 ```bash
 cd autogpt_platform/backend
-poetry run pytest ../scripted_model/tests
+uv run pytest ../scripted_model/tests
 ```

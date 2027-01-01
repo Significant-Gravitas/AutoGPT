@@ -6,8 +6,9 @@
 
 The tag is a platform release tag, autogpt-platform-beta-v0.12.1, and the
 version is the part after the "v". It goes into the backend's pyproject.toml
-([tool.poetry] version) and the frontend's package.json (top-level
-"version"). Only those lines change, so the rest of each file stays as it is.
+([project] version), its uv.lock, which has the same version and must match,
+and the frontend's package.json (top-level "version"). Only those lines change,
+so the rest of each file stays as it is, and no file changes if one can't.
 
 The version set is the newest platform release's among the tag and those
 in --tags, not always the tag's: a hotfix on an older line must not replace
@@ -31,12 +32,17 @@ TAG_RE = re.compile(r"autogpt-platform-(?:beta-)?v(\d+\.\d+\.\d+)")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 
 PYPROJECT = pathlib.Path("autogpt_platform/backend/pyproject.toml")
+UV_LOCK = pathlib.Path("autogpt_platform/backend/uv.lock")
 PACKAGE_JSON = pathlib.Path("autogpt_platform/frontend/package.json")
 
-# The version line of the [tool.poetry] table, between its header and the
+# The version line of the [project] table, between its header and the
 # next table header.
-_POETRY_VERSION_RE = re.compile(
-    r'(?m)^\[tool\.poetry\][ \t]*\n(?:(?!\[).*\n)*?version[ \t]*=[ \t]*"(?P<version>[^"]*)"'
+_PROJECT_VERSION_RE = re.compile(
+    r'(?m)^\[project\][ \t]*\n(?:(?!\[).*\n)*?version[ \t]*=[ \t]*"(?P<version>[^"]*)"'
+)
+# The backend's own entry in uv.lock, next to those of the packages it uses.
+_UV_LOCK_VERSION_RE = re.compile(
+    r'(?m)^\[\[package\]\]\nname = "autogpt-platform-backend"\nversion = "(?P<version>[^"]*)"'
 )
 # package.json is formatted with two-space indents, so the top-level
 # "version" is the one key at exactly that depth.
@@ -80,7 +86,11 @@ def _replace_version(
 
 
 def bump_pyproject(text: str, version: str) -> tuple[str, bool]:
-    return _replace_version(text, _POETRY_VERSION_RE, version, str(PYPROJECT))
+    return _replace_version(text, _PROJECT_VERSION_RE, version, str(PYPROJECT))
+
+
+def bump_uv_lock(text: str, version: str) -> tuple[str, bool]:
+    return _replace_version(text, _UV_LOCK_VERSION_RE, version, str(UV_LOCK))
 
 
 def bump_package_json(text: str, version: str) -> tuple[str, bool]:
@@ -105,9 +115,10 @@ def newest_version(version: str, tags: list[str]) -> str:
 
 
 def bump(root: pathlib.Path, version: str) -> bool:
-    changed_any = False
+    new_texts: dict[pathlib.Path, str] = {}
     for path, bump_text in (
         (PYPROJECT, bump_pyproject),
+        (UV_LOCK, bump_uv_lock),
         (PACKAGE_JSON, bump_package_json),
     ):
         file = root / path
@@ -117,9 +128,10 @@ def bump(root: pathlib.Path, version: str) -> bool:
         except (OSError, ValueError) as error:  # ValueError: invalid JSON
             raise BumpError(f"{path}: {error}") from error
         if changed:
-            file.write_text(new_text, encoding="utf-8")
-            changed_any = True
-    return changed_any
+            new_texts[file] = new_text
+    for file, new_text in new_texts.items():
+        file.write_text(new_text, encoding="utf-8")
+    return bool(new_texts)
 
 
 def main(argv: list[str] | None = None) -> int:

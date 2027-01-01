@@ -7,7 +7,7 @@ memory-store call or a dream write promotes nothing.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/ingest_restatement_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/ingest_restatement_integration_test.py
 """
 
 import ast

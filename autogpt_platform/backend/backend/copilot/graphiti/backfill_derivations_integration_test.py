@@ -10,7 +10,7 @@ from a forget made before it ran. The script's unit tests are
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/backfill_derivations_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/backfill_derivations_integration_test.py
 """
 
 from collections.abc import AsyncIterator

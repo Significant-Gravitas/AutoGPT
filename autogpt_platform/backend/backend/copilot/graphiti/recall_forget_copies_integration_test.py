@@ -20,7 +20,7 @@ nothing in Postgres, but a write it dropped still keeps the narrative out
 Run with FalkorDB reachable (see ``conftest.py``) and ``DATABASE_URL`` on a
 migrated database::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_forget_copies_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_forget_copies_integration_test.py
 """
 
 import uuid

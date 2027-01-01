@@ -4,7 +4,7 @@ Pulls the community-maintained model pricing JSON from BerriAI/litellm,
 filters to entries for Claude / anthropic models, and writes the
 result next to the rate-card module.
 
-Run manually (``poetry run python scripts/refresh_anthropic_rates.py``)
+Run manually (``uv run python scripts/refresh_anthropic_rates.py``)
 or via the weekly GitHub Actions cron at
 ``.github/workflows/refresh-anthropic-rates.yml``.
 

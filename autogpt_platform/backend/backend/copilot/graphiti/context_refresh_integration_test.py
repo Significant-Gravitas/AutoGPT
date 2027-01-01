@@ -12,7 +12,7 @@ forget did not touch still does. Facts go in through graphiti's real
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/context_refresh_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/context_refresh_integration_test.py
 """
 
 import asyncio

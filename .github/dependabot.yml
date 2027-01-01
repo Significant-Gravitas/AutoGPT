@@ -28,8 +28,8 @@ updates:
     cooldown:
       default-days: 7
 
-  # autogpt_libs (Poetry project)
-  - package-ecosystem: "pip"
+  # autogpt_libs
+  - package-ecosystem: "uv"
     directory: "autogpt_platform/autogpt_libs"
     schedule:
       interval: "weekly"
@@ -38,8 +38,6 @@ updates:
     commit-message:
       prefix: "chore(libs/deps)"
       prefix-development: "chore(libs/deps-dev)"
-    ignore:
-      - dependency-name: "poetry"
     groups:
       production-dependencies:
         dependency-type: "production"
@@ -61,8 +59,8 @@ updates:
     cooldown:
       default-days: 7
 
-  # backend (Poetry project)
-  - package-ecosystem: "pip"
+  # backend
+  - package-ecosystem: "uv"
     directory: "autogpt_platform/backend"
     schedule:
       interval: "weekly"
@@ -73,8 +71,6 @@ updates:
     commit-message:
       prefix: "chore(backend/deps)"
       prefix-development: "chore(backend/deps-dev)"
-    ignore:
-      - dependency-name: "poetry"
     groups:
       production-dependencies:
         dependency-type: "production"
@@ -193,7 +189,7 @@ updates:
           - "websockets"
           - "cua-driver"
 
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "autogpt_platform/autogpt_libs"
     schedule:
       interval: "weekly"
@@ -210,7 +206,7 @@ updates:
           - "cryptography"
           - "httpx*"
 
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "autogpt_platform/backend"
     schedule:
       interval: "weekly"
@@ -278,6 +274,7 @@ updates:
       - ".github/actions/classic-ci-claude-token"
       - ".github/actions/classic-setup"
       - ".github/actions/generate-prisma-client"
+      - ".github/actions/platform-python-setup"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5

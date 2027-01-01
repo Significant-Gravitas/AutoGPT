@@ -2,6 +2,9 @@
 # gets Node's security releases before the NodeSource apt repository does.
 FROM node:24.22.1-trixie-slim AS node
 
+# Keep this the same as in .github/actions/platform-python-setup.
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+
 # ============================ DEPENDENCY BUILDER ============================ #
 
 FROM debian:13-slim AS builder
@@ -45,37 +48,37 @@ COPY --from=node /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/bin/npx
 
-ENV POETRY_HOME=/opt/poetry
-ENV POETRY_NO_INTERACTION=1
-ENV POETRY_VIRTUALENVS_CREATE=true
-ENV POETRY_VIRTUALENVS_IN_PROJECT=true
-ENV PATH=/opt/poetry/bin:$PATH
+# Use Debian's Python, and leave no package cache in the image.
+ENV UV_PYTHON=/usr/bin/python3.13
+ENV UV_PYTHON_DOWNLOADS=never
+ENV UV_NO_CACHE=1
+# Keep trying for more than a minute when the network fails.
+ENV UV_HTTP_RETRIES=8
+ENV PATH=/app/autogpt_platform/backend/.venv/bin:$PATH
 
-# Poetry gets its own venv, laid out as its installer would: in the system
-# site-packages pip must replace Debian's packages and cannot uninstall them.
-RUN python3 -m venv $POETRY_HOME/venv \
-    && $POETRY_HOME/venv/bin/pip install --no-cache-dir poetry==2.5.1 \
-    && mkdir -p $POETRY_HOME/bin \
-    && ln -s ../venv/bin/poetry $POETRY_HOME/bin/poetry
+COPY --from=uv /uv /usr/local/bin/uv
 
 # Copy and install dependencies
 COPY autogpt_platform/autogpt_libs /app/autogpt_platform/autogpt_libs
-COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.toml /app/autogpt_platform/backend/
+COPY autogpt_platform/backend/uv.lock autogpt_platform/backend/pyproject.toml /app/autogpt_platform/backend/
 WORKDIR /app/autogpt_platform/backend
-RUN poetry install --no-ansi --no-root
+RUN uv sync --locked --no-install-project
 
 # The vocabulary files tiktoken counts tokens with (5.3 MB). It would download
 # them the first time a chat turn or a search needs one. It checks each against
 # the SHA-256 in its own release, and the build stops if one can't be had.
 COPY autogpt_platform/backend/backend/util/tokenizer.py ./backend/util/
-RUN TIKTOKEN_CACHE_DIR=/opt/tiktoken poetry run python -m backend.util.tokenizer
+RUN TIKTOKEN_CACHE_DIR=/opt/tiktoken python -m backend.util.tokenizer
 
 # Generate Prisma client
 COPY autogpt_platform/backend/schema.prisma ./
 COPY autogpt_platform/backend/backend/data/partial_types.py ./backend/data/partial_types.py
 COPY autogpt_platform/backend/scripts/gen_prisma_types_stub.py ./scripts/
 COPY autogpt_platform/backend/scripts/optimize_prisma_runtime.py ./scripts/
-RUN poetry run prisma generate && poetry run gen-prisma-stub && poetry run optimize-prisma-runtime
+# The project itself isn't installed yet, so its entry points don't exist here.
+RUN prisma generate \
+    && python -m scripts.gen_prisma_types_stub \
+    && python -m scripts.optimize_prisma_runtime
 
 # =============================== DB MIGRATOR =============================== #
 
@@ -109,7 +112,7 @@ COPY --from=builder /usr/bin/npm /usr/bin/npm
 COPY --from=builder /root/.cache/prisma-python/binaries /root/.cache/prisma-python/binaries
 
 # Install prisma-client-py directly (much smaller than copying full venv).
-# Pinned to poetry.lock's version, which the engine binaries above were fetched for.
+# Pinned to uv.lock's version, which the engine binaries above were fetched for.
 RUN python3.13 -m venv /opt/prisma \
     && /opt/prisma/bin/pip install --no-cache-dir prisma==0.15.0
 ENV PATH=/opt/prisma/bin:$PATH
@@ -155,9 +158,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy poetry (build-time only, for `poetry install --only-root` to create entry points)
-COPY --from=builder /opt/poetry /opt/poetry
-ENV PATH=/opt/poetry/bin:$PATH
 # Copy Node.js installation for Prisma and agent-browser.
 # npm/npx are symlinks in the builder (-> ../lib/node_modules/npm/bin/*-cli.js);
 # COPY resolves them to regular files, breaking require() paths.  Recreate as
@@ -209,15 +209,16 @@ FROM server-base AS server
 
 # Copy dependency files + autogpt_libs (path dependency)
 COPY autogpt_platform/autogpt_libs /app/autogpt_platform/autogpt_libs
-COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.toml ./
+COPY autogpt_platform/backend/uv.lock autogpt_platform/backend/pyproject.toml ./
 
 # Copy backend code + docs (markdown only — see docs-filter stage)
 COPY autogpt_platform/backend ./
 COPY --from=docs-filter /docs /app/docs
 # Install the project package to create entry point scripts in .venv/bin/
-# (e.g., rest, executor, ws, db, scheduler, notification - see [tool.poetry.scripts])
-RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
-    poetry install --no-ansi --only-root
+# (e.g., rest, executor, ws, db, scheduler, notification - see [project.scripts]).
+# uv is only there for this step, not in the image.
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 UV_HTTP_RETRIES=8 uv sync --frozen
 # Fails the build unless every tokenizer file loads with no network.
 RUN --network=none python -B -m backend.util.tokenizer
 

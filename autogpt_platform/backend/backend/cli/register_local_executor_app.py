@@ -1,6 +1,6 @@
 """Register the Local PC executor's OAuth app in this deployment's database.
 
-    poetry run register-local-executor-app
+    uv run register-local-executor-app
 
 A fresh self-hosted install has no account yet and no app for
 `autogpt-shim auth` to sign in through, so pairing a computer fails until an

@@ -10,8 +10,10 @@ and never contains URLs, object names, row IDs, or user IDs.
 
 Usage::
 
-    poetry run python scripts/backfill_private_media_urls.py
-    poetry run python scripts/backfill_private_media_urls.py --apply
+    uv run python scripts/backfill_private_media_urls.py
+    uv run python scripts/backfill_private_media_urls.py --apply
+
+In a backend container, which has no uv, leave out ``uv run``.
 """
 
 from __future__ import annotations

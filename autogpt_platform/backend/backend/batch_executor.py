@@ -7,7 +7,7 @@ def main():
     Run the BatchExecutor poll loop as a standalone service.
 
     This is the entry point the infra repo deploys (the loop otherwise
-    only runs inside the all-in-one ``poetry run app`` process, which
+    only runs inside the all-in-one ``uv run app`` process, which
     k8s never uses — services are deployed individually).
     """
     run_processes(

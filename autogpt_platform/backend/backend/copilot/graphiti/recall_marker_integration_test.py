@@ -19,7 +19,7 @@ hold, is ``recall_marker_race_integration_test.py``.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_marker_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_marker_integration_test.py
 """
 
 from typing import Any

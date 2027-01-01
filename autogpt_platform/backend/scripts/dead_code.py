@@ -1,6 +1,6 @@
 """Fail on unused functions, methods, classes and properties the baseline does not list.
 
-`poetry run dead-code` checks; `poetry run dead-code --update` rewrites
+`uv run dead-code` checks; `uv run dead-code --update` rewrites
 dead-code-baseline.txt from what vulture finds now.
 """
 
@@ -112,13 +112,13 @@ def report(new: list[Finding], stale: list[str]) -> None:
             " name or decorator to [tool.vulture] in backend/pyproject.toml, with"
             " what calls it.\n"
             "- You moved or renamed a listed one, or its caller lands in a later PR"
-            " of your stack: run `poetry run dead-code --update` and commit"
+            " of your stack: run `uv run dead-code --update` and commit"
             f" {baseline}."
         )
     if stale:
         print(
             f"\n{len(stale)} {baseline} entries are gone;"
-            " `poetry run dead-code --update` drops them."
+            " `uv run dead-code --update` drops them."
         )
     if not new:
         print("No new unused code.")
@@ -131,9 +131,9 @@ def read_baseline() -> list[str]:
 
 def write_baseline(findings: list[Finding]) -> None:
     header = (
-        "# Unused code that predates the check; `poetry run dead-code` fails only"
+        "# Unused code that predates the check; `uv run dead-code` fails only"
         " on what this list lacks.\n"
-        "# Delete entries by deleting the code; `poetry run dead-code --update`"
+        "# Delete entries by deleting the code; `uv run dead-code --update`"
         " rewrites the list.\n"
     )
     BASELINE.write_text(
@@ -143,5 +143,5 @@ def write_baseline(findings: list[Finding]) -> None:
 
 def _entry_point_names() -> set[str]:
     pyproject = tomllib.loads((BACKEND_DIR / "pyproject.toml").read_text())
-    scripts = pyproject["tool"]["poetry"]["scripts"].values()
+    scripts = pyproject["project"]["scripts"].values()
     return {target.split(":")[-1].split(".")[-1] for target in scripts}

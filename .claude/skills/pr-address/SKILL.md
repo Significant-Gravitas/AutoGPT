@@ -208,7 +208,7 @@ Codecov top-level flag patch targets (`coverage.status.patch` in `codecov.yml`) 
 
 **Backend** (from `autogpt_platform/backend/`):
 ```bash
-poetry run pytest -s -vv --cov=backend --cov-branch --cov-report term-missing
+uv run pytest -s -vv --cov=backend --cov-branch --cov-report term-missing
 ```
 
 **Frontend** (from `autogpt_platform/frontend/`):
@@ -226,12 +226,12 @@ pnpm vitest run --coverage
 
 After fixing, format the changed code:
 
-- **Backend** (from `autogpt_platform/backend/`): `poetry run format`
+- **Backend** (from `autogpt_platform/backend/`): `uv run format`
 - **Frontend** (from `autogpt_platform/frontend/`): `pnpm format && pnpm lint && pnpm types`
 
 If API routes changed, regenerate the frontend client:
 ```bash
-cd autogpt_platform/backend && poetry run rest &
+cd autogpt_platform/backend && uv run rest &
 REST_PID=$!
 trap "kill $REST_PID 2>/dev/null" EXIT
 WAIT=0; until curl -sf http://localhost:8006/health > /dev/null 2>&1; do sleep 1; WAIT=$((WAIT+1)); [ $WAIT -ge 60 ] && echo "Timed out" && exit 1; done
@@ -244,7 +244,7 @@ Then commit and **push immediately** — never batch commits without pushing. Ea
 
 **Never push empty commits** (`git commit --allow-empty`) to re-trigger CI or bot checks. When a check fails, investigate the root cause (unchecked PR checklist, unaddressed review comments, code issues) and fix those directly. Empty commits add noise to git history.
 
-For backend commits in worktrees: `poetry run git commit` (pre-commit hooks).
+For backend commits in worktrees: `uv run git commit` (pre-commit hooks).
 
 ## Coverage
 
@@ -252,7 +252,7 @@ Codecov enforces patch coverage on new/changed lines — new code you write must
 
 ```bash
 cd autogpt_platform/backend
-poetry run pytest --cov=. --cov-report=term-missing {path/to/changed/module}
+uv run pytest --cov=. --cov-report=term-missing {path/to/changed/module}
 ```
 
 Look for lines marked `miss` — those are uncovered. Add tests for any new code you wrote as part of addressing comments.

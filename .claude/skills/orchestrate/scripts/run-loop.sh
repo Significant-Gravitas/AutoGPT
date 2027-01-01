@@ -173,7 +173,7 @@ handle_approve() {
   fi
 
   # y/n prompt for safe operations
-  if echo "$pane_tail" | grep -qiE "(^git |^npm |^pnpm |^poetry |^pytest|^docker |^make |^cargo |^pip |^yarn |curl .*(localhost|127\.0\.0\.1))"; then
+  if echo "$pane_tail" | grep -qiE "(^git |^npm |^pnpm |^poetry |^uv |^pytest|^docker |^make |^cargo |^pip |^yarn |curl .*(localhost|127\.0\.0\.1))"; then
     echo "[$(date +%H:%M:%S)] APPROVE safe   $window"
     tmux send-keys -t "$window" "y" Enter
     return

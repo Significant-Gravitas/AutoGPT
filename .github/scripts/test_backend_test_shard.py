@@ -308,5 +308,5 @@ class BackendShardTests(unittest.TestCase):
                     None if shard == STATIC else str(SCRIPTS),
                 )
                 run.assert_called_once_with(
-                    ["poetry", "run", "pytest", *shard_args(shard), "-q"], check=False
+                    ["uv", "run", "pytest", *shard_args(shard), "-q"], check=False
                 )

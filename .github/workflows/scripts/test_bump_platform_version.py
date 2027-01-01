@@ -15,16 +15,33 @@ import bump_platform_version as bump
 REPO = pathlib.Path(__file__).resolve().parents[3]
 WORKFLOW = REPO / ".github/workflows/platform-version-bump.yml"
 
+BUMP_FILES = (bump.PYPROJECT, bump.UV_LOCK, bump.PACKAGE_JSON)
+
 PYPROJECT = """\
-[tool.poetry]
+[project]
 name = "autogpt-platform-backend"
 version = "0.6.22"
 description = "A platform"
-packages = [{ include = "backend", format = "sdist" }]
+requires-python = ">=3.10,<3.14"
+dependencies = ["httpx[socks]>=0.28.1,<0.29"]
 
-[tool.poetry.dependencies]
-python = ">=3.10,<3.14"
-httpx = { extras = ["socks"], version = "^0.28.1" }
+[tool.example]
+version = "0.28.1"
+"""
+
+UV_LOCK = """\
+version = 1
+revision = 3
+
+[[package]]
+name = "autogpt-libs"
+version = "0.2.0"
+source = { editable = "../autogpt_libs" }
+
+[[package]]
+name = "autogpt-platform-backend"
+version = "0.6.22"
+source = { editable = "." }
 """
 
 PACKAGE_JSON = """\
@@ -81,13 +98,20 @@ class NewestVersion(unittest.TestCase):
 
 
 class BumpText(unittest.TestCase):
-    def test_pyproject_changes_only_the_poetry_version(self) -> None:
+    def test_pyproject_changes_only_the_project_version(self) -> None:
         text, changed = bump.bump_pyproject(PYPROJECT, "0.12.1")
         self.assertTrue(changed)
         self.assertEqual(
             text, PYPROJECT.replace('version = "0.6.22"', 'version = "0.12.1"')
         )
-        self.assertIn('version = "^0.28.1"', text)
+        self.assertIn('version = "0.28.1"', text)
+
+    def test_uv_lock_changes_only_the_backends_own_version(self) -> None:
+        text, changed = bump.bump_uv_lock(UV_LOCK, "0.12.1")
+        self.assertTrue(changed)
+        self.assertEqual(
+            text, UV_LOCK.replace('version = "0.6.22"', 'version = "0.12.1"')
+        )
 
     def test_package_json_changes_only_the_top_level_version(self) -> None:
         text, changed = bump.bump_package_json(PACKAGE_JSON, "0.12.1")
@@ -131,7 +155,7 @@ class BumpRepository(unittest.TestCase):
     def setUp(self) -> None:
         self.root = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        for path in (bump.PYPROJECT, bump.PACKAGE_JSON):
+        for path in BUMP_FILES:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO / path, self.root / path)
 
@@ -147,10 +171,14 @@ class BumpRepository(unittest.TestCase):
         pyproject = (self.root / bump.PYPROJECT).read_text()
         package = json.loads((self.root / bump.PACKAGE_JSON).read_text())
         self.assertIn('\nversion = "999.0.0"\n', pyproject)
+        lock = (self.root / bump.UV_LOCK).read_text()
+        self.assertIn(
+            '\nname = "autogpt-platform-backend"\nversion = "999.0.0"\n', lock
+        )
         self.assertEqual(package["version"], "999.0.0")
         self.assertEqual(output.read_text(), "version=999.0.0\nchanged=true\n")
         # Exactly one line changed in each file.
-        for path in (bump.PYPROJECT, bump.PACKAGE_JSON):
+        for path in BUMP_FILES:
             before = (REPO / path).read_text().splitlines()
             after = (self.root / path).read_text().splitlines()
             self.assertEqual(len(before), len(after), path)
@@ -162,7 +190,7 @@ class BumpRepository(unittest.TestCase):
             code = bump.main(["autogpt-platform-beta-v0.0.1", "--root", str(self.root)])
         self.assertEqual(code, 0)
         self.assertEqual(output.read_text(), "version=0.0.1\nchanged=false\n")
-        for path in (bump.PYPROJECT, bump.PACKAGE_JSON):
+        for path in BUMP_FILES:
             self.assertEqual((self.root / path).read_text(), (REPO / path).read_text())
 
     def test_a_hotfix_older_than_the_newest_release_sets_the_newest(self) -> None:
@@ -192,6 +220,9 @@ class BumpRepository(unittest.TestCase):
         (self.root / bump.PACKAGE_JSON).write_text('{\n  "version": "0.3.4",\n')
         tag = "autogpt-platform-beta-v999.0.0"
         self.assertEqual(bump.main([tag, "--root", str(self.root)]), 1)
+        # The files before it stay as they were, too.
+        for path in (bump.PYPROJECT, bump.UV_LOCK):
+            self.assertEqual((self.root / path).read_text(), (REPO / path).read_text())
 
     def test_a_bad_tag_fails_the_run(self) -> None:
         self.assertEqual(bump.main(["v0.12.1", "--root", str(self.root)]), 1)
@@ -232,7 +263,7 @@ class Workflow(unittest.TestCase):
         pr = self.steps["pr"]["with"]
         self.assertEqual(pr["base"], "dev")
         self.assertEqual(
-            set(pr["add-paths"].split()), {str(bump.PYPROJECT), str(bump.PACKAGE_JSON)}
+            set(pr["add-paths"].split()), {str(path) for path in BUMP_FILES}
         )
         self.assertIn("gh pr merge", self.steps["auto-merge"]["run"])
         self.assertIn("--auto", self.steps["auto-merge"]["run"])

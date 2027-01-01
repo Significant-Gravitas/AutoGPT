@@ -1,5 +1,5 @@
-# Unused code that predates the check; `poetry run dead-code` fails only on what this list lacks.
-# Delete entries by deleting the code; `poetry run dead-code --update` rewrites the list.
+# Unused code that predates the check; `uv run dead-code` fails only on what this list lacks.
+# Delete entries by deleting the code; `uv run dead-code --update` rewrites the list.
 autogpt_libs/autogpt_libs/logging/handlers.py: class JsonFileHandler
 backend/backend/api/external/v2/marketplace_test.py: function _grant_live_graph_writes
 backend/backend/api/external/v2/mcp_server.py: method model_dump_one_level

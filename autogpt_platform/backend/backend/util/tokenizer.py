@@ -7,7 +7,7 @@ The images set that variable and carry the files, which their build fetches with
     TIKTOKEN_CACHE_DIR=<folder> python -m backend.util.tokenizer
 
 so nothing is downloaded while they run. tiktoken checks every file it reads
-against the SHA-256 in its own release, which poetry.lock pins.
+against the SHA-256 in its own release, which uv.lock pins.
 
 Where a file is missing after all, as on a development machine, tiktoken still
 downloads it, but a server that stops answering no longer holds it forever, and

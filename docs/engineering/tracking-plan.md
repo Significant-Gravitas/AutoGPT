@@ -149,7 +149,7 @@ them out (SECRT-2728):
   `admin`) or an `@agpt.co` email, false for everyone else. The backend sets
   it at signup with the other account properties, and again whenever an
   internal account signs in (`POST /api/auth/user`), so someone made an admin
-  later is flagged from their next sign-in. `poetry run cli
+  later is flagged from their next sign-in. `uv run cli
   posthog-audience-backfill` sets it on earlier accounts. Someone who stops
   being an admin keeps it until that backfill runs again.
 - **`impersonated`** is an event property, true on every event an admin
@@ -829,7 +829,7 @@ null.
 sweep doesn't cover (no Stripe customer and no trial, such as an admin grant
 or a signup on `NO_TIER`) before their tier next changes, and repairs a sync
 PostHog never got. A tier change that lands during a sign-in can be
-overwritten by the sign-in's older read until the next sign-in or sync. `poetry run python
+overwritten by the sign-in's older read until the next sign-in or sync. `uv run python
 scripts/backfill_posthog_lifecycle.py --send --all-users` sets it on everyone
 at once. A person property is the value now, not at the time of the event:
 a breakdown of last month's events by it shows each person's current plan.
@@ -880,7 +880,7 @@ MailerLite as well (`backend/notifications/lifecycle_audience.py`), written
 only into a subscriber MailerLite already has and only when they differ. The
 daily sweep is PostHog only, so nothing corrects MailerLite on a schedule: a
 sync that failed before it was queued, or two syncs from different pods queued
-out of order, leave it stale until the user's next sync. `poetry run cli
+out of order, leave it stale until the user's next sync. `uv run cli
 mailerlite-backfill --fields-only --apply --yes` (after its dry run) catches
 MailerLite up. MailerLite holds days, not moments.
 
@@ -895,7 +895,7 @@ by role. Someone who left the wizard before Preparing has neither property.
 | `onboarding_role_other` | What was typed after picking `Other` (trimmed, at most 100 characters); null for any other pick. |
 
 The pick is kept on `UserOnboarding`, not read back from the AutoPilot
-business understanding, whose copy AutoPilot rewrites. `poetry run cli
+business understanding, whose copy AutoPilot rewrites. `uv run cli
 onboarding-role-backfill` sets both for earlier accounts with `$set_once`, from
 exact picks only: any other stored value may be `Other`'s text or a rewrite,
 so it is left unset. MailerLite gets the same values as `role` and
@@ -929,7 +929,7 @@ what the person doesn't hold yet, keeps the same rules. The first open stays.
 `no`. A billing country is set, so it always wins, and an IP or timezone
 country is only filled in, so it never replaces one. The one difference:
 PostHog keeps the first IP or timezone country it gets, where MailerLite moves
-on to a later IP country. `poetry run cli
+on to a later IP country. `uv run cli
 posthog-audience-backfill` sends them for earlier accounts, by the same rules,
 from Stripe's first Checkout Session (set outright, since Stripe holds every
 open) and its billing country or else the browser's timezone. An IP country is

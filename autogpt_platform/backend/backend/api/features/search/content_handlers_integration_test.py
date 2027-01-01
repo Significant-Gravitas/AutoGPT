@@ -1,7 +1,7 @@
 """
 Integration tests for content handlers using real DB.
 
-Run with: poetry run pytest backend/api/features/search/content_handlers_integration_test.py -xvs
+Run with: uv run pytest backend/api/features/search/content_handlers_integration_test.py -xvs
 
 These tests use the real database but mock OpenAI calls.
 """

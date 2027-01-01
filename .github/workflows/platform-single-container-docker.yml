@@ -19,7 +19,7 @@ on:
       - "autogpt_platform/backend/backend/util/tokenizer.py"
       - "autogpt_platform/backend/backend/util/trusted_proxies.py"
       - "autogpt_platform/backend/backend/util/trusted_proxies_vectors.json"
-      - "autogpt_platform/backend/poetry.lock"
+      - "autogpt_platform/backend/uv.lock"
       - "autogpt_platform/backend/pyproject.toml"
       - "autogpt_platform/docker-compose.yml"
       - "autogpt_platform/docker-compose.platform.yml"

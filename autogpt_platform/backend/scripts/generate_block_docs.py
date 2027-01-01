@@ -7,16 +7,16 @@ Preserves manually-written content between marker comments.
 
 Usage:
     # Generate all docs
-    poetry run python scripts/generate_block_docs.py
+    uv run python scripts/generate_block_docs.py
 
     # Check mode for CI (exits 1 if stale)
-    poetry run python scripts/generate_block_docs.py --check
+    uv run python scripts/generate_block_docs.py --check
 
     # Verbose output
-    poetry run python scripts/generate_block_docs.py -v
+    uv run python scripts/generate_block_docs.py -v
 
     # Carry hand-written prose over to a renamed block
-    poetry run python scripts/generate_block_docs.py \\
+    uv run python scripts/generate_block_docs.py \\
         --rekey "All Quiet Incident Trigger=AllQuiet Incident Trigger"
 """
 
@@ -1170,7 +1170,7 @@ def main():
             print("\nTo fix this, run one of the following:")
             print("\n  Option 1 - Run locally:")
             print(
-                "    cd autogpt_platform/backend && poetry run python scripts/generate_block_docs.py"
+                "    cd autogpt_platform/backend && uv run python scripts/generate_block_docs.py"
             )
             print("\n  Option 2 - Ask Claude Code to run it:")
             print('    "Run the block docs generator script to sync documentation"')
@@ -1300,11 +1300,11 @@ def format_orphan_report(orphans: dict[str, list[tuple[str, list[str]]]]) -> str
         "",
         "Carry the prose over to the new name:",
         "",
-        '    poetry run python scripts/generate_block_docs.py --rekey "OLD NAME=NEW NAME"',
+        '    uv run python scripts/generate_block_docs.py --rekey "OLD NAME=NEW NAME"',
         "",
         "Or, if the block really was deleted and the prose should go with it:",
         "",
-        "    poetry run python scripts/generate_block_docs.py --allow-orphaned-manual",
+        "    uv run python scripts/generate_block_docs.py --allow-orphaned-manual",
     ]
     return "\n".join(lines)
 

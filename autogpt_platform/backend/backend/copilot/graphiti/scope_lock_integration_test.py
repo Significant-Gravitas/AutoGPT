@@ -9,7 +9,7 @@ covers a forget and an ingestion meeting mid-episode.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/scope_lock_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/scope_lock_integration_test.py
 """
 
 from collections.abc import AsyncIterator

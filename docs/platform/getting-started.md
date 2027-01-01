@@ -139,7 +139,8 @@ The manual setup needs [Git](https://git-scm.com/downloads), Docker with
 [Docker Compose](https://docs.docker.com/compose/install/), `make`, and
 Python 3, which `make init-env` uses to generate your secrets. Node.js is only
 needed to run the frontend outside Docker (see [Development](#development)) or
-to migrate an older Supabase-based install. Verify the rest before continuing:
+to migrate an older Supabase-based install, and [uv](https://docs.astral.sh/uv/)
+only to run the backend outside Docker. Verify the rest before continuing:
 
 ```console
 git --version
@@ -475,7 +476,7 @@ move them to the new key instead of losing them. Run everything from
    It is safe to run more than once: values already under the new key are left
    alone, and a value that neither key can read is listed and not touched.
    Running the backend outside Docker, the same command is
-   `poetry run cli rotate-encryption-key` in `autogpt_platform/backend`.
+   `uv run cli rotate-encryption-key` in `autogpt_platform/backend`.
 
 5. Start the stack again. If `BETTER_AUTH_SECRET` changed in step 3, first
    clear the token signing key the frontend stored under the old value: it can
@@ -522,7 +523,7 @@ same way. Run them from `autogpt_platform/`, in PowerShell on Windows:
    docker compose stop frontend rest_server websocket_server scheduler_server platform_linking_manager
    ```
 
-   A backend you run outside Docker (`poetry run app`) does both, so leave it
+   A backend you run outside Docker (`uv run app`) does both, so leave it
    running for now.
 
 2. Run this about once a minute. For each of RabbitMQ's virtual hosts
@@ -540,8 +541,8 @@ same way. Run them from `autogpt_platform/`, in PowerShell on Windows:
 
    - with a consumer is still being worked through: wait.
    - with none has lost its reader. Look for a service that isn't running
-     (`docker compose ps -a`, and the `poetry run app` process if you run the
-     backend outside Docker) or that keeps logging errors as it retries
+     (`docker compose ps -a`, and the backend's own process if you run it
+     outside Docker) or that keeps logging errors as it retries
      (`docker compose logs --since 5m`), get it going again, and wait.
    - is read by nothing in the version you run if it is a dead-letter queue,
      whose name starts with `failed_notifications` (it keeps emails that
@@ -572,8 +573,8 @@ same way. Run them from `autogpt_platform/`, in PowerShell on Windows:
    can add a message or take one, so this is the check that counts: every
    queue must show `0`, apart from those you noted in step 2. If any
    other queue holds a message, start everything again with
-   `docker compose start` (and `poetry run app` in `backend/`, if you run the
-   backend outside Docker) and go back to step 1.
+   `docker compose start` (and the backend the way you usually do, if you run
+   it outside Docker) and go back to step 1.
 
 4. Update the stack, generate the passwords, and rebuild and start it:
 
@@ -1001,7 +1002,7 @@ from cryptography.fernet import Fernet;Fernet.generate_key().decode()
 Or run the following command in the `autogpt_platform/backend` directory:
 
 ```bash
-poetry run cli gen-encrypt-key
+uv run cli gen-encrypt-key
 ```
 
 Then replace the value in `autogpt_platform/backend/.env` and re-encrypt the
@@ -1123,9 +1124,7 @@ pnpm test
 
 #### Running the backend locally
 
-To run the backend locally, you need Python 3.11, 3.12 or 3.13 installed on your machine.
-
-Install [Poetry](https://python-poetry.org/docs/#installation) to manage dependencies and virtual environments.
+To run the backend locally, install [uv](https://docs.astral.sh/uv/getting-started/installation/). It manages the dependencies and the virtual environment, and gets a suitable Python (3.11, 3.12 or 3.13) if you have none.
 
 Run the backend dependencies (database, message queues, etc.):
 ```sh
@@ -1141,14 +1140,15 @@ Go to the `autogpt_platform/backend` directory:
 cd backend
 ```
 
-Install the dependencies:
+Install the dependencies, and generate the database client:
 ```sh
-poetry install --with dev
+uv sync
+uv run prisma generate
 ```
 
 Run the backend server:
 ```sh
-poetry run app
+uv run app
 ```
 *Or from within `autogpt_platform`:*
 ```sh
@@ -1161,12 +1161,12 @@ Auto formatter and linter are set up in the project. To run them:
 
 Format the code:
 ```sh
-poetry run format
+uv run format
 ```
 
 Lint the code:
 ```sh
-poetry run lint
+uv run lint
 ```
 *Or format both frontend and backend at once:*
 ```sh
@@ -1178,8 +1178,23 @@ make format
 To run the tests:
 
 ```sh
-poetry run pytest -s
+uv run pytest -s
 ```
+
+#### Changing dependencies
+
+These commands change `pyproject.toml` and `uv.lock`. Commit both files.
+
+```sh
+uv add "some-package>=1.2,<2"            # add a package
+uv add --dev "some-package>=1.2,<2"      # add one that only development needs
+uv remove some-package                   # remove a package
+uv lock --upgrade-package some-package   # upgrade one package in uv.lock
+```
+
+If you edit `pyproject.toml` yourself, run `uv lock` afterwards. After a change in `autogpt_libs/pyproject.toml`, run it in both `autogpt_libs` and `backend`. CI fails when a lock file is out of date.
+
+If you used Poetry here before, its old environments are no longer used, and you can delete them. `uv sync` creates a new one in `.venv`.
 
 ## Adding a New Agent Block
 
@@ -1190,5 +1205,5 @@ To add a new agent block, you need to create a new class that inherits from `Blo
 * `run` method: the main logic of the block.
 * `test_input` & `test_output`: the sample input and output data for the block, which will be used to auto-test the block.
 * You can mock the functions declared in the block using the `test_mock` field for your unit tests.
-* Once you finish creating the block, you can test it by running `poetry run pytest backend/blocks/test/test_block.py -s`.
+* Once you finish creating the block, you can test it by running `uv run pytest backend/blocks/test/test_block.py -s`.
 * Create a Pull Request to the `dev` branch of the repository with your changes so you can share it with the community :)

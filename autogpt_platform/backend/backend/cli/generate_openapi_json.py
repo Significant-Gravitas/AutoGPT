@@ -6,9 +6,9 @@ This script imports the FastAPI app from backend.api.rest_api and outputs
 the OpenAPI specification as JSON to stdout or a specified file.
 
 Usage:
-  `poetry run export-api-schema`
-  `poetry run export-api-schema --output openapi.json`
-  `poetry run export-api-schema --api v2 --output openapi.json`
+  `uv run export-api-schema`
+  `uv run export-api-schema --output openapi.json`
+  `uv run export-api-schema --api v2 --output openapi.json`
 """
 
 import json

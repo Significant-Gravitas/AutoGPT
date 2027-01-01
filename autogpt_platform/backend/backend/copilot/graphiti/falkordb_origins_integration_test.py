@@ -6,7 +6,7 @@ select different facts because Cypher does not guarantee order without
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/falkordb_origins_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/falkordb_origins_integration_test.py
 """
 
 from typing import Any

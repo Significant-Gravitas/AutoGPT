@@ -5,10 +5,10 @@ These tests actually invoke the agent-browser binary via subprocess and require:
   - AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium (set in Docker)
 
 Run with:
-    poetry run test
+    uv run test
 
 Or to run only this file:
-    poetry run pytest backend/copilot/tools/agent_browser_integration_test.py -v -p no:autogpt_platform
+    uv run pytest backend/copilot/tools/agent_browser_integration_test.py -v -p no:autogpt_platform
 
 Skipped automatically when agent-browser binary is not found.
 Tests that hit external sites are marked ``integration`` and skipped by default

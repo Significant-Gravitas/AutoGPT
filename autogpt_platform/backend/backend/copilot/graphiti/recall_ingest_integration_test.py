@@ -14,7 +14,7 @@ states several facts at once.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_ingest_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_ingest_integration_test.py
 """
 
 from collections.abc import AsyncIterator

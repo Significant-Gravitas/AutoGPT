@@ -23,7 +23,7 @@ Run integration tests with the platform docker-compose stack up::
     cd autogpt_platform
     docker compose up -d falkordb
     cd backend
-    poetry run pytest -m integration backend/copilot/graphiti
+    uv run pytest -m integration backend/copilot/graphiti
 
 The fixtures connect using ``GraphitiConfig`` defaults
 (``localhost:6380`` host-side) — override with the standard

@@ -11,8 +11,10 @@ This converts those members to their plain values, which the dispatch
 functions' pydantic models coerce back on the way in. It must run while every
 member still resolves, i.e. BEFORE any deploy that removes one.
 
-    poetry run python -m backend.executor.jobstore_backfill            # dry run
-    poetry run python -m backend.executor.jobstore_backfill --apply
+    uv run python -m backend.executor.jobstore_backfill            # dry run
+    uv run python -m backend.executor.jobstore_backfill --apply
+
+In a backend container, which has no uv, leave out ``uv run``.
 """
 
 import argparse

@@ -1,6 +1,6 @@
 """Seed a small synthetic marketplace into this environment's database.
 
-    poetry run seed-preview-marketplace
+    uv run seed-preview-marketplace
 
 Preview environments run this after their migrations, so the store opens with
 synthetic creators, approved listings, reviews and skills instead of empty

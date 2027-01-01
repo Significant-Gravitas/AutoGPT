@@ -7,7 +7,7 @@
 #
 # This builds autogpt_platform/ the way its maintainers and CI do:
 #   - the FastAPI backend and its services (REST, WebSocket, executor, scheduler, AutoPilot) and the shared
-#     autogpt_libs package: Python 3.13, Poetry and the generated Prisma client
+#     autogpt_libs package: Python 3.13, uv and the generated Prisma client
 #   - the Next.js frontend, which also hosts the Better Auth service: Node, pnpm and a production build
 # classic/ is unsupported legacy code and is not installed (see threat_model.md).
 #
@@ -17,7 +17,7 @@
 #
 #   autogpt-services start            PostgreSQL :5432, Redis cluster :17000-17002, RabbitMQ :5672, ClamAV :3310
 #   . /etc/autogpt-scanner/test.env   the environment CI runs the backend tests in
-#   cd /src/autogpt_platform/backend && poetry run pytest -q backend/api/features/library
+#   cd /src/autogpt_platform/backend && uv run pytest -q backend/api/features/library
 #
 # threat_model.md also says how to run the whole platform offline.
 
@@ -30,10 +30,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
-    POETRY_HOME=/opt/poetry \
-    POETRY_NO_INTERACTION=1 \
-    POETRY_VIRTUALENVS_CREATE=true \
-    POETRY_VIRTUALENVS_IN_PROJECT=true \
+    UV_PYTHON=/usr/bin/python3.13 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_NO_CACHE=1 \
+    UV_HTTP_RETRIES=8 \
+    UV_NO_SYNC=1 \
     COREPACK_HOME=/opt/corepack \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -46,7 +47,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RABBITMQ_MNESIA_BASE=/var/lib/autogpt-services/rabbitmq \
     RABBITMQ_LOG_BASE=/var/log/autogpt-services \
     ERL_EPMD_ADDRESS=127.0.0.1 \
-    PATH=/opt/poetry/bin:/usr/lib/postgresql/15/bin:/opt/rabbitmq/sbin:/opt/erlang/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/usr/lib/postgresql/15/bin:/opt/rabbitmq/sbin:/opt/erlang/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Python 3.13 (what the production image runs) and what building wheels needs; PostgreSQL 15 and pgvector from
 # PGDG, the versions CI and production use; Valkey for the Redis cluster; ClamAV, which scans every upload; and
@@ -94,26 +95,17 @@ RUN node_major="$(tr -dc '0-9.' < /src/.nvmrc | cut -d. -f1)" \
     && corepack enable \
     && node --version
 
-# The backend: Poetry at the version that wrote poetry.lock (CI does the same) in a venv of its own, then the
-# backend and its dev dependencies (pytest and friends) into autogpt_platform/backend/.venv, and the Prisma client.
+# The backend: uv at the version CI has, then the backend and its dev dependencies (pytest and friends) into autogpt_platform/backend/.venv, and the Prisma client.
 WORKDIR /src/autogpt_platform/backend
-RUN poetry_version="$(sed -n '1s/.*by Poetry \([0-9][0-9.]*\).*/\1/p' poetry.lock)" \
-    && test -n "${poetry_version}" \
-    && python3.13 -m venv /opt/poetry/venv \
-    && /opt/poetry/venv/bin/pip install --no-cache-dir "poetry==${poetry_version}" \
-    && install -d /opt/poetry/bin \
-    && ln -s ../venv/bin/poetry /opt/poetry/bin/poetry \
-    && poetry env use python3.13 \
-    && poetry install --no-ansi \
-    && poetry run prisma generate \
-    && poetry run gen-prisma-stub \
-    && rm -rf /root/.cache/pypoetry \
-    && ln -s /opt/poetry/bin/poetry /usr/local/bin/poetry
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /usr/local/bin/uv
+RUN uv sync --locked \
+    && uv run prisma generate \
+    && uv run gen-prisma-stub
 
 # tiktoken downloads its encodings the first time they are used, and the backend uses one as soon as
 # backend/api/features/search/embeddings.py is imported, which most test modules do. Fetch them all now.
 ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
-RUN poetry run python - <<'EOF'
+RUN uv run python - <<'EOF'
 import tiktoken
 
 for name in tiktoken.list_encoding_names():
@@ -318,7 +310,7 @@ EOF
 
 # Login shells reset PATH in /etc/profile, then read this.
 COPY <<'EOF' /etc/profile.d/autogpt-scanner.sh
-export PATH="/opt/poetry/bin:/usr/lib/postgresql/15/bin:/opt/rabbitmq/sbin:/opt/erlang/bin:$PATH"
+export PATH="/usr/lib/postgresql/15/bin:/opt/rabbitmq/sbin:/opt/erlang/bin:$PATH"
 EOF
 
 COPY <<'EOF' /etc/autogpt-scanner/test.env
@@ -331,7 +323,7 @@ export AGENT_API_PORT=18006 NOTIFICATION_SERVICE_PORT=18007
 EOF
 
 COPY <<'EOF' /etc/autogpt-scanner/stack.env
-# . /etc/autogpt-scanner/stack.env: the environment for running the platform locally (`poetry run rest` and the
+# . /etc/autogpt-scanner/stack.env: the environment for running the platform locally (`uv run rest` and the
 # other entry points in the backend, `pnpm start` in the frontend), on the default ports the frontend build was
 # made for. The backend behaves as the hosted service does (cloud mode, with credits), not as a local install, which
 # grants every paid feature and skips some limits.
@@ -360,7 +352,7 @@ RUN install -d -o postgres -g postgres -m 0700 "$PGDATA" \
     && autogpt-services start postgres \
     && psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -q -f /src/autogpt_platform/db/init/00-init.sql \
     && . /etc/autogpt-scanner/test.env \
-    && poetry run prisma migrate deploy \
+    && uv run prisma migrate deploy \
     && autogpt-services start \
     && autogpt-services status \
     && autogpt-services stop

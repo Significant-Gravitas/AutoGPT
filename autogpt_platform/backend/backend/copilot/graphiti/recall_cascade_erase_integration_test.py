@@ -9,7 +9,7 @@ the graph, while a user's own words stay.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_cascade_erase_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_cascade_erase_integration_test.py
 """
 
 from collections.abc import AsyncIterator

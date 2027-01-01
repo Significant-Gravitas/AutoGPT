@@ -1,4 +1,8 @@
-"""Tests for install_poetry.sh, and that the platform's workflows install Poetry with it."""
+"""Tests for install_poetry.sh, and that the platform's workflows install Poetry with it.
+
+Only swap_proxy, and the skills catalog publisher for a commit from before the
+backend's move to uv, still use Poetry.
+"""
 
 import os
 import re

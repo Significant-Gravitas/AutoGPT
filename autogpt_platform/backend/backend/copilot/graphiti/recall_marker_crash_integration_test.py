@@ -11,7 +11,7 @@ live FalkorDB (``recall_reconcile.py``, ``migrations/dream_markers.py``).
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_marker_crash_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_marker_crash_integration_test.py
 """
 
 from collections.abc import AsyncIterator

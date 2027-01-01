@@ -58,7 +58,7 @@ See `docs/AGENTS.md` before adding a document.
 
 ## Code style
 
-- Format Python code with `poetry run format`.
+- Format Python code with `uv run format`.
 - Format frontend code using `pnpm format`.
 
 ## Frontend guidelines:
@@ -110,7 +110,7 @@ In text people read in the product, never write "agent" or "graph" in any form (
 
 ## Testing
 
-- Backend: `poetry run test` (runs pytest with a docker based postgres + prisma).
+- Backend: `uv run test` (runs pytest with a docker based postgres + prisma).
 - Frontend integration tests: `pnpm test:unit` (Vitest + RTL + MSW, primary testing approach).
 - Frontend E2E tests: `pnpm test` or `pnpm test-ui` for Playwright tests.
 - See `autogpt_platform/frontend/TESTING.md` for the full testing strategy.

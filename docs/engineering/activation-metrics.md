@@ -128,7 +128,7 @@ Apply them to a database with:
 
 ```bash
 cd autogpt_platform/backend
-poetry run analytics-views
+uv run analytics-views
 ```
 
 Then add each new view as a data source in Looker Studio (the header of every
@@ -232,7 +232,7 @@ person actually got and did:
    from changes type.
 2. Deploy the backend. From that moment every run row carries its trigger and
    every activation event flows to PostHog.
-3. Nick Tindle runs `poetry run analytics-views` against production right
+3. Nick Tindle runs `uv run analytics-views` against production right
    after the deploy that carries this change, before any Looker source is
    added. Before that, on staging: `EXPLAIN (ANALYZE, BUFFERS)` on
    `user_lifecycle`, `user_lifecycle_funnel_weekly`, `experiment_assignment`

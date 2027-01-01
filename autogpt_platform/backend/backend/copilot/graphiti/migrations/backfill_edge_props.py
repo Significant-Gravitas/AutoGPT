@@ -23,7 +23,7 @@ episodes).
 
 Usage:
 
-    poetry run python -m \\
+    uv run python -m \\
         backend.copilot.graphiti.migrations.backfill_edge_props
 
 By default it processes every user. Pass ``--user-id <id>`` to backfill

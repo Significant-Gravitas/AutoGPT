@@ -11,9 +11,9 @@ stop-core:
 reset-db:
 	docker compose stop db
 	rm -rf data/db/data
-	cd backend && poetry run prisma migrate deploy
-	cd backend && poetry run prisma generate
-	cd backend && poetry run gen-prisma-stub
+	cd backend && uv run prisma migrate deploy
+	cd backend && uv run prisma generate
+	cd backend && uv run gen-prisma-stub
 	
 # View logs for core services
 logs-core:
@@ -21,7 +21,7 @@ logs-core:
 
 # Run formatting and linting for backend and frontend
 format:
-	cd backend && poetry run format
+	cd backend && uv run format
 	cd frontend && pnpm format
 	cd frontend && pnpm lint
 
@@ -44,28 +44,28 @@ init-env:
 
 # Run migrations for backend
 migrate:
-	cd backend && poetry run prisma migrate deploy
-	cd backend && poetry run prisma generate
-	cd backend && poetry run gen-prisma-stub
+	cd backend && uv run prisma migrate deploy
+	cd backend && uv run prisma generate
+	cd backend && uv run gen-prisma-stub
 
 # Publish the skills catalog (marketplace skills + expert roster) into the
 # local database. Experts get their preload workflows only if the store assets
 # are loaded first (`make load-store-agents`); without them the experts still
 # land, minus those workflows, and a later run fills them in.
 publish-skills:
-	cd backend && poetry run publish-skills-catalog --skip-missing-preloads
+	cd backend && uv run publish-skills-catalog --skip-missing-preloads
 
 run-backend:
-	cd backend && poetry run app
+	cd backend && uv run app
 
 run-frontend:
 	cd frontend && pnpm dev
 
 test-data:
-	cd backend && poetry run python test/test_data_creator.py
+	cd backend && uv run python test/test_data_creator.py
 
 load-store-agents:
-	cd backend && poetry run load-store-agents
+	cd backend && uv run python -m test.load_store_agents
 
 help:
 	@echo "Usage: make <target>"

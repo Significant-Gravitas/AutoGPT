@@ -31,7 +31,7 @@ script exit 1: run it again. Every write is idempotent.
 
 Usage:
 
-    poetry run python -m \\
+    uv run python -m \\
         backend.copilot.graphiti.migrations.backfill_derivations \\
         [--apply] [--graph <name>] [--cascade-existing-forgets]
 """

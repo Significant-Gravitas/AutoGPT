@@ -1,8 +1,8 @@
 name: AutoGPT Platform - Bump version after a release
 
-# A published platform release sets the backend's pyproject.toml and the
-# frontend's package.json to the release's version, through a pull request to
-# dev with auto-merge on: nobody runs this by hand.
+# A published platform release sets the backend's pyproject.toml and uv.lock
+# and the frontend's package.json to the release's version, through a pull
+# request to dev with auto-merge on: nobody runs this by hand.
 #
 # The pull request is opened as the batch-bot App, so its CI runs (a PR
 # opened with GITHUB_TOKEN gets none), and auto-merge puts it in the merge
@@ -87,11 +87,12 @@ jobs:
           commit-message: "chore(platform): bump version to ${{ steps.bump.outputs.version }}"
           add-paths: |
             autogpt_platform/backend/pyproject.toml
+            autogpt_platform/backend/uv.lock
             autogpt_platform/frontend/package.json
           body: |
             ### Changes 🏗️
 
-            Sets the backend's `pyproject.toml` and the frontend's `package.json` to ${{ steps.bump.outputs.version }}, the newest platform release's version. Started by the release [${{ github.event.release.tag_name }}](${{ github.event.release.html_url }}). Only the version lines change, and a file already at that version or later is left as is.
+            Sets the backend's `pyproject.toml` and `uv.lock` and the frontend's `package.json` to ${{ steps.bump.outputs.version }}, the newest platform release's version. Started by the release [${{ github.event.release.tag_name }}](${{ github.event.release.html_url }}). Only the version lines change, and a file already at that version or later is left as is.
 
             Opened by `.github/workflows/platform-version-bump.yml` when the release was published. Auto-merge is on. It needs one `/review` comment from a person; it merges once the PR reviewer bot approves it and CI passes.
 

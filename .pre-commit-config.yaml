@@ -11,7 +11,7 @@ repos:
     hooks:
       - id: check-added-large-files
         args: ["--maxkb=500"]
-        exclude: ^autogpt_platform/frontend/public/(autogpt-characters/v1\.1/(expert-(maria|mina)/neutral|otto/neutral-transparent)/1024\.png|videos/workflows-moved\.mp4)$
+        exclude: ^autogpt_platform/(backend/uv\.lock$|frontend/public/(autogpt-characters/v1\.1/(expert-(maria|mina)/neutral|otto/neutral-transparent)/1024\.png|videos/workflows-moved\.mp4)$)
       - id: fix-byte-order-marker
       - id: check-case-conflict
       - id: check-merge-conflict
@@ -94,7 +94,7 @@ repos:
       - id: isort
         name: Lint (isort) - AutoGPT Platform - Backend
         alias: isort-platform-backend
-        entry: poetry -P autogpt_platform/backend run isort -p backend
+        entry: uv run --locked --project autogpt_platform/backend isort -p backend
         files: ^autogpt_platform/backend/
         # Vendored upstream packages are test data compared byte for byte
         # against what the code stored; sorting their imports rewrites the
@@ -157,11 +157,11 @@ repos:
 
   - repo: local
     # For proper type checking, all dependencies need to be up-to-date.
-    # It's also a good idea to check that poetry.lock is consistent with pyproject.toml.
+    # It's also a good idea to check that uv.lock is consistent with pyproject.toml.
     hooks:
-      - id: poetry-install
+      - id: uv-sync
         name: Check & Install dependencies - AutoGPT Platform - Backend
-        alias: poetry-install-platform-backend
+        alias: uv-sync-platform-backend
         # include autogpt_libs source (since it's a path dependency)
         entry: >
           bash -c '
@@ -169,25 +169,25 @@ repos:
             git diff --name-only "$PRE_COMMIT_FROM_REF" "$PRE_COMMIT_TO_REF"
           else
             git diff --cached --name-only
-          fi | grep -qE "^autogpt_platform/(backend|autogpt_libs)/poetry\.lock$" || exit 0;
-          poetry -C autogpt_platform/backend install
+          fi | grep -qE "^autogpt_platform/(backend|autogpt_libs)/(pyproject\.toml|uv\.lock)$" || exit 0;
+          uv sync --locked --inexact --directory autogpt_platform/backend
           '
         always_run: true
         language: system
         pass_filenames: false
         stages: [pre-commit, post-checkout]
 
-      - id: poetry-install
+      - id: uv-sync
         name: Check & Install dependencies - AutoGPT Platform - Libs
-        alias: poetry-install-platform-libs
+        alias: uv-sync-platform-libs
         entry: >
           bash -c '
           if [ -n "$PRE_COMMIT_FROM_REF" ]; then
             git diff --name-only "$PRE_COMMIT_FROM_REF" "$PRE_COMMIT_TO_REF"
           else
             git diff --cached --name-only
-          fi | grep -qE "^autogpt_platform/autogpt_libs/poetry\.lock$" || exit 0;
-          poetry -C autogpt_platform/autogpt_libs install
+          fi | grep -qE "^autogpt_platform/autogpt_libs/(pyproject\.toml|uv\.lock)$" || exit 0;
+          uv sync --locked --inexact --directory autogpt_platform/autogpt_libs
           '
         always_run: true
         language: system
@@ -240,12 +240,12 @@ repos:
             git diff --name-only "$PRE_COMMIT_FROM_REF" "$PRE_COMMIT_TO_REF"
           else
             git diff --cached --name-only
-          fi | grep -qE "^autogpt_platform/((backend|autogpt_libs)/poetry\.lock|backend/schema\.prisma)$" || exit 0;
+          fi | grep -qE "^autogpt_platform/((backend|autogpt_libs)/uv\.lock|backend/schema\.prisma)$" || exit 0;
           cd autogpt_platform/backend
-          && poetry run prisma generate
-          && poetry run gen-prisma-stub
+          && uv run --locked prisma generate
+          && uv run --locked gen-prisma-stub
           '
-        # include everything that triggers poetry install + the prisma schema
+        # include everything that triggers uv sync + the prisma schema
         always_run: true
         language: system
         pass_filenames: false
@@ -257,7 +257,7 @@ repos:
         entry: >
           bash -c '
           cd autogpt_platform/backend
-          && poetry run export-api-schema --api internal --output ../frontend/src/app/api/openapi.json
+          && uv run --locked export-api-schema --api internal --output ../frontend/src/app/api/openapi.json
           && cd ../frontend
           && pnpm prettier --write ./src/app/api/openapi.json
           '
@@ -285,14 +285,14 @@ repos:
 
   - repo: local
     # To have watertight type checking, we check *all* the files in an affected
-    # project. To trigger on poetry.lock we also reset the file `types` filter.
+    # project. To trigger on uv.lock we also reset the file `types` filter.
     hooks:
       - id: pyright
         name: Typecheck - AutoGPT Platform - Backend
         alias: pyright-platform-backend
-        entry: poetry -C autogpt_platform/backend run pyright
+        entry: uv run --locked --directory autogpt_platform/backend pyright
         # include forge source (since it's a path dependency) but exclude *_test.py files:
-        files: ^autogpt_platform/(backend/((backend|fuzz|test)/|(\w+\.py|poetry\.lock)$)|autogpt_libs/(autogpt_libs/.*(?<!_test)\.py|poetry\.lock)$)
+        files: ^autogpt_platform/(backend/((backend|fuzz|test)/|(\w+\.py|uv\.lock)$)|autogpt_libs/(autogpt_libs/.*(?<!_test)\.py|uv\.lock)$)
         types: [file]
         language: system
         pass_filenames: false
@@ -300,8 +300,8 @@ repos:
       - id: pyright
         name: Typecheck - AutoGPT Platform - Libs
         alias: pyright-platform-libs
-        entry: poetry -C autogpt_platform/autogpt_libs run pyright
-        files: ^autogpt_platform/autogpt_libs/(autogpt_libs/|poetry\.lock$)
+        entry: uv run --locked --directory autogpt_platform/autogpt_libs pyright
+        files: ^autogpt_platform/autogpt_libs/(autogpt_libs/|uv\.lock$)
         types: [file]
         language: system
         pass_filenames: false
@@ -330,9 +330,9 @@ repos:
   #     - id: pytest
   #       name: Run tests - AutoGPT Platform - Backend
   #       alias: pytest-platform-backend
-  #       entry: bash -c 'cd autogpt_platform/backend && poetry run pytest'
+  #       entry: bash -c 'cd autogpt_platform/backend && uv run --locked pytest'
   #       # include autogpt_libs source (since it's a path dependency) but exclude *_test.py files:
-  #       files: ^autogpt_platform/(backend/((backend|test)/|poetry\.lock$)|autogpt_libs/(autogpt_libs/.*(?<!_test)\.py|poetry\.lock)$)
+  #       files: ^autogpt_platform/(backend/((backend|test)/|uv\.lock$)|autogpt_libs/(autogpt_libs/.*(?<!_test)\.py|uv\.lock)$)
   #       language: system
   #       pass_filenames: false
 

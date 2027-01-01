@@ -5,7 +5,7 @@ symbols to Any. This prevents Pyright from spending time/budget on Prisma's
 query DSL types while keeping runtime behavior unchanged.
 
 Usage:
-    poetry run gen-prisma-stub
+    uv run gen-prisma-stub
 
 This script automatically finds the prisma package location and generates
 the types.pyi stub file in the same directory as types.py.

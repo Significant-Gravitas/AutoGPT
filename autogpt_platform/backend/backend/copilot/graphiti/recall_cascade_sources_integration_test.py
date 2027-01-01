@@ -11,7 +11,7 @@ attributes, leaves it the union of both writes' records.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_cascade_sources_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_cascade_sources_integration_test.py
 """
 
 from collections.abc import AsyncIterator

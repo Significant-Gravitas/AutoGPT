@@ -59,6 +59,9 @@ FROM falkordb/falkordb-server:v4.20.1@sha256:8b676c2e72271f5d06541136eb214b0db50
 # Dockerfile's server target. The appliance takes only AutoGPT's code from it
 # (what the server target adds on top of server-base), so drop the dependency
 # venv that server-base already provides.
+# Keep this the same as in .github/actions/platform-python-setup.
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+
 FROM autogpt-backend AS backend-code
 
 RUN rm -rf /app/autogpt_platform/backend/.venv
@@ -235,8 +238,8 @@ COPY --from=backend-code /app/autogpt_platform/autogpt_libs /app/autogpt_platfor
 COPY --from=backend-code /app/autogpt_platform/backend /app/autogpt_platform/backend
 COPY --from=backend-code /app/autogpt_platform/catalog /app/autogpt_platform/catalog
 COPY --from=backend-code /app/docs /app/docs
-RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
-    poetry install --no-ansi --only-root \
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 UV_HTTP_RETRIES=8 uv sync --frozen \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
 # Fails the build unless every tokenizer file loads with no network.

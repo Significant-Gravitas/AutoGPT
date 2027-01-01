@@ -14,18 +14,18 @@ Go through this list before you ask for a review.
 - [ ] You added or updated tests for your change. A bug fix comes with a test that fails without the fix.
 - [ ] The tests pass.
 
-For the backend, run these from `autogpt_platform/backend`. `poetry run test` runs the whole suite and needs Docker running.
+For the backend, run these from `autogpt_platform/backend`. `uv run test` runs the whole suite and needs Docker running.
 
 ```bash
-poetry run test
-poetry run pytest path/to/test_file.py::test_function_name
+uv run test
+uv run pytest path/to/test_file.py::test_function_name
 ```
 
 If you run only some of the backend tests, also run the ones that check the whole backend, whatever you changed:
 
 ```bash
-poetry run pytest backend/util/architecture*_test.py
-poetry run pytest backend/blocks/test/test_block.py -xvs
+uv run pytest backend/util/architecture*_test.py
+uv run pytest backend/blocks/test/test_block.py -xvs
 ```
 
 For the frontend, run these from `autogpt_platform/frontend`. The first one generates the API client, which isn't in the repository, so run it once and again whenever the backend's API changes.
@@ -44,8 +44,8 @@ pnpm test:unit
 For the backend, from `autogpt_platform/backend`:
 
 ```bash
-poetry run format
-poetry run lint
+uv run format
+uv run lint
 ```
 
 For the frontend, from `autogpt_platform/frontend`, in this order:
@@ -61,7 +61,7 @@ Fix what they report rather than adding a comment that suppresses the check.
 ## Docs
 
 - [ ] If your change alters behaviour that the docs describe, you updated those pages in the same pull request.
-- [ ] If you added or changed a block, you regenerated the block docs by running `poetry run python scripts/generate_block_docs.py` from `autogpt_platform/backend`. CI fails when they're out of date.
+- [ ] If you added or changed a block, you regenerated the block docs by running `uv run python scripts/generate_block_docs.py` from `autogpt_platform/backend`. CI fails when they're out of date.
 
 ## The pull request
 

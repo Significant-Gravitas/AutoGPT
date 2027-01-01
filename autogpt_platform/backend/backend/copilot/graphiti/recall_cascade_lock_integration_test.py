@@ -11,7 +11,7 @@ partway goes on from the facts it already retracted when repeated.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_cascade_lock_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_cascade_lock_integration_test.py
 """
 
 import asyncio

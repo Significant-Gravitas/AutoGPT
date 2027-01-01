@@ -4,47 +4,57 @@ This file provides guidance to coding agents when working with the backend.
 
 ## Essential Commands
 
-To run something with Python package dependencies you MUST use `poetry run ...`.
+To run something with Python package dependencies you MUST use `uv run ...`.
 
 ```bash
 # Install dependencies
-poetry install
+uv sync
 
 # Run database migrations
-poetry run prisma migrate dev
+uv run prisma migrate dev
 
 # Start all services (database, redis, rabbitmq, clamav)
 docker compose up -d
 
 # Run the backend as a whole
-poetry run app
+uv run app
 
 # Run tests
-poetry run test
+uv run test
 
 # Run specific test
-poetry run pytest path/to/test_file.py::test_function_name
+uv run pytest path/to/test_file.py::test_function_name
 
 # Run block tests (tests that validate all blocks work correctly)
-poetry run pytest backend/blocks/test/test_block.py -xvs
+uv run pytest backend/blocks/test/test_block.py -xvs
 
 # Run tests for a specific block (e.g., GetCurrentTimeBlock)
-poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[GetCurrentTimeBlock]' -xvs
+uv run pytest 'backend/blocks/test/test_block.py::test_available_blocks[GetCurrentTimeBlock]' -xvs
 
 # Lint and format
 # prefer format if you want to just "fix" it and only get the errors that can't be autofixed
-poetry run format  # Black + isort
-poetry run lint    # ruff
+uv run format  # Black + isort
+uv run lint    # ruff
 ```
 
 More details can be found in @TESTING.md
+
+### Dependencies
+
+- Add or remove packages with `uv add` and `uv remove`. After you edit `pyproject.toml` yourself, run `uv lock`. Commit `uv.lock` with it. CI installs with `--locked`, which fails when the two don't fit.
+- `backend/uv.lock` also covers what `autogpt_libs` needs, so a change in `autogpt_libs/pyproject.toml` needs `uv lock` in both projects.
+- On a merge conflict in `uv.lock`, take the file from `dev` and run `uv lock`. Never merge it by hand.
+- `uv sync` removes packages that aren't in `uv.lock`, such as ones you installed with `uv pip install`.
+- When a new `prisma` version is installed, run `uv run prisma generate` again.
+- To stop something you started with `uv run`, use a plain `kill`, which uv passes on. `kill -9` leaves the program running.
+- The backend's image has no uv. In a container, leave out `uv run`: `python -m backend.…`, `memory-schedule-backfill`.
 
 ### Creating/Updating Snapshots
 
 When you first write a test or when the expected output changes:
 
 ```bash
-poetry run pytest path/to/test.py --snapshot-update
+uv run pytest path/to/test.py --snapshot-update
 ```
 
 ⚠️ **Important**: Always review snapshot changes before committing! Use `git diff` to verify the changes are expected.
@@ -66,7 +76,7 @@ poetry run pytest path/to/test.py --snapshot-update
 - **Pydantic models** over dataclass/namedtuple/dict for structured data
 - **Field descriptions** — one or two lines; anything longer belongs in a doc, not a schema
 - **No linter suppressors** — no `# type: ignore`, `# noqa`, `# pyright: ignore`; fix the type/code
-- **No code nothing uses** — `poetry run dead-code` (in CI's lint job) fails on a function, method or class that vulture finds unused and `dead-code-baseline.txt` does not list: delete it, give `[tool.vulture]` in `pyproject.toml` the name or decorator of a hook something calls at run time, or, when its caller lands in a later PR of your stack, run `poetry run dead-code --update` and commit the baseline
+- **No code nothing uses** — `uv run dead-code` (in CI's lint job) fails on a function, method or class that vulture finds unused and `dead-code-baseline.txt` does not list: delete it, give `[tool.vulture]` in `pyproject.toml` the name or decorator of a hook something calls at run time, or, when its caller lands in a later PR of your stack, run `uv run dead-code --update` and commit the baseline
 - **List comprehensions** over manual loop-and-append
 - **Early return** — guard clauses first, avoid deep nesting
 - **No functions that exist only to hold a block** — a helper whose only job is wrapping one statement (e.g. a `try` inside a `with`) adds a signature and a call site without removing complexity; inline it
@@ -116,7 +126,7 @@ def test_widget_handles_empty_input():
     assert result == Widget.EMPTY_RESULT
 
 # 2. Run it — confirm it fails (XFAIL)
-# poetry run pytest path/to/test.py::test_widget_handles_empty_input -xvs
+# uv run pytest path/to/test.py::test_widget_handles_empty_input -xvs
 
 # 3. Implement the fix
 
@@ -150,9 +160,9 @@ Model definitions, costs, and AutoPilot routing are catalog-as-code in `backend/
 
 ### Adding or changing a roster expert, or a marketplace skill
 
-Both live in the skills catalog, `autogpt_platform/catalog/` (see its `README.md`): `skills/<slug>/` holds each skill package, `experts/<key>.yml` holds each roster template (persona, voice, day-one rows, preloads, routines and the ordered skills it bundles), and `release.json` binds every file to a hash (run `python tools/release.py refresh` from that folder after an edit). Merging a catalog change to `dev` publishes it to dev and production within minutes, each run by the code that environment runs, and every deploy publishes again after `prisma migrate deploy` (`poetry run publish-skills-catalog`; see the catalog README's Publishing section): changed packages get a new immutable, content-addressed `SkillListingVersion`, templates are upserted by `Expert.templateKey`, and users' installed copies catch up lazily on their next turn (an unedited copy is replaced, an edited one is three-way merged with the user's side winning conflicts; see `backend/copilot/tools/skills.py`). Locally: `make load-store-agents` then `make publish-skills`, or point `SKILLS_CATALOG_PATH` at another checkout. Because the catalog is in this repository, an expert, its avatar identity and its style fixture can change in one PR.
+Both live in the skills catalog, `autogpt_platform/catalog/` (see its `README.md`): `skills/<slug>/` holds each skill package, `experts/<key>.yml` holds each roster template (persona, voice, day-one rows, preloads, routines and the ordered skills it bundles), and `release.json` binds every file to a hash (run `python tools/release.py refresh` from that folder after an edit). Merging a catalog change to `dev` publishes it to dev and production within minutes, each run by the code that environment runs, and every deploy publishes again after `prisma migrate deploy` (`uv run publish-skills-catalog`; see the catalog README's Publishing section): changed packages get a new immutable, content-addressed `SkillListingVersion`, templates are upserted by `Expert.templateKey`, and users' installed copies catch up lazily on their next turn (an unedited copy is replaced, an edited one is three-way merged with the user's side winning conflicts; see `backend/copilot/tools/skills.py`). Locally: `make load-store-agents` then `make publish-skills`, or point `SKILLS_CATALOG_PATH` at another checkout. Because the catalog is in this repository, an expert, its avatar identity and its style fixture can change in one PR.
 
-The expert style eval (`backend/copilot/eval/style/`) reads the roster from that catalog and scores what each expert would write against its own style spec, read against a stored `baseline.json`. One artefact is required when you edit the roster, and one is recommended. The required one is a reference fixture, `backend/copilot/eval/style/fixtures/<name>.json`, holding 27 prompts across every kind — copy a sibling and rewrite it; this costs nothing. A draft (`status: draft`, see the catalog README) gets its fixture only when it launches, because the eval leaves drafts out. The recommended one is a regenerated baseline: `poetry run expert-style-eval --write-baseline`, a paid run against the live models at roughly $1-2 per expert (the twenty-four-expert run on 2026-09-18 cost $26.89, recorded as `cost_usd` in the file). It takes the whole roster and refuses `--experts`/`--kinds`, because a filtered run would store part of the set under a whole-set fingerprint. Start with `poetry run expert-style-eval --dry-run`, which names the fingerprint components that moved and makes no calls -- that is where roster drift should be noticed, because no test asserts the baseline covers the current roster. Such an assertion used to exist and was removed: every expert's context embeds the rest of the roster as teammates, so adding or renaming one moves all of their fingerprints, which turned any roster edit into a full paid rescore of everyone, growing with the roster. Regenerating also moves the per-expert scored counts — turns that hit the round cap are stored as errors — so the count `runner_test.py` pins for Max needs updating to match the new file.
+The expert style eval (`backend/copilot/eval/style/`) reads the roster from that catalog and scores what each expert would write against its own style spec, read against a stored `baseline.json`. One artefact is required when you edit the roster, and one is recommended. The required one is a reference fixture, `backend/copilot/eval/style/fixtures/<name>.json`, holding 27 prompts across every kind — copy a sibling and rewrite it; this costs nothing. A draft (`status: draft`, see the catalog README) gets its fixture only when it launches, because the eval leaves drafts out. The recommended one is a regenerated baseline: `uv run expert-style-eval --write-baseline`, a paid run against the live models at roughly $1-2 per expert (the twenty-four-expert run on 2026-09-18 cost $26.89, recorded as `cost_usd` in the file). It takes the whole roster and refuses `--experts`/`--kinds`, because a filtered run would store part of the set under a whole-set fingerprint. Start with `uv run expert-style-eval --dry-run`, which names the fingerprint components that moved and makes no calls -- that is where roster drift should be noticed, because no test asserts the baseline covers the current roster. Such an assertion used to exist and was removed: every expert's context embeds the rest of the roster as teammates, so adding or renaming one moves all of their fingerprints, which turned any roster edit into a full paid rescore of everyone, growing with the roster. Regenerating also moves the per-expert scored counts — turns that hit the round cap are stored as errors — so the count `runner_test.py` pins for Max needs updating to match the new file.
 
 ### Adding a new block
 
@@ -167,7 +177,7 @@ Quick steps:
 5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
 6. Declare what running the block does with `effect=BlockEffect.…`; `test_block_declares_an_effect` fails a block without one
 7. Declare what it does with the person it runs for with `person_use = PersonUse.…` in the class body. No test fails a block without it, but experts that a team owns can't use the block until it's there
-8. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
+8. Test with `uv run pytest backend/blocks/test/test_block.py -k <YourBlock>`
 
 Note: when making many new blocks analyze the interfaces for each of these blocks and picture if they would go well together in a graph-based editor or would they struggle to connect productively?
 ex: do the inputs and outputs tie well together?
@@ -223,7 +233,7 @@ yield "image_url", result_url
 1. Update route in `backend/api/features/`
 2. Add/update Pydantic models in same directory
 3. Write tests alongside the route file
-4. Run `poetry run test` to verify
+4. Run `uv run test` to verify
 
 ## Workspace & Media Files
 

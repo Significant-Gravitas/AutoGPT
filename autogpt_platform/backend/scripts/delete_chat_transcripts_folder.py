@@ -14,9 +14,9 @@ using the least memory (it has the bucket settings); see
 
     kubectl top pod | grep database-manager
     kubectl exec -i <that pod> -- \\
-        poetry run python -u - < scripts/delete_chat_transcripts_folder.py
+        python -u - < scripts/delete_chat_transcripts_folder.py
     kubectl exec -i <that pod> -- \\
-        poetry run python -u - --apply < scripts/delete_chat_transcripts_folder.py
+        python -u - --apply < scripts/delete_chat_transcripts_folder.py
 """
 
 from __future__ import annotations

@@ -31,13 +31,15 @@ pnpm i
 
 #### Running the Front-end & Back-end separately
 
-We recommend this approach if you are doing active development on the project. First spin up the Back-end:
+We recommend this approach if you are doing active development on the project. First spin up the Back-end (it needs [uv](https://docs.astral.sh/uv/getting-started/installation/)):
 
 ```bash
 # on `autogpt_platform`
 docker compose --profile local up deps_backend -d
-# on `autogpt_platform/backend`
-poetry run app
+# on `autogpt_platform/backend`, the first time and after a schema change
+uv run prisma generate
+# then
+uv run app
 ```
 
 Then start the Front-end:

@@ -39,8 +39,10 @@ paused since the scan is skipped and reported. After writing, the script waits
 older build again is reported as reverted, not repaired. Either way the exit
 code is 1: stop the scheduler if it is running, and run it again.
 
-    poetry run python -m backend.executor.cron_weekday_backfill            # dry run
-    poetry run python -m backend.executor.cron_weekday_backfill --apply
+    uv run python -m backend.executor.cron_weekday_backfill            # dry run
+    uv run python -m backend.executor.cron_weekday_backfill --apply
+
+In a backend container, which has no uv, leave out ``uv run``.
 
 Exit codes: 0 done, 1 some rows changed under the run (run again with the
 scheduler stopped), 2 ``DIRECT_URL`` missing or the table not found.

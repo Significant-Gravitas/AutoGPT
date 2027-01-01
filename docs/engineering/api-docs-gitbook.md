@@ -16,7 +16,7 @@ How the AutoGPT Platform API docs at `agpt.co/docs/platform/api-and-integrations
 3. Publish the spec once by hand **before** the release that first ships the `builtin:openapi` entry to master, so the `autogpt-api-v2` spec exists when GitBook imports the new `SUMMARY.md`. The workflow can't do this first publish: GitHub offers `workflow_dispatch` only for a workflow already on the default branch, and this one reaches master in that same release. From `autogpt_platform/backend` on the release branch, run the workflow's own two steps:
 
    ```bash
-   poetry run export-api-schema --api v2 --pretty --output /tmp/autogpt-api-v2.json
+   uv run export-api-schema --api v2 --pretty --output /tmp/autogpt-api-v2.json
    GITBOOK_TOKEN=... npx --yes @gitbook/cli@0.32.9 openapi publish \
      --spec autogpt-api-v2 --organization "$GITBOOK_ORGANIZATION_ID" \
      /tmp/autogpt-api-v2.json

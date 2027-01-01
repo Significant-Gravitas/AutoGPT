@@ -10,7 +10,7 @@ person to rediscover it.
 
 Run manually::
 
-    poetry run python scripts/check_openrouter_prices.py
+    uv run python scripts/check_openrouter_prices.py
 
 Reads ``catalog.py`` with ``ast`` rather than importing the backend, so it
 runs without a configured environment. A slug missing from
