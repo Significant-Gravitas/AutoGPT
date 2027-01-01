@@ -1,7 +1,8 @@
 """Sign-in to MCP servers that offer no Dynamic Client Registration.
 
-The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10, and
-the Asana and Xero metadata what their servers served on 2026-12-31: no
+The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10, the
+Asana and Xero metadata what their servers served on 2026-12-31, and the Zoom
+metadata what mcp.zoom.us and zoom.us served on 2027-01-01: no
 ``registration_endpoint`` and confidential clients only.
 """
 
@@ -125,6 +126,49 @@ XERO_AUTH_SERVER = {
     ],
     "code_challenge_methods_supported": ["S256"],
 }
+ZOOM_PROTECTED_RESOURCE = {
+    "resource": "https://mcp.zoom.us/mcp/zoom/streamable",
+    "authorization_servers": ["https://zoom.us"],
+    "bearer_methods_supported": ["header"],
+    "scopes_supported": [
+        "cloud_recording:read:list_user_recordings",
+        "meeting:write:meeting",
+        "docs:read:list_file_collaborators",
+        "cloud_recording:read:content",
+        "my_notes:read:content",
+        "meeting:update:in_meeting_controls",
+        "hub:write:content",
+        "meeting:update:meeting",
+        "meeting:read:assets",
+        "docs:read:export",
+        "agentic_search:read:search",
+        "agentic_search:read:ask",
+        "meeting:read:search",
+        "meeting:delete:meeting",
+        "docs:update:collaborator",
+        "hub:read:content",
+        "docs:write:import",
+        "docs:write:collaborator",
+        "docs:delete:collaborator",
+        "workflow:read:definition",
+        "workflow:write:definition",
+        "workflow:read:list_definitions",
+    ],
+}
+ZOOM_AUTH_SERVER = {
+    "issuer": "https://zoom.us",
+    "authorization_endpoint": "https://zoom.us/oauth/authorize",
+    "token_endpoint": "https://zoom.us/oauth/token",
+    "response_types_supported": ["code"],
+    "grant_types_supported": [
+        "authorization_code",
+        "refresh_token",
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+    "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+    "code_challenge_methods_supported": ["S256"],
+}
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -227,6 +271,17 @@ async def test_hubspot_signs_in_with_the_configured_app(client, login):
             "xero_client_secret",
             None,
             id="xero",
+        ),
+        # Zoom advertises no revocation endpoint, so disconnecting only
+        # forgets the tokens.
+        pytest.param(
+            "https://mcp.zoom.us/mcp/zoom/streamable",
+            ZOOM_PROTECTED_RESOURCE,
+            ZOOM_AUTH_SERVER,
+            "zoom_mcp_client_id",
+            "zoom_mcp_client_secret",
+            None,
+            id="zoom",
         ),
     ],
 )

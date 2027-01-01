@@ -3617,6 +3617,21 @@
     }
   },
   {
+    "name": "mcp_zoom",
+    "display_name": "Zoom",
+    "description": "Schedule, change and cancel meetings, search past meetings and read their summaries, transcripts, recordings and notes, and read or create Zoom Docs and Hub files.",
+    "mcp_server": {
+      "server_url": "https://mcp.zoom.us/mcp/zoom/streamable",
+      "documentation_url": "https://developers.zoom.us/docs/mcp/",
+      "setup_instructions": "Sign in to Zoom and allow access. You need a paid Zoom Workplace plan (Pro or higher), and the connection sees only what your Zoom user can see. Searching past meetings needs meeting summaries or Smart Recording on those meetings, and asking questions across Zoom needs a ZoomMate license.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "zoom"
+    }
+  },
+  {
     "name": "mcp_zoominfo",
     "display_name": "ZoomInfo",
     "description": "Find companies and contacts, enrich records and research accounts using ZoomInfo data.",
