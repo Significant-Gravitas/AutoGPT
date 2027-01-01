@@ -17,6 +17,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { getSavedLine } from "@/components/contextual/TeamPicker/teamActions";
 import { useWorkPlace } from "@/components/contextual/TeamPicker/useWorkPlace";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
 import { retryUnlessClientError } from "../../../helpers/graphLoadError";
 
@@ -56,7 +57,11 @@ export const useNewSaveControl = () => {
     flowVersion: parseAsInteger,
   });
 
-  const isReady = flowID ? tenantScope.isReady : teamSelection.isReady;
+  // The server saves nothing in an organization whose plan has stopped.
+  const { offReason } = useOrgWork(tenantScope.organizationId);
+  const isReady =
+    offReason === null &&
+    (flowID ? tenantScope.isReady : teamSelection.isReady);
 
   const { data: graph } = useGetV1GetSpecificGraph(
     flowID ?? "",
@@ -109,7 +114,7 @@ export const useNewSaveControl = () => {
     const handleKeyDown = async (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "s") {
         event.preventDefault();
-        if (mustShowTeam) setSaveControlOpen(true);
+        if (mustShowTeam && offReason === null) setSaveControlOpen(true);
         else handleSave(form.getValues());
       }
     };
@@ -119,7 +124,7 @@ export const useNewSaveControl = () => {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [handleSave, mustShowTeam, setSaveControlOpen, form]);
+  }, [handleSave, mustShowTeam, offReason, setSaveControlOpen, form]);
 
   // One from before teams owned workflows is still its maker's alone.
   const isShared = !!graph?.owner_type && graph.owner_type !== "USER";
@@ -146,5 +151,6 @@ export const useNewSaveControl = () => {
     teamSelection: flowID ? null : teamSelection,
     isReady,
     savedLine: flowID && savedPlace ? getSavedLine(savedPlace) : null,
+    offReason,
   };
 };

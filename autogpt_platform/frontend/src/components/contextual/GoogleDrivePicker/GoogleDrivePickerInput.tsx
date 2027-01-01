@@ -15,6 +15,7 @@ export interface Props {
   error?: string;
   className?: string;
   showRemoveButton?: boolean;
+  connectOffReason?: string | null;
 }
 
 export function GoogleDrivePickerInput({
@@ -24,6 +25,7 @@ export function GoogleDrivePickerInput({
   error,
   className,
   showRemoveButton = true,
+  connectOffReason,
 }: Props) {
   const [pickerError, setPickerError] = React.useState<string | null>(null);
   const isMultiSelect = config.multiselect || false;
@@ -99,6 +101,7 @@ export function GoogleDrivePickerInput({
             config.scopes || ["https://www.googleapis.com/auth/drive.file"]
           }
           disabled={false}
+          connectOffReason={connectOffReason}
           requirePlatformCredentials={hasAutoCredentials}
           onPicked={handlePicked}
           onCanceled={() => {

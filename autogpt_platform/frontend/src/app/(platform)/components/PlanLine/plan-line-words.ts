@@ -69,6 +69,36 @@ const WHEN_BACK: Record<StoppedPlan["state"], string> = {
   canceled: "it has a new one",
 };
 
+// What the builder holds that the server doesn't: changes to a saved workflow,
+// or a whole one that was never saved.
+export type UnsavedWork = "changes" | "workflow";
+
+// The builder's line while there is unsaved work. It stays in the browser for a
+// day, and what was never saved is only found again in the same tab.
+export function unsavedWorkSentence(
+  plan: StoppedPlan,
+  orgName: string,
+  unsaved: UnsavedWork,
+) {
+  const stopped = whatStopped(plan, orgName);
+  return unsaved === "changes"
+    ? `${stopped}, so your changes can't be saved. They stay in this browser for up to a day.`
+    : `${stopped}, so this workflow can't be saved. It stays in this tab for up to a day.`;
+}
+
+// The grey words in a field that is off: "Chats start", "Search starts". "Again"
+// only where there was a plan before.
+export function startsWhen(
+  whatStarts: string,
+  { state }: StoppedPlan,
+  orgName: string,
+) {
+  if (state === "ended") return `${whatStarts} again when the plan is renewed`;
+  if (state === "canceled")
+    return `${whatStarts} again when ${orgName} has a plan`;
+  return `${whatStarts} when ${orgName} has a plan`;
+}
+
 function whatStopped(plan: StoppedPlan, orgName: string) {
   if (plan.state === "none") return `${orgName} has no plan yet`;
   if (plan.state === "canceled") return `${orgName}'s plan was canceled`;
