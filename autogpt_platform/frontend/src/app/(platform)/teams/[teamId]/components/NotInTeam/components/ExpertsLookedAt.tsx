@@ -12,6 +12,7 @@ import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { isPrivate, teamInSentence } from "../../../../helpers";
 import { LoadFailed, RowList } from "../../TeamChatsTab/components/RowList";
@@ -31,14 +32,16 @@ export function ExpertsLookedAt({ orgID, team, askFor }: Props) {
     orgID,
     team.id,
   );
+  const { offReason } = useOrgWork(orgID);
   const heading = expertsHeading(team.name);
   const teamName = teamInSentence(team.name);
+  const whose = teamInSentence(team.name, "the team");
 
   if (isClosed) return null;
   if (isError && !experts) {
     return (
       <LoadFailed
-        message={`Couldn't load ${teamInSentence(team.name, "the team")}'s experts.`}
+        message={`Couldn't load ${whose}'s experts.`}
         onRetry={retry}
       />
     );
@@ -63,6 +66,7 @@ export function ExpertsLookedAt({ orgID, team, askFor }: Props) {
               expert={expert}
               team={team}
               permissions={permissions}
+              offReason={offReason}
             />
           ))}
         </RowList>
@@ -80,9 +84,10 @@ interface ExpertRowProps {
   expert: TeamExpert;
   team: TeamResponse;
   permissions: TeamExpertPermissions;
+  offReason: string | null;
 }
 
-function ExpertRow({ expert, team, permissions }: ExpertRowProps) {
+function ExpertRow({ expert, team, permissions, offReason }: ExpertRowProps) {
   const actions = useTeamExpertActions(expert);
   const title = getExpertTitle(expert.job_title, expert.role);
 
@@ -132,8 +137,7 @@ function ExpertRow({ expert, team, permissions }: ExpertRowProps) {
         isPaused={expert.paused_at !== null}
         permissions={permissions}
         actions={actions}
-        // Only ending a pause waits for the plan, which nobody does from here.
-        offReason={null}
+        offReason={offReason}
         isQuiet
       />
       <TeamExpertDialogs

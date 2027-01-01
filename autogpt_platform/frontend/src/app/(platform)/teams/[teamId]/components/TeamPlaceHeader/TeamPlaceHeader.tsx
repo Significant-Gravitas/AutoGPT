@@ -92,8 +92,9 @@ function DottedLine({ parts }: { parts: string[] }) {
         tone="secondary"
         className="-ml-3 flex flex-wrap whitespace-nowrap"
       >
-        {parts.map((part) => (
+        {parts.map((part, index) => (
           <span key={part} className="flex">
+            {index > 0 ? <span className="sr-only">, </span> : null}
             <span aria-hidden className="w-3 text-center">
               ·
             </span>
