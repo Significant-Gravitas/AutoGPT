@@ -20,7 +20,7 @@ export function ConnectionsTab({ expert, team, orgName, canManage }: Props) {
         variant="body-md"
         weight="medium"
         tone="primary"
-        className="px-1.5"
+        className="mx-1.5"
       >
         {title}
       </Text>

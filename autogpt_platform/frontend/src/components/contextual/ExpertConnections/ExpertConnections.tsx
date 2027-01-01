@@ -79,7 +79,7 @@ export function ExpertConnections({
   const { ofTeam, ofOrg, missing, canConnect } = choice;
   const { offReason, stoppedPlan } = useOrgWork(orgID);
   // In line with the headings of the page's other tabs.
-  const inset = isOnPage ? "px-1.5" : undefined;
+  const inset = isOnPage ? "mx-1.5" : undefined;
   // The groups that are shown whole, by name.
   const [whole, setWhole] = useState<string[]>([]);
   // The ones whose switch was pressed: they stay where they are.
@@ -115,7 +115,10 @@ export function ExpertConnections({
       {choice.isLoading ? (
         <LoadingRows />
       ) : choice.isError ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2">
+        <div
+          role="alert"
+          className={cn("flex flex-wrap items-center gap-2", inset)}
+        >
           <Text variant="body" tone="secondary">
             Couldn&apos;t load what {expert.name} can use.
           </Text>
@@ -276,7 +279,10 @@ export function ExpertConnections({
                 : null}
             </Text>
           ) : null}
-          <div role="status" className="flex flex-col gap-1 empty:hidden">
+          <div
+            role="status"
+            className={cn("flex flex-col gap-1 empty:hidden", inset)}
+          >
             {choice.lost.map(({ connectionID, service, titles }) => (
               <div key={connectionID} ref={reveal} className="scroll-mb-24">
                 <Text variant="small" tone="warning-strong">
@@ -303,7 +309,7 @@ export function ExpertConnections({
               key={failure}
               role="alert"
               ref={reveal}
-              className="scroll-mb-24"
+              className={cn("scroll-mb-24", inset)}
             >
               <Text variant="body" tone="error-strong">
                 {failure}
