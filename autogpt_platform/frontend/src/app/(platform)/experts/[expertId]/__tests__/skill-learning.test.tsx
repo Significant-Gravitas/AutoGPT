@@ -49,7 +49,7 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   };
 });
 
-const searchParams = new URLSearchParams();
+let searchParams = new URLSearchParams();
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: vi.fn(),
@@ -326,15 +326,35 @@ describe("Expert skills — learning", () => {
     );
   });
 
+  test("a link to a skill in the expert's own chat shows the skill from any tab", async () => {
+    searchParams.set("tab", "workflows");
+    const { rerender } = render(<ExpertDetailPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Chat" }));
+    await screen.findByRole("complementary", { name: "Chat with Alex" });
+
+    // The page stays; only its address changes.
+    searchParams = new URLSearchParams("tab=skills&skill=csv-import-checks");
+    rerender(<ExpertDetailPage />);
+
+    await screen.findByRole("complementary", { name: "csv-import-checks" });
+    expect(
+      screen.getByRole("tab", { name: "Skills" }).getAttribute("data-state"),
+    ).toBe("active");
+    await waitFor(() =>
+      expect(screen.getAllByRole("complementary")).toHaveLength(1),
+    );
+  });
+
   test.each([
-    ["Edit Soul", "Alex's Soul"],
-    ["Chat", "Chat with Alex"],
+    ["Edit Soul", "Alex's Soul", "ver-2"],
+    ["Chat", "Chat with Alex", "ver-2"],
+    ["Edit Soul", "Alex's Soul", null],
   ])(
-    "%s closes a skill, whose draft is still there on coming back, and the other way round",
-    async (button, drawer) => {
+    "%s closes a skill, whose draft is still there on coming back, and the other way round (%s, opened at %s)",
+    async (button, drawer, versionId) => {
       searchParams.set("tab", "skills");
       searchParams.set("skill", "csv-import-checks");
-      searchParams.set("version", "ver-2");
+      if (versionId) searchParams.set("version", versionId);
       render(<ExpertDetailPage />);
       const findSkill = async () =>
         within(

@@ -109,11 +109,14 @@ export default function ExpertDetailPage() {
     toggleChat,
     openChatWithPrompt,
     closeChat,
+    tab,
+    setTab,
     openSkill,
     openSkillDrawer,
     closeSkill,
   } = useExpertDetailPage({
     expertId,
+    initialTab,
     requestedSkill: searchParams.get("skill"),
     requestedVersion: searchParams.get("version"),
   });
@@ -174,7 +177,7 @@ export default function ExpertDetailPage() {
 
         <ExpertNeedsYouSection expert={expert} />
 
-        <TabsLine variant="compact" defaultValue={initialTab}>
+        <TabsLine variant="compact" value={tab} onValueChange={setTab}>
           <TabsLineList
             flush={false}
             // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with team/autopilot; TabsLine has no pill variant (src/components is P9's)

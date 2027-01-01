@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -8,6 +9,7 @@ import {
 import {
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { server } from "@/mocks/mock-server";
@@ -37,34 +39,34 @@ beforeEach(() => {
 
 afterEach(leaveCompany);
 
+async function open(...plan: Parameters<typeof servePlan>) {
+  const queryClient = new QueryClient();
+  const asked = servePlan(...plan);
+  render(<SkillsPanel onGuidedPrompt={vi.fn()} />, { queryClient });
+  await screen.findByText("weekly-report");
+  await untilPlanDrawn(asked, queryClient);
+}
+
 it.each(STOPPED)(
   "makes, uploads and publishes nothing, and still reads and deletes (%s)",
   async (state) => {
-    servePlan(state);
-    render(<SkillsPanel onGuidedPrompt={vi.fn()} />);
-
-    const line = await screen.findByText(/^Acme('s plan| has no plan)/);
-    expect(line.textContent).toContain(
+    await open(state);
+    expect(
+      screen.getByText(/^Acme('s plan| has no plan)/).textContent,
+    ).toContain(
       state === "ended" ? "It's read-only" : "Skills can be added, changed",
     );
-    await screen.findByText("weekly-report");
     expect(whatIsOff()).toEqual(OFF);
   },
 );
 
 it("makes one in a chat on the person's own AI connection", async () => {
-  servePlan("none", { hasOwnConnection: true });
-  render(<SkillsPanel onGuidedPrompt={vi.fn()} />);
-
-  await screen.findByText("weekly-report");
-  await vi.waitFor(() =>
-    expect(whatIsOff()).toEqual(OFF.filter((name) => name !== "New skill")),
-  );
+  await open("none", { hasOwnConnection: true });
+  expect(whatIsOff()).toEqual(OFF.filter((name) => name !== "New skill"));
 });
 
 it("switches nothing off while the plan runs", async () => {
-  servePlan("active");
-  render(<SkillsPanel onGuidedPrompt={vi.fn()} />);
-  await screen.findByText("weekly-report");
+  await open("active");
   expect(whatIsOff()).toEqual([]);
+  expect(screen.queryByText(/^Acme/)).toBeNull();
 });

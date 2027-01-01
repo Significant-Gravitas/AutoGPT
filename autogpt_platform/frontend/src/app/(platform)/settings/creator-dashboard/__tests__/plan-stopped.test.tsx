@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -8,6 +9,7 @@ import { SubmissionStatus } from "@/app/api/__generated__/models/submissionStatu
 import {
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { server } from "@/mocks/mock-server";
@@ -62,11 +64,17 @@ beforeEach(() => {
 
 afterEach(leaveCompany);
 
-it.each(STOPPED)("publishes and edits nothing (%s)", async (state, reason) => {
-  servePlan(state);
-  render(<SettingsCreatorDashboardPage />);
+async function open(state: Parameters<typeof servePlan>[0]) {
+  const queryClient = new QueryClient();
+  const asked = servePlan(state);
+  render(<SettingsCreatorDashboardPage />, { queryClient });
+  await untilPlanDrawn(asked, queryClient);
+}
 
-  const line = await screen.findByText(/^Acme('s plan| has no plan)/);
+it.each(STOPPED)("publishes and edits nothing (%s)", async (state, reason) => {
+  await open(state);
+
+  const line = screen.getByText(/^Acme('s plan| has no plan)/);
   expect(line.textContent).toContain(
     state === "ended" ? "It's read-only" : "Workflows can be submitted",
   );
@@ -86,8 +94,7 @@ it.each(STOPPED)("publishes and edits nothing (%s)", async (state, reason) => {
 });
 
 it("switches nothing off while the plan runs", async () => {
-  servePlan("active");
-  render(<SettingsCreatorDashboardPage />);
-  await screen.findByRole("button", { name: "Submit workflow" });
+  await open("active");
+  expect(screen.getByRole("button", { name: "Submit workflow" })).toBeDefined();
   expect(whatIsOff(["Previous", "Next", "1"])).toEqual([]);
 });

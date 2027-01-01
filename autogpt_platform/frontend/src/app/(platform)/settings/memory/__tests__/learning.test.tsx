@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -10,7 +11,10 @@ import {
   vi,
 } from "vitest";
 
-import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
+  servePlan,
+  untilPlanDrawn,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
@@ -30,6 +34,7 @@ import {
   getListSkillLearningHistoryMockHandler200,
   getRestoreLearnedSkillVersionMockHandler200,
 } from "@/app/api/__generated__/endpoints/skill-learning/skill-learning.msw";
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { SkillLearningDetail } from "@/app/api/__generated__/models/skillLearningDetail";
 import { within } from "@testing-library/react";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
@@ -292,14 +297,19 @@ describe("Settings memory page — learning", () => {
     );
   });
 
-  it("decides nothing and starts no chat once the organization's plan has ended, and says so once", async () => {
+  async function openInCompany(...plan: Parameters<typeof servePlan>) {
     openCompany();
     onTestFinished(leaveCompany);
-    servePlan("ended");
-    render(<SettingsMemoryPage />);
-
-    expect(await screen.findByText(/^Acme's plan ended on/)).toBeDefined();
+    const queryClient = new QueryClient();
+    server.use(getGetV2ListOrganizationMembersMockHandler([]));
+    const asked = servePlan(...plan);
+    render(<SettingsMemoryPage />, { queryClient });
     await screen.findByRole("button", { name: "Apply change" });
+    await untilPlanDrawn(asked, queryClient);
+  }
+
+  it("decides nothing and starts no chat once the organization's plan has ended, and says so once", async () => {
+    await openInCompany("ended");
     expect(whatIsOff()).toEqual([
       "View my summary",
       "Forget a topic…",
@@ -307,6 +317,42 @@ describe("Settings memory page — learning", () => {
       "Apply change",
     ]);
     expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
+  });
+
+  it("switches nothing off while the plan runs", async () => {
+    await openInCompany("active");
+    expect(whatIsOff()).toEqual([]);
+    expect(screen.queryByText(/^Acme/)).toBeNull();
+  });
+
+  it("opens a decision on a skill of Otto's own from its name", async () => {
+    const own = { ...proposal, expert_id: null };
+    server.use(
+      getListSkillLearningDecisionsMockHandler200({ items: [own] }),
+      getGetSkillLearningDetailMockHandler200({
+        skill_name: "csv-import-checks",
+        expert_id: null,
+        state: "needs_decision",
+        state_label: "Needs your decision",
+        current_version: null,
+        open_decision: own,
+        versions: [own],
+        policy: {},
+        use: proposal.use!,
+      }),
+    );
+    render(<SettingsMemoryPage />);
+
+    const card = await screen.findByTestId("open-decisions-card");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "csv-import-checks" }),
+    );
+    const drawer = await screen.findByRole("complementary", {
+      name: "csv-import-checks",
+    });
+    expect((await within(drawer).findAllByText(/^v4/)).length).toBeGreaterThan(
+      0,
+    );
   });
 
   it("says in a skill's drawer, on every tab, that its skills can't be changed", async () => {
@@ -344,15 +390,9 @@ describe("Settings memory page — learning", () => {
   });
 
   it("starts a chat on the person's own AI connection without a plan, and decides nothing", async () => {
-    openCompany();
-    onTestFinished(leaveCompany);
-    servePlan("none", { hasOwnConnection: true });
-    render(<SettingsMemoryPage />);
-
-    expect(await screen.findByText(/^Acme has no plan yet/)).toBeDefined();
-    await waitFor(() =>
-      expect(whatIsOff()).toEqual(["Keep current", "Apply change"]),
-    );
+    await openInCompany("none", { hasOwnConnection: true });
+    expect(screen.getByText(/^Acme has no plan yet/)).toBeDefined();
+    expect(whatIsOff()).toEqual(["Keep current", "Apply change"]);
   });
 
   it("opens a personal skill's exact version from history and restores it without an expert id", async () => {

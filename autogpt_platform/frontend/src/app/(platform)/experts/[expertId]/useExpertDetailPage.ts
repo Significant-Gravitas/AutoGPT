@@ -18,6 +18,7 @@ import type { OpenSkill } from "./components/useExpertLearning";
 
 interface Args {
   expertId: string;
+  initialTab: string;
   /** The skill, and its version, that the address names. */
   requestedSkill: string | null;
   requestedVersion: string | null;
@@ -25,6 +26,7 @@ interface Args {
 
 export function useExpertDetailPage({
   expertId,
+  initialTab,
   requestedSkill,
   requestedVersion,
 }: Args) {
@@ -59,13 +61,16 @@ export function useExpertDetailPage({
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
   const [openSkill, setOpenSkill] = useState<OpenSkill | null>(null);
+  const [tab, setTab] = useState(initialTab);
   // A deliberate navigation (chat chip, history link) names a new record;
-  // follow it instead of keeping the previously opened one.
+  // follow it instead of keeping the previously opened one. Its drawer is part of
+  // the Skills tab.
   useEffect(() => {
     if (!requestedSkill) return;
     setIsSoulOpen(false);
     setIsChatOpen(false);
     setOpenSkill({ name: requestedSkill, versionId: requestedVersion });
+    setTab("skills");
   }, [requestedSkill, requestedVersion]);
 
   const { mutate: resumeSchedules, isPending: isResuming } =
@@ -181,6 +186,8 @@ export function useExpertDetailPage({
     toggleChat,
     openChatWithPrompt,
     closeChat,
+    tab,
+    setTab,
     openSkill,
     openSkillDrawer,
     closeSkill: () => setOpenSkill(null),
