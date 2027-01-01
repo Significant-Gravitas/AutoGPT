@@ -1,4 +1,5 @@
 import type { TeamExpertRun } from "@/app/api/__generated__/models/teamExpertRun";
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -382,6 +383,17 @@ describe("The Runs tab of a team's expert", () => {
     expect(await within(open).findByText(/acme posts/)).toBeDefined();
   });
 
+  it("says in words that one of the latest is running", async () => {
+    runs = [run("a", { status: "running", ended_at: null })];
+    renderPage("");
+    const latest = await screen.findByRole("region", { name: "Latest runs" });
+    expect(
+      await within(latest).findByRole("button", {
+        name: /^Posts check is running now/,
+      }),
+    ).toBeDefined();
+  });
+
   it("tells one that never started from one whose chat was deleted", async () => {
     const reason = "It ran out of time.";
     const gone = { status: "failed", session_id: null } as const;
@@ -420,7 +432,9 @@ describe("The Runs tab of a team's expert", () => {
     expect(asked.some((params) => params.get("routine_id") === "posts")).toBe(
       true,
     );
-    await waitFor(() => expect(screen.getAllByRole("listitem")).toBeDefined());
+    expect(
+      await screen.findByRole("button", { name: /^Posts check/ }),
+    ).toBeDefined();
     expect(screen.queryByText("Links check")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(await screen.findByText("Links check")).toBeDefined();
@@ -485,7 +499,7 @@ describe("The Runs tab of a team's expert", () => {
     );
   });
 
-  it("says why a run failed, and that nothing has run yet", async () => {
+  it("says why a run failed", async () => {
     runs = [run("a", { status: "failed", reason: "It ran out of time." })];
     renderPage();
     const open = await screen.findByRole("article", { name: "Posts check" });
@@ -506,6 +520,8 @@ describe("The Runs tab of a team's expert", () => {
     runs = [run("a"), MISSED];
     const since: string[] = [];
     server.use(
+      // Never the browser's, which is UTC here.
+      getGetV1GetUserTimezoneMockHandler({ timezone: "Asia/Kolkata" }),
       http.get(`${EXPERT_URL}/runs/count`, ({ request }) => {
         since.push(new URL(request.url).searchParams.get("since") ?? "");
         return HttpResponse.json({ runs: 73, did_not_run: 1 });
@@ -516,12 +532,12 @@ describe("The Runs tab of a team's expert", () => {
       name: /^Runs this week\s*73/,
     });
     expect(tile.textContent).toBe("Runs this week731 didn't run");
-    // Since Monday began in London, where Lee is.
+    // Since Monday began where Lee is, and never in the browser's zone.
     expect(new Set(since)).toEqual(
-      new Set([getWeekStart({ timeZone: "Europe/London" }).toISOString()]),
+      new Set([getWeekStart({ timeZone: "Asia/Kolkata" }).toISOString()]),
     );
     const latest = screen.getByRole("region", { name: "Latest runs" });
-    const rows = within(latest).getAllByRole("button");
+    const rows = await within(latest).findAllByRole("button");
     expect(rows[1].textContent).toMatch(/^Posts check · didn't runToday, /);
 
     await userEvent.click(rows[0]);

@@ -9,22 +9,23 @@ import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
 import { formatWhen, getWeekStart } from "../../dates";
 import { useReader } from "../../useReader";
-import type { TeamExpertTab } from "../../useTeamExpertTab";
+import type { useTeamExpertTab } from "../../useTeamExpertTab";
 import { useLatestRuns, useRunCount } from "../../useTeamRuns";
 import { RunSign } from "../RunsTab/components/RunSign";
 import { describeWeek, nameRun } from "../RunsTab/helpers";
 
 interface Props {
   expert: TeamExpert;
-  onOpenTab: (tab: TeamExpertTab, within?: { run?: string }) => void;
+  onOpenTab: ReturnType<typeof useTeamExpertTab>["openTab"];
 }
 
 /** How many runs there were this week. */
 export function RunsTile({ expert, onOpenTab }: Props) {
-  const { timeZone } = useReader(expert.organization_id);
+  const { timeZone, isTimeZoneKnown } = useReader(expert.organization_id);
   const { data: week, isError } = useRunCount(
     expert,
     getWeekStart({ timeZone }),
+    isTimeZoneKnown,
   );
   return (
     <StatTile
@@ -77,6 +78,10 @@ export function LatestRuns({ expert, onOpenTab }: Props) {
                     className="min-w-0 flex-1 truncate"
                   >
                     {nameRun(run)}
+                    {/* Else only its sign says so. */}
+                    {run.status === "running" ? (
+                      <span className="sr-only"> is running now</span>
+                    ) : null}
                   </Text>
                   <Text
                     as="span"

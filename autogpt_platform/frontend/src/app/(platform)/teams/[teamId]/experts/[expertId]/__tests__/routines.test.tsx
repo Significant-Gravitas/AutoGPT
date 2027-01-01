@@ -211,7 +211,10 @@ describe("The Routines tab of a team's expert", () => {
     ],
   ])("says of a routine's latest run that it %s", async (_, over, name) => {
     const ended = new Date();
-    const started = over.ended_at ?? new Date(ended.getTime() - 1);
+    const started =
+      "ended_at" in over && over.ended_at
+        ? over.ended_at
+        : new Date(ended.getTime() - 1);
     routines = [routine("Posts check")];
     runs = [
       {
