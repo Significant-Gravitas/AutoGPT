@@ -1,5 +1,6 @@
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { RunAgentModal } from "../../../../modals/RunAgentModal/RunAgentModal";
 import { CreateTemplateModal } from "../CreateTemplateModal/CreateTemplateModal";
 import { RERUN_FORM_TITLE } from "../SelectedRunActions/helpers";
@@ -8,6 +9,7 @@ import { DeletedKeysNotice } from "../SelectedRunActions/components/DeletedKeysN
 import { RunVersionErrorDialog } from "../SelectedRunActions/components/RunVersionErrorDialog";
 
 interface Props {
+  organizationID: string | null;
   run: GraphExecution | undefined;
   actions: ReturnType<typeof useSelectedRunActions>;
   onSelectRun?: (id: string) => void;
@@ -15,6 +17,7 @@ interface Props {
 }
 
 export function SelectedRunDialogs({
+  organizationID,
   run,
   actions,
   onSelectRun,
@@ -32,6 +35,7 @@ export function SelectedRunDialogs({
     isCreateTemplateModalOpen,
     setIsCreateTemplateModalOpen,
   } = actions;
+  const { offReason } = useOrgWork(organizationID);
 
   if (!run) return null;
 
@@ -69,6 +73,7 @@ export function SelectedRunDialogs({
           onClose={() => setIsCreateTemplateModalOpen(false)}
           onCreate={handleCreateTemplate}
           run={run}
+          offReason={offReason}
         />
       ) : null}
     </>

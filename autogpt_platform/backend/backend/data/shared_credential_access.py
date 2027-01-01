@@ -18,7 +18,7 @@ from prisma.models import IntegrationCredential
 from prisma.types import AuditLogCreateInput, IntegrationCredentialCreateInput
 
 from backend.data import ownership
-from backend.data.db import transaction
+from backend.data.db import prisma, transaction
 from backend.data.model import Credentials
 from backend.data.ownership import SharedAction
 from backend.data.shared_credentials import (
@@ -105,6 +105,21 @@ async def get_manageable_shared_credential(
             raise NotFoundError(NOT_FOUND)
         raise NotAuthorizedError(refusal)
     return shared
+
+
+async def require_connection_manager(
+    user_id: str, organization_id: str, team_id: str | None
+) -> None:
+    """Refuse someone who may not add connections to the team *team_id*, or to the
+    organization when it is None, before anything is asked of them. Adding one checks
+    it again.
+
+    Raises:
+        NotFoundError: the team isn't one of the organization's, or it's archived.
+        NotAuthorizedError: the organization is personal, or *user_id* may not manage
+            connections there.
+    """
+    await _require_manager(user_id, organization_id, team_id, prisma)
 
 
 async def add_shared_credential(
