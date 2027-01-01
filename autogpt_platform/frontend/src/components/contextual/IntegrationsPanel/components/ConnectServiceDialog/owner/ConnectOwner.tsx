@@ -60,12 +60,11 @@ export interface AskWhose {
 const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
 
 interface Props {
-  orgID: string;
+  /** Undefined where nobody asks. That can change while a form is open: the
+   *  company opens late. */
+  askWhose: AskWhose | undefined;
   owner: ConnectOwner;
   setOwner: (owner: ConnectOwner) => void;
-  /** Nothing is chosen yet, as on a page that is about no team. */
-  isAskedFirst: boolean;
-  isForOthers: boolean;
   /** How many connections are being made. The dialog counts them, because a
    *  form can be gone before what it sent is answered. */
   running: number;
@@ -74,38 +73,39 @@ interface Props {
   children: ReactNode;
 }
 
-/** Asks whose a new connection is going to be, in every form inside. */
+/** Asks whose a new connection is going to be, in every form inside. It stands
+ *  around them also where nobody asks, so that a form keeps what was typed when
+ *  somebody begins to. */
 export function ConnectOwnerProvider({
-  orgID,
+  askWhose,
   owner,
   setOwner,
-  isAskedFirst,
-  isForOthers,
   running,
   setRunning,
   ownListRead,
   children,
 }: Props) {
+  const orgID = askWhose?.orgID ?? "";
   const owners = useConnectOwners(orgID);
   const asks = useSignInAsks(orgID, owner);
-  const [isAsking, setIsAsking] = useState(isAskedFirst);
+  const [opened, setOpened] = useState<boolean | null>(null);
+  const choice = askWhose && {
+    ...owners,
+    ...asks,
+    owner,
+    setOwner,
+    // Nothing is chosen yet on a page that is about no team.
+    isAsking: opened ?? askWhose.preset === null,
+    setIsAsking: setOpened,
+    isForOthers: askWhose.isForOthers ?? false,
+    isSettled: running > 0,
+    setRunning,
+    ownListRead,
+    orgID,
+  };
 
   return (
-    <ConnectOwnerContext.Provider
-      value={{
-        ...owners,
-        ...asks,
-        owner,
-        setOwner,
-        isAsking,
-        setIsAsking,
-        isForOthers,
-        isSettled: running > 0,
-        setRunning,
-        ownListRead,
-        orgID,
-      }}
-    >
+    <ConnectOwnerContext.Provider value={choice ?? null}>
       {children}
     </ConnectOwnerContext.Provider>
   );
