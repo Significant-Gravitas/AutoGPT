@@ -149,8 +149,10 @@ export function useSkillLearningSheet({
         const data = okData(res);
         if (data && report(data, "Decision recorded")) {
           const { versionId } = variables;
+          // Read now: the update below may run after `onSettled`.
+          const decided = draftsWhenDecided.current.get(versionId);
           update(({ decisions }) =>
-            decisions[versionId] === draftsWhenDecided.current.get(versionId)
+            decisions[versionId] === decided
               ? { decisions: { ...decisions, [versionId]: "" } }
               : {},
           );
