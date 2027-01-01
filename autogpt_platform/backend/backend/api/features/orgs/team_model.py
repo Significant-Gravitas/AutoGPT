@@ -82,8 +82,8 @@ class TeamResponse(BaseModel):
     workflow_count: int | None = Field(
         default=None,
         description=(
-            "With detail=full: how many workflows the team has; null for a team "
-            "whose workflows the caller may not view."
+            "How many workflows the team has: for a single team, and in the list with "
+            "detail=full; null for a team whose workflows the caller may not view."
         ),
     )
     admins: list[TeamAdminResponse] | None = Field(

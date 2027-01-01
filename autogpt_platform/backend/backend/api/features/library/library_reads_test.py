@@ -110,6 +110,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
     row = SimpleNamespace(
         id="ua1",
         userId=USER_ID,
+        ownerType=OwnerType.USER,
         agentGraphId="g1",
         agentGraphVersion=1,
         isArchived=False,
@@ -133,7 +134,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
 
     assert agent == "library agent"
     from_db.assert_called_once_with(
-        row, sub_graphs=["sub"], schedule_info={"g1": "soon"}
+        row, sub_graphs=["sub"], schedule_info={"g1": "soon"}, can_update=None
     )
 
 
@@ -266,3 +267,19 @@ async def test_run_reference_uses_the_library_display_name(
         )
 
     assert [ref.name for ref in refs] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_leaves_can_update_unchecked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    shared = prisma.models.LibraryAgent.model_construct(
+        id="ua1", ownerType=OwnerType.TEAM, organizationId="org-1", teamId="team-1"
+    )
+    workflows = MagicMock()
+    workflows.find_many = AsyncMock(side_effect=ConnectionError("no answer"))
+    with patch.object(prisma.models.ExpertWorkflow, "prisma", return_value=workflows):
+        told = await shared_entries.updatable_entries([shared], USER_ID)
+
+    assert told == {}
+    assert "Could not check" in caplog.text
