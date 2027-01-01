@@ -151,7 +151,7 @@ export function GiveConnectionDialog(props: Props) {
                   email: dialog.email,
                 })}
               />
-              {isSignIn(connection) ? (
+              {isSignIn(connection) && !dialog.stopped ? (
                 <Text variant="small" tone="muted">
                   Rather not hand over your own?{" "}
                   <Button

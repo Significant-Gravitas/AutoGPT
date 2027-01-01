@@ -57,8 +57,11 @@ export function useOfferToGive() {
         <Button
           variant="secondary"
           size="small"
-          onClick={() => {
+          onClick={(event) => {
             takeButtonAway.current = null;
+            // The message gives focus back to the page as it loses it. Once the
+            // dialog is open, that would close it.
+            event.currentTarget.blur();
             dismiss();
             setOffered(giving);
             setOpenings((count) => count + 1);

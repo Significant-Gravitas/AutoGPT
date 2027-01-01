@@ -10,6 +10,7 @@ import {
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { servePlanStopped } from "@/app/(platform)/teams/[teamId]/__tests__/experts";
 import {
   GRACE,
   LEE,
@@ -312,6 +313,22 @@ describe("Giving one's own connection to a team", () => {
         "You're only in General, so there is no team to give it to.",
       ),
     ).toBeDefined();
+  });
+
+  it("gives nothing and offers no sign-in once the plan has stopped", async () => {
+    servePlanStopped("none");
+    openPage();
+    const dialog = await openGive(NADIA.email);
+    await userEvent.click(
+      await dialog.findByRole("radio", { name: /^Design/ }),
+    );
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "Acme has no plan yet, so nothing new can be connected until it has one. Removing still works.",
+    );
+    expect(
+      dialog.getByRole("button", { name: "Give it to Design" }),
+    ).toHaveProperty("disabled", true);
+    expect(dialog.queryByText(/Rather not hand over/)).toBeNull();
   });
 
   it("says only what a Google account allows", async () => {

@@ -1,10 +1,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { toast as sonner } from "sonner";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
+import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 
 import { useOfferToGive } from "../useOfferToGive";
+
+vi.mock("@/lib/hooks/useBreakpoint", () => ({
+  useBreakpoint: () => "lg",
+  isLargeScreen: () => true,
+}));
 
 const OWN = {
   id: "mine",
@@ -43,7 +50,17 @@ function Page({ provider }: { provider: string }) {
       >
         Sign in
       </button>
-      {offer.isOpen ? <p>Give it?</p> : null}
+      <Dialog
+        title="Give it?"
+        controlled={{
+          isOpen: offer.isOpen,
+          set: (isOpen) => {
+            if (!isOpen) offer.close();
+          },
+        }}
+      >
+        <Dialog.Content>What it means</Dialog.Content>
+      </Dialog>
     </>
   );
 }
@@ -67,13 +84,18 @@ const button = () => screen.queryByRole("button", { name: "Give this one…" });
 
 afterEach(() => void sonner.dismiss());
 
-it("opens the dialog from the message, and takes the message away", async () => {
+it("opens the dialog from the message, which takes its own leave", async () => {
   signIn();
-  fireEvent.click(
+  const opener = screen.getByRole("button", { name: "Sign in" });
+  opener.focus();
+  await userEvent.click(
     await screen.findByRole("button", { name: "Give this one…" }),
   );
-  expect(screen.getByText("Give it?")).toBeDefined();
   await waitFor(() => expect(messages()).toHaveLength(0));
+  // The message gives focus back to the page, which isn't leaving the dialog.
+  expect(screen.getByRole("dialog", { name: "Give it?" })).toBeDefined();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 
 it("leaves one message, without its button, once the page is left", async () => {
