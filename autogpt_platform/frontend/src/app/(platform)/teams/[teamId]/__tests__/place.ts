@@ -11,6 +11,8 @@ import {
   getGetV2ListLibraryAgentsResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import {
+  getGetV2GetOrganizationDetailsMockHandler,
+  getGetV2GetOrganizationDetailsResponseMock,
   getGetV2GetWorkspaceDetailsMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
@@ -30,7 +32,12 @@ import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspace
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 
-import { DESIGN, ORG_ID, openCompany } from "../../__tests__/fixtures";
+import {
+  DESIGN,
+  ORG_ID,
+  ORG_NAME,
+  openCompany,
+} from "../../__tests__/fixtures";
 
 interface Person {
   id: string;
@@ -199,6 +206,8 @@ interface Place {
   invitations?: InvitationResponse[];
   keys?: APIKeyInfo[];
   experts?: ExpertIdentity[];
+  // What Acme says about itself.
+  about?: string | null;
   // The team the experts work in: this one unless a test says.
   expertsTeamID?: string | null;
 }
@@ -217,11 +226,18 @@ export function serveTeam({
   keys = [],
   experts = [],
   expertsTeamID = team.id,
+  about = null,
 }: Place = {}) {
   server.use(
     getGetV2GetWorkspaceDetailsMockHandler(team),
     getGetV2ListWorkspaceMembersMockHandler(members),
     getGetV2ListOrganizationMembersMockHandler(EVERYONE.map(orgMember)),
+    getGetV2GetOrganizationDetailsMockHandler({
+      ...getGetV2GetOrganizationDetailsResponseMock(),
+      id: ORG_ID,
+      name: ORG_NAME,
+      description: about,
+    }),
     getPostV2RecordWorkspaceUseMockHandler(),
     getGetV2ListSessionsMockHandler({ sessions: chats, total: chatTotal }),
     getListWorkspaceFilesMockHandler({ files, has_more: hasMoreFiles }),

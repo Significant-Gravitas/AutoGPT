@@ -5,7 +5,10 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from backend.api.features.mcp.oauth_registration import PREREGISTERED_APPS
+from backend.api.features.mcp.oauth_registration import (
+    PREREGISTERED_APPS,
+    requested_scopes,
+)
 from backend.copilot.capabilities.mcp_review import looks_like_write, needs_review
 from backend.integrations.mcp_catalog import (
     MCPCatalogEntry,
@@ -560,6 +563,29 @@ def test_dial_is_connected_through_oauth_at_its_hosted_url():
     assert entry.mcp_server.auth_methods == ["oauth"]
 
 
+def test_fathom_finance_sign_in_asks_for_a_token_that_can_be_refreshed():
+    # The resource lists only connect-mcp, and offline_access is what makes the
+    # sign-in return a refresh token.
+    entry = get_mcp_catalog_entry_for_url("https://api.fathom.dev/mcp")
+    assert entry is not None and entry.name == "mcp_fathom_finance"
+    assert entry.mcp_server.oauth_scopes == ["connect-mcp", "offline_access"]
+
+
+def test_gleantap_sign_in_asks_for_the_scopes_its_resource_leaves_out():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.gleantap.com/mcp")
+    assert entry is not None and entry.name == "mcp_gleantap"
+    resource = {"scopes_supported": ["contacts:read", "tasks:manage"]}
+    server = {"scopes_supported": ["contacts:read", "tasks:manage", "tasks:read"]}
+    assert "tasks:read" in requested_scopes(entry.mcp_server, resource, server)
+
+
+def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
+    entry = get_mcp_catalog_entry_for_url("https://app.tutorcruncher.com/mcp")
+    assert entry is not None and entry.name == "mcp_tutorcruncher"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -693,6 +719,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             [
                 "https://mcp.pandadoc.com/v1/mcp",
                 "https://mcp.pandadoc.eu/v1/mcp",
+            ],
+        ),
+        (
+            "mcp_duda",
+            [
+                "https://mcp.duda.co/mcp",
+                "https://mcp.eu.duda.co/mcp",
             ],
         ),
         (
@@ -1365,17 +1398,21 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_duda",
     "mcp_egnyte",
     "mcp_dubsado",
     "mcp_evernote",
+    "mcp_fathom_finance",
     "mcp_fieldcamp",
     "mcp_follow_up_boss",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_gorilladesk",
     "mcp_greenhouse",
     "mcp_gorgias",
     "mcp_harvest",
+    "mcp_helium_10",
     "mcp_highlevel",
     "mcp_honeybook",
     "mcp_hospitable",
@@ -1401,6 +1438,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_productive",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_recharge",
     "mcp_qwilr",
     "mcp_recruit_crm",
     "mcp_samsara",
@@ -1415,7 +1453,9 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_tax1099",
     "mcp_teamviewer",
     "mcp_tiktok_ads",
+    "mcp_togal_ai",
     "mcp_trello",
+    "mcp_tutorcruncher",
     "mcp_vanta",
     "mcp_wheelhouse",
     "mcp_whitespark",
@@ -1478,6 +1518,14 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "restore_campaign_version"),
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
+    ("mcp_duda", "conversation_cancel"),
+    ("mcp_duda", "conversation_send_message"),
+    ("mcp_duda", "marketing_create_email_tmpl"),
+    ("mcp_duda", "marketing_email_recipe"),
+    ("mcp_duda", "marketing_email_tmpl_library"),
+    ("mcp_duda", "marketing_find_email_tmpls"),
+    ("mcp_duda", "marketing_update_email_tmpl"),
+    ("mcp_duda", "restore_aeo_prompts"),
     ("mcp_evernote", "restore_note"),
     ("mcp_follow_up_boss", "bulk_update_people"),
     ("mcp_follow_up_boss", "review_delete_record"),
@@ -1550,6 +1598,7 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
         "mcp_jibble",
         "mcp_moz_local",
         "mcp_qwilr",
+        "mcp_recharge",
         "mcp_recruit_crm",
         "mcp_stack",
         "mcp_vanta",
@@ -1567,6 +1616,15 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     url = server.server_url or server.server_url_options[0].url
     assert needs_review("send_renamed_tool", catalog_server=True, server_url=url)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
+
+
+@pytest.mark.parametrize("tool", ["vibe_edit_rows", "vibe_edit_tables"])
+def test_duda_vibe_edits_that_can_delete_ask_first(tool):
+    # Duda's reference says they insert, update and delete.
+    server = next(e for e in get_mcp_catalog() if e.name == "mcp_duda").mcp_server
+    for option in server.server_url_options:
+        assert mcp_tool_effect(option.url, tool) == "irreversible"
+        assert needs_review(tool, catalog_server=True, server_url=option.url)
 
 
 def test_no_catalogued_server_is_limited_to_read_access():

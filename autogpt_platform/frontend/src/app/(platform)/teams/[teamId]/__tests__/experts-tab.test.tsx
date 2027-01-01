@@ -163,7 +163,7 @@ describe("A team's Experts tab", () => {
 
   it("hires nobody while the plan has ended", async () => {
     servePlanStopped();
-    openTab({ experts: [] });
+    openTab({ experts: [], team: { ...DESIGN, is_team_admin: true } });
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Hire expert" }),
