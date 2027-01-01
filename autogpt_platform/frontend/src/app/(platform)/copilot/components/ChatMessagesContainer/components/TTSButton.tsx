@@ -23,7 +23,7 @@ export function TTSButton({ text, sessionID }: Props) {
         label={`Read aloud. ${offReason}`}
         tooltip={offReason}
         aria-disabled
-        className="cursor-not-allowed opacity-50"
+        className="cursor-not-allowed opacity-50 hover:bg-transparent"
       >
         <Icon icon={VolumeHighIcon} size={16} />
       </MessageAction>
