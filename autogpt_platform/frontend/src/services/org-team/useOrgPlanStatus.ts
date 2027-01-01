@@ -1,7 +1,7 @@
 import { useGetV2GetOrganizationPlanStatus } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
-import { msUntilPlanStatusChanges, readOnlyReason } from "./plan-status";
+import { msUntilPlanStatusChanges } from "./plan-status";
 import { useOrgTeamStore } from "./store";
 
 // Where a team organization's plan stands against its end date: the active
@@ -39,11 +39,8 @@ export function useOrgPlanStatus(organizationOverride?: string | null) {
     },
   });
   const status = isAsked && data ? data : null;
-  const isReadOnly = status?.state === "ended";
   return {
     status,
-    isReadOnly,
-    readOnlyReason: status && isReadOnly ? readOnlyReason(status) : null,
     // A status on its way, or a team organization's that may yet be asked
     // for, while the install's payment setting is still unknown.
     isLoading:

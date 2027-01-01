@@ -186,7 +186,7 @@ export function describeSpentTile(
   const { weekly } = budgets;
   const isReached = isLimitReached(spent, weekly);
   return {
-    // As the cover writes them.
+    // Like the cover above the tile, without ".00". The limits keep their cents.
     value: creditsToUsdLabel(spent),
     // It pauses the expert.
     isWarning: isReached,

@@ -15,11 +15,13 @@ describe("sidebarContainerVariants", () => {
 });
 
 describe("getSidebarItemVariants", () => {
-  it("returns an opacity-only fade when reduced motion is requested", () => {
+  it("only fades when reduced motion is requested, and names where it rests", () => {
     const variants = getSidebarItemVariants(true);
     expect(variants.hidden).toEqual({ opacity: 0 });
     expect(variants.show).toEqual({
       opacity: 1,
+      y: 0,
+      filter: "blur(0px)",
       transition: { duration: 0.2 },
     });
   });
