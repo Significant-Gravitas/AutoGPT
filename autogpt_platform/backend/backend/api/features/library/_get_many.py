@@ -20,7 +20,7 @@ from .db import (
     _library_agent_scope_key,
     settings_if_archived,
 )
-from .shared_entries import deletable_entries
+from .shared_entries import deletable_entries, updatable_entries
 
 logger = logging.getLogger(__name__)
 
@@ -72,13 +72,20 @@ async def get_library_agents_by_ids(
             where["teamId"] = team_id_restriction
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
     rows = await _read_with_own_runs(where, user_id, limit)
-    schedule_info, execution_counts, details, deletable = await asyncio.gather(
+    (
+        schedule_info,
+        execution_counts,
+        details,
+        deletable,
+        updatable,
+    ) = await asyncio.gather(
         _fetch_schedule_info(user_id, exact_scope=True),
         # The include loads only the latest few executions; cards show the
         # total, counted per graph version and tenant scope.
         _fetch_execution_counts(user_id, rows),
         asyncio.gather(*(_load_details(row, user_id, limit) for row in rows)),
         deletable_entries(rows, user_id),
+        updatable_entries(rows, user_id),
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}
@@ -112,6 +119,7 @@ async def get_library_agents_by_ids(
                     _library_agent_scope_key(detail.row)
                 ),
                 can_delete=deletable.get(detail.row.id),
+                can_update=updatable.get(detail.row.id),
             )
             by_id[detail.row.id] = shown.model_copy(update=detail.settings)
         except Exception as e:

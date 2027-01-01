@@ -61,6 +61,8 @@ interface Args {
   isReconnecting?: boolean;
   isFinishProbing?: boolean;
   sessionId: string | null;
+  /** The chat's own, which what is spoken counts in: null for the person's. */
+  organizationId: string | null;
   silenceTimeoutMs?: number;
   onSend: (message: string) => void | Promise<void>;
 }
@@ -72,6 +74,7 @@ export function useVoiceMode({
   isReconnecting = false,
   isFinishProbing = false,
   sessionId,
+  organizationId,
   silenceTimeoutMs = SILENCE_TIMEOUT_MS,
   onSend,
 }: Args) {
@@ -79,9 +82,14 @@ export function useVoiceMode({
   const [state, setState] = useState<VoiceState>("off");
   const { toast } = useToast();
 
-  const inputs = useRef({ sessionId, onSend, silenceTimeoutMs });
+  const inputs = useRef({
+    sessionId,
+    organizationId,
+    onSend,
+    silenceTimeoutMs,
+  });
   useInsertionEffect(() => {
-    inputs.current = { sessionId, onSend, silenceTimeoutMs };
+    inputs.current = { sessionId, organizationId, onSend, silenceTimeoutMs };
   });
 
   const stateRef = useRef<VoiceState>("off");
@@ -235,7 +243,12 @@ export function useVoiceMode({
   function player(): SpeechPlayer {
     if (!playerRef.current) {
       playerRef.current = createSpeechPlayer({
-        synthesize: (text) => synthesizeSpeech(text, inputs.current.sessionId),
+        synthesize: (text) =>
+          synthesizeSpeech(
+            text,
+            inputs.current.sessionId,
+            inputs.current.organizationId,
+          ),
         onIdle: () => {
           if (replyDone.current) dispatch({ type: "REPLY_DONE" });
         },
