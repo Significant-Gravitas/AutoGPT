@@ -90,6 +90,7 @@ from backend.data.execution import GraphExecutionEntry
 from backend.data.expert_spend import add_weekly_spend
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
+from backend.data.user import get_user_by_id
 from backend.executor import team_routines
 from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as
@@ -603,13 +604,17 @@ async def test_two_connections_of_one_name_are_told_apart_by_their_day(
     for connection, day in ((first, 3), (second, 4), (third, 4)):
         await db.integrationcredential.update(
             where={"id": connection},
-            data={"createdAt": datetime(2026, 3, day, 12, tzinfo=UTC)},
+            data={"createdAt": datetime(2026, 3, day, 1, tzinfo=UTC)},
         )
     routine = await _on(api, scene, expert_id=expert_id)
+    # In the evening of the day before for who reads it.
+    reader = scene.lead.user_id
+    await db.user.update(where={"id": reader}, data={"timezone": "America/Los_Angeles"})
+    get_user_by_id.cache_delete(reader)
 
     said = (await _switch_on(api, scene, routine, [first, second, third])).json()
 
-    early, late = (f"WORK (GitHub, connected on Mar {day}, 2026)" for day in (3, 4))
+    early, late = (f"WORK (GitHub, connected on Mar {day}, 2026)" for day in (2, 3))
     uses = said["notice"].split("It may use ")[1].split(". ")[0]
     assert sorted(uses.replace("), ", ")|").split("|")) == sorted(
         [early, f"2 connections called {late}"]

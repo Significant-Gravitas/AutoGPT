@@ -108,7 +108,7 @@ async def list_team_routines(
     if expert is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
     rows = expert.Routines or []
-    notices = await _notices(prisma_client, standing, expert, rows)
+    notices = await _notices(prisma_client, user_id, standing, expert, rows)
     routines = [
         _seen_by(standing, row).model_copy(update={"notice": notices.get(row.id)})
         for row in rows
@@ -366,7 +366,7 @@ async def _switched_on(
         _future(row.runAt)
     elif not crons:
         raise ValueError("Say when it runs first.")
-    given = await _given(change.tx, change.standing, str(row.expertId))
+    given = await _given(change.tx, change.user_id, change.standing, str(row.expertId))
     if connection_ids is None:
         only = [id for id in row.connectionIds if id in given]
     elif unknown := set(connection_ids) - given.keys():
@@ -631,35 +631,39 @@ def _seen_by(
 
 
 async def _given(
-    client: Prisma, standing: TeamExpertStanding, expert_id: str
+    client: Prisma, user_id: str, standing: TeamExpertStanding, expert_id: str
 ) -> dict[str, str]:
-    """The expert's connections by id, each with the name it has."""
+    """The expert's connections by id, each with the name it has for *user_id*."""
     grants = await client.expertcredential.find_many(where={"expertId": expert_id})
     place = ConnectionPlace(
         organization_id=standing.organization_id, team_id=standing.team_id
     )
     return connection_names(
-        await granted_rows(place, [g.credentialId for g in grants], client)
+        await granted_rows(place, [g.credentialId for g in grants], client),
+        await _timezone(user_id),
     )
 
 
 async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
     """What whoever is responsible for the routine from now on should know."""
     expert = await change.expert(str(row.expertId))
-    return (await _notices(change.tx, change.standing, expert, [row]))[row.id]
+    return (await _notices(change.tx, change.user_id, change.standing, expert, [row]))[
+        row.id
+    ]
 
 
 async def _notices(
     client: Prisma,
+    user_id: str,
     standing: TeamExpertStanding,
     expert: prisma.models.Expert,
     rows: list[prisma.models.ExpertRoutine],
 ) -> dict[str, str]:
-    """The same for each of the expert's routines, by its id, for somebody who can
+    """The same for each of the expert's routines, by its id, for *user_id*, if they can
     become responsible for it."""
     if not standing.may_manage or not rows:
         return {}
-    given = await _given(client, standing, expert.id)
+    given = await _given(client, user_id, standing, expert.id)
     organization = await client.organization.find_unique_or_raise(
         where={"id": standing.organization_id}
     )

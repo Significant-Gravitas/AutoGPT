@@ -14,8 +14,8 @@ turn is kept to these connections is in `backend.integrations.expert_connections
 
 from collections import Counter
 from collections.abc import Iterable
-from datetime import UTC
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from prisma import Prisma
 from prisma.enums import CredentialOwnerType, OwnerType
@@ -32,6 +32,10 @@ from backend.util.exceptions import ExpertNotFoundError
 
 if TYPE_CHECKING:
     from backend.copilot.model import ChatSessionMetadata
+
+
+# In English wherever the server runs.
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 class ConnectionPlace(BaseModel):
@@ -174,22 +178,31 @@ async def granted_rows(
     )
 
 
-def connection_names(rows: list[IntegrationCredential]) -> dict[str, str]:
+def connection_names(
+    rows: list[IntegrationCredential], timezone: str
+) -> dict[str, str]:
     """What to call each of them in a sentence, by id: its name and its service, and the
-    day it was connected where two would be called the same."""
+    day in *timezone* it was connected where two would be called the same."""
     names = {row.id: _called(row) for row in rows}
     # A sign-in without a title is called after its service, as another one may be.
     alike = {name for name, times in Counter(names.values()).items() if times > 1}
-    return {row.id: _called(row, with_date=names[row.id] in alike) for row in rows}
+    return {
+        row.id: _called(row, _day(row, timezone) if names[row.id] in alike else None)
+        for row in rows
+    }
 
 
-def _called(row: IntegrationCredential, *, with_date: bool = False) -> str:
+def _called(row: IntegrationCredential, connected_on: str | None = None) -> str:
     # The name of one that an MCP server was signed in to says which it is.
     says = [] if row.provider == "mcp" else [provider_name(row.provider)]
-    if with_date:
-        connected = row.createdAt.astimezone(UTC)
-        says.append(f"connected on {connected:%b} {connected.day}, {connected.year}")
+    if connected_on is not None:
+        says.append(f"connected on {connected_on}")
     return f"{row.displayName} ({', '.join(says)})" if says else row.displayName
+
+
+def _day(row: IntegrationCredential, timezone: str) -> str:
+    at = row.createdAt.astimezone(ZoneInfo(timezone))
+    return f"{_MONTHS[at.month - 1]} {at.day}, {at.year}"
 
 
 async def _expert_at_work(user_id: str, expert_id: str) -> Expert:

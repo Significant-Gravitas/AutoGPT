@@ -610,8 +610,8 @@ async def _as_it_is_now(
         user_id, org_id, ws_id, expert_id
     )
     now = next((each for each in listed.routines if each.id == routine_id), None)
-    refusal = TeamExpertRoutineRefusal.model_validate(
-        {"detail": str(refused), "code": refused.code, "routine": now}
+    refusal = TeamExpertRoutineRefusal(
+        detail=str(refused), code=refused.code, routine=now
     )
     return JSONResponse(refusal.model_dump(mode="json"), status_code=409)
 
