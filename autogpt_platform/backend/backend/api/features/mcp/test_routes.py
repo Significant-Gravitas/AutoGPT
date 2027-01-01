@@ -1087,6 +1087,68 @@ class TestOAuthLogin:
         MockRequests.assert_not_called()
         mock_cm.store.store_state_token.assert_not_awaited()
 
+    @pytest.mark.parametrize("linked", [True, False])
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_oauth_login_needs_an_https_authorization_server_for_an_https_server(
+        self, client, linked
+    ):
+        resource = {
+            "resource": "https://mcp.example.com/mcp",
+            "authorization_servers": ["http://auth.example.com"],
+        }
+        with (
+            patch("backend.api.features.mcp.routes.MCPClient") as MockClient,
+            patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
+            patch("backend.api.features.mcp.routes.settings") as mock_settings,
+        ):
+            instance = MockClient.return_value
+            instance.discover_auth = AsyncMock(return_value=(resource, linked))
+            instance.discover_auth_server_metadata = AsyncMock()
+            mock_cm.store.store_state_token = AsyncMock()
+            mock_settings.config.frontend_base_url = "http://localhost:3000"
+
+            response = await client.post(
+                "/oauth/login",
+                json={"server_url": "https://mcp.example.com/mcp"},
+            )
+
+        assert response.status_code == 400
+        assert "must be an https URL" in response.json()["detail"]
+        instance.discover_auth_server_metadata.assert_not_awaited()
+        mock_cm.store.store_state_token.assert_not_awaited()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_oauth_login_refuses_a_cleartext_issuer_for_an_https_server(
+        self, client
+    ):
+        metadata = {
+            "issuer": "http://auth.example.com",
+            "authorization_endpoint": "https://auth.example.com/authorize",
+            "token_endpoint": "https://auth.example.com/token",
+        }
+        resource = {"authorization_servers": ["https://auth.example.com"]}
+        with (
+            patch("backend.api.features.mcp.routes.MCPClient") as MockClient,
+            patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
+            patch("backend.api.features.mcp.routes.settings") as mock_settings,
+        ):
+            instance = MockClient.return_value
+            instance.discover_auth = AsyncMock(return_value=(resource, False))
+            instance.discover_auth_server_metadata = AsyncMock(
+                return_value=(metadata, "https://auth.example.com")
+            )
+            mock_cm.store.store_state_token = AsyncMock()
+            mock_settings.config.frontend_base_url = "http://localhost:3000"
+
+            response = await client.post(
+                "/oauth/login",
+                json={"server_url": "https://mcp.example.com/mcp"},
+            )
+
+        assert response.status_code == 400
+        assert "an issuer that does not match" in response.json()["detail"]
+        mock_cm.store.store_state_token.assert_not_awaited()
+
     @pytest.mark.asyncio(loop_scope="session")
     async def test_dynamic_client_registration_stays_on_https(self):
         with patch("backend.api.features.mcp.routes.Requests") as MockRequests:

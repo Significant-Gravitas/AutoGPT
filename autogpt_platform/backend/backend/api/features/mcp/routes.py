@@ -921,6 +921,8 @@ async def _sign_in_details(
     auth_server_url = first_authorization_server(resource)
     if auth_server_url:
         resource_url = _trusted_resource((resource or {}).get("resource"), server_url)
+        if not is_as_secure_as(auth_server_url, server_url):
+            raise ValueError("it must be an https URL, as the server's own is")
         # The URL comes from the server's metadata: check it, to prevent SSRF.
         await validate_url_host(auth_server_url)
     else:
