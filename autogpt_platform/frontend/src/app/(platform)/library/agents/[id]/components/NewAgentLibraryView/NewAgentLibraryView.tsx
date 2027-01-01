@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { OrgPlanBanner } from "@/app/(platform)/components/OrgPlanBanner/OrgPlanBanner";
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -283,6 +284,7 @@ function LibraryView({ view }: Props) {
           <div className="flex min-h-0 flex-1">
             <EmptyTasks
               agent={agent}
+              hasPlanLine
               onRun={onRunInitiated}
               onTriggerSetup={onTriggerSetup}
               onScheduleCreated={onScheduleCreated}
@@ -325,6 +327,13 @@ function LibraryView({ view }: Props) {
               initialTriggerConfigValues={activeTemplateInputs.triggerConfig}
               initialInputCredentials={activeTemplate?.credentials}
             />
+            {/* What is selected has the line itself. */}
+            {activeItemId ? null : (
+              <PlanLine
+                organizationID={agent.organization_id ?? null}
+                className="mt-3"
+              />
+            )}
           </div>
 
           <SidebarRunsList

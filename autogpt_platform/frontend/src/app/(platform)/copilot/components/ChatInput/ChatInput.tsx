@@ -5,6 +5,7 @@ import {
   PromptInputSubmit,
 } from "@/components/organisms/PromptInput/PromptInput";
 import { isGuidedPrompt } from "@/components/contextual/guidedPrompts";
+import { ReportedSendError } from "../../helpers/reportedSendError";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import {
   InputGroup,
@@ -290,6 +291,11 @@ export const ChatInput = memo(function ChatInput({
   async function sendWithAttachments(message: string) {
     const { localFiles, workspaceAttachments } =
       partitionAttachments(attachments);
+    // Attached before the plan stopped, or before that was known.
+    if (localFiles.length > 0 && uploadOffReason) {
+      toast({ title: uploadOffReason });
+      throw new ReportedSendError(uploadOffReason);
+    }
     // Chips clear eagerly for the same reason the text does (see
     // useChatInput.handleSend); a failed send restores them unless the
     // user already attached new ones in the meantime.

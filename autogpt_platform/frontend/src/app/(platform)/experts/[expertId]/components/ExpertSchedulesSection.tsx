@@ -143,6 +143,7 @@ export function ExpertSchedulesSection({
                   <EditScheduleModal
                     graphId={schedule.graph_id}
                     schedule={schedule}
+                    offReason={offReason}
                     triggerClassName={`${ACTION_BUTTON_CLASS} shrink-0`}
                   />
                 }
