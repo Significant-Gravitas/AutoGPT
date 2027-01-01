@@ -37,6 +37,9 @@ const onboardingState = vi.hoisted(() => ({
   state: null as UserOnboarding | null,
 }));
 
+vi.mock("@/services/org-team/useOpeningWallet", () => ({
+  useOpeningWallet: () => ({ mayAsk: true, mayShow: true }),
+}));
 vi.mock("canvas-confetti", () => ({ default: confettiMock }));
 
 vi.mock("@/hooks/useCredits", () => ({
