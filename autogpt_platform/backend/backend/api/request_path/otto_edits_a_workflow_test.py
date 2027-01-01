@@ -12,18 +12,32 @@ import pytest_asyncio
 from pydantic import BaseModel, SecretStr
 from pytest_mock import MockerFixture
 
+from backend.api.features.library import db as library_db
+from backend.api.features.library.own_connections import own_connections_left_out
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks._base import Block
+from backend.blocks.anysearch.search import AnySearchBlock
 from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.github.pull_requests import GithubListPullRequestsBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.http import SendAuthenticatedWebRequestBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
+from backend.blocks.llm import DEFAULT_LLM_MODEL, AITextGeneratorBlock, LLMModel
+from backend.blocks.mcp.block import MCPToolBlock
+from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot import gate, tools
 from backend.copilot.model import create_chat_session
 from backend.copilot.tools import edit_agent
 from backend.data.db import prisma as db
 from backend.data.execution import GraphExecutionEntry
-from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.data.graph import Graph, make_graph_model
+from backend.data.llm_registry.llm_models import is_switched_off
+from backend.data.model import (
+    APIKeyCredentials,
+    Credentials,
+    HostScopedCredentials,
+    OAuth2Credentials,
+)
 from backend.executor import utils as execution_utils
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.json import loads
@@ -142,12 +156,20 @@ async def test_a_step_keeps_its_connection_and_the_next_run_uses_it(
     )
     assert ran.status_code == 200, ran.text
     assert [run.graph_version for run in queue] == [2]
-    # What its steps are handed: nobody chose a connection for this run.
+    # Which ones its steps were handed: nobody chose a connection for this run.
     steps = await db.agentnodeexecution.find_many(
-        where={"agentGraphExecutionId": ran.json()["id"]}, include={"Node": True}
+        where={"agentGraphExecutionId": ran.json()["id"]},
+        include={"Node": True, "Input": True},
     )
-    handed = {step.Node.agentBlockId for step in steps if step.Node}
-    assert {GithubListIssuesBlock().id, GoogleSheetsReadBlock().id} <= handed
+    handed = {
+        (step.Node.agentBlockId, each.name): each.data
+        for step in steps
+        if step.Node
+        for each in step.Input or []
+    }
+    issues, sheet = GithubListIssuesBlock().id, GoogleSheetsReadBlock().id
+    assert scene.key in str(handed[issues, "credentials"])
+    assert scene.picker in str(handed[sheet, "spreadsheet"])
 
 
 async def test_the_users_change_to_a_step_leaves_its_connection(
@@ -197,6 +219,141 @@ async def test_one_that_was_disconnected_doesnt_come_back(
     assert await _connections(api, scene) == {}
 
 
+def _models(provider: str) -> list[str]:
+    return [
+        model.value
+        for model in LLMModel
+        if model.metadata.provider == provider and not is_switched_off(model)
+    ]
+
+
+OPENAI, OPENAI_TOO = _models("openai")[:2]
+ANTHROPIC, OLLAMA = _models("anthropic")[0], _models("ollama")[0]
+DEFAULTS_KEY = DEFAULT_LLM_MODEL.metadata.provider
+
+
+@pytest.mark.parametrize(
+    "stored, sent, stays",
+    [
+        (OPENAI, OPENAI, True),
+        (OPENAI, OPENAI_TOO, True),
+        (OPENAI, ANTHROPIC, False),
+        # Left to the block: what it takes by default decides.
+        (OPENAI, None, DEFAULTS_KEY == "openai"),
+        (None, None, True),
+        (None, OPENAI, True),
+        (None, ANTHROPIC, False),
+        # One that runs without a key.
+        (OPENAI, OLLAMA, False),
+    ],
+)
+async def test_a_key_stays_only_while_it_is_for_the_chosen_model(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    stored: str | None,
+    sent: str | None,
+    stays: bool,
+) -> None:
+    """An OpenAI key must not be sent to another service."""
+    key = APIKeyCredentials(provider="openai", api_key=SecretStr("k"))
+    graph = await _workflow(api, scene, AITextGeneratorBlock().id, _asks(stored), key)
+    _step(graph, "work")["input_default"] = _asks(sent) | {"prompt": "Changed"}
+
+    await _saves_as_otto(scene, graph)
+
+    assert await _key_of_work(api, scene, graph) == (key.id if stays else None)
+
+
+@pytest.mark.parametrize("auth", ["api_key", "anonymous"])
+async def test_a_step_that_goes_on_without_a_key_has_none(
+    api: httpx.AsyncClient, scene: Scene, auth: str
+) -> None:
+    key = APIKeyCredentials(provider="anysearch", api_key=SecretStr("k"))
+    values = {"query": "News", "auth": "api_key"}
+    graph = await _workflow(api, scene, AnySearchBlock().id, values, key)
+    _step(graph, "work")["input_default"] = {"query": "More", "auth": auth}
+
+    await _saves_as_otto(scene, graph)
+
+    stays = auth == "api_key"
+    assert await _key_of_work(api, scene, graph) == (key.id if stays else None)
+
+
+async def test_a_model_that_there_is_none_of_leaves_the_key_out(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Looking for the key doesn't refuse the save. What else does is another matter."""
+    key = APIKeyCredentials(provider="openai", api_key=SecretStr("k"))
+    graph = await _workflow(api, scene, AITextGeneratorBlock().id, _asks(OPENAI), key)
+    _step(graph, "work")["input_default"] = _asks("no-such-model")
+    model = make_graph_model(Graph.model_validate(graph), scene.person.user_id)
+    same = {step.id: step.id for step in model.nodes}
+
+    left_out = await own_connections_left_out(
+        model, same, scene.person.user_id, scene.person.org_id
+    )
+
+    assert left_out == []
+
+
+@pytest.mark.parametrize(
+    "change, stays",
+    [
+        ("nothing", True),
+        ("another output", False),
+        ("no link", False),
+        ("a link now", False),
+    ],
+)
+async def test_a_model_that_comes_over_a_link(
+    api: httpx.AsyncClient, scene: Scene, change: str, stays: bool
+) -> None:
+    """Which one it will be is known only as it runs."""
+    key = APIKeyCredentials(provider="openai", api_key=SecretStr("k"))
+    linked = None if change == "a link now" else ("one", "output")
+    graph = await _workflow(
+        api, scene, AITextGeneratorBlock().id, _asks(OPENAI), key, linked
+    )
+    _step(graph, "work")["input_default"].pop("credentials")
+    graph["links"] = {
+        "nothing": graph["links"],
+        "another output": [_link(graph, ("two", "output"))],
+        "no link": [],
+        "a link now": [_link(graph, ("one", "output"))],
+    }[change]
+
+    await _saves_as_otto(scene, graph)
+
+    assert await _key_of_work(api, scene, graph) == (key.id if stays else None)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("step", ["an HTTP request", "an MCP server"])
+async def test_a_login_for_one_address_isnt_kept_for_another(
+    api: httpx.AsyncClient, scene: Scene, step: str, changed: bool
+) -> None:
+    if step == "an HTTP request":
+        block: Block = SendAuthenticatedWebRequestBlock()
+        address, other = "url", {"method": "POST"}
+        login: Credentials = HostScopedCredentials(provider="http", host="a.example")
+    else:
+        block = MCPToolBlock()
+        address, other = "server_url", {"selected_tool": "search"}
+        login = OAuth2Credentials(
+            provider="mcp", access_token=SecretStr("t"), scopes=[]
+        )
+    values = {address: "https://a.example/v1"}
+    graph = await _workflow(api, scene, block.id, values, login)
+    _step(graph, "work")["input_default"] = {
+        address: "https://b.example/v1" if changed else values[address],
+        **other,
+    }
+
+    await _saves_as_otto(scene, graph)
+
+    assert await _key_of_work(api, scene, graph) == (None if changed else login.id)
+
+
 @pytest.mark.parametrize("usable", [True, False])
 async def test_a_file_that_is_sent_isnt_replaced(
     api: httpx.AsyncClient, scene: Scene, usable: bool
@@ -212,6 +369,77 @@ async def test_a_file_that_is_sent_isnt_replaced(
     assert said["type"] == "agent_builder_saved", said
     sheet = _step(await _reads(api, scene, 2), "sheet")["input_default"]
     assert (sheet["spreadsheet"] or {}).get("id") == ("another" if usable else None)
+
+
+def _asks(model: str | None) -> dict[str, Any]:
+    return {"prompt": "Hi"} | ({"model": model} if model else {})
+
+
+async def _workflow(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    block_id: str,
+    values: dict[str, Any],
+    credentials: Credentials,
+    model_from: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """One with the connection in its step "work", as it is stored."""
+    person = scene.person
+    await _store(person).create(person.user_id, credentials)
+    meta = credentials.model_dump(include={"id", "provider", "type", "title"})
+    text = FillTextTemplateBlock().id
+    graph: dict[str, Any] = {
+        "name": "One step",
+        "description": "Works",
+        "nodes": [
+            _node("work", block_id, {**values, "credentials": meta}),
+            _node("one", text, {"values": {}, "format": OPENAI}),
+            _node("two", text, {"values": {}, "format": ANTHROPIC}),
+            _node("end", AgentOutputBlock().id, {"name": "Found"}),
+        ],
+        "links": [],
+    }
+    if model_from:
+        graph["links"] = [_link(graph, model_from)]
+    made = await api.post(
+        "/api/graphs",
+        json={"graph": graph, "source": "builder"},
+        headers=person.headers(),
+    )
+    assert made.status_code == 200, made.text
+    return made.json()
+
+
+def _link(graph: dict[str, Any], source: tuple[str, str]) -> dict[str, Any]:
+    return {
+        "source_id": _step(graph, source[0])["id"],
+        "source_name": source[1],
+        "sink_id": _step(graph, "work")["id"],
+        "sink_name": "model",
+    }
+
+
+async def _saves_as_otto(scene: Scene, graph: dict[str, Any]) -> None:
+    """What `edit_agent` calls once it has checked what Otto wrote, which could move a
+    step to another model."""
+    saved, _ = await library_db.update_graph_in_library(
+        Graph.model_validate(graph),
+        scene.person.user_id,
+        organization_id=scene.person.org_id,
+        team_id=scene.person.team_id,
+    )
+    assert saved.version == 2
+
+
+async def _key_of_work(
+    api: httpx.AsyncClient, scene: Scene, graph: dict[str, Any]
+) -> str | None:
+    read = await api.get(
+        f"/api/graphs/{graph['id']}/versions/2", headers=scene.person.headers()
+    )
+    assert read.status_code == 200, read.text
+    named = _step(read.json(), "work")["input_default"].get("credentials")
+    return named["id"] if named else None
 
 
 def _node(name: str, block_id: str, values: dict[str, Any]) -> dict[str, Any]:

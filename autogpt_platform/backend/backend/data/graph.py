@@ -758,12 +758,20 @@ def _slot_requires_credentials(
             field.requires_credentials(option)
             for option in field.discriminator_mapping or {}
         )
-    value = node.input_default.get(discriminator)
-    if value is None and field.discriminator_type_mapping:
-        value = _mappable_discriminator_default(schema, field)
-    if value is None:
-        value = schema.get_field_schema(discriminator).get("default")
+    value = selected_discriminator_value(node, field)
     return value is not None and field.requires_credentials(value)
+
+
+def selected_discriminator_value(node: Node, field: CredentialsFieldInfo) -> Any:
+    """What the step's own inputs select for *field*: the value it is saved with, or
+    the block's default, which a run fills in. None without a discriminator, or if it
+    has neither."""
+    if not (discriminator := field.discriminator):
+        return None
+    value = node.input_default.get(discriminator)
+    if value is None:
+        value = node.block.input_schema.get_field_schema(discriminator).get("default")
+    return value
 
 
 def _credential_bindings(
