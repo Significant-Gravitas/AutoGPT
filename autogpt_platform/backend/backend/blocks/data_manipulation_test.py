@@ -125,6 +125,44 @@ async def test_dict_lookup_unchanged():
     assert await _find({"x": 1}, "y") == [("missing", {"x": 1})]
 
 
+@pytest.mark.parametrize("key", ["items", "keys", "values"])
+async def test_dict_lookup_uses_keys_only(key):
+    assert await _find({"count": 0}, key) == [("missing", {"count": 0})]
+    assert await _find({key: []}, key) == [("output", [])]
+
+
+@pytest.mark.parametrize(
+    "obj, key",
+    [
+        ('"abc"', "upper"),
+        (42, "bit_length"),
+        (3.5, "is_integer"),
+        (True, "bit_length"),
+    ],
+)
+async def test_scalar_method_names_are_missing_not_callables(obj, key):
+    assert await _find(obj, key) == [("missing", obj)]
+
+
+async def test_list_of_objects_skips_callable_attributes():
+    objs = [SimpleNamespace(value="a"), SimpleNamespace(value="b")]
+    assert await _find(objs, "__class__") == [("missing", objs)]
+
+
+async def test_object_lookup_reads_attribute_once():
+    class Changing:
+        def __init__(self, values):
+            self._values = iter(values)
+
+        @property
+        def value(self):
+            return next(self._values)
+
+    assert await _find(Changing([1, len]), "value") == [("output", 1)]
+    changing = Changing([len, 1])
+    assert await _find(changing, "value") == [("missing", changing)]
+
+
 async def test_object_lookup_unchanged():
     assert await _find(MockObject(value="!!", key="key"), "key") == [("output", "key")]
 
