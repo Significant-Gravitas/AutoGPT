@@ -1644,30 +1644,6 @@
     }
   },
   {
-    "name": "mcp_leadsquared",
-    "display_name": "LeadSquared",
-    "description": "Search and update leads, tasks, activities and opportunities in LeadSquared, and look up your team's users.",
-    "mcp_server": {
-      "documentation_url": "https://help.leadsquared.com/connect-leadsquared-crm-to-claude/",
-      "setup_instructions": "Choose the region your LeadSquared account is in. If you're not sure, look at the API host shown with your access keys in LeadSquared: in21 means India and us11 means the US. Accounts in LeadSquared's other regions can't connect here. Then sign in with your LeadSquared email and password. Your LeadSquared role decides what Otto can see and change. It can change many leads at once, and deleting an activity or an opportunity can't be undone.",
-      "connection_mode": "custom",
-      "auth_methods": [
-        "oauth"
-      ],
-      "server_url_options": [
-        {
-          "label": "India",
-          "url": "https://mcp-server.pulseai-in21.leadsquared.com/mcp/v1"
-        },
-        {
-          "label": "US",
-          "url": "https://mcp-server.pulseai-us11.leadsquared.com/mcp/v1"
-        }
-      ],
-      "icon_id": "leadsquared"
-    }
-  },
-  {
     "name": "mcp_lili",
     "display_name": "Lili",
     "description": "Review business checking balances, transactions, invoices, bills, statements and tax estimates.",
@@ -2276,21 +2252,6 @@
     }
   },
   {
-    "name": "mcp_refrens",
-    "display_name": "Refrens",
-    "description": "Create invoices, quotations and purchase orders, record payments and expenses, track stock and manage leads in Refrens.",
-    "mcp_server": {
-      "server_url": "https://mcp.refrens.com/api/mcp",
-      "documentation_url": "https://help.refrens.com/en/article/how-to-connect-and-use-refrens-mcp-with-chatgpt-and-claude-vsthoz/",
-      "setup_instructions": "Sign in to Refrens, pick the business to connect and choose what to allow. Leave out anything you don't want Otto to do, such as cancelling or deleting documents. Your role in that business also limits it. Depending on what you allow, Otto can email documents to your clients, record payments, post to your accounts and generate the government's e-invoice number (IRN) for an invoice. To change what's allowed later, disconnect and connect again.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "oauth"
-      ],
-      "icon_id": "refrens"
-    }
-  },
-  {
     "name": "mcp_runlayer",
     "display_name": "Runlayer",
     "description": "Discover and access tools through your organization's managed MCP catalog.",
@@ -2608,21 +2569,6 @@
         "oauth"
       ],
       "icon_id": "superme"
-    }
-  },
-  {
-    "name": "mcp_swipe",
-    "display_name": "Swipe",
-    "description": "Create GST invoices, quotations, e-way bills and expenses in Swipe, check payments and stock, and break down sales and tax.",
-    "mcp_server": {
-      "server_url": "https://app.getswipe.in/api/mcp/sse",
-      "documentation_url": "https://developers.getswipe.in/swipe-mcp",
-      "setup_instructions": "Sign in to Swipe with your email or Google account and choose the company to connect. Your first month is free for up to 1,000 calls. After that, a paid Swipe plan includes 100 calls a month and a free account gets 100 in total; for more you need a Swipe API plan. One question can use several calls. Invoices, e-way bills, customers and stock that Otto adds or changes are real records in your Swipe account.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "oauth"
-      ],
-      "icon_id": "swipe"
     }
   },
   {

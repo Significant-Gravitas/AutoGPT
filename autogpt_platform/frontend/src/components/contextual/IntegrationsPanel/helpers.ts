@@ -99,7 +99,6 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_intercom_eu", "Intercom (EU)"],
   ["mcp_launchdarkly", "LaunchDarkly"],
   ["mcp_lawnpro", "LawnPro"],
-  ["mcp_leadsquared", "LeadSquared"],
   ["mcp_marginedge", "MarginEdge"],
   ["mcp_monday", "monday.com"],
   ["mcp_msg91", "MSG91"],

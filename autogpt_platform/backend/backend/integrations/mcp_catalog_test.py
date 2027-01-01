@@ -682,13 +682,6 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
-            "mcp_leadsquared",
-            [
-                "https://mcp-server.pulseai-in21.leadsquared.com/mcp/v1",
-                "https://mcp-server.pulseai-us11.leadsquared.com/mcp/v1",
-            ],
-        ),
-        (
             "mcp_lawcus",
             [
                 "https://mcp.us.lawcus.com/mcp",
@@ -723,7 +716,6 @@ def test_every_regional_server_address_finds_its_service(name, urls):
     [
         ("mcp_apicbase", ["Europe", "Australia"]),
         ("mcp_vanta", ["US", "EU", "Australia"]),
-        ("mcp_leadsquared", ["India", "US"]),
     ],
 )
 def test_a_regional_service_asks_for_its_region(name, regions):
@@ -770,11 +762,8 @@ def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
         ("mcp_cashfree", "https://mcp.cashfree.com/mcp"),
         ("mcp_fleetx", "https://mcp.fleetx.io/mcp"),
         ("mcp_msg91", "https://mcp.msg91.com/mcp"),
-        ("mcp_refrens", "https://mcp.refrens.com/api/mcp"),
         ("mcp_salarybox", "https://mcp.salarybox.in/mcp"),
         ("mcp_shiprocket", "https://mcp.shiprocket.in/mcp"),
-        # Swipe documents this address as Streamable HTTP despite its path.
-        ("mcp_swipe", "https://app.getswipe.in/api/mcp/sse"),
     ],
 )
 def test_indian_services_sign_in_at_their_hosted_url(name, url):
@@ -1441,6 +1430,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_quo",
     "mcp_qwilr",
     "mcp_recruit_crm",
+    "mcp_salarybox",
     "mcp_samsara",
     "mcp_scalepad",
     "mcp_seekout",
@@ -1464,7 +1454,13 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_properly", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {
+    "mcp_dubsado",
+    "mcp_minut",
+    "mcp_properly",
+    "mcp_salarybox",
+    "mcp_wisk",
+}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
