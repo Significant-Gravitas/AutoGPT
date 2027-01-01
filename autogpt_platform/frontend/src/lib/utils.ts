@@ -90,6 +90,8 @@ export function beautifyString(name: string): string {
 
 const exceptionMap: Record<string, string> = {
   "Auto GPT": "AutoGPT",
+  "Serp Api": "SerpApi",
+  Serpapi: "SerpApi",
   Gpt: "GPT",
   Creds: "Credentials",
   Id: "ID",

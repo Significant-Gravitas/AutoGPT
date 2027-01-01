@@ -227,6 +227,8 @@
 * [Sam Gov Entities](block-integrations/sam_gov/entities.md)
 * [Sam Gov Opportunities](block-integrations/sam_gov/opportunities.md)
 * [Search](block-integrations/search.md)
+* [SerpApi Engine Search](block-integrations/serpapi/engine_search.md)
+* [SerpApi Search](block-integrations/serpapi/search.md)
 * [ShipStation Buy Label](block-integrations/shipstation/buy_label.md)
 * [ShipStation Fulfillments](block-integrations/shipstation/fulfillments.md)
 * [ShipStation Inventory](block-integrations/shipstation/inventory.md)

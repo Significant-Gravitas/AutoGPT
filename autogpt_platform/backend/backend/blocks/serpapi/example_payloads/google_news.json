@@ -1,0 +1,34 @@
+{
+  "search_metadata": {
+    "id": "6b31944c9bc9c92d28fe3b1c",
+    "status": "Success"
+  },
+  "news_results": [
+    {
+      "position": 1,
+      "title": "Your contributors are AI-first now. Is your project?",
+      "source": {
+        "name": "The GitHub Blog",
+        "icon": "https://encrypted-tbn1.gstatic.com/faviconV2?url=https://blog.github.com&client=NEWS_360&size=96&type=FAVICON&fallback_opts=TYPE,SIZE,URL",
+        "authors": [
+          "Andrea Griffiths"
+        ]
+      },
+      "link": "https://blog.github.com/open-source/maintainers/your-contributors-are-ai-first-now-is-your-project/",
+      "date": "08/12/2026, 07:00 AM, +0000 UTC"
+    },
+    {
+      "position": 2,
+      "title": "What is AutoGPT?",
+      "source": {
+        "name": "IBM",
+        "icon": "https://encrypted-tbn2.gstatic.com/faviconV2?url=https://www.ibm.com&client=NEWS_360&size=96&type=FAVICON&fallback_opts=TYPE,SIZE,URL",
+        "authors": [
+          "Ivan Belcic"
+        ]
+      },
+      "link": "https://www.ibm.com/think/topics/autogpt",
+      "date": "10/15/2024, 07:00 AM, +0000 UTC"
+    }
+  ]
+}

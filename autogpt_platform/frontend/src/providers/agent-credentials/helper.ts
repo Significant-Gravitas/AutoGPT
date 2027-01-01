@@ -32,6 +32,7 @@ export function toDisplayName(
     sam_gov: "SAM.gov",
     callrail: "CallRail",
     shipstation: "ShipStation",
+    serpapi: "SerpApi",
   };
 
   if (specialCases[provider]) {

@@ -64,6 +64,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   quickbooks: "QuickBooks",
   shipstation: "ShipStation",
   sam_gov: "SAM.gov",
+  serpapi: "SerpApi",
   twitter: "X",
   wordpress: "WordPress",
   xai: "xAI",

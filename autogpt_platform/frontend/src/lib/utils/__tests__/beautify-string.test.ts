@@ -25,6 +25,13 @@ describe("beautifyString", () => {
     expect(beautifyString("ShipStationBuyLabelBlock")).toBe(
       "ShipStation Buy Label Block",
     );
+    expect(beautifyString("SerpApiGoogleSearchBlock")).toBe(
+      "SerpApi Google Search Block",
+    );
+  });
+
+  it("keeps the brand name of a lowercase provider slug", () => {
+    expect(beautifyString("serpapi")).toBe("SerpApi");
   });
 
   it("splits ordinary camel case into words", () => {

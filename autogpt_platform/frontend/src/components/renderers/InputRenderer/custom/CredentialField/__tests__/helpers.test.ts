@@ -169,5 +169,6 @@ describe("toDisplayName", () => {
     expect(toDisplayName("callrail")).toBe("CallRail");
     expect(toDisplayName("shipstation")).toBe("ShipStation");
     expect(toDisplayName("google_maps")).toBe("Google Maps");
+    expect(toDisplayName("serpapi")).toBe("SerpApi");
   });
 });

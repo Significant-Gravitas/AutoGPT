@@ -230,6 +230,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [SerpApi Engine Search](block-integrations/serpapi/engine_search.md#serpapi-engine-search) | Runs a search on any SerpApi engine, such as Google News, Shopping, Jobs, Scholar, YouTube or Amazon, and returns its JSON |
 | [ShipStation Buy Label](block-integrations/shipstation/buy_label.md#shipstation-buy-label) | Buy the shipping label for a shipment in ShipStation |
 | [ShipStation Compare Rates](block-integrations/shipstation/rates.md#shipstation-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
 | [ShipStation Estimate Rates](block-integrations/shipstation/rates.md#shipstation-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
@@ -431,6 +432,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Search Organizations](block-integrations/apollo/organization.md#search-organizations) | Search for organizations in Apollo |
 | [Search People](block-integrations/apollo/people.md#search-people) | Search for people in Apollo |
 | [Search The Web](block-integrations/jina/search.md#search-the-web) | This block searches the internet for the given search query |
+| [SerpApi Google Search](block-integrations/serpapi/search.md#serpapi-google-search) | Searches Google with SerpApi and returns the ranked organic results and Google's direct answer |
 | [Tavily Crawl](block-integrations/tavily/crawl.md#tavily-crawl) | Crawls a website with Tavily, following links from the root URL and extracting page content |
 | [Tavily Extract](block-integrations/tavily/extract.md#tavily-extract) | Extracts page content from one or more URLs using Tavily, optimized for LLM consumption |
 | [Tavily Map](block-integrations/tavily/map.md#tavily-map) | Maps a website's structure with Tavily, discovering its URLs without extracting content |

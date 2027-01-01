@@ -50,6 +50,7 @@ from backend.util.text import split_camelcase
         ("CallRailFindCallsBlock", "CallRail Find Calls Block"),
         ("ShipStationBuyLabelBlock", "ShipStation Buy Label Block"),
         ("HousecallProCreateJobBlock", "Housecall Pro Create Job Block"),
+        ("SerpApiGoogleSearchBlock", "SerpApi Google Search Block"),
     ],
 )
 def test_split_camelcase(input_text: str, expected: str):

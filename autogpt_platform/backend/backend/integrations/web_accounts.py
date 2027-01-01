@@ -25,6 +25,7 @@ WAYS_TO_THE_WEB = frozenset(
         "jina",
         "parallel",
         "screenshotone",
+        "serpapi",
         "stagehand",
         "tavily",
         "treg",

@@ -759,6 +759,7 @@ _CAMELCASE_EXCEPTIONS: dict[str, str] = {
     "Tik Tok": "TikTok",
     "All Quiet": "AllQuiet",
     "Any Search": "AnySearch",
+    "Serp Api": "SerpApi",
     "Hey Gen": "HeyGen",
     "Call Rail": "CallRail",
     "Ship Station": "ShipStation",

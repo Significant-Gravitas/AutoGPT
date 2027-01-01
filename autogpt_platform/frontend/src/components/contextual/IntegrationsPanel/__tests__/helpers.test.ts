@@ -57,6 +57,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("callrail")).toBe("CallRail");
     expect(formatProviderName("shipstation")).toBe("ShipStation");
     expect(formatProviderName("xai")).toBe("xAI");
+    expect(formatProviderName("serpapi")).toBe("SerpApi");
   });
 
   test("title-cases unknown snake_case slugs", () => {
