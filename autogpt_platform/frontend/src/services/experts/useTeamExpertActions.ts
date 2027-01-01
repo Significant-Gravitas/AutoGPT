@@ -9,7 +9,10 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { invalidateTeamExpert } from "./invalidate-team-experts";
+import {
+  forgetFiredTeamExpert,
+  invalidateTeamExpert,
+} from "./invalidate-team-experts";
 
 interface Options {
   /** Its own page has nothing left to show then. */
@@ -60,13 +63,14 @@ export function useTeamExpertActions(
     mutation: {
       ...fire.mutation,
       // Here, not where it is called: these run even when the page was replaced
-      // meanwhile. Its own page is left at once; a list first reads itself anew.
+      // meanwhile.
       onSuccess: () => {
-        if (onFired) finishFiring();
+        finishFiring();
+        forgetFiredTeamExpert(queryClient, expert);
       },
-      onSettled: async (_, error) => {
-        await fire.mutation.onSettled();
-        if (!error && !onFired) finishFiring();
+      // The lists are read again, and nobody waits for it.
+      onSettled: () => {
+        void fire.mutation.onSettled();
       },
     },
   });

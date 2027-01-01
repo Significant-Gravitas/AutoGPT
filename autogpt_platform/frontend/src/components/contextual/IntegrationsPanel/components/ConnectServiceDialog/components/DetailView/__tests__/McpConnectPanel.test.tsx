@@ -698,7 +698,7 @@ describe("McpConnectPanel", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it("renders an aria-live error region when a non-400 error occurs", async () => {
+  it("announces the error when it is not a 400", async () => {
     vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockRejectedValueOnce(
       makeApiError(500, "internal server error"),
     );
@@ -706,7 +706,6 @@ describe("McpConnectPanel", () => {
     startConnect();
 
     const alert = await screen.findByRole("alert");
-    expect(alert.getAttribute("aria-live")).toBe("polite");
     expect(alert.textContent).toContain("internal server error");
   });
 

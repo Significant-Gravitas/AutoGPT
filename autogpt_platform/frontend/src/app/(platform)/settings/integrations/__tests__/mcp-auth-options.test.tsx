@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { server } from "@/mocks/mock-server";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
 import { openOAuthPopup } from "@/lib/oauth-popup";
 import {
   fireEvent,
@@ -98,7 +99,7 @@ describe("MCP preset access options", () => {
       }),
     );
     vi.mocked(openOAuthPopup).mockImplementation(() => ({
-      promise: Promise.reject(new Error("Vendor rejected this sign-in")),
+      promise: Promise.reject(new OAuthCallbackError("refused", null)),
       cleanup: { abort: vi.fn(), signal: new AbortController().signal },
       popupBlocked: false,
       fallbackBlocked: false,
@@ -129,7 +130,7 @@ describe("MCP preset access options", () => {
       }),
     );
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
-      "Vendor rejected this sign-in",
+      "Parallel refused the sign-in. Nothing changed. Try again, or sign in with another account.",
     );
     fireEvent.mouseDown(
       within(dialog).getByRole("tab", { name: /^api token$/i }),
