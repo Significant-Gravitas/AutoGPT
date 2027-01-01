@@ -12,7 +12,9 @@ from backend.api.features.experts.team_expert_writes import (
     changing_team_experts,
 )
 from backend.api.features.experts.workflow_once import (
+    CHANGED_MEANWHILE,
     Attached,
+    entry_to_attach,
     find_workflow,
     there_already,
 )
@@ -21,7 +23,7 @@ from backend.api.features.library._add_to_library import (
     resolve_store_version_for_library,
 )
 from backend.data.tenancy import lock_agent_graph_shared
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError
 
 
 async def add_marketplace_workflow(
@@ -136,7 +138,13 @@ async def _install(
     schedule_cron: str | None = None,
 ) -> Attached:
     """Record *entry* on the expert. The caller holds the team's expert lock, and
-    found that the expert doesn't have the workflow."""
+    found that the expert doesn't have the workflow.
+
+    Raises:
+        ConflictError: the entry was deleted meanwhile, or gave way to another.
+    """
+    if await entry_to_attach(change.tx, entry.id) is None:
+        raise ConflictError(CHANGED_MEANWHILE)
     if store_listing_version_id is not None:
         # An install of this listing whose entry is gone names no workflow,
         # and its key would refuse the new one.

@@ -300,7 +300,7 @@ async def entry_experts_keep(
 ) -> ExpertsEntry | None:
     """What stays of *entries* for one workflow, when they become one, for the team's
     experts that have some of them: the settings of the first that an expert has, asking
-    first if any that an expert has does, and shown in the library if any of those is.
+    first if any that an expert has does, and in the library's sight if any of those is.
     None when no expert has one of them."""
     rows = await ExpertWorkflow.prisma(tx).find_many(
         where={
@@ -314,11 +314,12 @@ async def entry_experts_keep(
         return None
     settings = [parse_settings(entry.settings) for entry in theirs]
     asks = any(each.human_in_the_loop_safe_mode for each in settings)
+    in_sight = any(not entry.isArchived and not entry.isHidden for entry in theirs)
     return ExpertsEntry(
         settings=settings[0].model_copy(update={"human_in_the_loop_safe_mode": asks}),
         fields={
-            "isArchived": all(entry.isArchived for entry in theirs),
-            "isHidden": all(entry.isHidden for entry in theirs),
+            "isArchived": not in_sight and theirs[0].isArchived,
+            "isHidden": not in_sight and theirs[0].isHidden,
             "isFavorite": any(entry.isFavorite for entry in theirs),
             "useGraphIsActiveVersion": theirs[0].useGraphIsActiveVersion,
         },

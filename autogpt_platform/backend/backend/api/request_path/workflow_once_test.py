@@ -366,6 +366,68 @@ async def test_more_installs_at_once_than_the_pool_has_connections(
         assert len(await owner.has()) == 1
 
 
+@pytest.mark.parametrize("times", [1, 2])
+async def test_an_entry_that_gives_way_before_the_expert_has_it(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    kind: str,
+    times: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The library has the next version in an entry of its own, and that one moves to
+    the version being installed, and so takes the new entry's place. A person's install
+    then finds that one. When it happens again, and for a team's, whose lock says who is
+    next, it is refused: nothing is on the expert, and asking again does it."""
+    owner = await _owner(scene, kind)
+    entry = await _entry_of(owner, api, scene)
+    await db.expertworkflow.delete_many(where={"expertId": owner.expert_id})
+    await _next_version(scene.listing_id)
+    where, name = (
+        (library_db, "add_store_agent_to_library")
+        if kind == "a person's own"
+        else (shared_entries, "keep_listing_for_team")
+    )
+    write, happened = getattr(where, name), list[str]()
+
+    async def written(*args: Any, **asked: Any) -> Any:
+        found = await write(*args, **asked)
+        if len(happened) < times:
+            other = await _entry_like(entry, version=2)
+            happened.append(other)
+            moved = await api.patch(
+                f"/api/library/agents/{other}",
+                json={"graph_version": 1},
+                headers=owner.headers,
+            )
+            assert moved.status_code == 200, moved.text
+        return found
+
+    monkeypatch.setattr(where, name, written)
+
+    async def asks() -> httpx.Response:
+        return await api.post(
+            f"{owner.path}/workflows",
+            json={"store_listing_version_id": scene.listing_id},
+            headers=owner.headers,
+        )
+
+    answer = await asks()
+
+    assert happened
+    if kind == "a person's own" and times == 1:
+        assert answer.status_code == 200, answer.text
+    else:
+        assert answer.status_code == 409, answer.text
+        assert "Try again" in answer.json()["detail"]
+        assert await db.expertworkflow.count(where={"expertId": owner.expert_id}) == 0
+        monkeypatch.setattr(where, name, write)
+        assert (await asks()).status_code == 200
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}
+    )
+    assert row.libraryAgentId == happened[-1]
+
+
 async def test_a_listing_withdrawn_since_returns_the_one_there(
     api: httpx.AsyncClient, scene: Scene, kind: str
 ) -> None:

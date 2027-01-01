@@ -225,6 +225,23 @@ async def test_when_experts_have_both_it_stays_shown_if_either_was(
     assert (entry.isArchived, entry.isHidden, entry.isFavorite) == (False, False, True)
 
 
+async def test_when_experts_have_both_and_neither_is_in_sight_it_stays_out_of_it(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """One is archived and the other hidden."""
+    first, second = await _entry(scene, 1, asks=True), await _entry(scene, 2, asks=True)
+    await _expert(scene, first)
+    await _expert(scene, second)
+    await db.libraryagent.update(where={"id": first}, data={"isArchived": True})
+    await db.libraryagent.update(where={"id": second}, data={"isHidden": True})
+
+    moved = await _patch(api, scene, scene.admin, second, graph_version=1)
+
+    assert moved.status_code == 200, moved.text
+    [entry] = await _entries(scene)
+    assert entry.isArchived or entry.isHidden
+
+
 async def test_a_member_still_saves_the_workflow_that_an_expert_has(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
