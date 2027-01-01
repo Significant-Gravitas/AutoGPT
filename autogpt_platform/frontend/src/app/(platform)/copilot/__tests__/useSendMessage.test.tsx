@@ -6,7 +6,6 @@ import {
   type ExpertKickoffMetadata,
 } from "../expertKickoff";
 import { useReturnedMessagesStore } from "../returnedMessages";
-import { useCopilotUIStore } from "../store";
 import { useSendMessage } from "../useSendMessage";
 import {
   MAX_ATTACHMENTS,

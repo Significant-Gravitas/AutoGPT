@@ -17,7 +17,6 @@ import {
 import { SESSION_COMPOSER_ID } from "../components/SendAtReset/helpers";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { returnMessage, useReturnedMessagesStore } from "../returnedMessages";
-import { useCopilotUIStore } from "../store";
 import { getTurnRuntime } from "../stream/turnRuntime";
 import {
   renderHost,
