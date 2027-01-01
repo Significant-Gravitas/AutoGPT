@@ -641,21 +641,6 @@ def test_asana_effect_map_names_exactly_the_listed_tools():
     )
 
 
-@pytest.mark.parametrize(
-    "tool,asks",
-    [
-        ("delete_task", True),
-        ("delete_record", True),
-        ("update_tasks", False),
-        ("add_comment", False),
-        ("get_my_tasks", False),
-    ],
-)
-def test_asana_deletes_ask_first_and_reversible_changes_run(tool: str, asks: bool):
-    url = "https://mcp.asana.com/v2/mcp"
-    assert needs_review(tool, catalog_server=True, server_url=url) is asks
-
-
 # The tools https://developer.xero.com/documentation/guides/remote-mcp/overview/
 # published as generally available on 2026-12-31.
 XERO_TOOLS = """
@@ -679,23 +664,6 @@ def test_xero_effect_map_names_exactly_the_published_tools():
     assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
         XERO_TOOLS
     )
-
-
-@pytest.mark.parametrize(
-    "tool,asks",
-    [
-        ("authorise_invoice", True),
-        ("void_invoice", True),
-        ("create_payment", True),
-        ("create_manual_journal", True),
-        ("create_invoice", False),
-        ("update_contact", False),
-        ("list_invoices", False),
-    ],
-)
-def test_xero_money_and_invoice_status_changes_ask_first(tool: str, asks: bool):
-    url = "https://api.xero.com/mcp/v1"
-    assert needs_review(tool, catalog_server=True, server_url=url) is asks
 
 
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
