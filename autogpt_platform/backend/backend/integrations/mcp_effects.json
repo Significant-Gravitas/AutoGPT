@@ -8313,14 +8313,14 @@
       "canvas_remove_file_collaborator",
       "create_new_file_with_markdown",
       "hub_create_file_from_content",
-      "in_meeting_control",
-      "meeting_create",
-      "meeting_update"
+      "in_meeting_control"
     ],
     "irreversible": [
       "canvas_add_file_collaborators",
       "capabilities_invoke_write",
-      "meeting_delete"
+      "meeting_create",
+      "meeting_delete",
+      "meeting_update"
     ]
   }
 }
