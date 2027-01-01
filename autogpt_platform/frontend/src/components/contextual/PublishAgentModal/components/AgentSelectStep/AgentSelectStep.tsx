@@ -61,7 +61,7 @@ export function AgentSelectStep({
     orgName,
     isLoading,
     isFetching,
-    error,
+    hasFailed,
     selectedAgentId,
     page,
     totalPages,
@@ -82,7 +82,7 @@ export function AgentSelectStep({
 
   const shouldReduceMotion = useReducedMotion();
 
-  if (error) {
+  if (hasFailed) {
     return (
       <div className="mx-auto flex w-full flex-col">
         <StepHeader

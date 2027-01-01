@@ -13,6 +13,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useOpenPlace } from "./useOpenPlace";
 
 export interface Agent {
   name: string;
@@ -73,14 +74,6 @@ export function useAgentSelectStep({
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
-  const openOrg = useOrgTeamStore((state) =>
-    state.orgs.find((org) => org.id === state.activeOrgID),
-  );
-  // Until the list of organizations is in, whose place this is isn't known.
-  const isOrgUnknown = useOrgTeamStore(
-    (state) =>
-      state.activeOrgID !== null && !state.isLoaded && openOrg === undefined,
-  );
 
   React.useEffect(() => {
     setPage(1);
@@ -156,6 +149,10 @@ export function useAgentSelectStep({
   const totalPages = agentsData?.pagination?.total_pages ?? 0;
   const totalItems = agentsData?.pagination?.total_items ?? 0;
 
+  // What an empty list says depends on whose place is open.
+  const isEmpty = agentsData?.pagination?.total_items === 0 && !debouncedSearch;
+  const openPlace = useOpenPlace(isEmpty);
+
   function handleAgentClick(_: string, agentId: string, agentVersion: number) {
     const clicked = myAgents.find((a) => a.id === agentId) ?? null;
     setSelectedAgentId(agentId);
@@ -196,14 +193,12 @@ export function useAgentSelectStep({
   return {
     myAgents,
     // The list waits for the workspace, and a query that waits reports it
-    // isn't loading: "no workflows yet" would show before it was asked. What an
-    // empty one says depends on the organization.
-    isLoading:
-      isLoading || !isTenantReady || (totalItems === 0 && isOrgUnknown),
+    // isn't loading: "no workflows yet" would show before it was asked.
+    isLoading: isLoading || !isTenantReady || (isEmpty && openPlace.isUnknown),
     /** The open organization's; null in the person's own account. */
-    orgName: openOrg && !openOrg.isPersonal ? openOrg.name : null,
+    orgName: openPlace.orgName,
     isFetching,
-    error,
+    hasFailed: Boolean(error) || (isEmpty && openPlace.hasFailed),
     selectedAgentId,
     page,
     totalPages,
