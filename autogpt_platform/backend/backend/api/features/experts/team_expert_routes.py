@@ -58,6 +58,8 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
+    TeamExpertRoutineNotice,
+    TeamExpertRoutineNoticeRequest,
     TeamExpertRoutineSwitchedOn,
     TeamExpertWorkflowAdded,
 )
@@ -371,6 +373,28 @@ async def add_team_expert_routine(
     """It starts switched off."""
     return await team_expert_routines.add_team_routine(
         user_id, org_id, ws_id, expert_id, request, routine_id=str(uuid.uuid4())
+    )
+
+
+@router.post(
+    "/{expert_id}/routines/notice",
+    summary="Read what switching a team expert's routine on would mean",
+    operation_id="preview_team_expert_routine_notice",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={400: {"description": "The expert doesn't have such a connection"}},
+)
+async def preview_team_expert_routine_notice(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: TeamExpertRoutineNoticeRequest,
+    user_id: Caller,
+) -> TeamExpertRoutineNotice:
+    """The notice that switching it on answers with, for the connections and
+    instructions named, before anybody agrees to it. Changes nothing. For whoever may
+    switch it on."""
+    return await team_expert_routines.team_routine_notice(
+        user_id, org_id, ws_id, expert_id, request
     )
 
 

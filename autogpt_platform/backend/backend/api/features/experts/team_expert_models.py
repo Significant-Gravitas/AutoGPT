@@ -417,6 +417,17 @@ class GiveTeamExpertConnectionRequest(BaseModel):
 LATEST = timedelta(hours=6)
 
 
+class RoutineNoticePart(BaseModel):
+    about: Literal[
+        "usage", "readers", "connections", "crossing", "workflows", "addresses"
+    ] = Field(
+        description="Whose usage it runs on; who can read its runs; which connections "
+        "they use; with a connection, how what they read can go on; what a workflow "
+        "may do, if the expert has any; and the addresses its instructions name, if any."
+    )
+    text: str = Field(description="Whole sentences, to show as they are.")
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -473,6 +484,9 @@ class TeamExpertRoutine(BaseModel):
         default=None,
         description="What whoever switches it on, or takes it over, should know first, "
         "in the list and for those who can.",
+    )
+    notice_parts: list[RoutineNoticePart] | None = Field(
+        default=None, description="The same in parts, in the order to show them."
     )
 
     @staticmethod
@@ -535,6 +549,9 @@ class TeamExpertRoutineChanged(BaseModel):
         description="Whose usage it runs on and who can read its runs, where the change "
         "made the caller responsible for it."
     )
+    notice_parts: list[RoutineNoticePart] | None = Field(
+        default=None, description="The same in parts, in the order to show them."
+    )
 
 
 class TeamExpertRoutineSwitchedOn(BaseModel):
@@ -543,14 +560,22 @@ class TeamExpertRoutineSwitchedOn(BaseModel):
         description="Whose usage it runs on, who can read its runs and which connections "
         "they use, to show whoever switched it on."
     )
+    notice_parts: list[RoutineNoticePart] | None = Field(
+        default=None,
+        description="The same in parts, in the order to show them. Null for one that "
+        "only got a new title and goes on as it was.",
+    )
+
+
+ConnectionIds = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=128)]],
+    Field(max_length=100),
+]
 
 
 class SwitchTeamExpertRoutineOnRequest(BaseModel):
-    connection_ids: (
-        list[Annotated[str, StringConstraints(min_length=1, max_length=128)]] | None
-    ) = Field(
+    connection_ids: ConnectionIds | None = Field(
         default=None,
-        max_length=100,
         description="Which of the expert's connections its runs may use, replacing "
         "those it had. Left out, it keeps them; a new routine has none.",
     )
@@ -564,6 +589,36 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         default=None,
         description="A new time for one that runs once, which it needs once its own "
         "has passed. Refused for one that repeats.",
+    )
+
+
+class TeamExpertRoutineNoticeRequest(BaseModel):
+    """A routine as somebody is about to switch it on."""
+
+    routine_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="The routine to switch on or change. Left out for a new one.",
+    )
+    connection_ids: ConnectionIds | None = Field(
+        default=None,
+        description="Which of the expert's connections its runs would use. Left out, "
+        "those it has; a new routine has none.",
+    )
+    prompt: RoutinePrompt | None = Field(
+        default=None,
+        description="Its instructions, if new. Left out, those it has.",
+    )
+
+
+class TeamExpertRoutineNotice(BaseModel):
+    notice: str = Field(
+        description="What switching it on like this would tell the caller: whose usage "
+        "it runs on, who can read its runs and which connections they use."
+    )
+    parts: list[RoutineNoticePart] = Field(
+        description="The same in parts, in the order to show them, each on a line of "
+        "its own."
     )
 
 

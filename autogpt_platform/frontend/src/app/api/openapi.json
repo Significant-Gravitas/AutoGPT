@@ -19907,6 +19907,73 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/notice": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Read what switching a team expert's routine on would mean",
+        "description": "The notice that switching it on answers with, for the connections and\ninstructions named, before anybody agrees to it. Changes nothing. For whoever may\nswitch it on.",
+        "operationId": "preview_team_expert_routine_notice",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertRoutineNoticeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineNotice"
+                }
+              }
+            }
+          },
+          "400": { "description": "The expert doesn't have such a connection" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}": {
       "delete": {
         "tags": ["v2", "orgs", "experts"],
@@ -46182,6 +46249,31 @@
         "required": ["store_listing_version_id", "is_approved", "comments"],
         "title": "ReviewSubmissionRequest"
       },
+      "RoutineNoticePart": {
+        "properties": {
+          "about": {
+            "type": "string",
+            "enum": [
+              "usage",
+              "readers",
+              "connections",
+              "crossing",
+              "workflows",
+              "addresses"
+            ],
+            "title": "About",
+            "description": "Whose usage it runs on; who can read its runs; which connections they use; with a connection, how what they read can go on; what a workflow may do, if the expert has any; and the addresses its instructions name, if any."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Whole sentences, to show as they are."
+          }
+        },
+        "type": "object",
+        "required": ["about", "text"],
+        "title": "RoutineNoticePart"
+      },
       "RoutineRun": {
         "properties": {
           "turn_id": { "type": "string", "title": "Turn Id" },
@@ -50197,6 +50289,17 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Notice",
             "description": "What whoever switches it on, or takes it over, should know first, in the list and for those who can."
+          },
+          "notice_parts": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Notice Parts",
+            "description": "The same in parts, in the order to show them."
           }
         },
         "type": "object",
@@ -50225,6 +50328,17 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Notice",
             "description": "Whose usage it runs on and who can read its runs, where the change made the caller responsible for it."
+          },
+          "notice_parts": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Notice Parts",
+            "description": "The same in parts, in the order to show them."
           }
         },
         "type": "object",
@@ -50246,6 +50360,59 @@
         "required": ["routines", "permissions"],
         "title": "TeamExpertRoutineList"
       },
+      "TeamExpertRoutineNotice": {
+        "properties": {
+          "notice": {
+            "type": "string",
+            "title": "Notice",
+            "description": "What switching it on like this would tell the caller: whose usage it runs on, who can read its runs and which connections they use."
+          },
+          "parts": {
+            "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+            "type": "array",
+            "title": "Parts",
+            "description": "The same in parts, in the order to show them, each on a line of its own."
+          }
+        },
+        "type": "object",
+        "required": ["notice", "parts"],
+        "title": "TeamExpertRoutineNotice"
+      },
+      "TeamExpertRoutineNoticeRequest": {
+        "properties": {
+          "routine_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128 },
+              { "type": "null" }
+            ],
+            "title": "Routine Id",
+            "description": "The routine to switch on or change. Left out for a new one."
+          },
+          "connection_ids": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 128, "minLength": 1 },
+                "type": "array",
+                "maxItems": 100
+              },
+              { "type": "null" }
+            ],
+            "title": "Connection Ids",
+            "description": "Which of the expert's connections its runs would use. Left out, those it has; a new routine has none."
+          },
+          "prompt": {
+            "anyOf": [
+              { "type": "string", "maxLength": 20000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Prompt",
+            "description": "Its instructions, if new. Left out, those it has."
+          }
+        },
+        "type": "object",
+        "title": "TeamExpertRoutineNoticeRequest",
+        "description": "A routine as somebody is about to switch it on."
+      },
       "TeamExpertRoutineSwitchedOn": {
         "properties": {
           "routine": { "$ref": "#/components/schemas/TeamExpertRoutine" },
@@ -50253,6 +50420,17 @@
             "type": "string",
             "title": "Notice",
             "description": "Whose usage it runs on, who can read its runs and which connections they use, to show whoever switched it on."
+          },
+          "notice_parts": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Notice Parts",
+            "description": "The same in parts, in the order to show them. Null for one that only got a new title and goes on as it was."
           }
         },
         "type": "object",

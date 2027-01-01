@@ -95,7 +95,9 @@ _READS_ROWS = {
     "cli/rotate_key.py",
     "data/org_migration.py",
     "data/user.py",
-    # Asks for none itself: it reads the ones the files here hand it.
+    # Ask for none themselves: they read the ones they are handed, for the names in
+    # what somebody agrees to and for a token.
+    "api/features/experts/routine_notice.py",
     "data/saved_credentials.py",
 }
 

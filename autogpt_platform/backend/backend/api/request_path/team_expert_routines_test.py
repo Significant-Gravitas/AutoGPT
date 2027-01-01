@@ -325,6 +325,7 @@ async def test_what_each_person_may_do_with_its_routines(
     calls: dict[str, tuple[str, str, dict[str, Any] | None]] = {
         "list": ("GET", "", None),
         "add": ("POST", "", DIGEST),
+        "notice": ("POST", "/notice", {"routine_id": routine_id}),
         "change": ("PATCH", f"/{routine_id}", {"title": "Other"}),
         "on": ("POST", f"/{routine_id}/enable", None),
         "off": ("POST", f"/{routine_id}/disable", None),
@@ -621,7 +622,13 @@ async def test_the_organizations_plan_decides_what_starts_work(
 
     added = await _add(api, scene, expert_id)
     switched = await _switch(api, scene, expert_id, routine_id, "enable")
+    noticed = await api.post(
+        _path(scene, expert_id, "/notice"),
+        json={"routine_id": routine_id},
+        headers=scene.headers(scene.lead),
+    )
     assert (added.status_code, switched.status_code) == (402, 402)
+    assert noticed.status_code == 402
     changed = await _change(api, scene, expert_id, routine_id, {"title": "Ours"})
     off = await _switch(api, scene, expert_id, routine_id, "disable")
     removed = await api.delete(
