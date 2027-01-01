@@ -171,18 +171,28 @@ async def test_context_retry_for_a_model_that_keeps_its_cap(max_tokens: int | No
     assert data.max_tokens == max(1, int(expected[-1] * 0.85))
 
 
-async def test_context_retry_shrinks_a_floor_the_window_clamped():
-    # Only 300 tokens are left beside the prompt, so the floor goes out at 300,
-    # and each retry must still send less than the one before.
+@pytest.mark.parametrize(
+    ("max_tokens", "room", "sent"),
+    [
+        (16, 300, [300, 255, 216, 183, 155]),
+        (512, 300, [300, 255, 216, 183, 155]),
+        (4096, 1000, [1000, 850, 722, 613, 521]),
+    ],
+)
+async def test_context_retry_shrinks_a_cap_the_window_clamped(
+    max_tokens: int, room: int, sent: list[int]
+):
+    # Only ``room`` tokens are left beside the prompt, so the first attempt goes
+    # out at that, and each retry must still send less than the one before.
     model = LLMModel.CLAUDE_5_5_OPUS
     with patch.object(
-        llm, "estimate_token_count", return_value=model.context_window - 300
+        llm, "estimate_token_count", return_value=model.context_window - room
     ):
         _, _, requests, _ = await _run_error(
-            400, _CONTEXT_EXCEEDED, model, max_tokens=16, retry=5
+            400, _CONTEXT_EXCEEDED, model, max_tokens=max_tokens, retry=5
         )
 
-    assert [r["max_tokens"] for r in requests] == [300, 255, 216, 183, 155]
+    assert [r["max_tokens"] for r in requests] == sent
 
 
 async def test_model_failure_preserves_spend_from_an_earlier_attempt():
