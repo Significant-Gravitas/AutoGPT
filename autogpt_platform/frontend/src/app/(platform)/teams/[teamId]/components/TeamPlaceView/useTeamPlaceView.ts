@@ -1,10 +1,12 @@
 "use client";
 
+import { useRouter, useSearchParams } from "next/navigation";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { useState } from "react";
 
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
+import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
 import { useTeamRights } from "../../../useTeamRights";
 import { TEAM_TABS, isTeamUnavailable } from "../../helpers";
@@ -31,17 +33,26 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isMember = team?.is_member === true;
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
+  const { isClosed: areExpertsClosed, isLoading: areExpertsLoading } =
+    useTeamExperts(isMember ? orgID : null, teamID);
   const { canChange } = useTeamRights(orgID);
-
-  const [isEditing, setIsEditing] = useState(false);
+  const router = useRouter();
+  const search = useSearchParams().toString();
+  const [dialog, setDialog] = useState<
+    "settings" | "add-people" | "leave" | null
+  >(null);
 
   useRecordTeamUse({ orgID, teamID, isMember });
 
   return {
     team,
     isMember,
-    tab,
+    tab: areExpertsClosed && tab === "experts" ? "chats" : tab,
     setTab,
+    // Not before it is known, or it goes again in front of whoever has none.
+    // A link that opens it has it at once.
+    hasExpertsTab:
+      !areExpertsClosed && (!areExpertsLoading || tab === "experts"),
     isLoading: teamQuery.isLoading,
     isUnavailable,
     // Once it has been read, a failed read in the background takes nothing
@@ -49,7 +60,10 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     isError: teamQuery.isError && !isUnavailable && !team,
     refetch: teamQuery.refetch,
     canChange: team !== null && canChange(team),
-    isEditing,
-    setIsEditing,
+    dialog,
+    setDialog,
+    handleLeft: () => router.push("/teams"),
+    /** What the address opens in the team, the Members tab say. */
+    within: search ? `?${search}` : "",
   };
 }

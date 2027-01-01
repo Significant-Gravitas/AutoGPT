@@ -191,6 +191,30 @@ async def test_a_search_is_for_the_name_or_the_owners_address_as_typed(
         assert (await _search(shop, name_or_email=pattern))["total"] == 0
 
 
+async def test_an_owner_who_is_not_active_is_not_its_owner_here(
+    shop: Shop, customers: Customers
+) -> None:
+    """As in the organization's own record. It stays in the list by its name."""
+    org_id = customers.ids["Next year"]
+    (listed,) = (await _search(shop, name_or_email=f"Next year {customers.word}"))[
+        "plans"
+    ]
+    email = listed["owner_email"]
+    assert _names(await _search(shop, name_or_email=email)) == ["Next year"]
+
+    await prisma.orgmember.update_many(
+        where={"orgId": org_id, "isOwner": True}, data={"status": "SUSPENDED"}
+    )
+
+    (listed,) = (await _search(shop, name_or_email=f"Next year {customers.word}"))[
+        "plans"
+    ]
+    record = await shop.send(shop.staff, "GET", f"/api/admin/org-plans/orgs/{org_id}")
+    for seen in (listed, record.json()):
+        assert (seen["owner_user_id"], seen["owner_email"]) == (None, None)
+    assert _names(await _search(shop, name_or_email=email)) == []
+
+
 async def test_a_search_no_text_can_hold_is_refused(shop: Shop) -> None:
     refused = await shop.send(
         shop.staff, "POST", URL, json={"name_or_email": "maya\x00bakery"}

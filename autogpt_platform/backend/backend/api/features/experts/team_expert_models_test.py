@@ -48,7 +48,10 @@ _ITS_OWN = {
     "created_by_user_id",
     # A person is responsible for the routines of an expert of their own.
     "needs_someone_responsible",
+    "pause",
     "paused_at",
+    # A person's own is changed by that person alone.
+    "soul_version",
 }
 
 

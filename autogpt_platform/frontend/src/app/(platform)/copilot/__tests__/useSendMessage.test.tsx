@@ -1,6 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCopilotStreamStore } from "../copilotStreamStore";
+import {
+  buildKickoffMessage,
+  type ExpertKickoffMetadata,
+} from "../expertKickoff";
 import { useCopilotUIStore } from "../store";
 import { useSendMessage } from "../useSendMessage";
 import {
@@ -399,6 +403,7 @@ describe("useSendMessage first send failing after the session exists", () => {
     text: string,
     files: File[],
     workspaceFiles?: WorkspaceAttachment[],
+    metadata?: ExpertKickoffMetadata,
   ) {
     const newChat = renderSendMessage(null);
     newChat.createSession.mockImplementation(async () => {
@@ -409,7 +414,12 @@ describe("useSendMessage first send failing after the session exists", () => {
     });
 
     await act(async () => {
-      await newChat.result.current.onSend(text, files, workspaceFiles);
+      await newChat.result.current.onSend(
+        text,
+        files,
+        workspaceFiles,
+        metadata,
+      );
     });
     newChat.unmount();
 
@@ -467,6 +477,21 @@ describe("useSendMessage first send failing after the session exists", () => {
       ]),
     );
     expect(useCopilotUIStore.getState().initialPrompt).toBe("compare");
+  });
+
+  it("never puts an expert's opening message in the composer", async () => {
+    const { text, metadata } = buildKickoffMessage(
+      "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    );
+    const created = await startFirstSend(text, [], undefined, metadata);
+    await waitFor(() => expect(created.sendMessage).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      created.stream.reject(new Error("stream died"));
+    });
+
+    expect(useCopilotUIStore.getState().initialPrompt).toBeNull();
+    expect(toastMock).not.toHaveBeenCalled();
   });
 });
 

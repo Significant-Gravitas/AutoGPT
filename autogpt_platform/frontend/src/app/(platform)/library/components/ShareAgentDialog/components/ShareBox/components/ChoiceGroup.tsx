@@ -3,13 +3,16 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { isKey } from "@/lib/keyboard";
 
 interface Props {
-  "aria-labelledby": string;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+  /** Picking one does something at once: the arrow keys then only move. */
+  actsAtOnce?: boolean;
   children: ReactNode;
 }
 
 /** A bordered set of `TeamChoice`s, of which one is picked. The arrow keys
  *  pick the next one, so only the picked one is a stop for Tab. */
-export function ChoiceGroup({ children, ...props }: Props) {
+export function ChoiceGroup({ actsAtOnce = false, children, ...props }: Props) {
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const step = isKey(event, "ArrowDown", "ArrowRight")
       ? 1
@@ -25,7 +28,7 @@ export function ChoiceGroup({ children, ...props }: Props) {
     event.preventDefault();
     const next = choices[(current + step + choices.length) % choices.length];
     next.focus();
-    next.click();
+    if (!actsAtOnce) next.click();
   }
 
   return (

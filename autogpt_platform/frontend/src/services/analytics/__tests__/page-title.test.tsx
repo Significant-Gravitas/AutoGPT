@@ -1,16 +1,8 @@
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import {
-  configureCookiebot,
-  installCookiebot,
-  removeCookiebot,
-} from "@/tests/integrations/cookiebot";
-import {
-  installGtagShim,
-  removeGtagShim,
-} from "@/tests/integrations/gtag-shim";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { tabTitle } from "@/tests/integrations/tab-title";
+import { render, waitFor } from "@/tests/integrations/test-utils";
 import { type CaptureResult, PostHog } from "posthog-js";
 import {
   afterEach,
@@ -20,22 +12,8 @@ import {
   test,
   vi,
 } from "vitest";
-import { SetupAnalytics } from "../index";
-import { GooglePageTitle } from "../GooglePageTitle";
-import { reportPlainPageTitle } from "../page-title";
-
-vi.mock("next/script", () => ({
-  default: ({
-    id,
-    dangerouslySetInnerHTML: inline,
-  }: {
-    id?: string;
-    dangerouslySetInnerHTML?: { __html?: string };
-  }) => <div data-testid={id} data-inline={inline?.__html} />,
-}));
 
 beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   useOrgTeamStore.setState({
     activeOrgID: ACME.id,
@@ -51,58 +29,43 @@ afterEach(() => {
     personalOrgID: null,
     orgs: [],
   });
-  removeGtagShim();
-  removeCookiebot();
-  vi.unstubAllEnvs();
 });
 
 async function openPage(page: string) {
   const view = render(<OrganizationTabTitle page={page} />);
   await waitFor(() =>
-    expect(document.title).toBe(`${page} · Acme – AutoGPT Platform`),
+    expect(tabTitle()).toBe(`${page} · Acme – AutoGPT Platform`),
   );
   return view;
 }
 
-test("Google's tag starts with the page's title, without the organization's name", async () => {
-  configureCookiebot();
-  installCookiebot();
-  await openPage("Workflows");
-  render(<SetupAnalytics host="platform.agpt.co" ga={{ gaId: "G-TEST" }} />);
-  const script = screen.getByTestId("_custom-ga-init").dataset.inline!;
-  const commands: unknown[][] = [];
-  vi.stubGlobal("dataLayer", {
-    push: (command: IArguments) => commands.push(Array.from(command)),
-  });
+// Google's tags read it at each page view and each conversion.
+test("a script that asks for the page's title doesn't get the organization's name, and the tab shows it", async () => {
+  const view = await openPage("Workflows");
+  expect(document.title).toBe("Workflows – AutoGPT Platform");
 
-  new Function(script)();
-  vi.unstubAllGlobals();
-
-  // Before the config, which sends the first page view.
-  expect(commands.map(([name]) => name).slice(0, 3)).toEqual([
-    "js",
-    "set",
-    "config",
-  ]);
-  expect(commands[1]).toEqual([
-    "set",
-    { page_title: "Workflows – AutoGPT Platform" },
-  ]);
-  expect(JSON.stringify(commands)).not.toContain("Acme");
+  view.rerender(<OrganizationTabTitle page="Files" />);
+  expect(tabTitle()).toBe("Files · Acme – AutoGPT Platform");
+  expect(document.title).toBe("Files – AutoGPT Platform");
 });
 
-test("Google's tag follows the title from page to page, still without the name", async () => {
-  const commands = installGtagShim();
-  const view = await openPage("Workflows");
-  render(<GooglePageTitle />);
-  view.rerender(<OrganizationTabTitle page="Files" />);
+test("a page that names no organization has one title for both, however it is set", async () => {
+  useOrgTeamStore.setState({ activeOrgID: PERSONAL.id });
+  render(<OrganizationTabTitle page="Workflows" otherwise="Library" />);
+  await waitFor(() => expect(tabTitle()).toBe("Library – AutoGPT Platform"));
+  expect(document.title).toBe("Library – AutoGPT Platform");
 
-  await waitFor(() =>
-    expect(commands).toEqual([
-      ["set", { page_title: "Workflows – AutoGPT Platform" }],
-      ["set", { page_title: "Files – AutoGPT Platform" }],
-    ]),
-  );
+  document.title = "Memory – AutoGPT Platform";
+  expect(tabTitle()).toBe("Memory – AutoGPT Platform");
+  expect(document.title).toBe("Memory – AutoGPT Platform");
+});
+
+test("a title written over one with a name is what a script then gets", async () => {
+  await openPage("Workflows");
+  document.title = "Memory – AutoGPT Platform";
+
+  expect(tabTitle()).toBe("Memory – AutoGPT Platform");
+  expect(document.title).toBe("Memory – AutoGPT Platform");
 });
 
 // The real posthog-js, which puts the tab's title on a page view by itself.
@@ -132,7 +95,6 @@ test("PostHog's page views have the page's title without the name", async () => 
     advanced_disable_flags: true,
     opt_out_useragent_filter: true,
     before_send: [
-      reportPlainPageTitle,
       (event) => {
         if (event) sent.push(event);
         return null;

@@ -63,7 +63,31 @@ Neither is configurable.
 
 In one chat, Otto can run each workflow up to 30 times and set up to 30 schedules for it. Past that, Otto tells you it has reached the maximum for this chat. Self-hosters can change both with `CHAT_MAX_AGENT_RUNS` and `CHAT_MAX_AGENT_SCHEDULES` (default `30` each).
 
+### Actions outside the Platform in Auto
+
+In a chat set to **Auto**, an automatic check can decide which of Otto's actions outside the Platform run at once: an email, a payment, a post, something typed into a website. Where that check is on, Otto counts what has run since your last message, and asks you before it goes on:
+
+| What Otto did                                                | Asks you after |
+| ------------------------------------------------------------ | -------------- |
+| Something hard to undo, such as an email or a payment        | 10             |
+| Any other use of a service or a website outside the Platform | 50             |
+
+- **Counted per:** chat, each kind by itself. One run of a workflow counts once, whatever its steps do. A single click or look on a website isn't counted, unless something was typed there earlier in the chat or the click is hard to undo.
+- **What you see:** an approval card for the next action. Nothing is refused for good.
+- **Resets:** with your next message, or when you approve that card. Declining it doesn't start the count over.
+
+Not configurable.
+
 ## Experts
+
+### Number of Experts
+
+| Counts                                                | You | A team in a company organization |
+| ----------------------------------------------------- | --- | -------------------------------- |
+| Experts at work, so not archived                      | 20  | 50                               |
+| Experts made from scratch, archived ones included     | 100 | 500                              |
+
+Another one is refused with `409 Conflict`. Archiving an Expert makes room for one at work, not for one more that you make yourself; hiring from the marketplace doesn't count towards that. Not configurable.
 
 ### Weekly budget per Expert
 
@@ -114,6 +138,24 @@ An Expert posts the result of each finished run in its chat, up to 10 a day per 
 | 15 seconds between generations | account     |                                           |
 
 Failed generations count too. Past either limit, the request is refused with `429`, the message "Please wait before generating again. Limit: 10 avatars per day.", and a `Retry-After` header. Not configurable.
+
+## Shared skill files
+
+Skills can use files kept once in a shared folder, one folder for your own skills and one for each Expert's. A skill uses them in one of two ways:
+
+- It lists files under `shared:` in its frontmatter and reads them from `_shared/` inside its own folder.
+- Its instructions name them as `../_shared/<path>`, as skills kept side by side on disk do. It gets the whole shared folder beside it, with nothing to list.
+
+A file a skill lists or names, itself or through a folder above it, cannot be deleted while the skill uses it. A file that only another shared file uses is not protected.
+
+| Limit | Value |
+|---|---|
+| Files in one shared folder | 500 |
+| Size of one shared file | 2 MB |
+| All the files in one shared folder together | 20 MB |
+| A skill's own files plus the shared files it uses | 20 MB |
+
+An upload that would pass one of the first three limits is refused and the folder stays as it was. A skill over the last limit is not loaded, and Otto or the Expert is told why.
 
 ## Workflows
 

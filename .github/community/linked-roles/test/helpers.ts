@@ -129,14 +129,15 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
     dirty_since: null,
     dirty_merge: 0,
     apply_due_at: null,
+    waiting_since: null,
     linked_at: now,
     synced_at: now,
     ...row,
   };
   await testEnv.DB.prepare(
     `INSERT INTO links (discord_id, github_id, github_login, opened_prs, merged_prs, applied_role_id,
-                        extra_state, dirty_since, dirty_merge, apply_due_at, linked_at, synced_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        extra_state, dirty_since, dirty_merge, apply_due_at, waiting_since, linked_at, synced_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       full.discord_id,
@@ -149,6 +150,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
       full.dirty_since,
       full.dirty_merge,
       full.apply_due_at,
+      full.waiting_since,
       full.linked_at,
       full.synced_at,
     )
@@ -300,13 +302,14 @@ export class FakeDiscord {
       if (this.memberReadFailure !== null) return json({ code: 0 }, this.memberReadFailure);
       const userId = url.pathname.split("/").pop() ?? "";
       const member = this.members.get(userId);
-      if (!member) return json({ message: "Unknown Member", code: 10007 }, 404);
-      const response = json({
-        user: { id: userId },
-        roles: [...member.roles],
-        pending: member.pending,
-        joined_at: new Date(member.joinedAt ?? LONG_AGO).toISOString(),
-      });
+      const response = member
+        ? json({
+            user: { id: userId },
+            roles: [...member.roles],
+            pending: member.pending,
+            joined_at: new Date(member.joinedAt ?? LONG_AGO).toISOString(),
+          })
+        : json({ message: "Unknown Member", code: 10007 }, 404);
       const hook = this.afterMemberRead;
       this.afterMemberRead = null;
       if (hook) await hook(userId);

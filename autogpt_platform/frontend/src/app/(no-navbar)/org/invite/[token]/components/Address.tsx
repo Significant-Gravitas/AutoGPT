@@ -16,7 +16,7 @@ export function Address({ children, isInHeading = false }: Props) {
     <span
       className={cn(
         "inline-block max-w-full break-words",
-        isSmaller && "text-heading-sm",
+        isSmaller && "text-heading-sm leading-8",
       )}
     >
       {domain ? (

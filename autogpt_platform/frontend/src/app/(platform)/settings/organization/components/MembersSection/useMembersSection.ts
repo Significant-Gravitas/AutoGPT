@@ -11,11 +11,16 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
-
-import { flagsToRole } from "../OrgRoleSelect/roleAccess";
 import {
-  firstName,
+  nameOnRecord,
+  theOwner,
+} from "@/components/contextual/PlanContact/message";
+
+import { flagsToRole } from "../../roleAccess";
+import {
+  invitedTeamNames,
   matchesSearch,
   personName,
   sortMembers,
@@ -40,6 +45,9 @@ export function useMembersSection({
   isAdmin,
 }: Args) {
   const [search, setSearch] = useState("");
+  const seesInvitations = isAdmin || Boolean(currentMember?.is_billing_manager);
+  // An invitation runs out while the page is open.
+  useNowMinute(seesInvitations);
 
   const planQuery = useGetV2GetOrganizationPlan(org.id, {
     query: {
@@ -58,7 +66,7 @@ export function useMembersSection({
     { include_expired: true },
     {
       query: {
-        enabled: isAdmin,
+        enabled: seesInvitations,
         select: (res) => res.data as InvitationResponse[],
       },
     },
@@ -66,7 +74,7 @@ export function useMembersSection({
 
   const teamsQuery = useGetV2ListWorkspaces(org.id, undefined, {
     query: {
-      enabled: isAdmin,
+      enabled: seesInvitations,
       select: (res) => res.data as TeamResponse[],
     },
   });
@@ -88,7 +96,7 @@ export function useMembersSection({
   const isSearching = search.trim() !== "";
 
   const owner = members.find((member) => member.is_owner);
-  const ownerName = owner ? firstName(owner) : "the owner";
+  const ownerName = nameOnRecord(owner?.name);
   const hasAdmins = members.some(
     (member) => member.is_admin && !member.is_owner,
   );
@@ -112,11 +120,16 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
+    teamNamesOf: (invitation: InvitationResponse) =>
+      invitedTeamNames(invitation, teams),
+    hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,
     isRetryingInvitations: invitationsQuery.isFetching,
     refetchInvitations: invitationsQuery.refetch,
     invitedCount,
+    invitations: invitationsQuery.data ?? [],
+    allWaiting: invitationsQuery.data ? invitations.waiting : null,
     nextToEnd: invitations.waiting.at(0),
     waiting,
     expired,
@@ -126,12 +139,17 @@ export function useMembersSection({
       hasInvitationsFailed ||
       waiting.length > 0 ||
       expired.length > 0,
+    // Invitations that didn't load weren't looked through.
     isNobodyFound:
       !isLoadingInvitations &&
+      !hasInvitationsFailed &&
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
-    whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
+    hasAdmins,
+    whomToAsk: hasAdmins
+      ? `${theOwner(ownerName)} or an admin`
+      : theOwner(ownerName),
     askOwnerHref:
       plan && isPlanStopped(plan) && owner && currentMember && isPlainMember
         ? planMailHref({

@@ -73,7 +73,11 @@ export function ErrorCard({
             responseError={
               reportMessage ? { message: reportMessage } : responseError
             }
-            httpError={httpError}
+            httpError={
+              httpError && reportMessage
+                ? { ...httpError, message: reportMessage }
+                : httpError
+            }
             context={context}
             textSize={textSize}
           />

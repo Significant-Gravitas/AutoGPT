@@ -6,28 +6,26 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
 import { StaffDialog } from "../../StaffDialog";
-import {
-  describeCredits,
-  ORGANIZATION_NAME_MAX_LENGTH,
-} from "../../CustomerSetups/helpers";
+import { ORGANIZATION_NAME_MAX_LENGTH } from "../../CustomerSetups/helpers";
 import { nameInTitle } from "../../CustomerSetups/names";
 import { describeState } from "../../CustomerSetups/states";
-import { formatDollars } from "../../TeamPlans/helpers";
+import { formatDollars } from "../../../dollars";
 import { describeDestination, toDestinationTerms } from "../destination";
-import { useSaveSetup } from "../useSaveSetup";
+import { type OnSaved, useSaveSetup } from "../useSaveSetup";
 import { AboutSetup } from "./AboutSetup";
 import { SetupQuestion } from "./SetupQuestion";
 
 interface Props {
   setup: PendingCustomerSetup;
   terms: ChangedCustomerSetup;
+  onSaved: OnSaved;
   onClose: () => void;
 }
 
-export function RenameDialog({ setup, terms, onClose }: Props) {
+export function RenameDialog({ setup, terms, onSaved, onClose }: Props) {
   const taken = setup.organization_name ?? "";
   const [name, setName] = useState(taken);
-  const saving = useSaveSetup({ setup, onSaved: onClose });
+  const saving = useSaveSetup({ setup, onSaved });
   const destination = { kind: "new" as const, name };
   const isAnother =
     !!name.trim() && name.trim().toLowerCase() !== taken.trim().toLowerCase();
@@ -71,8 +69,8 @@ export function RenameDialog({ setup, terms, onClose }: Props) {
       />
       <Text variant="small" tone="muted">
         {[
-          "Created now, with everything above.",
-          setup.credits && describeCredits(setup)
+          "May be created at once, with everything above.",
+          setup.credits
             ? `The ${formatDollars(setup.credits)} can't be taken back here.`
             : null,
         ]

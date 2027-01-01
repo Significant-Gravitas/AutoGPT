@@ -9,7 +9,16 @@ import { VoicePicker } from "@/components/organisms/VoicePicker/VoicePicker";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { useHireFlow } from "@/services/experts/useHireFlow";
-import { AddTeamIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+import { useExpertsLabels } from "@/services/experts/experts-label";
+import {
+  AddTeamIcon,
+  ArrowDown01Icon,
+  CheckmarkCircle02Icon,
+} from "@hugeicons/core-free-icons";
+import { describeOwners } from "../../../hiring/helpers";
+import { HireForMenu } from "../../../hiring/HireForMenu";
+import { HireSplitButton } from "../../../hiring/HireSplitButton";
+import { useHiring } from "../../../hiring/useHiring";
 
 // A small secondary pill, like the team cards' corner buttons.
 const HIRE_ICON = <Icon icon={AddTeamIcon} size={16} aria-hidden />;
@@ -38,7 +47,19 @@ export function ExpertHireControl({ expert, isHired }: Props) {
     dismissVoicePick,
     isSavingVoice,
   } = useHireFlow(expert);
-  const isInFlight = isHiring || isVoicePickOpen || hireResult !== null;
+  const labels = useExpertsLabels();
+  const hiring = useHiring({
+    expert,
+    isYours: isHired,
+    hireForYou: handleHire,
+  });
+  const { hireFor } = hiring;
+  const { company } = hireFor;
+  const isBusy = isHiring || hiring.isHiring;
+  const isInFlight = isBusy || isVoicePickOpen || hireResult !== null;
+  const isOwned = company
+    ? hireFor.isNobody && (isHired || hireFor.ownerTeams.length > 0)
+    : isHired;
 
   // The card runs the expert page's hire flow, which reports the hire as
   // `expert_page`, so its hire_started does too.
@@ -51,17 +72,40 @@ export function ExpertHireControl({ expert, isHired }: Props) {
   }
 
   let control;
-  if (isHired && !isInFlight) {
-    control = (
+  if (isOwned && !isInFlight) {
+    const badge = (
       <Badge
         variant="success"
         // oxlint-disable-next-line design-system/no-restyle -- the hired pill matches the hire button's shape; Badge has no pill size
         className="rounded-pill px-2.5 py-1 shadow-subtle"
       >
         <Icon icon={CheckmarkCircle02Icon} size={14} aria-hidden />
-        On your team
+        {company ? describeOwners(hireFor.ownerTeams, isHired) : labels.ownMark}
       </Badge>
     );
+    control =
+      company && hireFor.canPickTeams ? (
+        <div className="flex items-center gap-1.5">
+          {badge}
+          <HireForMenu
+            expertName={expert.name}
+            company={company}
+            hiring={hiring}
+            isHiring={isBusy}
+            trigger={
+              <button
+                type="button"
+                aria-label={`Choose who to hire ${expert.name} for`}
+                className="flex size-7 items-center justify-center rounded-pill border border-border-base bg-surface shadow-sm transition-colors outline-none hover:bg-surface-muted focus-visible:ring-1 focus-visible:ring-focus"
+              >
+                <Icon icon={ArrowDown01Icon} size={14} />
+              </button>
+            }
+          />
+        </div>
+      ) : (
+        badge
+      );
   } else if (!isLoggedIn) {
     const next = encodeURIComponent(`/marketplace/experts/${expert.id}`);
     control = (
@@ -75,12 +119,22 @@ export function ExpertHireControl({ expert, isHired }: Props) {
         Hire
       </Button>
     );
+  } else if (company && hireFor.canPickTeams) {
+    control = (
+      <HireSplitButton
+        expertName={expert.name}
+        company={company}
+        hiring={hiring}
+        isHiring={isBusy}
+      />
+    );
   } else {
     control = (
       <Button
         variant="secondary"
         size="small"
         loading={isHiring}
+        disabled={hireFor.isPending || hireFor.isReadOnly}
         leftIcon={HIRE_ICON}
         onClick={handleHire}
       >

@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import * as React from "react";
 import { toast as sonnerToast } from "sonner";
 
@@ -12,6 +13,8 @@ export interface ToastProps {
   dismissable?: boolean;
   /** Reusing a key replaces the toast already showing under it. */
   replaceKey?: string;
+  /** Somebody closed it; not when another takes its place. */
+  onDismiss?: () => void;
   /** Names somebody: kept out of what clicks and session replays record. */
   isPrivate?: boolean;
 }
@@ -37,17 +40,26 @@ function toast({
   dismissable = true,
   replaceKey,
   isPrivate = false,
+  onDismiss,
   ..._props
 }: Toast) {
   const message = title || description || "";
   const descriptionText = title && description ? description : undefined;
 
+  const lasting = dismissable ? duration : Infinity;
+
   const toastOptions = {
     id: replaceKey,
-    duration: dismissable ? duration : Infinity,
+    duration: lasting,
     action,
+    onDismiss,
     description: descriptionText,
-    className: isPrivate ? "ph-no-capture" : undefined,
+    className: cn(
+      isPrivate && "ph-no-capture",
+      // An open dialog takes the pointer from everything else on the page. One
+      // that never goes by itself has to be closed there too.
+      lasting === Infinity && "pointer-events-auto",
+    ),
   };
 
   let toastId: string | number;

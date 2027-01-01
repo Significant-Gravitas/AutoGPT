@@ -17,6 +17,7 @@ export function useTeamExperts(orgID: string | null, teamID: string | null) {
       select: okData,
       retry: retryUnlessClosed(queryClient),
       refetchInterval: ({ state }) =>
+        !isTeamExpertsClosed(state.error) &&
         okData(state.data)?.experts.some(
           (expert) => expert.setup_status === "installing",
         )

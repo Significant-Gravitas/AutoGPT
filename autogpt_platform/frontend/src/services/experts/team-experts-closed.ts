@@ -1,4 +1,5 @@
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { retryUnless } from "@/lib/react-query/retry-unless";
 import type { QueryClient } from "@tanstack/react-query";
 
 /** The server answers 403 while teams' experts are closed for the account:
@@ -9,10 +10,5 @@ export function isTeamExpertsClosed(error: unknown) {
 
 /** The app's usual retries, but none once the answer is that they are closed. */
 export function retryUnlessClosed(queryClient: QueryClient) {
-  const usual = queryClient.getDefaultOptions().queries?.retry ?? 3;
-  return (failures: number, error: Error) => {
-    if (isTeamExpertsClosed(error)) return false;
-    if (typeof usual === "function") return usual(failures, error);
-    return typeof usual === "number" ? failures < usual : usual;
-  };
+  return retryUnless(queryClient, isTeamExpertsClosed);
 }

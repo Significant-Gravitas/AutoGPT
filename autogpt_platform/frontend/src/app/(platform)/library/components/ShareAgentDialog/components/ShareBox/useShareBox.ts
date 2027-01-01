@@ -14,6 +14,8 @@ import {
   useGetV2ListWorkspaces,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -25,19 +27,16 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
+import { useForgetWhenRefused } from "@/services/org-team/useForgetWhenRefused";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { useForgetWhenRefused } from "../../../../hooks/useForgetWhenRefused";
-import {
-  describeOwner,
-  sortForSharing,
-  shareView,
-  teamsWithoutIt,
-} from "../../helpers";
+import { describeOwner, isFromMarketplace, shareView } from "../../helpers";
+import { currentVersion } from "../../keptVersion";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
  *  get it. */
-export function useShareBox(orgId: string, graphId: string) {
+export function useShareBox(orgId: string, agent: LibraryAgent) {
+  const graphId = agent.graph_id;
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.user?.id ?? null);
 
@@ -68,11 +67,17 @@ export function useShareBox(orgId: string, graphId: string) {
     request: getTenantRequestInit(orgId, null),
   });
   const membersQuery = useGetV2ListOrganizationMembers(orgId, {
-    query: { select: (res) => res.data as OrgMemberResponse[] },
+    query: {
+      select: (res) => res.data as OrgMemberResponse[],
+      retry: false,
+    },
   });
 
   // The server lets only the people who may share a workflow see its shares,
   // so a refusal there means this person can't share it either.
+  const grantsError: unknown = grantsQuery.error;
+  const isNotFound =
+    grantsError instanceof ApiError && grantsError.status === 404;
   const isNotAllowed = useForgetWhenRefused(grantsQuery);
   // Without the history a workflow's own team would be offered as a new one,
   // so the box waits for it, except from the server's own "no".
@@ -90,19 +95,24 @@ export function useShareBox(orgId: string, graphId: string) {
   const grants = listing?.grants ?? [];
   const teams = (teamsQuery.data ?? []).map(normalizeTeam);
   const versions = versionsQuery.data ?? [];
+  // An older list can name somebody who has left or lost their role.
+  const members = membersQuery.isError ? null : (membersQuery.data ?? null);
+  const ownerType =
+    currentVersion(versions)?.owner_type ?? agent.owner_type ?? null;
   const owner = describeOwner({
     versions,
     teams,
     teamToJoin: listing?.team_to_join ?? null,
-    members: membersQuery.data ?? [],
+    members: members ?? [],
     userId,
   });
 
+  /** Done once the list of who has it was read again. */
   function refresh() {
-    void queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({ queryKey: versionsKey });
+    return queryClient.invalidateQueries({
       queryKey: getGetV2ListGrantsOnAGraphQueryKey(orgId, graphId),
     });
-    void queryClient.invalidateQueries({ queryKey: versionsKey });
   }
 
   function refreshTeams() {
@@ -123,6 +133,9 @@ export function useShareBox(orgId: string, graphId: string) {
   return {
     view: shareView({
       isNotAllowed,
+      isNotFound,
+      isMarketplaces: isFromMarketplace(agent),
+      isEveryones: ownerType === OwnerType.ORG,
       isLoading,
       isError:
         (!listing && grantsQuery.isError) ||
@@ -132,11 +145,12 @@ export function useShareBox(orgId: string, graphId: string) {
     }),
     grants,
     teams,
+    mayShare: listing?.may_share ?? false,
+    members,
+    isLoadingMembers: membersQuery.isLoading,
     versions,
     owner,
-    addableTeams: sortForSharing(
-      teamsWithoutIt({ teams, grants, ownTeamId: owner.teamId }),
-    ),
+    ownerType,
     isRetrying:
       grantsQuery.isFetching ||
       teamsQuery.isFetching ||

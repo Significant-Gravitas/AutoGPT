@@ -1,11 +1,14 @@
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
-import { ORG_SIDE_CLOSING, OWN_SIDE_CLOSING } from "../helpers";
+import { needsAttention } from "@/components/contextual/PlanContact/email-button";
+import { hasAllowance, ORG_SIDE_CLOSING, OWN_SIDE_CLOSING } from "../helpers";
 import type { useOrgBilling } from "../useOrgBilling";
-import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanCard } from "./PlanCard/PlanCard";
+import { SpendAndCharges } from "./SpendAndCharges";
+import { SpendPart } from "./SpendPart";
+import { YourUseCard } from "./YourUseCard/YourUseCard";
 
 interface Props {
   billing: ReturnType<typeof useOrgBilling>;
@@ -14,17 +17,34 @@ interface Props {
 // What the organization has and where it went, for those who look after its
 // plan.
 export function OrgSide({ billing }: Props) {
-  const { plan, isPlanLoading, opensAtCharges } = billing;
+  const { plan, spend, orgName, isPlanLoading, opensAtCharges } = billing;
+  // The person came for their own use, unless the plan needs something.
+  const isPlanFirst = plan !== undefined && needsAttention(plan);
+  // Without a plan there is a use of their own only where there was spend.
+  const hasUse =
+    spend.state === "shown" || (!isPlanLoading && plan?.state !== "none");
+  const yourUse = hasUse ? (
+    <YourUseCard
+      hasAllowance={isPlanLoading || hasAllowance(plan)}
+      onOpen={() => billing.setSide("you")}
+    />
+  ) : null;
+
   return (
     <div className="flex flex-col gap-5">
+      {isPlanFirst ? null : yourUse}
       <PlanSection billing={billing} />
-      {plan?.state === "none" ? (
-        <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
-      ) : (
-        <>
-          <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
-          <ClosingLine>{ORG_SIDE_CLOSING}</ClosingLine>
-        </>
+      {isPlanFirst ? yourUse : null}
+      <SpendPart spend={spend} title="Where the credits went">
+        <SpendAndCharges
+          orgName={orgName}
+          scrollsIntoView={opensAtCharges && !isPlanLoading}
+        />
+      </SpendPart>
+      {spend.state === "loading" ? null : (
+        <ClosingLine>
+          {spend.state === "none" ? OWN_SIDE_CLOSING : ORG_SIDE_CLOSING}
+        </ClosingLine>
       )}
     </div>
   );

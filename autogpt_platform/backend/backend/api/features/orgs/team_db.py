@@ -33,13 +33,18 @@ from backend.data.tenancy import (
     lock_live_org_scope,
     lock_live_team_scope,
 )
-from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    CodedError,
+    ConflictError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_NAME_LENGTH
 
 from . import general_team, team_details, team_use
 from .db import assert_no_owned_resources, lock_org_membership
-from .team_model import TeamMemberResponse, TeamResponse
+from .team_model import TeamMemberResponse, TeamNameTaken, TeamResponse
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,16 @@ async def _lock_team_manager(
         raise NotAuthorizedError("Workspace management access was revoked")
 
 
+class TeamNameTakenError(CodedError, ValueError):
+    """Another team of the organization, archived or not, has the name."""
+
+    def __init__(self, name: str) -> None:
+        code: TeamNameTaken = "team_name_taken"
+        super().__init__(
+            f"Another team in this organization is already called {name}.", code
+        )
+
+
 async def create_team(
     org_id: str,
     name: str,
@@ -98,15 +113,18 @@ async def create_team(
             raise NotAuthorizedError("Team creation access was revoked")
         if general_team.is_reserved_name(name):
             raise ValueError(general_team.RESERVED_NAME_REFUSAL)
-        ws = await tx.team.create(
-            data={
-                "name": name,
-                "orgId": org_id,
-                "description": description,
-                "joinPolicy": TeamJoinPolicy(join_policy),
-                "createdByUserId": user_id,
-            }
-        )
+        try:
+            ws = await tx.team.create(
+                data={
+                    "name": name,
+                    "orgId": org_id,
+                    "description": description,
+                    "joinPolicy": TeamJoinPolicy(join_policy),
+                    "createdByUserId": user_id,
+                }
+            )
+        except UniqueViolationError as e:
+            raise TeamNameTakenError(name) from e
         membership = await tx.teammember.create(
             data={
                 "teamId": ws.id,
@@ -367,9 +385,7 @@ async def update_team(
         except UniqueViolationError as e:
             if new_name is None:
                 raise
-            raise ValueError(
-                f"Another team in this organization is already called {new_name}."
-            ) from e
+            raise TeamNameTakenError(new_name) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if actor_user_id and updated.expertManagers != current.expertManagers:

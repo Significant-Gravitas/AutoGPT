@@ -335,6 +335,40 @@ Dana, AutoGPT`,
     );
   });
 
+  it.each([
+    [
+      {
+        status: 409,
+        body: {
+          detail: "More than one account signs in with this address.",
+          code: "several_accounts",
+        },
+      },
+      "More than one account signs in with this address.",
+    ],
+    [{ status: 500, body: { detail: "Down" } }, "Try again."],
+  ])(
+    "says why the account can't be opened, and to try again only where that helps",
+    async (answer, description) => {
+      waiting(() => [{ ...SETUP, state: "account_unavailable" }]);
+      server.use(http.post(`${SETUPS}/check-address`, answers(answer).handler));
+      render(<TeamCustomers />);
+      const [link] = (await findRow("Acme")).getAllByRole("button", {
+        name: "Open account",
+      });
+      link.click();
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith({
+          title: "Couldn't open the account",
+          description,
+          variant: "destructive",
+        }),
+      );
+      expect(mockPush).not.toHaveBeenCalled();
+    },
+  );
+
   it("cancels a setup after saying what they lose", async () => {
     let isCanceled = false;
     waiting(() => (isCanceled ? [] : [{ ...SETUP, gave_access: true }]));
@@ -393,27 +427,34 @@ Dana, AutoGPT`,
     expect(mockToast).not.toHaveBeenCalled();
   });
 
-  it("gives the focus back to the row that opened it, or to the page's header once that is gone", async () => {
-    let isCanceled = false;
-    waiting(() => (isCanceled ? [] : [SETUP]));
-    server.use(
-      http.delete(`${SETUPS}/setup-1`, () => {
-        isCanceled = true;
-        return new HttpResponse(null, { status: 204 });
-      }),
-    );
-    render(<TeamCustomers />);
-    const row = await screen.findByRole("button", { name: "Open Acme" });
-    row.focus();
-    press(await openRecord("Acme"), "Close");
-    await waitFor(() => expect(document.activeElement).toBe(row));
+  it.each([
+    ["a computer", 1440],
+    ["a phone", 390],
+  ])(
+    "gives the focus back on %s to the row, or to the page's header once that is gone",
+    async (_, width) => {
+      vi.stubGlobal("innerWidth", width);
+      let isCanceled = false;
+      waiting(() => (isCanceled ? [] : [SETUP]));
+      server.use(
+        http.delete(`${SETUPS}/setup-1`, () => {
+          isCanceled = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      render(<TeamCustomers />);
+      const row = await screen.findByRole("button", { name: "Open Acme" });
+      row.focus();
+      press(await openRecord("Acme"), "Close");
+      await waitFor(() => expect(document.activeElement).toBe(row));
 
-    press(await openRecord("Acme"), "Cancel setup");
-    press(await findDialog("Cancel this setup?"), "Cancel setup");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("banner")),
-    );
-  });
+      press(await openRecord("Acme"), "Cancel setup");
+      press(await findDialog("Cancel this setup?"), "Cancel setup");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("banner")),
+      );
+    },
+  );
 
   it("keeps the address out of what clicks and replays record", async () => {
     waiting(() => [SETUP]);

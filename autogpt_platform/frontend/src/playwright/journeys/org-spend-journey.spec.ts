@@ -1,4 +1,4 @@
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 import {
   adminGrantUnavailable,
   grantAdminRole,
@@ -31,8 +31,8 @@ import { proveAddress } from "./verified-address";
 // organization with two teams, Alpha and Beta, and invites four people: a
 // member of each team, Alpha's admin and an admin of the organization. The
 // two members and Alpha's admin each run a workflow in their team, which the
-// organization's credits pay for. Then each of the four opens the Spend tab
-// and their billing history, and sees exactly their slice: a member their own
+// organization's credits pay for. Then each of the four opens their
+// Billing page, and sees exactly their slice: a member their own
 // charges, Alpha's admin all of Alpha's, by person, and none of Beta's, and
 // the organization's admin every team's and person's.
 //
@@ -194,30 +194,31 @@ test.describe("organization spend journey", () => {
     const name = await displayNames(owner, people);
 
     await expectSlice(people.alphaMember, org, {
+      spendCard: "What your work used",
+      spentBy: [alpha.name],
       heading: "Your charges",
-      teams: [alpha.name],
-      people: [],
       charges: [alpha.name],
     });
     await expectSlice(people.betaMember, org, {
+      spendCard: "What your work used",
+      spentBy: [beta.name],
       heading: "Your charges",
-      teams: [beta.name],
-      people: [],
       charges: [beta.name],
     });
     await expectSlice(people.teamAdmin, org, {
-      heading: "Charges in your teams",
-      teams: [alpha.name],
-      people: ["You", name.alphaMember],
-      charges: [
-        `${name.teamAdmin} (you) · ${alpha.name}`,
-        `${name.alphaMember} · ${alpha.name}`,
-      ],
+      spendCard: `Where ${alpha.name}'s credits went`,
+      spentBy: [`${name.teamAdmin} (you)`, name.alphaMember],
+      heading: `${alpha.name}'s charges`,
+      charges: [`${name.teamAdmin} (you)`, name.alphaMember],
     });
     await expectSlice(people.orgAdmin, org, {
+      spendCard: "Where the credits went",
+      spentBy: [alpha.name, beta.name],
+      opened: [
+        { team: alpha.name, people: [name.alphaMember, name.teamAdmin] },
+        { team: beta.name, people: [name.betaMember] },
+      ],
       heading: "Latest charges",
-      teams: [alpha.name, beta.name],
-      people: [name.alphaMember, name.teamAdmin, name.betaMember],
       charges: [
         `${name.alphaMember} · ${alpha.name}`,
         `${name.teamAdmin} · ${alpha.name}`,
@@ -235,50 +236,74 @@ interface Team {
 }
 
 interface Slice {
-  /** The billing history's heading for the person's view. */
+  /** The card of their Billing page that says where credits went, and the
+   * teams or people it lists. */
+  spendCard: string;
+  spentBy: string[];
+  /** The teams that open, and the people in each. */
+  opened?: { team: string; people: string[] }[];
+  /** The heading of their charges. */
   heading: string;
-  /** The teams on their Spend tab, and the people listed under them. */
-  teams: string[];
-  people: string[];
   /** Whose work each charge on their Billing page was, and its team; the
-   * team alone on a member's, whose charges are all their own. */
+   * team alone on a member's, whose charges are all their own, and the person
+   * alone in one team's. */
   charges: string[];
 }
 
-/** Opens the person's Spend tab, then their billing history, in the
- * organization, and checks each holds exactly their slice. */
+/** Opens the person's Billing in the organization and checks that its spend
+ * and its charges hold exactly their slice. */
 async function expectSlice(person: Person, org: Org, slice: Slice) {
   const { page } = person;
   await openLibrary(page);
   await switchOrganization(page, await openOrgMenu(page), org);
 
+  // Spend's old address, which opens Billing.
   await page.goto("/settings/organization?tab=billing");
-  const spend = page.getByTestId("org-team-spend-section");
-  await expect(
-    spend.getByRole("table", { name: "Spend by team" }),
-  ).toBeVisible();
+  await page.waitForURL("**/settings/billing");
+  const spend = page.getByRole("region", { name: slice.spendCard });
+  await expect(spend).toBeVisible();
+  // Every day so far, so that a run over the end of a month reads the same.
+  await spend.getByRole("button", { name: /^[A-Z][a-z]{2} \d{1,2}/ }).click();
+  await page
+    .getByRole("menuitemradio", { name: `Since ${org.name} started` })
+    .click();
   await expect
-    .poll(() => firstCells(spend.getByTestId("team-spend-row")), {
-      message: `${person.user.email}'s Spend tab should list exactly their teams`,
+    .poll(() => names(spend), {
+      message: `${person.user.email}'s spend should list exactly what they see`,
     })
-    .toEqual([...slice.teams].sort());
-  expect(
-    await firstCells(spend.getByTestId("person-spend-row")),
-    `${person.user.email}'s Spend tab should list exactly the people they see`,
-  ).toEqual([...slice.people].sort());
+    .toEqual([...slice.spentBy].sort());
+  for (const { team, people } of slice.opened ?? []) {
+    // Its tile may put the name's first letter in front.
+    await spend
+      .getByRole("button", { name: new RegExp(`^.?${escapeRegExp(team)}`) })
+      .click();
+    const panel = page.getByRole("dialog");
+    await expect
+      .poll(() => names(panel), {
+        message: `${team} should open to exactly its people`,
+      })
+      .toEqual([...people].sort());
+    await panel.getByRole("button", { name: "Close" }).click();
+    await expect(panel).toBeHidden();
+  }
 
-  await page.goto("/settings/billing?tab=automation-credits");
-  await expect(
-    page.getByRole("heading", { name: slice.heading }),
-  ).toBeVisible();
   const history = page.getByRole("region", { name: slice.heading });
+  // Asked again for the days just picked. A card that isn't there yet isn't
+  // busy either.
+  await expect(history).toBeVisible();
+  await expect(history).not.toHaveAttribute("aria-busy");
+  await showAll(history);
   await expect
     .poll(
-      async () =>
-        (await history.getByTestId("charged-to").allTextContents())
-          // The credits an admin added are on it too.
-          .filter((line) => line !== "AutoGPT")
-          .sort(),
+      async () => {
+        return (
+          (await history.getByTestId("charged-to").allTextContents())
+            // The credits an admin added are on it too, given by nobody the
+            // organization knows.
+            .filter((line) => line !== "" && line !== "AutoGPT")
+            .sort()
+        );
+      },
       {
         message: `${person.user.email}'s history should hold exactly their charges`,
       },
@@ -286,10 +311,29 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
     .toEqual([...slice.charges].sort());
 }
 
-async function firstCells(rows: ReturnType<Page["getByTestId"]>) {
-  const cells = await rows.locator("td:first-child").allTextContents();
-  // A bucket that counts only the reader's charges says so after its name.
-  return cells.map((cell) => cell.replace(/Your charges only$/, "")).sort();
+/** Opens the whole list, of which five show first. Each click is over once it
+ * brought rows or took the button away. */
+async function showAll(history: Locator) {
+  const more = history.getByRole("button", { name: "Show more" });
+  const rows = history.getByTestId("charged-to");
+  while (await more.isVisible()) {
+    const shown = await rows.count();
+    await more.click();
+    await expect
+      .poll(
+        async () => (await rows.count()) > shown || !(await more.isVisible()),
+        { message: "Show more should bring older charges" },
+      )
+      .toBe(true);
+  }
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+async function names(card: Locator) {
+  return (await card.getByTestId("spend-name").allTextContents()).sort();
 }
 
 /** Credits for the organization's wallet, as an admin adds what an invoice

@@ -10,10 +10,11 @@ import { hasConsentFor } from "@/services/consent/consent";
 import Script from "next/script";
 import { environment } from "../environment";
 import { GoogleConsentModeSync } from "./GoogleConsentModeSync";
-import { GooglePageTitle } from "./GooglePageTitle";
 import { DATA_LAYER_NAME, gtag } from "./gtag";
 import { DATAFAST_SCRIPT_SRC } from "./loading-policy";
-import { PLAIN_TITLE_ATTRIBUTE, SITE_TITLE } from "./page-title";
+// For what it does as it loads: the scripts below then read a page's title
+// without the names in it.
+import "./page-title";
 import { useSetupAnalytics } from "./useSetupAnalytics";
 
 type DatafastEvent = [name: string, metadata: Record<string, unknown>];
@@ -42,7 +43,6 @@ export function SetupAnalytics(props: SetupProps) {
       {googleTagEnabled && (gaId || adsID) ? (
         <>
           <GoogleConsentModeSync />
-          <GooglePageTitle />
           <Script
             id="_custom-ga-init"
             strategy="afterInteractive"
@@ -101,8 +101,6 @@ function buildGoogleTagInitScript({
     `window['${DATA_LAYER_NAME}'] = window['${DATA_LAYER_NAME}'] || [];`,
     `function gtag(){window['${DATA_LAYER_NAME}'].push(arguments);}`,
     `gtag('js', new Date());`,
-    // As getPlainPageTitle: never an organization's name.
-    `gtag('set', { 'page_title': (function(t){return (t && t.getAttribute('${PLAIN_TITLE_ATTRIBUTE}')) || document.title || '${SITE_TITLE}';})(document.head.querySelector('title')) });`,
     GAID
       ? `gtag('config', ${JSON.stringify(GAID)}${debugMode ? ", { 'debug_mode': true }" : ""});`
       : "",

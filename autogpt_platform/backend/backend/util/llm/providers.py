@@ -122,7 +122,22 @@ ProviderLiteral = Literal[
     "llama_api",
     "aiml_api",
     "v0",
+    "xai",
 ]
+
+# OpenAI-compatible providers that need nothing beyond their own base URL.
+XAI_BASE_URL = "https://api.grok.com/v1"
+
+_PLAIN_OPENAI_COMPAT_URLS = {
+    "v0": "https://api.v0.dev/v1",
+    "xai": XAI_BASE_URL,
+}
+
+# The least ``reasoning_effort`` each direct xAI model takes, asked for on a
+# small call: the user pays xAI for reasoning tokens a short answer doesn't need.
+# They don't count against ``max_tokens``. From
+# docs.grok.com/developers/model-capabilities/text/reasoning on 2026-12-31.
+_XAI_LEAST_REASONING_EFFORT = {"grok-4.7": "low", "grok-4.3": "none"}
 
 ExecutionMode = Literal["sync", "batch", "flex"]
 
@@ -668,9 +683,9 @@ async def _dispatch_sync(
                 "X-AIMLAPI-Partner-ID": "part_T70zDIEvQLKSMzMQ7asjdtKR",
             },
         )
-    if provider == "v0":
+    if provider in _PLAIN_OPENAI_COMPAT_URLS:
         return await _call_openai_compat(
-            base_url="https://api.v0.dev/v1",
+            base_url=_PLAIN_OPENAI_COMPAT_URLS[provider],
             model=model,
             api_key=api_key,
             messages=messages,
@@ -681,6 +696,11 @@ async def _dispatch_sync(
             parallel_tool_calls=parallel_tool_calls,
             timeout_seconds=timeout_seconds,
             include_openrouter_extras=False,
+            reasoning_effort=(
+                _XAI_LEAST_REASONING_EFFORT.get(model)
+                if max_tokens <= NO_REASONING_MAX_TOKENS
+                else None
+            ),
         )
 
     raise ValueError(f"Unsupported LLM provider: {provider}")
@@ -1253,7 +1273,7 @@ def _read_chat_config_base_url() -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# OpenAI-compatible chat completions (OpenRouter, Llama API, AI/ML, v0)
+# OpenAI-compatible chat completions (OpenRouter, Llama API, AI/ML, v0, xAI)
 # ---------------------------------------------------------------------------
 
 
@@ -1274,6 +1294,7 @@ async def _call_openai_compat(
     default_headers: dict[str, str] | None = None,
     service_tier: str | None = None,
     max_tokens_ceiling: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> ProviderResponse:
     client_kwargs: dict[str, Any] = {"base_url": base_url, "api_key": api_key}
     if default_headers:
@@ -1312,6 +1333,8 @@ async def _call_openai_compat(
         }
     elif extra_headers:
         call_kwargs["extra_headers"] = extra_headers
+    if reasoning_effort:
+        extra_body["reasoning_effort"] = reasoning_effort
     if service_tier:
         # OpenRouter forwards ``service_tier`` to OpenAI- and Google-backed
         # models. Setting it for other upstreams is harmless — OpenRouter

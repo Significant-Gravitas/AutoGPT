@@ -7,7 +7,8 @@ interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
   confirmDecline: boolean;
-  onApprove: () => void;
+  // Without it the row can't be approved here, only opened.
+  onApprove?: () => void;
   onDecline: () => void;
   onDeclineBlur: () => void;
 }
@@ -41,15 +42,17 @@ export function AttentionRowActions({
   return (
     <>
       {primaryAction}
-      <Button
-        variant="primary"
-        size="icon-sm"
-        shape="soft"
-        leadingIcon={Tick02Icon}
-        disabled={isProcessing}
-        aria-label={`Approve: ${item.title}`}
-        onClick={onApprove}
-      />
+      {onApprove && (
+        <Button
+          variant="primary"
+          size="icon-sm"
+          shape="soft"
+          leadingIcon={Tick02Icon}
+          disabled={isProcessing}
+          aria-label={`Approve: ${item.title}`}
+          onClick={onApprove}
+        />
+      )}
       <Button
         variant={confirmDecline ? "destructive" : "icon"}
         size="icon-sm"

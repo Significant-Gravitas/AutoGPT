@@ -18,11 +18,11 @@ from pydantic import Field, SecretStr
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName
 
-from ._api import ApiModel, ConnectedPage, connected_pages, get
+from ._api import GRAPH_VERSION, ApiModel, ConnectedPage, connected_pages, get
 from ._errors import FacebookError
 
 CONFIG_ID_ENV_VAR = "FACEBOOK_CONFIG_ID"
-LOGIN_URL = "https://www.facebook.com/v27.0/dialog/oauth"
+LOGIN_URL = f"https://www.facebook.com/{GRAPH_VERSION}/dialog/oauth"
 NAMES_IN_TITLE = 3
 
 
@@ -80,9 +80,9 @@ class FacebookOAuthHandler(BaseOAuthHandler):
         return OAuth2Credentials(
             provider=self.PROVIDER_NAME,
             title=_title(pages),
-            # The Pages' IDs, as a name can change. Sign-ins with the same username
-            # merge into one connection, which keeps its old title, so sharing other
-            # Pages has to make a new one.
+            # The Pages' IDs, as a name can change. open_page() goes by them. Sign-ins
+            # with the same username merge into one connection, which keeps its old
+            # title, so sharing other Pages has to make a new one.
             username=",".join(sorted(page.id for page in pages)),
             access_token=token,
             access_token_expires_at=details.expires_at or None,

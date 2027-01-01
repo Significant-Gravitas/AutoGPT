@@ -10,6 +10,13 @@ import {
 } from "@/components/organisms/ApprovalFields/helpers";
 import { beautifyString } from "@/lib/utils";
 import { asObject, str } from "../ToolChain/resultHelpers";
+import {
+  type Folded,
+  type PlainWords,
+  summaryLine,
+  texts,
+  toPlainWords,
+} from "./plainWords";
 
 export type ReasonKind =
   | "mode"
@@ -69,6 +76,10 @@ export interface ApprovalItem {
   reasonKind: ReasonKind;
   // Lines under the reason: the check's note, and the files the call runs.
   details: string[];
+  // Null for a call that runs no code, and where nothing could say what it does.
+  plainWords: PlainWords | null;
+  plainWordsMissing: boolean;
+  folded: Folded;
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -124,9 +135,8 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
-    details: asArray(payload.details).filter(
-      (line): line is string => typeof line === "string",
-    ),
+    details: texts(payload.details),
+    ...toPlainWords(payload),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
@@ -224,15 +234,22 @@ export function reasonLine(item: ApprovalItem): string | null {
   return null;
 }
 
-// Home and an expert's page say a held call's reason in its card's words.
+// The one line a row has room for: what the call does, or else why it asks.
+export function rowLine(item: ApprovalItem) {
+  return item.plainWords ? summaryLine(item.plainWords) : reasonLine(item);
+}
+
+// Home and an expert's page say a held call's line in its card's words.
 export function attentionReason(
   review: PendingHumanReviewModel | null | undefined,
 ) {
   if (!review || !isGateReview(review)) return null;
   const item = toApprovalItem(review);
   return {
-    line: reasonLine(item),
+    line: rowLine(item),
     passage: isHeldRead(item) ? item.passage : null,
+    // A summary says neither why the call asks nor what it is: the card does.
+    needsCard: !!item.plainWords,
   };
 }
 
@@ -271,6 +288,7 @@ export function isBare(item: ApprovalItem) {
   return (
     shownFieldKeys(item).length === 0 &&
     !item.preview?.tables.length &&
+    !item.plainWords &&
     !reasonLine(item) &&
     !item.subject.irreversible &&
     !item.spend

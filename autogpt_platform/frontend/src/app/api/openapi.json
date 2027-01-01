@@ -2883,7 +2883,7 @@
       "get": {
         "tags": ["admin"],
         "summary": "List organization access",
-        "description": "Accounts an admin has given organizations, newest first. Admin-only.",
+        "description": "Accounts an admin has given organizations, newest first, with the team\norganizations each owns and whether those have a plan. Admin-only.",
         "operationId": "getAdminList organization access",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -2922,6 +2922,18 @@
               "default": 50,
               "title": "Page Size"
             }
+          },
+          {
+            "name": "without_plan",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only accounts that own no organization with a plan, and that no customer's setup waits for.",
+              "default": false,
+              "title": "Without Plan"
+            },
+            "description": "Only accounts that own no organization with a plan, and that no customer's setup waits for."
           }
         ],
         "responses": {
@@ -3233,6 +3245,54 @@
         }
       }
     },
+    "/api/admin/org-access/users/{user_id}/take-back": {
+      "post": {
+        "tags": ["admin"],
+        "summary": "Disable organization access if nothing else needs it",
+        "description": "Take away the organizations a customer's setup gave an account, as disabling\nthem does, unless something else needs them; then nothing changes and the answer\nsays what does. Admin-only.",
+        "operationId": "postAdminDisable organization access if nothing else needs it",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "User Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeBackOrgAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessTakenBack" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-customer-setups": {
       "get": {
         "tags": ["admin", "admin"],
@@ -3313,8 +3373,24 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3325,6 +3401,52 @@
             }
           }
         }
+      }
+    },
+    "/api/admin/org-customer-setups/check-address": {
+      "post": {
+        "tags": ["admin", "admin"],
+        "summary": "Check a customer's address",
+        "description": "The account that signs in with an address, how it signs in, whether it can take\na setup, and its organizations. Saves nothing. Admin-only.",
+        "operationId": "postAdminCheck a customer's address",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AddressToCheck" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CheckedAddress" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
       }
     },
     "/api/admin/org-customer-setups/{setup_id}": {
@@ -3346,6 +3468,22 @@
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3388,8 +3526,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3434,8 +3596,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3623,6 +3809,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -12684,6 +12878,56 @@
         }
       }
     },
+    "/api/integrations/shared-credentials/sign-in-scopes": {
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "List Shared Sign In Scopes",
+        "description": "What a sign-in made for a team, or for the organization, should ask each\nservice for. Only for people who may add connections there.",
+        "operationId": "getV1List shared sign in scopes",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 128 },
+                { "type": "null" }
+              ],
+              "description": "The team the sign-in is for; left out for the organization",
+              "title": "Team Id"
+            },
+            "description": "The team the sign-in is for; left out for the organization"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SignInScopes" },
+                  "title": "Response Getv1List Shared Sign In Scopes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/shared-credentials/{cred_id}": {
       "delete": {
         "tags": ["v1", "integrations"],
@@ -12827,9 +13071,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -12940,9 +13182,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15030,9 +15270,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15110,9 +15348,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -17439,6 +17675,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Nothing was created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamPlanRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -18018,6 +18262,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Not sent, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationNotSent" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -18106,10 +18358,10 @@
           "403": { "description": "Not a member of this organization" },
           "404": { "description": "Invitation not found in this organization" },
           "409": {
-            "description": "Refused, with why",
+            "description": "Not sent, with why",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+                "schema": { "$ref": "#/components/schemas/InvitationNotSent" }
               }
             }
           },
@@ -18515,6 +18767,14 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -18640,6 +18900,14 @@
                 "schema": { "$ref": "#/components/schemas/TeamResponse" }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
@@ -19420,7 +19688,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertSoulUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertProfileUpdate"
+              }
             }
           }
         },
@@ -19439,6 +19709,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "Somebody saved others since `soul_version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertProfileRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -19978,6 +20258,72 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Count the runs of a team expert's routines",
+        "description": "How often it worked on its own since then, or should have. For the team.",
+        "operationId": "count_team_expert_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "With its time zone, e.g. where the reader's week began.",
+              "title": "Since"
+            },
+            "description": "With its time zone, e.g. where the reader's week began."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRunCount" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages": {
       "get": {
         "tags": ["v2", "orgs", "experts"],
@@ -20302,6 +20648,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamNotLeft" }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -20442,6 +20796,14 @@
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamNotLeft" }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "description": "Validation Error",
@@ -23019,6 +23381,199 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "409": { "description": "Per-user skill limit reached" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skills/_shared": {
+      "get": {
+        "tags": ["v1", "skills"],
+        "summary": "List the shared files skills can point at",
+        "description": "Every shared file of one owner and the skills that use it. Shared files\nbelong to the owner whose skills use them: another expert's, or another\nuser's, are never listed.",
+        "operationId": "listCopilotSharedFiles",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "List this expert's shared files instead of personal Otto's.",
+              "title": "Expert Id"
+            },
+            "description": "List this expert's shared files instead of personal Otto's."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/CopilotSharedFile" },
+                  "title": "Response Listcopilotsharedfiles"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skills/_shared/{path}": {
+      "delete": {
+        "tags": ["v1", "skills"],
+        "summary": "Delete a shared file",
+        "description": "Delete a shared file. A file a skill still lists is refused with 409\nnaming those skills, so none is left unable to load.",
+        "operationId": "deleteCopilotSharedFile",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Path of the shared file",
+              "title": "Path"
+            },
+            "description": "Path of the shared file"
+          },
+          {
+            "name": "expert_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Delete this expert's shared file.",
+              "title": "Expert Id"
+            },
+            "description": "Delete this expert's shared file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" },
+                  "title": "Response Deletecopilotsharedfile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Shared file not found" },
+          "409": {
+            "description": "Skills still use it, or the delete was not ordered"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Which skills use it could not be checked" }
+        }
+      },
+      "put": {
+        "tags": ["v1", "skills"],
+        "summary": "Create or replace a shared file",
+        "description": "Store one file once; every skill that lists it sees the new content the\nnext time it loads.",
+        "operationId": "putCopilotSharedFile",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Path the skills list the file by",
+              "title": "Path"
+            },
+            "description": "Path the skills list the file by"
+          },
+          {
+            "name": "is_executable",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Mark it runnable.",
+              "default": false,
+              "title": "Is Executable"
+            },
+            "description": "Mark it runnable."
+          },
+          {
+            "name": "expert_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Store it as this expert's shared file.",
+              "title": "Expert Id"
+            },
+            "description": "Store it as this expert's shared file."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_putCopilotSharedFile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotStoredSharedFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unusable path, or content a skill may not hold"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Could not be ordered with another skill change"
+          },
+          "413": { "description": "File or file count over the limit" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -25822,7 +26377,7 @@
           "offer_id": { "type": "string", "title": "Offer Id" },
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "provider_family": { "type": "string", "title": "Provider Family" },
@@ -26690,6 +27245,20 @@
         "type": "object",
         "required": ["new_balance", "transaction_key"],
         "title": "AddUserCreditsResponse"
+      },
+      "AddressToCheck": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": ["email"],
+        "title": "AddressToCheck",
+        "description": "Sent in the body, as an address in the URL would reach the access logs."
       },
       "AdminOAuthApp": {
         "properties": {
@@ -28144,6 +28713,13 @@
             },
             "type": "object",
             "title": "Credential Inputs"
+          },
+          "step_credential_fields": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Step Credential Fields"
           }
         },
         "type": "object",
@@ -28181,6 +28757,14 @@
         "type": "object",
         "required": ["file"],
         "title": "Body_postV2Upload submission media"
+      },
+      "Body_putCopilotSharedFile": {
+        "properties": {
+          "file": { "type": "string", "format": "binary", "title": "File" }
+        },
+        "type": "object",
+        "required": ["file"],
+        "title": "Body_putCopilotSharedFile"
       },
       "Body_uploadCopilotSkillPackage": {
         "properties": {
@@ -28721,7 +29305,7 @@
         "properties": {
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider"
           },
           "llm_credential_id": {
@@ -29078,7 +29662,7 @@
         "properties": {
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "credential_id": {
@@ -29110,6 +29694,113 @@
         "type": "object",
         "required": ["transports"],
         "title": "ChatTransportsResponse"
+      },
+      "CheckedAccount": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "What to send as `confirmed_account_id` once it is the buyer's."
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "image": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Image",
+            "description": "The picture of the account they signed up with."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "sign_in_methods": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Sign In Methods",
+            "description": "`credential` is a password."
+          },
+          "last_signed_in_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Last Signed In At",
+            "description": "Null when no sign-in is on record; older ones aren't kept."
+          },
+          "is_verified": {
+            "type": "boolean",
+            "title": "Is Verified",
+            "description": "It has proved that the address is its own."
+          },
+          "is_banned": { "type": "boolean", "title": "Is Banned" },
+          "is_closed": {
+            "type": "boolean",
+            "title": "Is Closed",
+            "description": "Its owner asked to delete it."
+          },
+          "has_access": {
+            "type": "boolean",
+            "title": "Has Access",
+            "description": "Organizations are on for the account itself."
+          },
+          "organizations": {
+            "items": { "$ref": "#/components/schemas/CheckedOrganization" },
+            "type": "array",
+            "title": "Organizations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "sign_in_methods",
+          "last_signed_in_at",
+          "is_verified",
+          "is_banned",
+          "is_closed",
+          "has_access",
+          "organizations"
+        ],
+        "title": "CheckedAccount"
+      },
+      "CheckedAddress": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/CheckedAccount" },
+              { "type": "null" }
+            ],
+            "description": "The account that signs in with it, whatever the capitals."
+          },
+          "waiting_setup_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Waiting Setup Id",
+            "description": "The customer's setup that waits for this address."
+          }
+        },
+        "type": "object",
+        "required": ["account", "waiting_setup_id"],
+        "title": "CheckedAddress"
+      },
+      "CheckedOrganization": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "is_owner": { "type": "boolean", "title": "Is Owner" },
+          "has_plan": {
+            "type": "boolean",
+            "title": "Has Plan",
+            "description": "A canceled or ended one counts too."
+          }
+        },
+        "type": "object",
+        "required": ["id", "name", "is_owner", "has_plan"],
+        "title": "CheckedOrganization",
+        "description": "A live team organization the account is in."
       },
       "ClaimFeedbackPromptRequest": {
         "properties": {
@@ -29748,6 +30439,97 @@
         "title": "ConfirmedProfile",
         "description": "The profile's five rows as the person confirmed them on the ending\nscreen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,\nand read by the plan's jobs as the person's checked word\n(``plan_context.confirmed_rows``). A row not sent is left out, and a\nkey that names no row is dropped."
       },
+      "ConnectedResponse": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "api_key",
+              "oauth2",
+              "user_password",
+              "host_scoped",
+              "device_code"
+            ],
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "scopes": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Scopes"
+          },
+          "username": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Username"
+          },
+          "host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Host",
+            "description": "Host pattern for host-scoped or MCP server URL for MCP credentials"
+          },
+          "scope": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Scope",
+            "description": "What a user/password login may be used for, e.g. smtp://host[:port]; null for a login saved before scopes existed"
+          },
+          "mcp_auth_scheme": {
+            "anyOf": [
+              { "type": "string", "enum": ["basic", "bearer"] },
+              { "type": "null" }
+            ],
+            "title": "Mcp Auth Scheme",
+            "description": "Manual authorization scheme for MCP credentials"
+          },
+          "is_managed": {
+            "type": "boolean",
+            "title": "Is Managed",
+            "default": false
+          },
+          "is_system": {
+            "type": "boolean",
+            "title": "Is System",
+            "description": "One of the platform's own keys, billed in credits, rather than a credential the user connected",
+            "default": false
+          },
+          "service": { "type": "string", "title": "Service", "default": "" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "mcp_catalog_entry": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mcp Catalog Entry",
+            "description": "The MCP catalog entry (e.g. mcp_linear) whose server this sign-in connects; null for other credentials and uncatalogued servers"
+          },
+          "microsoft_identity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/MicrosoftIdentity" },
+              { "type": "null" }
+            ]
+          },
+          "made_new": {
+            "type": "boolean",
+            "title": "Made New",
+            "description": "True only when this created a new connection, rather than renewing or replacing one the person had. False when that isn't known; left out, it means false.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["id", "provider", "type", "title", "scopes", "username"],
+        "title": "ConnectedResponse",
+        "description": "Returned when connecting an account is done."
+      },
       "ConnectionTier": {
         "properties": {
           "tier": {
@@ -29926,6 +30708,27 @@
         "title": "CopilotPermissions",
         "description": "Capability filter for a single copilot execution.\n\nAttributes:\n    tools: Tool names to filter (short names, e.g. ``run_capability``).\n    tools_exclude: When True (default) ``tools`` is a blacklist;\n        when False it is a whitelist.  Ignored when *tools* is empty.\n    blocks: Block identifiers (name, full UUID, or 8-char partial UUID).\n    blocks_exclude: Same semantics as *tools_exclude* but for blocks.\n    block_ceilings: The block filters of the runs this one runs under;\n        a block must pass each of them as well.\n    providers: Provider slugs (``github``) whose connected accounts the\n        run's sandbox may use.\n    providers_exclude: Same semantics as *tools_exclude* but for\n        providers."
       },
+      "CopilotSharedFile": {
+        "properties": {
+          "path": { "type": "string", "title": "Path" },
+          "size_bytes": { "type": "integer", "title": "Size Bytes" },
+          "is_executable": {
+            "type": "boolean",
+            "title": "Is Executable",
+            "default": false
+          },
+          "used_by": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Used By",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": ["path", "size_bytes"],
+        "title": "CopilotSharedFile",
+        "description": "A shared file in the listing, with the skills that use it."
+      },
       "CopilotSkillDetail": {
         "properties": {
           "name": { "type": "string", "title": "Name" },
@@ -29950,6 +30753,12 @@
             "items": { "$ref": "#/components/schemas/CopilotSkillFile" },
             "type": "array",
             "title": "Files",
+            "default": []
+          },
+          "shared": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Shared",
             "default": []
           }
         },
@@ -30005,6 +30814,21 @@
         "required": ["name", "description"],
         "title": "CopilotSkillInfo",
         "description": "User-distilled copilot skill metadata for the library UI.\n\nDefaults (built-in agent-building / MCP-tool guides) are intentionally\nexcluded — they cannot be edited or deleted, so surfacing them in the\nuser-facing list would add noise without affordances."
+      },
+      "CopilotStoredSharedFile": {
+        "properties": {
+          "path": { "type": "string", "title": "Path" },
+          "size_bytes": { "type": "integer", "title": "Size Bytes" },
+          "is_executable": {
+            "type": "boolean",
+            "title": "Is Executable",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["path", "size_bytes"],
+        "title": "CopilotStoredSharedFile",
+        "description": "One file in an owner's shared files, which skills point at instead of\ncarrying their own copy."
       },
       "CopilotTurnJobInfo": {
         "properties": {
@@ -30550,6 +31374,14 @@
             "title": "For Team Plan",
             "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
             "default": false
+          },
+          "team_plan_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Team Plan Version",
+            "description": "The `version` of the `team_plan_terms` the caller was shown. When the plan that would start has other terms by now, nothing is created (409)."
           }
         },
         "type": "object",
@@ -30674,7 +31506,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -31803,7 +32635,7 @@
           },
           "credentials": {
             "anyOf": [
-              { "$ref": "#/components/schemas/CredentialsMetaResponse" },
+              { "$ref": "#/components/schemas/ConnectedResponse" },
               { "type": "null" }
             ]
           }
@@ -34796,6 +35628,20 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Integration Providers"
+          },
+          "integration_scopes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": { "type": "string" },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              { "type": "null" }
+            ],
+            "title": "Integration Scopes",
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow and of the workflows it runs. A provider is left out when any connection to it will do. Null when it wasn't read, which says nothing about what is needed: only a team's experts have it."
           }
         },
         "type": "object",
@@ -36631,6 +37477,12 @@
               { "type": "null" }
             ],
             "title": "Surface"
+          },
+          "kickoff": {
+            "type": "boolean",
+            "title": "Kickoff",
+            "description": "Have the server send the new expert's hello, for a client that opens no page which sends it. Without a surface, and from Otto's chat, it does anyway.",
+            "default": false
           }
         },
         "type": "object",
@@ -37127,6 +37979,11 @@
           "routine_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Routine Id"
+          },
+          "needs_a_new_time": {
+            "type": "boolean",
+            "title": "Needs A New Time",
+            "default": false
           },
           "paused_by_a_person": {
             "type": "boolean",
@@ -37626,7 +38483,12 @@
       "InvitationAcceptResponse": {
         "properties": {
           "orgId": { "type": "string", "title": "Orgid" },
-          "message": { "type": "string", "title": "Message" }
+          "message": { "type": "string", "title": "Message" },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent the invitation, as the list of one's invitations names them. None once their account is gone."
+          }
         },
         "type": "object",
         "required": ["orgId", "message"],
@@ -37753,6 +38615,23 @@
         "title": "InvitationDetailsResponse",
         "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
       },
+      "InvitationNotSent": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "enum": ["no_plan", "no_free_seat"] },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when the organization's plan is the reason: it has ended, was canceled or was never set up, or its seats are all taken"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "InvitationNotSent",
+        "description": "The body when an invitation can't be sent, or sent again, as things are."
+      },
       "InvitationRefusal": {
         "properties": {
           "detail": { "type": "string", "title": "Detail" },
@@ -37810,6 +38689,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Invited By",
             "description": "Who sent it, as the member list names them. Null once their account is gone."
+          },
+          "invited_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By User Id",
+            "description": "Who sent it. Removing them from the organization revokes it."
           },
           "teams": {
             "items": { "$ref": "#/components/schemas/InvitedTeam" },
@@ -38784,6 +39668,57 @@
         "required": ["sessions", "total"],
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
+      },
+      "ListedOrgAccessGrant": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "email": { "type": "string", "title": "Email" },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "granted_by_user_id": {
+            "type": "string",
+            "title": "Granted By User Id"
+          },
+          "granted_by_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Granted By Email"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup gave it, and no admin has turned it on by hand since.",
+            "default": false
+          },
+          "owned_organizations": {
+            "items": { "$ref": "#/components/schemas/OwnedOrganizationPlan" },
+            "type": "array",
+            "title": "Owned Organizations",
+            "description": "The team organizations the account owns now, by name.",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "name",
+          "granted_at",
+          "granted_by_user_id",
+          "granted_by_email",
+          "note"
+        ],
+        "title": "ListedOrgAccessGrant"
       },
       "ListedOrgPlan": {
         "properties": {
@@ -41251,6 +42186,12 @@
           "note": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Note"
+          },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup gave it, and no admin has turned it on by hand since.",
+            "default": false
           }
         },
         "type": "object",
@@ -41268,7 +42209,7 @@
       "OrgAccessGrantPage": {
         "properties": {
           "grants": {
-            "items": { "$ref": "#/components/schemas/OrgAccessGrantInfo" },
+            "items": { "$ref": "#/components/schemas/ListedOrgAccessGrant" },
             "type": "array",
             "title": "Grants"
           },
@@ -41323,6 +42264,33 @@
         ],
         "title": "OrgAccessStatus"
       },
+      "OrgAccessTakenBack": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["turned_off", "kept", "was_off"],
+            "title": "Outcome",
+            "description": "`was_off`: the account had no access of its own, and nothing changed. An organization of theirs that was turned on by itself is still on, as `status` says, and has its own switch."
+          },
+          "kept_because": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "other_organization",
+                "setup_waiting",
+                "turned_on_by_admin"
+              ]
+            },
+            "type": "array",
+            "title": "Kept Because",
+            "description": "Everything that still needs it. Empty unless it was kept."
+          },
+          "status": { "$ref": "#/components/schemas/OrgAccessStatus" }
+        },
+        "type": "object",
+        "required": ["outcome", "kept_because", "status"],
+        "title": "OrgAccessTakenBack"
+      },
       "OrgAliasResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -41364,6 +42332,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "is_you": {
+            "type": "boolean",
+            "title": "Is You",
+            "description": "Whether this is the person asking, or the one staff act as."
+          },
           "joined_at": {
             "type": "string",
             "format": "date-time",
@@ -41379,6 +42352,7 @@
           "is_owner",
           "is_admin",
           "is_billing_manager",
+          "is_you",
           "joined_at"
         ],
         "title": "OrgMemberResponse"
@@ -41609,7 +42583,13 @@
           },
           "seats_in_use": { "type": "integer", "title": "Seats In Use" },
           "balance": { "type": "integer", "title": "Balance" },
-          "access_enabled": { "type": "boolean", "title": "Access Enabled" }
+          "access_enabled": { "type": "boolean", "title": "Access Enabled" },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup was put on it, whatever was changed since.",
+            "default": false
+          }
         },
         "type": "object",
         "required": [
@@ -41900,6 +42880,20 @@
         "title": "OwnedOrganizationAccess",
         "description": "A team organization the account owns now, which its switch reaches."
       },
+      "OwnedOrganizationPlan": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "has_plan": {
+            "type": "boolean",
+            "title": "Has Plan",
+            "description": "A canceled or ended one counts too."
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "has_plan"],
+        "title": "OwnedOrganizationPlan"
+      },
       "OwnerType": {
         "type": "string",
         "enum": ["USER", "TEAM", "ORG"],
@@ -41935,6 +42929,45 @@
         "type": "object",
         "required": ["total_items", "total_pages", "current_page", "page_size"],
         "title": "Pagination"
+      },
+      "PauseOfTeamExpert": {
+        "properties": {
+          "why": {
+            "type": "string",
+            "enum": ["weekly_budget", "by_hand"],
+            "title": "Why"
+          },
+          "used": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Used",
+            "description": "Credits used this week, for one its weekly budget paused."
+          },
+          "weekly_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Weekly Budget",
+            "description": "In credits, for one its weekly budget paused."
+          },
+          "paused_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Paused By User Id",
+            "description": "For one paused by hand, if that is on record."
+          },
+          "paused_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Paused By Name",
+            "description": "Null for somebody who gave no name, and once their account is gone."
+          },
+          "from_outside_the_team": {
+            "type": "boolean",
+            "title": "From Outside The Team",
+            "description": "The organization's owner or an admin paused it without being in the team.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["why"],
+        "title": "PauseOfTeamExpert",
+        "description": "Why the expert is paused, and who paused it. `paused_at` says since when."
       },
       "PausedScheduledChat": {
         "properties": {
@@ -43429,7 +44462,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -45881,7 +46914,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["platform", "codex", "microsoft_365_copilot"]
+                "enum": ["platform", "codex", "microsoft_365_copilot", "xai"]
               },
               { "type": "null" }
             ],
@@ -45972,6 +47005,52 @@
         "required": ["agent_id", "agent_name"],
         "title": "SetupInfo",
         "description": "Complete setup information."
+      },
+      "SetupRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invoice_used",
+                  "invoice_on_a_setup",
+                  "account_changed",
+                  "several_accounts",
+                  "account_being_erased",
+                  "account_cannot_sign_in",
+                  "setup_already_waiting",
+                  "setup_has_that_address",
+                  "setup_changed",
+                  "setup_gone",
+                  "last_day_passed",
+                  "plan_not_known",
+                  "owns_that_name",
+                  "owns_one_with_a_plan",
+                  "owns_one_somebody_else_created",
+                  "organization_unavailable"
+                ]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null for a request that is wrong in itself."
+          },
+          "message": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Message",
+            "description": "What failed: the call."
+          },
+          "hint": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Hint"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "SetupRefusal",
+        "description": "The common error answer, with the code."
       },
       "SetupRequirementsResponse": {
         "properties": {
@@ -46361,6 +47440,24 @@
         "type": "object",
         "required": ["result"],
         "title": "SignInConnectionResponse"
+      },
+      "SignInScopes": {
+        "properties": {
+          "provider": { "type": "string", "title": "Provider" },
+          "scopes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What to ask the service for, its default scopes included."
+          },
+          "work_there": {
+            "$ref": "#/components/schemas/WorkThere",
+            "description": "`needs_these`: `scopes` is what the workflows that may use the connection need. Otherwise it is everything our steps can use: none of them uses the service (`uses_none`), or what they need couldn't all be read, and may be any of it (`not_all_read`)."
+          }
+        },
+        "type": "object",
+        "required": ["provider", "scopes", "work_there"],
+        "title": "SignInScopes"
       },
       "SkillLearningDetail": {
         "properties": {
@@ -48346,6 +49443,14 @@
             ],
             "title": "Version",
             "description": "The routine's version that was agreed to. It is refused with 409 if the routine has changed since."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "A new time for one that runs once, which it needs once its own has passed. Refused for one that repeats."
           }
         },
         "type": "object",
@@ -48384,6 +49489,19 @@
         "required": ["type", "columns", "rows"],
         "title": "TableBlock",
         "description": "Rows of exact values, when nothing more visual fits."
+      },
+      "TakeBackOrgAccessRequest": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Org Id",
+            "description": "The organization whose setup is taken back: the one that doesn't keep the access on."
+          }
+        },
+        "type": "object",
+        "required": ["org_id"],
+        "title": "TakeBackOrgAccessRequest"
       },
       "TaskDecompositionResponse": {
         "properties": {
@@ -48480,6 +49598,11 @@
             "title": "Voice Preferences"
           },
           "boundaries": { "type": "string", "title": "Boundaries" },
+          "soul_version": {
+            "type": "string",
+            "title": "Soul Version",
+            "description": "Changes with its name, identity, voice and boundaries, and with nothing else. Sent along when saving those, a save that would replace somebody else's is refused."
+          },
           "workflows": {
             "items": { "$ref": "#/components/schemas/ExpertWorkflowRef" },
             "type": "array",
@@ -48515,6 +49638,13 @@
               { "type": "null" }
             ],
             "title": "Paused At"
+          },
+          "pause": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PauseOfTeamExpert" },
+              { "type": "null" }
+            ],
+            "description": "Why, and by whom, while it is paused. Null for someone who only looks at the team."
           },
           "setup_status": {
             "type": "string",
@@ -48552,6 +49682,7 @@
           "identity",
           "voice_preferences",
           "boundaries",
+          "soul_version",
           "workflows",
           "budgets",
           "connected_providers",
@@ -48704,6 +49835,13 @@
       "TeamExpertDetail": {
         "properties": {
           "expert": { "$ref": "#/components/schemas/TeamExpert" },
+          "limits_used": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertLimitsUsed" },
+              { "type": "null" }
+            ],
+            "description": "Null, as its limits are, for someone who only looks at the team."
+          },
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
           },
@@ -48717,6 +49855,17 @@
         "type": "object",
         "required": ["expert", "permissions"],
         "title": "TeamExpertDetail"
+      },
+      "TeamExpertLimitsUsed": {
+        "properties": {
+          "weekly": { "$ref": "#/components/schemas/UsedOfALimit" },
+          "daily": { "$ref": "#/components/schemas/UsedOfALimit" },
+          "five_hour": { "$ref": "#/components/schemas/UsedOfALimit" }
+        },
+        "type": "object",
+        "required": ["weekly", "daily", "five_hour"],
+        "title": "TeamExpertLimitsUsed",
+        "description": "What the expert has used in the time each limit counts in, whether it has that\nlimit or not. The approval threshold counts in the one its `approval_window`\nnames."
       },
       "TeamExpertList": {
         "properties": {
@@ -48763,6 +49912,59 @@
         "title": "TeamExpertPermissions",
         "description": "What the caller may do with a team's experts."
       },
+      "TeamExpertProfileRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "soul_changed" },
+              { "type": "null" }
+            ],
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamExpertProfileRefusal",
+        "description": "Why nothing was saved."
+      },
+      "TeamExpertProfileUpdate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "identity": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Identity"
+          },
+          "voice_preferences": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Voice Preferences"
+          },
+          "boundaries": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Boundaries"
+          },
+          "soul_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Soul Version",
+            "description": "The expert's `soul_version` as these texts were written. The save is refused with 409 if somebody saved others since."
+          }
+        },
+        "type": "object",
+        "required": ["name", "identity", "voice_preferences", "boundaries"],
+        "title": "TeamExpertProfileUpdate"
+      },
       "TeamExpertRoutine": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -48792,6 +49994,14 @@
             ],
             "title": "Run At",
             "description": "When it runs, if only once."
+          },
+          "ran_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ran At",
+            "description": "When the run for `run_at` started. Null while it hasn't, also when that time has passed without one, and for a routine that repeats."
           },
           "asks": {
             "items": { "type": "string" },
@@ -48963,6 +50173,23 @@
         "title": "TeamExpertRun",
         "description": "One time a team's expert did a routine, or should have."
       },
+      "TeamExpertRunCount": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs",
+            "description": "As many as the list has since then."
+          },
+          "did_not_run": {
+            "type": "integer",
+            "title": "Did Not Run",
+            "description": "Those of them that never started, for a reason the list gives."
+          }
+        },
+        "type": "object",
+        "required": ["runs", "did_not_run"],
+        "title": "TeamExpertRunCount"
+      },
       "TeamExpertRunList": {
         "properties": {
           "runs": {
@@ -49016,6 +50243,60 @@
           "joined_at"
         ],
         "title": "TeamMemberResponse"
+      },
+      "TeamNotLeft": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "only_one_in_team" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent when something changed meanwhile, and trying again may work."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamNotLeft",
+        "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
+      },
+      "TeamPlanRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["team_plan_changed", "team_plan_not_ready"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null when it isn't about the team plan."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamPlanRefusal",
+        "description": "Why no organization was created."
+      },
+      "TeamRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "team_name_taken" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when another team has the name; absent for any other reason."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamRefusal",
+        "description": "Why a team can't be made or changed as asked."
       },
       "TeamResponse": {
         "properties": {
@@ -51315,6 +52596,24 @@
         "title": "UsageWindowPublic",
         "description": "Public view of a usage window — only the percentage and reset time.\n\nHides the raw spend and the cap so clients cannot derive per-turn cost\nor reverse-engineer platform margins.  ``percent_used`` is capped at 100."
       },
+      "UsedOfALimit": {
+        "properties": {
+          "used": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Used",
+            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again. Null when it can't be read now."
+          },
+          "from_zero_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "From Zero At",
+            "description": "When it next begins at zero by itself."
+          }
+        },
+        "type": "object",
+        "required": ["used", "from_zero_at"],
+        "title": "UsedOfALimit"
+      },
       "UserAgentCostRollup": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
@@ -52377,10 +53676,16 @@
             "type": "integer",
             "title": "Credits",
             "description": "Credits the organization starts with, 100 to a dollar."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Changes with any of these terms, and only with them. Sent back as `team_plan_version` to start the plan as it was shown.",
+            "readOnly": true
           }
         },
         "type": "object",
-        "required": ["tier", "seats", "ends_at", "credits"],
+        "required": ["tier", "seats", "ends_at", "credits", "version"],
         "title": "WaitingPlanTerms",
         "description": "What the team plan set up for someone gives, as they may read it: not\nAutoGPT's own note, nor its payment reference."
       },
@@ -52444,6 +53749,12 @@
         ],
         "title": "WebhookWithoutSecrets",
         "description": "Webhook variant that excludes the signing secret and the provider's webhook\nid from serialization (GHSA-4m2w-qfr5-9f3v).\n\nUsed where a webhook leaves the backend: API responses and the\ndatabase-manager RPC. The defaults let the payload validate back on the\nother side, so a preset survives the trip instead of arriving as a dict."
+      },
+      "WorkThere": {
+        "type": "string",
+        "enum": ["needs_these", "uses_none", "not_all_read"],
+        "title": "WorkThere",
+        "description": "What the work that may use a sign-in needs of a service."
       },
       "WorkflowDiagramBlock": {
         "properties": {

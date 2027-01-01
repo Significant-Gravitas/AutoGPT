@@ -2,6 +2,7 @@
 
 import { usePutAdminChangeAWaitingCustomerSetup } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
@@ -9,12 +10,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
 import { useSending } from "../../useSending";
-import { describeResult, refreshSetups } from "../CustomerSetups/helpers";
-import { useStaffToast } from "../../useStaffToast";
+import { refreshSetups } from "../../refresh";
+
+export type OnSaved = (
+  result: CustomerSetupResult,
+  terms: ChangedCustomerSetup,
+) => void;
 
 interface Args {
   setup: PendingCustomerSetup;
-  onSaved: () => void;
+  onSaved: OnSaved;
 }
 
 interface Question {
@@ -26,7 +31,6 @@ interface Question {
 /** Saves a waiting setup again. The server can ask back instead of saving, on
  * any save; the answer goes with the same terms. */
 export function useSaveSetup({ setup, onSaved }: Args) {
-  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePutAdminChangeAWaitingCustomerSetup();
@@ -45,14 +49,7 @@ export function useSaveSetup({ setup, onSaved }: Args) {
           setQuestion({ choice: result.choice, terms });
           return;
         }
-        toast({
-          ...describeResult(result, {
-            email: setup.email,
-            hasCredits: !!terms.credits,
-          }),
-          variant: "success",
-        });
-        onSaved();
+        onSaved(result, terms);
       } catch (saveError) {
         setError(
           describeFailure(

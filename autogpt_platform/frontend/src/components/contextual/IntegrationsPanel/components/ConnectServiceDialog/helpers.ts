@@ -2,6 +2,11 @@ import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMe
 import { ProviderMetadataSupportedAuthTypesItem as AuthType } from "@/app/api/__generated__/models/providerMetadataSupportedAuthTypesItem";
 
 import { serviceIcon, serviceKey, serviceName } from "../../helpers";
+import {
+  matchesSearchDescription,
+  matchesSearchTerms,
+  serviceSearchAliases,
+} from "../../service-search";
 import { POPULAR_SERVICE_IDS } from "./popularity";
 
 export type AuthMethod = (typeof AuthType)[keyof typeof AuthType];
@@ -166,9 +171,19 @@ export function sortByPopularity(
   );
 }
 
+export function hasPresetServerURL(
+  server: ProviderMetadata["mcp_server"],
+): boolean {
+  if (!server) return false;
+  return (
+    server.connection_mode === "hosted" ||
+    Boolean(server.server_url_options?.length)
+  );
+}
+
 function connectsInOneStep(provider: ConnectableProvider): boolean {
   if (provider.supportedAuthTypes.length > 0) return true;
-  return provider.mcpServer?.connection_mode === "hosted";
+  return hasPresetServerURL(provider.mcpServer);
 }
 
 export function popularProviders(
@@ -187,21 +202,22 @@ export function withoutProviders(
   return providers.filter((provider) => !excludedIds.has(provider.id));
 }
 
-function normalize(text: string): string {
-  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-}
-
 export function filterConnectableProviders(
   providers: ConnectableProvider[],
   query: string,
 ): ConnectableProvider[] {
-  const q = normalize(query.trim());
-  if (!q) return providers;
-  return providers.filter((p) => {
-    if (normalize(p.name).includes(q)) return true;
-    if (normalize(p.id).includes(q)) return true;
-    if (p.searchTerms?.some((term) => normalize(term).includes(q))) return true;
-    if (p.description && normalize(p.description).includes(q)) return true;
-    return false;
-  });
+  if (!query.trim()) return providers;
+  return providers.filter(
+    (p) =>
+      matchesSearchTerms(
+        [
+          p.name,
+          p.id,
+          p.serviceId,
+          ...(p.searchTerms ?? []),
+          ...serviceSearchAliases(p.serviceId),
+        ],
+        query,
+      ) || matchesSearchDescription(p.description, query),
+  );
 }

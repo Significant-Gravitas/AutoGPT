@@ -31,7 +31,7 @@ from .db import (
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
 from .invitation_list import described
-from .invitation_refusal import InvitationRefusedError, refused_with
+from .invitation_refusal import NOT_SENT, InvitationRefusedError, refused_with
 from .model import (
     CreateInvitationRequest,
     InvitationAcceptResponse,
@@ -145,6 +145,7 @@ org_router = APIRouter()
     "",
     summary="Create invitation",
     tags=["orgs", "invitations"],
+    responses=NOT_SENT,
 )
 async def create_invitation(
     org_id: str,
@@ -401,7 +402,7 @@ async def revoke_invitation(
         400: {"description": "Invitation was already accepted or revoked"},
         403: {"description": "Not a member of this organization"},
         404: {"description": "Invitation not found in this organization"},
-        **refused_with(409),
+        **NOT_SENT,
     },
 )
 async def resend_invitation(
@@ -550,6 +551,9 @@ async def join_from_invitation(
             "This invitation was sent to a different email address",
             "sent_to_another_address",
         )
+
+    # Before the join, so that failing to read it can't fail one that is done.
+    sender = await prisma.user.find_unique(where={"id": invitation.invitedByUserId})
 
     accepted_at = datetime.now(timezone.utc)
     already_member = False
@@ -732,7 +736,9 @@ async def join_from_invitation(
             409, "This user is already a member", "already_a_member"
         )
     return InvitationAcceptResponse(
-        orgId=invitation.orgId, message="Invitation accepted"
+        orgId=invitation.orgId,
+        message="Invitation accepted",
+        invited_by=sender_label(sender) if sender is not None else None,
     )
 
 

@@ -1,6 +1,11 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
 
+import {
+  clearLastOrganization,
+  forgetLastOrganization,
+  keepLastOrganization,
+} from "./last-organization";
 import { listOpenedTeam, listTeams } from "./team-order";
 
 export interface Org {
@@ -27,6 +32,15 @@ export interface Team {
   lastUsedAt?: number | null;
 }
 
+/** An organization the person is no longer in. */
+export interface LostOrg {
+  // Null where the browser kept no name.
+  name: string | null;
+  isDeleted: boolean;
+  // It was open on this page, which was the organization's.
+  wasOpen: boolean;
+}
+
 interface OrgTeamState {
   activeOrgID: string | null;
   activeTeamID: string | null;
@@ -50,6 +64,9 @@ interface OrgTeamState {
   // not load the new organization's data, which would hold up Home's own
   // scripts, nor write to the URL, which would cancel the navigation.
   leavingPath: string | null;
+  // The page that was open when an organization gave way to another (left,
+  // lost or switched from there), until another page opens.
+  orgLeftOn: string | null;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
@@ -70,9 +87,11 @@ interface OrgTeamState {
   // The personal organization is missed by a screen that lists places, so the
   // provider asks the server for it, once however often it is missed.
   missesPersonalOrg: boolean;
-  // The organization the person just lost while it was open, until they have
-  // been told.
-  lostOrg: { name: string; isDeleted: boolean } | null;
+  // The server was asked for it and couldn't say, until it is asked again.
+  personalOrgFailed: boolean;
+  // The organization the person has lost, while it was open or since, until
+  // they have been told.
+  lostOrg: LostOrg | null;
 
   // `leavingPath`: the page a switch leaves for Home, if it isn't Home.
   setActiveOrg(orgID: string, leavingPath?: string | null): void;
@@ -112,6 +131,8 @@ interface OrgTeamState {
   // named that, requests go out with none. A refusal for an organization
   // already left, or for the personal one, changes nothing.
   loseOrg(orgID: string, isDeleted?: boolean): void;
+  // They are no longer in the organization this browser had open last.
+  noteLostOrg(lostOrg: LostOrg): void;
   // The person has been told which organization they lost.
   forgetLostOrg(): void;
   // The server refused the open team of the open organization: the caller
@@ -133,7 +154,12 @@ interface OrgTeamState {
 // leaves state behind that belongs to the organization in between.
 function countSwitch(state: OrgTeamState, orgID: string | null) {
   const replacesOrg = state.activeOrgID !== null && state.activeOrgID !== orgID;
-  return replacesOrg ? state.switchCount + 1 : state.switchCount;
+  return replacesOrg
+    ? {
+        switchCount: state.switchCount + 1,
+        orgLeftOn: window.location.pathname,
+      }
+    : {};
 }
 
 // What opening `orgID` as the workspace (null: none) sets, whichever way it
@@ -155,7 +181,7 @@ function openScope(
     isLoaded: false,
     isOrgOpen: false,
     leavingPath: null,
-    switchCount: countSwitch(state, orgID),
+    ...countSwitch(state, orgID),
     awaitingPersonalOrg: false,
   };
 }
@@ -173,24 +199,30 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   isLoaded: false,
   isOrgOpen: false,
   leavingPath: null,
+  orgLeftOn: null,
   switchCount: 0,
   lookupRetries: 0,
   teamRetries: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
   missesPersonalOrg: false,
+  personalOrgFailed: false,
   lostOrg: null,
 
   setActiveOrg(orgID: string, leavingPath: string | null = null) {
     storage.set(Key.ACTIVE_ORG, orgID);
+    keepLastOrganization(get().orgs.find((org) => org.id === orgID));
     set((state) => ({ ...openScope(state, orgID), leavingPath }));
     storage.clean(Key.ACTIVE_TEAM);
   },
 
   arriveAt(pathname: string | null) {
-    const { leavingPath } = get();
+    const { leavingPath, orgLeftOn } = get();
     if (leavingPath !== null && leavingPath !== pathname) {
       set({ leavingPath: null });
+    }
+    if (orgLeftOn !== null && orgLeftOn !== pathname) {
+      set({ orgLeftOn: null });
     }
   },
 
@@ -205,6 +237,9 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
 
   setOrgs(orgs: Org[]) {
     set({ orgs });
+    // The open one may have been opened before the list had its name.
+    const open = orgs.find(({ id }) => id === get().activeOrgID);
+    if (open && !open.isPersonal) keepLastOrganization(open);
   },
 
   setTeams(teams: Team[]) {
@@ -245,6 +280,8 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   retryLookup() {
     set((state) => ({
       lookupRetries: state.lookupRetries + 1,
+      missesPersonalOrg: state.missesPersonalOrg || state.personalOrgFailed,
+      personalOrgFailed: false,
       isLoaded: state.activeOrgID !== null && state.isLoaded,
     }));
   },
@@ -278,6 +315,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     if (personalID) storage.set(Key.ACTIVE_ORG, personalID);
     else storage.clean(Key.ACTIVE_ORG);
     storage.clean(Key.ACTIVE_TEAM);
+    forgetLastOrganization(orgID);
     set({
       ...openScope(state, personalID),
       orgs: state.orgs.filter((org) => org.id !== orgID),
@@ -286,8 +324,12 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       // nothing waits.
       isLoaded: personalID === null,
       awaitingPersonalOrg: personalID === null,
-      lostOrg: { name: lost.name, isDeleted },
+      lostOrg: { name: lost.name, isDeleted, wasOpen: true },
     });
+  },
+
+  noteLostOrg(lostOrg: LostOrg) {
+    set({ lostOrg });
   },
 
   forgetLostOrg() {
@@ -307,7 +349,11 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   setPersonalOrgID(orgID: string) {
-    const named = { personalOrgID: orgID, missesPersonalOrg: false };
+    const named = {
+      personalOrgID: orgID,
+      missesPersonalOrg: false,
+      personalOrgFailed: false,
+    };
     if (!get().awaitingPersonalOrg) {
       set(named);
       return;
@@ -317,11 +363,17 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   missPersonalOrg() {
-    if (get().personalOrgID === null) set({ missesPersonalOrg: true });
+    if (get().personalOrgID === null) {
+      set({ missesPersonalOrg: true, personalOrgFailed: false });
+    }
   },
 
   stopAwaitingPersonalOrg() {
-    set({ awaitingPersonalOrg: false, missesPersonalOrg: false });
+    set({
+      awaitingPersonalOrg: false,
+      missesPersonalOrg: false,
+      personalOrgFailed: true,
+    });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
@@ -330,6 +382,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   clearContext() {
     storage.clean(Key.ACTIVE_ORG);
     storage.clean(Key.ACTIVE_TEAM);
+    clearLastOrganization();
     set({
       activeOrgID: null,
       activeTeamID: null,
@@ -340,9 +393,11 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       isLoaded: false,
       isOrgOpen: false,
       leavingPath: null,
+      orgLeftOn: null,
       personalOrgID: null,
       awaitingPersonalOrg: false,
       missesPersonalOrg: false,
+      personalOrgFailed: false,
       lostOrg: null,
     });
   },
