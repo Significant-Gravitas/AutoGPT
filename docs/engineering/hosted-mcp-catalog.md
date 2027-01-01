@@ -24,6 +24,16 @@ Match the entry to where the vendor runs its MCP server. Every URL must be a pub
 
 Both `custom` setups show **Setup required** in the integrations list. AutoPilot tells users to add their URL under Settings → Integrations before it can use the server.
 
+## Servers that need an app registered in advance
+
+Some vendors' authorization servers offer no registration endpoint and only accept an OAuth app registered with them beforehand (Slack, HubSpot, Asana). Sign-in uses the platform's own app for these:
+
+- Register the app with the vendor under the team's account: one for dev with the redirect URL `https://dev-builder.agpt.co/auth/integrations/mcp_callback`, and one for production with `https://platform.agpt.co/auth/integrations/mcp_callback`.
+- Add `<vendor>_mcp_client_id` and `<vendor>_mcp_client_secret` to `Secrets` in `backend/util/settings.py`, and leave both blank in `backend/.env.default`.
+- Add the server's host to `PREREGISTERED_APPS` in `backend/api/features/mcp/oauth_registration.py`, with the hosts its authorize and token endpoints are on. Sign-in sends the client secret only to those hosts.
+- Give each deployment the client ID as a plain setting and the secret sealed. Until both are set, sign-in answers that it isn't set up on this platform yet.
+- Before listing the server, sign in with each app, list the tools and make one read. Also try a redirect URL the app doesn't have, and check that the vendor refuses it.
+
 ## Validate the change
 
 Check the vendor's current endpoint and authentication contract. Verify initialization and tool listing with the MCP client, then a benign read using the intended permissions. For OAuth, check registration, consent, and refresh with the deployment's callback and an authorized test account.

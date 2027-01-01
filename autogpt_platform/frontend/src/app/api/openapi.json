@@ -19688,7 +19688,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertSoulUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertProfileUpdate"
+              }
             }
           }
         },
@@ -19707,6 +19709,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "Somebody saved others since `soul_version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertProfileRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -49586,6 +49598,11 @@
             "title": "Voice Preferences"
           },
           "boundaries": { "type": "string", "title": "Boundaries" },
+          "soul_version": {
+            "type": "string",
+            "title": "Soul Version",
+            "description": "Changes with its name, identity, voice and boundaries, and with nothing else. Sent along when saving those, a save that would replace somebody else's is refused."
+          },
           "workflows": {
             "items": { "$ref": "#/components/schemas/ExpertWorkflowRef" },
             "type": "array",
@@ -49665,6 +49682,7 @@
           "identity",
           "voice_preferences",
           "boundaries",
+          "soul_version",
           "workflows",
           "budgets",
           "connected_providers",
@@ -49893,6 +49911,59 @@
         "required": ["access", "can_manage", "can_stop"],
         "title": "TeamExpertPermissions",
         "description": "What the caller may do with a team's experts."
+      },
+      "TeamExpertProfileRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "soul_changed" },
+              { "type": "null" }
+            ],
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamExpertProfileRefusal",
+        "description": "Why nothing was saved."
+      },
+      "TeamExpertProfileUpdate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "identity": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Identity"
+          },
+          "voice_preferences": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Voice Preferences"
+          },
+          "boundaries": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Boundaries"
+          },
+          "soul_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Soul Version",
+            "description": "The expert's `soul_version` as these texts were written. The save is refused with 409 if somebody saved others since."
+          }
+        },
+        "type": "object",
+        "required": ["name", "identity", "voice_preferences", "boundaries"],
+        "title": "TeamExpertProfileUpdate"
       },
       "TeamExpertRoutine": {
         "properties": {
