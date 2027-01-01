@@ -813,6 +813,49 @@ describe("Whose connection a run uses", () => {
     ).toHaveProperty("value", "New payment");
   });
 
+  // A link names the workflow's organization, and doesn't open it.
+  it.each([
+    ["one's own place is open", { id: "org-me", isPersonal: true }],
+    ["another company is open", { id: "org-other", isPersonal: false }],
+  ])("keeps the team's connection where %s", async (_, other) => {
+    const { orgs } = useOrgTeamStore.getState();
+    useOrgTeamStore.setState({
+      orgs: [...orgs, { ...orgs[0], ...other, name: "Other" }],
+      activeOrgID: other.id,
+    });
+    const { fromTemplate } = openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      mine: [MY_STRIPE],
+      shared: [STRIPE],
+      template: { stripe: heldOf(STRIPE) },
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: "Stripe: Design's, Acme payments",
+      }),
+    ).toBeDefined();
+    await clickWhenOn("Start task from template");
+    await waitFor(() => expect(fromTemplate).toHaveLength(1));
+    expect(fromTemplate[0].credential_inputs).toBeUndefined();
+  });
+
+  it("calls nothing deleted in an organization that isn't on the list", async () => {
+    useOrgTeamStore.setState({ orgs: [] });
+    const { started } = openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      mine: [MY_STRIPE],
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Your input" }),
+    );
+    await screen.findByText(/Acme payments/);
+    await clickWhenOn("Rerun task");
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
+    expect(screen.queryByText(/deleted/)).toBeNull();
+  });
+
   it('says "the team" while its name isn\'t known', async () => {
     const details = vi.fn();
     const opened = openRunForm({

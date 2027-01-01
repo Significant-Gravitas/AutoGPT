@@ -8,7 +8,7 @@ import type { GraphTriggerInfo } from "@/app/api/__generated__/models/graphTrigg
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
-import { useCompany } from "@/services/org-team/useCompany";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { withShared, type RunPlace } from "./helpers";
 
@@ -36,11 +36,14 @@ export function RunPlaceProvider({
   trigger,
   children,
 }: Props) {
-  const open = useCompany();
+  // The workflow's own, which needn't be the one that is open: a link names it.
+  const org = useOrgTeamStore(({ orgs }) =>
+    orgs.find(({ id }) => id === organizationID),
+  );
   const outer = useRunPlace();
   const own = useContext(CredentialsProvidersContext);
   // One inside another has nothing to add.
-  const company = !outer && open?.id === organizationID ? open : null;
+  const company = !outer && org && !org.isPersonal ? org : null;
   const orgID = company?.id ?? "";
   const {
     data: shared,
@@ -70,10 +73,14 @@ export function RunPlaceProvider({
   // changes. Null while the shared ones are on their way, so that a run's
   // team connection isn't taken for a deleted one.
   const isHere = company !== null;
+  const isUnknown = !outer && !!organizationID && !org;
   const providers = useMemo(() => {
-    if (!own || !isHere) return own;
+    if (!own) return own;
+    // Whose the workflow is isn't known: what isn't listed may be a team's.
+    if (isUnknown) return withShared(own, null, null);
+    if (!isHere) return own;
     return isAwaited ? null : withShared(own, shared ?? null, ownOnly);
-  }, [own, isHere, shared, isAwaited, ownOnly]);
+  }, [own, isHere, isUnknown, shared, isAwaited, ownOnly]);
 
   const place = company && {
     orgID,
