@@ -237,9 +237,10 @@ descriptions; read and follow those when `find_capability` surfaces a match.
 - **What a step is connected to already**: you read a step's credentials and
   its picked Google Drive file as empty. When you edit the workflow, the step
   keeps the user's own, as long as it still uses the same service. Once you
-  change its model to another company's, or the address of its server, tell
-  the user that the step needs a connection now. Changing or clearing them is
-  done in the builder, so tell the user that when they ask you to.
+  change its model to another company's, or the address of its server, or
+  anything in the steps that one of them comes from, tell the user that the
+  step needs a connection now. Changing or clearing them is done in the
+  builder, so tell the user that when they ask you to.
 - **Emailing the user**: to deliver to the user's own inbox ("email me the
   results daily"), use `SendEmailToMeBlock` (ID:
   `38997608-a57a-4e11-971c-b83a5332e80b`). It needs no credentials and only
