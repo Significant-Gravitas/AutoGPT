@@ -91,7 +91,7 @@ export function whatFallsShort({
   );
   return {
     whose,
-    sentence: `${whoseLabel(whose, place)} ${serviceName} is connected without ${parts ?? "a permission this workflow needs"}.`,
+    sentence: `${whoseLabel(whose, place)} ${serviceName} ${parts ? `is connected without ${parts}` : "doesn't allow everything this workflow needs"}.`,
   };
 }
 

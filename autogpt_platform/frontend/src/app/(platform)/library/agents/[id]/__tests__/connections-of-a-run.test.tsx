@@ -146,7 +146,7 @@ async function openRunForm({
     ),
     http.get("*/api/integrations/providers", () =>
       HttpResponse.json(
-        ["google", "stripe", "slack", "webflow"].map((name) => ({
+        ["google", "github", "stripe", "slack", "webflow"].map((name) => ({
           name,
           description: name,
         })),
@@ -314,6 +314,27 @@ describe("Whose connection a run uses", () => {
     expect(
       await missing.findByText(
         "Design's Google is connected without Calendar. Nadia Rahman can connect another Google account that allows everything.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says it of another service without naming the part", async () => {
+    const github = {
+      ...GOOGLE,
+      provider: "github",
+      service: "github",
+      scopes: ["read:user"],
+    };
+    await openRunForm({
+      needs: { github: field("github", "oauth2", ["repo"]) },
+      shared: [github],
+    });
+    const missing = within(
+      await screen.findByRole("region", { name: "GitHub" }),
+    );
+    expect(
+      await missing.findByText(
+        "Design's GitHub doesn't allow everything this workflow needs. Nadia Rahman can connect another GitHub account that allows everything.",
       ),
     ).toBeDefined();
   });
