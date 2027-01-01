@@ -899,6 +899,13 @@ describe("Managing the routines of a team's expert", () => {
       await readAgain();
       expect(await form.findByText(GONE)).toBeDefined();
       expect(prompt).toHaveProperty("value", "Follow the links on the site.");
+      // It stays until they close it, and says nothing else meanwhile.
+      const [close] = form
+        .getAllByRole("button", { name: "Close" })
+        .toReversed();
+      await userEvent.click(close);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.queryByText(/was removed/)).toBeNull();
     });
 
     it("closes over one that was removed when nothing was typed", async () => {
