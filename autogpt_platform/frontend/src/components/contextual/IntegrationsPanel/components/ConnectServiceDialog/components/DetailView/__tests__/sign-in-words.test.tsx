@@ -219,4 +219,36 @@ describe("A sign-in from the connect dialog that came to nothing", () => {
       ),
     ).toBeDefined();
   });
+
+  it("takes a message that stays away once somebody connects in another way", async () => {
+    popup.outcomes = [TIMED_OUT];
+    server.use(
+      http.post("*/api/mcp/discover-tools", () =>
+        HttpResponse.json({ tools: [], server_name: "Linear" }),
+      ),
+      http.post("*/api/mcp/token", () => new Promise(() => {})),
+    );
+    render(
+      <>
+        <McpConnectPanel
+          onSuccess={vi.fn()}
+          serviceName="Linear"
+          initialServerURL="https://mcp.linear.test/sse"
+        />
+        <Toaster />
+      </>,
+    );
+    await press();
+    const title = "The Linear sign-in wasn't finished in time";
+    expect(await screen.findByText(title)).toBeDefined();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Use an API token instead" }),
+    );
+    await userEvent.type(
+      screen.getByPlaceholderText(/paste api token/i),
+      "a-token",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save token" }));
+    await waitFor(() => expect(screen.queryByText(title)).toBeNull());
+  });
 });

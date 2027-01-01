@@ -147,6 +147,7 @@ export function useMCPConnectPanel({
       return;
     }
     setError(null);
+    clearSignInFailure();
     setIsSubmitting(true);
     const release = hold();
     const request = pinToOpenOrg();
