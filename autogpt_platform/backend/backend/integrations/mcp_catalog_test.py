@@ -587,6 +587,49 @@ def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
 
 
 @pytest.mark.parametrize(
+    "name, url",
+    [
+        # Both Avalara servers are on one host, so only the path tells them apart.
+        ("mcp_avalara_avatax", "https://mcp.avalara.com/avatax"),
+        ("mcp_avalara_exemption_certificates", "https://mcp.avalara.com/ecm"),
+        ("mcp_bigcommerce", "https://api.bigcommerce.com/mcp"),
+        ("mcp_dext", "https://app.dext.com/mcp"),
+        ("mcp_dsers", "https://ai.dsers.com/mcp"),
+        ("mcp_flexport", "https://mcp.flexport.com/mcp"),
+        ("mcp_ottimate", "https://mcp.ottimate.com/mcp"),
+        ("mcp_synder", "https://mcp.synder.com/mcp"),
+        ("mcp_tabs", "https://integrators.prod.api.tabsplatform.com/mcp"),
+        ("mcp_zeffy", "https://api.zeffy.com/mcp"),
+    ],
+)
+def test_money_and_selling_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+def test_avalara_sign_in_asks_for_a_refresh_token():
+    # Its resource lists only avalara_mcp, and its authorization server gives a
+    # refresh token only when offline_access is asked for.
+    for url in ("https://mcp.avalara.com/avatax", "https://mcp.avalara.com/ecm"):
+        entry = get_mcp_catalog_entry_for_url(url)
+        assert entry is not None
+        assert entry.mcp_server.oauth_scopes == ["avalara_mcp", "offline_access"]
+
+
+def test_sellerboard_asks_which_of_its_two_sites_to_connect():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_sellerboard")
+    assert entry.mcp_server.connection_mode == "custom"
+    assert [option.url for option in entry.mcp_server.server_url_options] == [
+        "https://mcp.sellerboard.com/mcp",
+        "https://mcp.sellerboard.io/mcp",
+    ]
+    # Each site lists its own scopes, and only sellerboard.com has a write one.
+    assert entry.mcp_server.oauth_scopes is None
+
+
+@pytest.mark.parametrize(
     "name",
     [
         # Their authorization servers register only named clients or apps made
@@ -813,6 +856,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
                 "https://mcp.smartsheet.com",
                 "https://mcp.smartsheet.eu",
                 "https://mcp.smartsheet.au",
+            ],
+        ),
+        (
+            "mcp_sellerboard",
+            [
+                "https://mcp.sellerboard.com/mcp",
+                "https://mcp.sellerboard.io/mcp",
             ],
         ),
     ],
@@ -1468,6 +1518,9 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 SMALL_BUSINESS_SERVERS = [
     "mcp_activecampaign",
     "mcp_albi",
+    "mcp_avalara_avatax",
+    "mcp_avalara_exemption_certificates",
+    "mcp_bigcommerce",
     "mcp_basecamp",
     "mcp_billy",
     "mcp_bsport",
@@ -1475,14 +1528,17 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_cal_com",
     "mcp_databox",
     "mcp_deel",
+    "mcp_dext",
     "mcp_dial",
     "mcp_drata",
+    "mcp_dsers",
     "mcp_duda",
     "mcp_egnyte",
     "mcp_dubsado",
     "mcp_evernote",
     "mcp_fathom_finance",
     "mcp_fieldcamp",
+    "mcp_flexport",
     "mcp_follow_up_boss",
     "mcp_found",
     "mcp_givebutter",
@@ -1509,6 +1565,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_marginedge",
     "mcp_meta_ads",
     "mcp_minut",
+    "mcp_ottimate",
     "mcp_moz_local",
     "mcp_pandadoc",
     "mcp_pipedrive",
@@ -1523,12 +1580,15 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_samsara",
     "mcp_scalepad",
     "mcp_seekout",
+    "mcp_sellerboard",
     "mcp_shippo",
     "mcp_slack",
     "mcp_smartsheet",
     "mcp_spectora",
     "mcp_stack",
     "mcp_syncro",
+    "mcp_synder",
+    "mcp_tabs",
     "mcp_tax1099",
     "mcp_teamviewer",
     "mcp_tiktok_ads",
@@ -1540,11 +1600,18 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
+    "mcp_zeffy",
     "mcp_zoominfo",
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_properly", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {
+    "mcp_dubsado",
+    "mcp_minut",
+    "mcp_ottimate",
+    "mcp_properly",
+    "mcp_wisk",
+}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1597,6 +1664,11 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "restore_campaign_version"),
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
+    ("mcp_dext", "submit_feedback"),
+    ("mcp_dsers", "create_pre_publish_products"),
+    ("mcp_dsers", "update_pre_publish_product_content"),
+    ("mcp_dsers", "update_pre_publish_product_organization"),
+    ("mcp_dsers", "update_pre_publish_product_price"),
     ("mcp_duda", "conversation_cancel"),
     ("mcp_duda", "conversation_send_message"),
     ("mcp_duda", "marketing_create_email_tmpl"),
@@ -1631,6 +1703,10 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_kit", "bulk_create_subscribers"),
     ("mcp_kit", "bulk_create_tags"),
     ("mcp_kit", "bulk_update_subscriber_custom_field_values"),
+    ("mcp_sellerboard", "bulk_job_add_rows"),
+    ("mcp_sellerboard", "bulk_job_create"),
+    ("mcp_sellerboard", "bulk_job_list"),
+    ("mcp_sellerboard", "bulk_job_status"),
     ("mcp_slack", "slack_send_message_draft"),
 }
 
@@ -1671,6 +1747,7 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
     [
         "mcp_basecamp",
         "mcp_bsport",
+        "mcp_dext",
         "mcp_egnyte",
         "mcp_fieldcamp",
         "mcp_greenhouse",
@@ -1680,8 +1757,10 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
         "mcp_recharge",
         "mcp_recruit_crm",
         "mcp_stack",
+        "mcp_synder",
         "mcp_vanta",
         "mcp_wheelhouse",
+        "mcp_zeffy",
     ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
