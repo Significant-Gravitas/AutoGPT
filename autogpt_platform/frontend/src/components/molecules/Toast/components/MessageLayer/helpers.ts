@@ -10,13 +10,11 @@ export function useMessageLayer() {
   return useLayer((state) => state.layer);
 }
 
-/** The messages on the page; null while there are none. */
+/** What holds the messages, wherever on the page they show; null while there
+ * are none. */
 export function getMessages() {
-  return (
-    useLayer
-      .getState()
-      .layer?.querySelector<HTMLElement>("[data-sonner-toaster]") ?? null
-  );
+  const { layer } = useLayer.getState();
+  return layer?.querySelector("[data-sonner-toast]") ? layer : null;
 }
 
 /** What is open and keeps the rest of the page from being pressed, the last

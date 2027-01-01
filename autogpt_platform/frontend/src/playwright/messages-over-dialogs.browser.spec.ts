@@ -8,15 +8,24 @@ const SIZES = [
 // `dialog` is a drawer at the second size.
 const KINDS = ["dialog", "plain", "sheet", "popover"];
 
-async function openHalfFilledForm(page: Page, kind: string) {
-  await page.goto(`/src/playwright/messages/index.html?kind=${kind}`);
+/** Nobody can go to one that hasn't faded in yet. */
+function haveArrived(messages: Locator) {
+  return messages.evaluateAll((elements) =>
+    Promise.all(
+      elements
+        .flatMap((element) => element.getAnimations())
+        .map((each) => each.finished),
+    ).then(() => undefined),
+  );
+}
+
+async function openHalfFilledForm(page: Page, kind: string, more = "") {
+  await page.goto(`/src/playwright/messages/index.html?kind=${kind}${more}`);
   await page.getByLabel("Name").fill("Half a na");
   await page.getByRole("button", { name: "Save" }).click();
   const message = page.locator("[data-sonner-toast]");
   await expect(message).toHaveAttribute("data-mounted", "true");
-  await message.evaluate((element) =>
-    Promise.all(element.getAnimations().map((each) => each.finished)),
-  );
+  await haveArrived(message);
   return message;
 }
 
@@ -24,6 +33,11 @@ function isInMessage(message: Locator) {
   return message.evaluate((element) =>
     element.contains(document.activeElement),
   );
+}
+
+// In steps, as time passes: the page gets its turn in between.
+async function passTime(page: Page, seconds: number) {
+  for (let i = 0; i < seconds * 2; i += 1) await page.clock.runFor(500);
 }
 
 async function tabIntoMessage(page: Page, message: Locator) {
@@ -82,11 +96,16 @@ for (const viewport of SIZES) {
         page,
       }) => {
         await page.clock.install();
-        const message = await openHalfFilledForm(page, kind);
+        const message = await openHalfFilledForm(page, kind, "&goes");
+        // Its time stands still until the page knows that the focus is there.
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
         await tabIntoMessage(page, message);
-        // Longer than a message stays by itself, in steps: a slow page has to
-        // notice the focus before the time is up.
-        for (let i = 0; i < 20; i += 1) await page.clock.runFor(500);
+        await expect(message).toHaveAttribute("data-expanded", "true");
+        await passTime(page, 10);
+        // Nor does a mouse that passes over it start its time again.
+        await message.hover();
+        await page.mouse.move(4, 4);
+        await passTime(page, 10);
         await expect(message).toHaveCount(1);
 
         const undo = message.getByRole("button", { name: "Undo" });
@@ -108,7 +127,7 @@ for (const viewport of SIZES) {
         await expectFormAsLeft(page);
         // Left, it goes by itself again.
         await expect(async () => {
-          await page.clock.runFor(10_000);
+          await passTime(page, 10);
           await expect(message).toHaveCount(0, { timeout: 500 });
         }).toPass();
       });
@@ -147,4 +166,27 @@ test("is still reached once a hint inside the dialog has closed", async ({
   await expect(page.getByText("Any name will do")).toHaveCount(0);
   await tabIntoMessage(page, message);
   await expectFormAsLeft(page);
+});
+
+test("goes from one message to the next, wherever on the page they show", async ({
+  page,
+}) => {
+  await page.goto("/src/playwright/messages/index.html?kind=dialog&offline");
+  await page.getByRole("button", { name: "Save" }).click();
+  const messages = page.locator('[data-sonner-toast][data-mounted="true"]');
+  await expect(messages).toHaveCount(2);
+  await haveArrived(messages);
+
+  const visited: string[] = [];
+  for (let i = 0; i < 20; i += 1) {
+    await page.keyboard.press("Tab");
+    visited.push(
+      await page.evaluate(() => {
+        const list = document.activeElement?.closest("[data-sonner-toaster]");
+        return list?.getAttribute("data-y-position") ?? "form";
+      }),
+    );
+  }
+  const round = visited.filter((at, i) => at !== visited[i - 1]);
+  expect(round.slice(0, 4)).toEqual(["bottom", "top", "form", "bottom"]);
 });

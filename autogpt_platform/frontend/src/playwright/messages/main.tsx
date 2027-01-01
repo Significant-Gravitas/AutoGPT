@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { toast as sonner } from "sonner";
 
 import "@/app/globals.css";
 import { Button } from "@/components/atoms/Button/Button";
@@ -25,7 +26,8 @@ import {
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-const kind = new URLSearchParams(location.search).get("kind");
+const params = new URLSearchParams(location.search);
+const kind = params.get("kind");
 
 function Fixture() {
   const [open, setOpen] = useState(true);
@@ -33,7 +35,12 @@ function Fixture() {
   const [undone, setUndone] = useState(0);
 
   function handleSave() {
+    if (params.has("offline")) {
+      sonner("You're offline", { position: "top-center", duration: Infinity });
+    }
     toast({
+      // Only the test about its time lets it go by itself.
+      duration: params.has("goes") ? undefined : Infinity,
       title: "Saved",
       description: (
         <Link href="#read-more" tone="on-color">

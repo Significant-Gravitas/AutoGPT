@@ -14,7 +14,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast as sonner } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Dialog } from "../Dialog";
 
 const screenSize = vi.hoisted(() => ({ isLarge: true }));
@@ -65,7 +65,7 @@ describe.each([
   }
 
   it.each([
-    ["goes by itself", {}],
+    ["goes by itself", { duration: 60_000 }],
     ["has no end", { duration: Infinity }],
     ["isn't dismissable", { dismissable: false }],
   ])("that %s takes presses, and the form stays", async (_, lasting) => {
@@ -100,7 +100,11 @@ describe.each([
   it("is reached with Tab, and Escape leads back from it", async () => {
     const set = await openForm();
     act(() => {
-      toast({ title: "Saved", action: <button>Undo</button> });
+      toast({
+        title: "Saved",
+        action: <button>Undo</button>,
+        duration: Infinity,
+      });
     });
     const undo = await screen.findByRole("button", { name: "Undo" });
     act(() => screen.getByLabelText("Name").focus());
@@ -116,5 +120,60 @@ describe.each([
     expect(set).not.toHaveBeenCalled();
     await userEvent.keyboard("{Escape}");
     expect(set).toHaveBeenCalledWith(false);
+  });
+
+  it("is reached with Tab wherever it shows, one after the other", async () => {
+    await openForm();
+    act(() => {
+      toast({
+        title: "Saved",
+        action: <button>Undo</button>,
+        duration: Infinity,
+      });
+      sonner("You're offline", {
+        position: "top-center",
+        duration: Infinity,
+        action: <button>Retry</button>,
+      });
+    });
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => screen.getByLabelText("Name").focus());
+    const visited = new Set<Element | null>();
+    for (let i = 0; i < 12; i += 1) {
+      await userEvent.tab();
+      visited.add(document.activeElement);
+    }
+    expect([undo, retry].filter((each) => !visited.has(each))).toEqual([]);
+    expect(visited.has(screen.getByLabelText("Name"))).toBe(true);
+  });
+
+  it("gives the focus back when it goes with the focus in it", async () => {
+    await openForm();
+    act(() => {
+      toast({ title: "Stays", duration: Infinity });
+      toast({
+        replaceKey: "saved",
+        title: "Saved",
+        action: <button>Undo</button>,
+        duration: Infinity,
+      });
+    });
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    act(() => screen.getByLabelText("Name").focus());
+    act(() => undo.focus());
+    // Other browsers than Chromium say nothing when a focused element goes.
+    const keepQuiet = (event: Event) => event.stopImmediatePropagation();
+    window.addEventListener("focusout", keepQuiet, true);
+    onTestFinished(() =>
+      window.removeEventListener("focusout", keepQuiet, true),
+    );
+    act(() => void sonner.dismiss("saved"));
+
+    await waitFor(() => expect(screen.queryByText("Saved")).toBeNull());
+    expect(screen.getByText("Stays")).toBeDefined();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Name")),
+    );
   });
 });

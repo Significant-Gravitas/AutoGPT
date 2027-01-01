@@ -1,8 +1,8 @@
 import { DismissableLayerBranch } from "@radix-ui/react-dismissable-layer";
 import type { ReactNode } from "react";
 
-import { clockStoppedByFocus } from "./clock";
 import { setMessageLayer } from "./helpers";
+import { useFocusInMessages } from "./useFocusInMessages";
 import { useMessageKeys } from "./useMessageKeys";
 
 interface Props {
@@ -17,8 +17,9 @@ interface Props {
  */
 export function MessageLayer({ children }: Props) {
   useMessageKeys();
+  const focusHandlers = useFocusInMessages();
   return (
-    <DismissableLayerBranch ref={setMessageLayer} {...clockStoppedByFocus}>
+    <DismissableLayerBranch ref={setMessageLayer} {...focusHandlers}>
       {children}
     </DismissableLayerBranch>
   );
