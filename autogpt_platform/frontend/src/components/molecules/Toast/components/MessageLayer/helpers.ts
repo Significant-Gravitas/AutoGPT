@@ -17,27 +17,38 @@ export function getMessages() {
   return layer?.querySelector("[data-sonner-toast]") ? layer : null;
 }
 
-/** What is open and keeps the rest of the page from being pressed, the last
- * one opened first. */
-export function getOpenModal() {
-  if (document.body.style.pointerEvents !== "none") return null;
-  const open = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][data-state="open"]',
+const MODAL = '[aria-modal="true"]';
+// Radix marks what is open, but not whether the rest of the page is shut out:
+// that shows on the body.
+const SHUTS_OUT_THE_PAGE = `${MODAL}, [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]`;
+
+/** What is open over the page and has `element` in it, or else the last one
+ * opened. */
+export function getOpenSurface(element: Element | null) {
+  const isPageShutOut = document.body.style.pointerEvents === "none";
+  const lastFirst = [
+    ...document.querySelectorAll<HTMLElement>(
+      isPageShutOut ? SHUTS_OUT_THE_PAGE : MODAL,
+    ),
+  ].reverse();
+  return (
+    lastFirst.find((surface) => surface.contains(element)) ??
+    lastFirst[0] ??
+    null
   );
-  return open[open.length - 1] ?? null;
 }
 
-const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
+// A message on its way out, or behind the last three.
+const GONE = '[data-removed="true"], [data-visible="false"]';
 
+/** Like Radix's own: what is only transparent counts, such as a message that
+ * is still fading in. */
 export function getTabStops(container: HTMLElement) {
-  return [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+  return [...container.querySelectorAll<HTMLElement>("*")].filter(
     (element) =>
       element.tabIndex >= 0 &&
-      !element.matches(":disabled") &&
-      (element.checkVisibility?.({
-        checkOpacity: true,
-        checkVisibilityCSS: true,
-      }) ??
-        true),
+      !element.matches(':disabled, input[type="hidden"]') &&
+      !element.closest(GONE) &&
+      (element.checkVisibility?.({ checkVisibilityCSS: true }) ?? true),
   );
 }

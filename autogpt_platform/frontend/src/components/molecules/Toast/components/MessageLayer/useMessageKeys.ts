@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { type RefObject, useEffect } from "react";
 
 import { isKey } from "@/lib/keyboard";
 
-import { getMessages, getOpenModal, getTabStops } from "./helpers";
+import { getMessages, getOpenSurface, getTabStops } from "./helpers";
 
 /**
  * While something is open, Tab goes round in it. Messages come at the end of
@@ -11,19 +11,23 @@ import { getMessages, getOpenModal, getTabStops } from "./helpers";
  *
  * On the window, ahead of the focus trap and of the dialog's own Escape.
  */
-export function useMessageKeys() {
+export function useMessageKeys(cameFrom: RefObject<HTMLElement | null>) {
   useEffect(() => {
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, []);
+    function handle(event: KeyboardEvent) {
+      handleKeyDown(event, cameFrom.current);
+    }
+    window.addEventListener("keydown", handle, true);
+    return () => window.removeEventListener("keydown", handle, true);
+  }, [cameFrom]);
 }
 
-function handleKeyDown(event: KeyboardEvent) {
+function handleKeyDown(event: KeyboardEvent, cameFrom: HTMLElement | null) {
   const messages = getMessages();
-  const modal = getOpenModal();
   const focused = document.activeElement;
-  if (!messages || !modal || !(focused instanceof HTMLElement)) return;
+  if (!messages || !(focused instanceof HTMLElement)) return;
   const isInMessages = messages.contains(focused);
+  const surface = getOpenSurface(isInMessages ? cameFrom : focused);
+  if (!surface) return;
 
   if (isKey(event, "Escape") && isInMessages) {
     take(event);
@@ -34,8 +38,10 @@ function handleKeyDown(event: KeyboardEvent) {
 
   const isTab =
     isKey(event, "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey;
-  if (!isTab || !(isInMessages || modal.contains(focused))) return;
-  const [here, there] = isInMessages ? [messages, modal] : [modal, messages];
+  if (!isTab || !(isInMessages || surface.contains(focused))) return;
+  const [here, there] = isInMessages
+    ? [messages, surface]
+    : [surface, messages];
   const stops = getTabStops(here);
   const edge = stops.at(event.shiftKey ? 0 : -1);
   const isAtEdge = !edge || edge === focused;
@@ -43,7 +49,9 @@ function handleKeyDown(event: KeyboardEvent) {
   // own, and Sonner takes the focus back when it leaves one.
   if (!isAtEdge && !isInMessages) return;
   const next = isAtEdge
-    ? getTabStops(there).at(event.shiftKey ? -1 : 0)
+    ? (getTabStops(there).at(event.shiftKey ? -1 : 0) ??
+      // A hint with nothing to press holds the focus itself.
+      (isInMessages ? surface : null))
     : stops[stops.indexOf(focused) + (event.shiftKey ? -1 : 1)];
   if (!next) return;
   take(event);

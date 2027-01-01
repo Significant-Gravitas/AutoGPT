@@ -97,7 +97,13 @@ function Fixture() {
             {kind === "dialog-with-hint" && (
               <Popover>
                 <PopoverTrigger>Hint</PopoverTrigger>
-                <PopoverContent>Any name will do</PopoverContent>
+                <PopoverContent
+                  onOpenAutoFocus={(event) => {
+                    if (params.has("quiet")) event.preventDefault();
+                  }}
+                >
+                  Any name will do
+                </PopoverContent>
               </Popover>
             )}
           </Dialog.Content>

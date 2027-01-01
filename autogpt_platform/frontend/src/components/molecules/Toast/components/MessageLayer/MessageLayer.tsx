@@ -16,10 +16,10 @@ interface Props {
  * the focus out to them.
  */
 export function MessageLayer({ children }: Props) {
-  useMessageKeys();
-  const focusHandlers = useFocusInMessages();
+  const { cameFrom, handlers } = useFocusInMessages();
+  useMessageKeys(cameFrom);
   return (
-    <DismissableLayerBranch ref={setMessageLayer} {...focusHandlers}>
+    <DismissableLayerBranch ref={setMessageLayer} {...handlers}>
       {children}
     </DismissableLayerBranch>
   );

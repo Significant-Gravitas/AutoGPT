@@ -13,6 +13,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
 import { toast as sonner } from "sonner";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Dialog } from "../Dialog";
@@ -177,3 +178,43 @@ describe.each([
     );
   });
 });
+
+it("is reached with Tab over a dialog that isn't one of ours", async () => {
+  render(
+    <>
+      <div role="dialog" aria-modal="true">
+        <button>Done</button>
+      </div>
+      <button>Behind it</button>
+      <Toaster />
+    </>,
+  );
+  act(() => {
+    toast({
+      title: "Saved",
+      action: <button>Undo</button>,
+      duration: Infinity,
+    });
+  });
+  await screen.findByText("Saved");
+  const done = screen.getByRole("button", { name: "Done" });
+  act(() => done.focus());
+  await userEvent.tab();
+  expect(document.activeElement?.closest("[data-sonner-toast]")).not.toBeNull();
+  for (let i = 0; i < 4 && document.activeElement !== done; i += 1) {
+    await userEvent.tab();
+  }
+  expect(document.activeElement).toBe(done);
+});
+
+// What registers a message with a dialog has to be the dialog's own copy.
+it.each(["react-dismissable-layer", "react-focus-scope"])(
+  "has one copy of @radix-ui/%s installed",
+  (name) => {
+    const lockfile = readFileSync("pnpm-lock.yaml", "utf8");
+    const copies = lockfile.match(
+      new RegExp(`^  '@radix-ui/${name}@[^(']+':$`, "gm"),
+    );
+    expect(copies).toHaveLength(1);
+  },
+);

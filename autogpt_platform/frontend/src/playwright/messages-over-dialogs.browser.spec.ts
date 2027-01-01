@@ -190,3 +190,40 @@ test("goes from one message to the next, wherever on the page they show", async 
   const round = visited.filter((at, i) => at !== visited[i - 1]);
   expect(round.slice(0, 4)).toEqual(["bottom", "top", "form", "bottom"]);
 });
+
+test("is reached from a hint that is open in the dialog, and leads back to it", async ({
+  page,
+}) => {
+  const message = await openHalfFilledForm(page, "dialog-with-hint");
+  await page.getByRole("button", { name: "Hint" }).click();
+  const hint = page.getByRole("dialog").filter({ hasText: "Any name will do" });
+  await expect(hint).toBeFocused();
+  await tabIntoMessage(page, message);
+  await page.keyboard.press("Shift+Tab");
+  await expect(hint).toBeFocused();
+  await expectFormAsLeft(page);
+});
+
+test("is reached while it still fades in", async ({ page }) => {
+  await page.goto("/src/playwright/messages/index.html?kind=dialog");
+  await page.addStyleTag({
+    content: "[data-sonner-toast] { opacity: 0 !important }",
+  });
+  await page.getByRole("button", { name: "Save" }).click();
+  const message = page.locator("[data-sonner-toast]");
+  await expect(message).toHaveCount(1);
+  await page.keyboard.press("Tab");
+  expect(await isInMessage(message)).toBe(true);
+});
+
+test("is reached while a hint is open beside the focus", async ({ page }) => {
+  const message = await openHalfFilledForm(page, "dialog-with-hint", "&quiet");
+  const opensHint = page.getByRole("button", { name: "Hint" });
+  await opensHint.click();
+  await expect(page.getByText("Any name will do")).toBeVisible();
+  await expect(opensHint).toBeFocused();
+  await page.keyboard.press("Tab");
+  expect(await isInMessage(message)).toBe(true);
+  await page.keyboard.press("Shift+Tab");
+  await expect(opensHint).toBeFocused();
+});

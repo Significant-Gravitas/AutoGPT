@@ -1,6 +1,6 @@
 import { type FocusEvent, useEffect, useRef } from "react";
 
-import { getOpenModal, getTabStops, useMessageLayer } from "./helpers";
+import { getOpenSurface, getTabStops, useMessageLayer } from "./helpers";
 
 /**
  * While the focus is in a message, messages that go by themselves wait, and
@@ -21,17 +21,17 @@ export function useFocusInMessages() {
       if (!isLost) return;
       isInside.current = false;
       tell(layer, "mouseout");
-      const modal = getOpenModal();
+      const surface = getOpenSurface(cameFrom.current);
       const target = cameFrom.current?.isConnected
         ? cameFrom.current
-        : modal && getTabStops(modal)[0];
+        : surface && getTabStops(surface)[0];
       target?.focus();
     });
     observer.observe(layer, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [layer]);
 
-  return {
+  const handlers = {
     onFocus({ currentTarget, relatedTarget }: FocusEvent<HTMLElement>) {
       if (!currentTarget.contains(relatedTarget)) {
         cameFrom.current =
@@ -50,10 +50,12 @@ export function useFocusInMessages() {
       if (layer && isInside.current) tell(layer, "mousemove");
     },
   };
+  return { cameFrom, handlers };
 }
 
-/** Sonner stops its clock for a mouse over a message alone, so it is told of
- * one. Any of its lists stands for all. */
+/** Sonner (2.0.8) stops its clock for a mouse over a message alone, so it is
+ * told of one. Any of its lists stands for all. Whether that still works after
+ * an update, messages-over-dialogs.browser.spec.ts says. */
 function tell(layer: HTMLElement, type: "mousemove" | "mouseout") {
   layer
     .querySelector("[data-sonner-toaster]")
