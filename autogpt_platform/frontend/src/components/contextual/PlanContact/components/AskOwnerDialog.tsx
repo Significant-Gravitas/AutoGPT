@@ -6,7 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { hasNoPlan, hasPlanEnded } from "@/services/org-team/plan-status";
 
-import { askTitle, recipientLabel, writeToOwner } from "../owner-message";
+import { askTitle, pillLabels, writeToOwner } from "../owner-message";
 import { ChoicePills } from "./ChoicePills";
 import { MessageActions } from "./MessageActions";
 import { MessagePreview } from "./MessagePreview";
@@ -47,6 +47,7 @@ export function AskOwnerDialog({
     ...first,
     ...recipients.slice(PILLS).filter((member) => member.user_id === extraID),
   ];
+  const labels = pillLabels(shown);
   const others = recipients.filter((member) => !shown.includes(member));
 
   const pills = useRef<HTMLDivElement>(null);
@@ -58,8 +59,8 @@ export function AskOwnerDialog({
     setRecipientID(userID);
   }
 
-  // The new pill takes the focus: the menu it was chosen in lists them no more,
-  // and is gone after the last.
+  // The focus goes to the pill just added: the menu no longer lists that person,
+  // and its button is gone once nobody else is left.
   function focusNewPill(event: Event) {
     if (!hasJustChosen.current) return;
     hasJustChosen.current = false;
@@ -85,9 +86,9 @@ export function AskOwnerDialog({
               <ChoicePills
                 label="Send it to"
                 name="ask-recipient"
-                options={shown.map((member) => ({
+                options={shown.map((member, index) => ({
                   value: member.user_id,
-                  label: recipientLabel(member),
+                  label: labels[index],
                 }))}
                 value={recipient.user_id}
                 onChange={setRecipientID}

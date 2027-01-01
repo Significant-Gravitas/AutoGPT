@@ -41,11 +41,26 @@ export function askedAs(member: OrgMemberResponse) {
   return nameOnRecord(member.name) ?? `the ${roleOf(member)}`;
 }
 
-export function recipientLabel(member: OrgMemberResponse) {
+/** Each one's pill: the first name, unless another shown beside it would read
+ *  the same. Then the whole name, and the address where that is the same too. */
+export function pillLabels(shown: OrgMemberResponse[]) {
+  const short = shown.map(shortLabel);
+  const listed = shown.map(listedLabel);
+  return shown.map((member, index) => {
+    if (isOnlyOne(short, index)) return short[index];
+    if (isOnlyOne(listed, index)) return listed[index];
+    return `${member.email}, ${roleOf(member)}`;
+  });
+}
+
+function isOnlyOne(labels: string[], index: number) {
+  return labels.filter((label) => label === labels[index]).length === 1;
+}
+
+function shortLabel(member: OrgMemberResponse) {
   return `${displayName(member)}, ${roleOf(member)}`;
 }
 
-// In the list of the others, where two can have the same first name.
 export function listedLabel(member: OrgMemberResponse) {
   return `${member.name?.trim() || member.email}, ${roleOf(member)}`;
 }

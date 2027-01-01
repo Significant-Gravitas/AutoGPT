@@ -568,6 +568,27 @@ describe("Asking the owner about the plan", () => {
     expect(screen.getByRole("button", { name: "and 1 other" })).toBeDefined();
   });
 
+  it("tells people with the same first name apart, by their address if need be", async () => {
+    const rossi = { is_admin: true, name: "Elena Rossi" };
+    const user = await askAmong([
+      NICHOLAS,
+      person("Priya", { is_admin: true }),
+      person("Elena", rossi),
+      person("Elena2", { ...rossi, name: "Elena Marsh" }),
+      person("Elena3", rossi),
+    ]);
+    expect(pills()).toEqual([
+      "Nicholas, owner",
+      "Priya, admin",
+      "elena@acme.com, admin",
+      "Elena Marsh, admin",
+      "elena3@acme.com, admin",
+    ]);
+
+    await user.click(screen.getByRole("radio", { name: "Elena Marsh, admin" }));
+    expect(sentEmail().to).toBe("elena2@acme.com");
+  });
+
   it("keeps the focus in the dialog when the last of the others is chosen", async () => {
     const user = await askAmong([...PEOPLE, ...MORE_ADMINS.slice(0, 2)]);
     screen.getByRole("button", { name: "and 1 other" }).focus();
