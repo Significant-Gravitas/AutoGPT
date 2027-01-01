@@ -96,8 +96,8 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `monid.png`       | [Monid app icon](https://monid.ai/android-icon-192x192.png), listed in [monid.ai's web app manifest](https://monid.ai/manifest.json)                                            |
 | `moz_local.png` | [Moz site icon](https://moz.com/apple-touch-icon.png), served at [moz.com](https://moz.com); resized to 128x128 and rounded to match the other logos |
 | `netlify.png`     | [Netlify app icon](https://www.netlify.com/favicon/v2/apple-touch-icon.png), linked from [netlify.com](https://www.netlify.com); rounded to match the other logos
-| `traxy.png`       | [traxy app icon](https://traxy.ai/icon-512.png), linked from [traxy.ai](https://traxy.ai); resized to 128x128 |
 | `odoo.png` | [Odoo app icon](https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/01/01/65/010165f5-cff5-694f-561d-b6a68d8f3e77/AppIcon-0-0-1x_U007emarketing-0-11-0-85-220.png/512x512bb.png), from the [App Store](https://apps.apple.com/us/app/odoo/id1272543640); resized to 128x128 and rounded to match the other logos |
+| `traxy.png`       | [traxy app icon](https://traxy.ai/icon-512.png), linked from [traxy.ai](https://traxy.ai); resized to 128x128 |
 | `openseo.png`     | [OpenSEO app icon](https://github.com/every-app/open-seo/blob/0ffff93101043aad7600a3b6a499a0cd2887ef49/public/apple-touch-icon.png), served at [openseo.so](https://openseo.so)  |
 | `ottimate.png` | [Ottimate site icon](https://ottimate.com/wp-content/uploads/2025/06/cropped-OTTI_FOR-LIGHT-DARK-BACKGROUND-3-300x300.png), linked from [ottimate.com](https://ottimate.com); resized to 128x128 to match the other logos |
 | `pandadoc.png` | [PandaDoc site icon](https://developers.pandadoc.com/apple-touch-icon.png?v=b9ba294dfee0), linked from [developers.pandadoc.com](https://developers.pandadoc.com); resized to 128x128 and rounded to match the other logos |
