@@ -98,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  sendMessage.mockReset();
   window.sessionStorage.clear();
 });
 
@@ -152,23 +153,25 @@ it("lets a follow-up that starts first have its turn", async () => {
       name: "QueueFollowUpNotActiveError",
     }),
   );
+  let turn = 0;
+  const sentIn: [number, string][] = [];
+  sendMessage.mockImplementation(({ text }) => sentIn.push([turn, text]));
   const view = renderChat({ status: "streaming" });
   const sent = view.send("Use these prices", [PRICES]);
-  await waitFor(() => expect(uploadFileDirect).toHaveBeenCalled());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  await waitFor(() => expect(uploadFileDirect).toHaveResolved());
   await act(() => view.send("And be quick"));
 
   view.update({ status: "ready" });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  expect(sendMessage.mock.calls).toEqual([[{ text: "And be quick" }]]);
+  await waitFor(() => expect(sentIn).toEqual([[0, "And be quick"]]));
 
+  turn = 1;
   view.update({ status: "streaming" });
   view.update({ status: "ready" });
   await act(() => sent);
-  expect(sendMessage).toHaveBeenCalledTimes(2);
-  expect(sendMessage.mock.calls[1][0]).toMatchObject({
-    text: "Use these prices",
-  });
+  expect(sentIn).toEqual([
+    [0, "And be quick"],
+    [1, "Use these prices"],
+  ]);
 });
 
 it("fails aloud when nothing could be uploaded, for the composer to put it back", async () => {

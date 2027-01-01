@@ -163,6 +163,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
         });
         // It is stored already.
         expect(uploads).toHaveBeenCalledTimes(1);
+        await screen.findByText("Got them.");
       },
     );
   });
