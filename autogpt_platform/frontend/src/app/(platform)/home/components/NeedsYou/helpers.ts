@@ -74,19 +74,21 @@ export function reviewTally(rows: AttentionListRow[]) {
   return [...counts].map(([label, n]) => `${n} ${label}`).join(" · ");
 }
 
-// The organization whose plan an item's answer needs, null for one that needs
-// none. A question is answered in its chat, and is always of the organization
-// that is open: the list holds no other's.
+// The organization whose plan an item needs to be settled, null for credits,
+// which can be added without one. What its button opens can be read, but the
+// server refuses the last step: an answer in the chat, a connection or a
+// schedule for an expert's setup, Resume for what is paused. An item that names
+// no organization is of the one that is open: the list holds no other's.
 export function planOwnerOf(
   { kind, review, team_expert }: HomeAttentionItem,
   openOrgID: string | null,
 ) {
+  if (kind === "credits") return null;
   if (team_expert) return team_expert.organization_id;
-  if (kind === "question") return openOrgID;
-  return kind === "approval" ? (review?.organization_id ?? null) : null;
+  return review ? (review.organization_id ?? null) : openOrgID;
 }
 
-// What can be answered first, then what waits for a plan, by organization, each
+// What can be settled first, then what waits for a plan, by organization, each
 // in the order it came. An answer already given waits for nothing.
 export function splitByPlan(
   rows: AttentionListRow[],

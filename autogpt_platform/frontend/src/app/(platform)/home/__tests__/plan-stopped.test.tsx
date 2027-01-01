@@ -112,7 +112,18 @@ const QUESTION: HomeAttentionItem = {
   primary_action: { label: "Answer", href: "/copilot?sessionId=q" },
 };
 
-// Opens a page, and no plan is needed for that.
+// Credits can be added without a plan.
+const CREDITS: HomeAttentionItem = {
+  id: "credits",
+  kind: "credits",
+  priority: "normal",
+  title: "Add credits for scheduled work",
+  description: "1 scheduled workflow waits.",
+  why_it_matters: "They can't run without credits.",
+  primary_action: { label: "Add credits", href: "/profile/credits" },
+};
+
+// Ended by connecting a service or making a schedule, which the server refuses.
 const SETUP: HomeAttentionItem = {
   id: "setup-1",
   kind: "setup",
@@ -122,6 +133,17 @@ const SETUP: HomeAttentionItem = {
   why_it_matters: "Some work waits for it.",
   expert: ada,
   primary_action: { label: "Finish setup", href: "/team/ada" },
+};
+
+const PAUSED: HomeAttentionItem = {
+  id: "paused-ada",
+  kind: "paused",
+  priority: "normal",
+  title: "Review Ada's paused work",
+  description: "Scheduled work is paused.",
+  why_it_matters: "Upcoming tasks will not run.",
+  expert: ada,
+  primary_action: { label: "Review budget", href: "/team/ada" },
 };
 
 function show(state: OrgPlanResponse["state"], items: HomeAttentionItem[]) {
@@ -150,16 +172,25 @@ describe("Needs you while the plan has stopped", () => {
       show(state, [
         held("a", "Alpha"),
         run("one"),
+        CREDITS,
         SETUP,
+        PAUSED,
         QUESTION,
         teamExpert("resume", "Ada is paused"),
       ]);
 
       const line = `These wait ${WAITS[state]}`;
       expect(await screen.findByText(line)).toBeDefined();
-      const titles = ["Alpha", "Step one", QUESTION.title, "Ada is paused"];
-      expect(listed(...titles, SETUP.title, line)).toEqual([
+      const titles = [
+        "Alpha",
+        "Step one",
         SETUP.title,
+        PAUSED.title,
+        QUESTION.title,
+        "Ada is paused",
+      ];
+      expect(listed(...titles, CREDITS.title, line)).toEqual([
+        CREDITS.title,
         line,
         ...titles,
       ]);
@@ -178,9 +209,10 @@ describe("Needs you while the plan has stopped", () => {
 
       // Opening is never off, and every row counts.
       expect(screen.getByRole("link", { name: "Review" })).toBeDefined();
-      expect(screen.getByRole("link", { name: "Answer" })).toBeDefined();
+      for (const name of ["Answer", "Finish setup", "Review budget"])
+        expect(screen.getByRole("link", { name })).toBeDefined();
       expect(
-        screen.getByRole("status", { name: "5 items need your attention" }),
+        screen.getByRole("status", { name: "7 items need your attention" }),
       ).toBeDefined();
     },
   );
@@ -209,7 +241,7 @@ describe("Needs you while the plan has stopped", () => {
     show("none", [
       run("one"),
       run("two"),
-      SETUP,
+      CREDITS,
       teamExpert("resume", "Ada is paused"),
     ]);
     await screen.findByText(`These wait ${WAITS.none}`);
@@ -222,9 +254,9 @@ describe("Needs you while the plan has stopped", () => {
     }
     await filterBy("Paused");
     expect(await screen.findByText(`This waits ${WAITS.none}`)).toBeDefined();
-    await filterBy("Setup");
+    await filterBy("Credits");
     await waitFor(() => expect(screen.queryByText(/ until Acme/)).toBeNull());
-    expect(screen.getByText(SETUP.title)).toBeDefined();
+    expect(screen.getByText(CREDITS.title)).toBeDefined();
   });
 
   test("goes by the organization of each row, and steps through them in the list's order", async () => {
