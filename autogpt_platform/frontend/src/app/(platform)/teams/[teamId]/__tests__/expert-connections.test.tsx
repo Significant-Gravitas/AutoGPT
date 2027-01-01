@@ -388,6 +388,38 @@ describe("What a team's expert can use", () => {
     ).toBeDefined();
   });
 
+  it("sends a member to nobody while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped();
+    openTab({ permissions: READS }, DESIGN);
+
+    const sheet = await openSheet(/Needs Google$/, "What Quinn can use");
+    expect(
+      await sheet.findByText(
+        "Design has none. Invoice chaser and Month-end pack wait for it.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/can connect it/)).toBeNull();
+    expect(sheet.queryByRole("button", { name: /Connect/ })).toBeNull();
+  });
+
+  it("names nobody who could turn one on while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped("none");
+    openTab(
+      {
+        permissions: READS,
+        experts: [{ ...QUINN, workflows: [workflow("Refunds", ["stripe"])] }],
+        uses: { [QUINN.id]: [] },
+      },
+      DESIGN,
+    );
+
+    expect(
+      await (await row()).findByRole("button", { name: "Needs Stripe" }),
+    ).toBeDefined();
+  });
+
   it("says no more than what is needed when it is several", async () => {
     signInAs(GRACE);
     openTab({ permissions: READS, uses: { [QUINN.id]: [] } }, DESIGN);

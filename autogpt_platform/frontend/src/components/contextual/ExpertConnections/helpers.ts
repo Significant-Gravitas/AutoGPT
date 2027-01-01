@@ -110,6 +110,8 @@ interface NeedsArgs {
   adminNames: string[];
   canChoose: boolean;
   canConnect: boolean;
+  /** The plan has stopped, so nobody can help for now. */
+  isStopped: boolean;
 }
 
 /** "Needs Google", "Needs Google Calendar", and for one of them who can help
@@ -121,6 +123,7 @@ export function describeNeedsFor({
   adminNames,
   canChoose,
   canConnect,
+  isStopped,
 }: NeedsArgs) {
   const services = neededProviders(expert);
   const gaps = gapsIn(expert.workflows, used ?? []);
@@ -134,7 +137,7 @@ export function describeNeedsFor({
     parts.length > 0
       ? gapsIn(expert.workflows, connected).length === 0
       : connected.some(({ provider }) => provider === services[0]);
-  if (isThere ? canChoose : canConnect) return needs;
+  if (isStopped || (isThere ? canChoose : canConnect)) return needs;
   return `${needs}. ${whoCan(adminNames, isThere ? "turn it on" : "connect it")}`;
 }
 

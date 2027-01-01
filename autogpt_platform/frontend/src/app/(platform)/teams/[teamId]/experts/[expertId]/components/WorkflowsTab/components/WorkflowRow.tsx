@@ -1,4 +1,5 @@
 import {
+  Alert02Icon,
   ArrowRight01Icon,
   Delete02Icon,
   MoreVerticalIcon,
@@ -24,7 +25,7 @@ import { getWorkflowName } from "../helpers";
 interface Props {
   expert: TeamExpert;
   workflow: ExpertWorkflowRef;
-  /** "Needs Webflow", or null. */
+  /** "Needs Webflow", or null. Stands out for who may do something about it. */
   needs: string | null;
   /** Left out for someone who may not. */
   onRemove?: () => void;
@@ -51,9 +52,24 @@ export function WorkflowRow({ expert, workflow, needs, onRemove }: Props) {
           {name}
         </Text>
         {needs ? (
-          <Text as="span" variant="small" tone="warning-strong">
-            {needs}
-          </Text>
+          <span className="flex items-start gap-1">
+            {onRemove ? (
+              <Icon
+                icon={Alert02Icon}
+                size={14}
+                tone="warning-strong"
+                className="mt-0.5 shrink-0"
+              />
+            ) : null}
+            <Text
+              as="span"
+              variant="small"
+              weight={onRemove ? "medium" : "normal"}
+              tone={onRemove ? "warning-strong" : "secondary"}
+            >
+              {needs}
+            </Text>
+          </span>
         ) : null}
       </span>
     </>

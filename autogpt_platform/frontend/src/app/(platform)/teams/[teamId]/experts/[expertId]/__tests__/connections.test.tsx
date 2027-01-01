@@ -231,8 +231,22 @@ describe("The Workflows tab", () => {
     });
 
     const list = await region("Workflows");
-    expect(await list.findByText("Needs Webflow")).toBeDefined();
+    const needs = await list.findByText("Needs Webflow");
     expect(list.queryByText("Needs Google")).toBeNull();
+    expect(needs.parentElement?.querySelector("svg")).not.toBeNull();
+  });
+
+  it("says it to a member without the warning sign", async () => {
+    openPage({
+      permissions: MEMBER,
+      workflows: [workflow("Publish", "webflow")],
+      tab: "?tab=workflows",
+    });
+
+    const needs = await (
+      await region("Workflows")
+    ).findByText("Needs Webflow");
+    expect(needs.parentElement?.querySelector("svg")).toBeNull();
   });
 });
 
@@ -288,7 +302,22 @@ describe("The Connections tab", () => {
     expect(tab.queryByRole("switch")).toBeNull();
   });
 
-  it("shows eight of many, and all on request; a used one is always there", async () => {
+  it("tells a member what waits while the plan has stopped", async () => {
+    openPage({
+      permissions: MEMBER,
+      workflows: [workflow("Publish", "webflow")],
+      tab: "?tab=connections",
+    });
+    servePlan("ended");
+
+    const gap = await region("Webflow");
+    expect(
+      await gap.findByText("Design has none. Publish waits for it."),
+    ).toBeDefined();
+    expect(gap.queryByRole("button")).toBeNull();
+  });
+
+  it("shows eight of many, and all on request; a used or needed one is always there", async () => {
     const many = Array.from({ length: 12 }, (_, index) =>
       ofDesign(
         connection(`c-${index}`, "google", {
@@ -297,19 +326,25 @@ describe("The Connections tab", () => {
         }),
       ),
     );
-    openPage({ connections: many, uses: ["c-11"], tab: "?tab=connections" });
+    openPage({
+      connections: [...many, ofDesign(STRIPE)],
+      workflows: [workflow("Refunds", "stripe")],
+      uses: ["c-11"],
+      tab: "?tab=connections",
+    });
     const list = await region("Design's");
-    expect(list.getAllByRole("listitem")).toHaveLength(9);
+    expect(list.getByText("Maria needs it")).toBeDefined();
+    expect(list.getAllByRole("listitem")).toHaveLength(10);
 
     const used = list.getByRole("switch", { name: /p11@acme\.test/ });
     await userEvent.click(used);
     await waitFor(() =>
       expect(used.getAttribute("aria-checked")).toBe("false"),
     );
-    expect(list.getAllByRole("listitem")).toHaveLength(9);
+    expect(list.getAllByRole("listitem")).toHaveLength(10);
 
-    await userEvent.click(list.getByRole("button", { name: "Show all 12" }));
-    expect(list.getAllByRole("listitem")).toHaveLength(12);
+    await userEvent.click(list.getByRole("button", { name: "Show all 13" }));
+    expect(list.getAllByRole("listitem")).toHaveLength(13);
   });
 
   it.each<[OrgPlanResponse["state"], string, string]>([

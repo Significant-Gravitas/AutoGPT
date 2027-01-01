@@ -3,7 +3,7 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -134,7 +134,7 @@ export function ExpertConnections({
               provider={provider}
               mark={`${expert.name} needs it`}
               sentence={`${startOfSentence} has none. ${
-                canConnect
+                canConnect || stoppedPlan
                   ? whatWaits(thatUse(expert.workflows, provider), "it")
                   : whoCan(choice.adminNames, "connect it")
               }`}
@@ -159,6 +159,7 @@ export function ExpertConnections({
               connectionName={nameGoogle(gap.connectionID)}
               teamName={inSentence}
               canConnect={canConnect}
+              isStopped={stoppedPlan !== null}
               adminNames={choice.adminNames}
             />
           ))}

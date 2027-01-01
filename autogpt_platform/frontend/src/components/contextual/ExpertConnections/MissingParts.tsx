@@ -20,6 +20,8 @@ interface Props {
   /** The team, where a sentence says it. */
   teamName: string;
   canConnect: boolean;
+  /** The plan has stopped, so nobody can connect anything for now. */
+  isStopped: boolean;
   adminNames: string[];
 }
 
@@ -31,6 +33,7 @@ export function MissingParts({
   connectionName,
   teamName,
   canConnect,
+  isStopped,
   adminNames,
 }: Props) {
   const names = namePartsInSentence(parts);
@@ -43,7 +46,7 @@ export function MissingParts({
       name={startSentence(NAMES.format(namesOf(parts)))}
       mark={`${expert.name} needs ${them}`}
       sentence={
-        canConnect
+        canConnect || isStopped
           ? `${isWithout} ${whatWaits(workflows, them)}`
           : `${isWithout} ${whoCan(adminNames, "connect another Google account that allows everything")}`
       }
