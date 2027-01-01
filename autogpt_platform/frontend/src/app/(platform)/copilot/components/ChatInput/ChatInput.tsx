@@ -321,7 +321,9 @@ export const ChatInput = memo(function ChatInput({
       workspaceAttachments.length > 0 ? workspaceAttachments : undefined;
     try {
       await onSend(message, files, workspaceFiles);
+      setSendingCount(0);
     } catch (error) {
+      setSendingCount(0);
       const earlier = new Set(
         cameBackRef.current?.message.attachments.map(attachmentKey),
       );
@@ -337,8 +339,6 @@ export const ChatInput = memo(function ChatInput({
       setAttachments(next);
       setRefusedCount(refused);
       throw error;
-    } finally {
-      setSendingCount(0);
     }
   }
 

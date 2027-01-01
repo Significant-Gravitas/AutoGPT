@@ -80,6 +80,9 @@ export function useChatDraft(draftKey?: string) {
       if (!listeners.size) subscribers.delete(key);
     };
   }, [key]);
+  function isShown() {
+    return mounted.current && current.current.key === key;
+  }
   function setValue(update: SetStateAction<string>) {
     const previous =
       mounted.current && current.current.key === key
@@ -92,9 +95,6 @@ export function useChatDraft(draftKey?: string) {
       current.current = next;
       setSnapshot(next);
     }
-  }
-  function isShown() {
-    return mounted.current && current.current.key === key;
   }
   return [visible.value, setValue, isShown] as const;
 }
