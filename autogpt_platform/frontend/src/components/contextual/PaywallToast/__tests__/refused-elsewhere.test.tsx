@@ -11,6 +11,7 @@ import { useEditAgentForm } from "@/components/contextual/EditAgentModal/compone
 import { useThumbnailImages } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/components/useThumbnailImages";
 import { useAgentInfoStep } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/useAgentInfoStep";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -167,7 +168,11 @@ interface PressProps {
 
 function Press({ useAction, organizationId }: PressProps) {
   const action = useAction(organizationId);
-  return <button onClick={() => void action()}>Go</button>;
+  // Until it is known that this install bills, no plans are offered to anybody.
+  const isBillingEnabled = useIsBillingEnabled();
+  return isBillingEnabled ? (
+    <button onClick={() => void action()}>Go</button>
+  ) : null;
 }
 
 /** Refuses what is sent there, once the person has opened `next`. Returns what
@@ -205,7 +210,7 @@ it.each(PLACES)(
         <Toaster />
       </>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
     expect(
       await screen.findByText(new RegExp(`^${title} an active plan`)),
@@ -215,6 +220,7 @@ it.each(PLACES)(
       screen.getByText(/^(Acme's plan|This organization needs)/),
     ).toBeDefined();
     expect(screen.queryByText("Choose one to continue.")).toBeNull();
+    expect(screen.queryByText("See plans")).toBeNull();
   },
 );
 
@@ -227,9 +233,10 @@ it("offers a plan for one's own place, with a company open by then", async () =>
       <Toaster />
     </>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
   expect(await screen.findByText("Choose one to continue.")).toBeDefined();
+  expect(screen.getByText("See plans")).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[null]]);
   expect(screen.queryByText(ACME_REFUSES)).toBeNull();
 });
@@ -246,7 +253,7 @@ it("saves a secret in the chat's organization, not in the one that is open", asy
       <Toaster />
     </CopilotTenantScopeProvider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
   expect(await screen.findByText(ACME_REFUSES)).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[ACME]]);
