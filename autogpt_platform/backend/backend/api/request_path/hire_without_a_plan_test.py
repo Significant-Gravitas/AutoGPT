@@ -5,7 +5,6 @@ hire without a plan, as ever."""
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
@@ -177,13 +176,15 @@ async def test_where_nobody_pays_an_organization_needs_no_plan(
 async def _hire(
     api: httpx.AsyncClient, company: Company, headers: dict[str, str]
 ) -> httpx.Response:
-    """What a hire starts behind its answer is done when this returns."""
+    """What a hire starts behind its answer, and what that starts, is done when this
+    returns: it holds rows that the clean-up deletes."""
     before = set(_background_tasks)
     answer = await api.post(
         "/api/experts", json={"template_id": company.template_id}, headers=headers
     )
-    started: set[asyncio.Task[Any]] = _background_tasks - before
-    await asyncio.gather(*started)
+    async with asyncio.timeout(60):
+        while started := _background_tasks - before:
+            await asyncio.gather(*started)
     return answer
 
 
