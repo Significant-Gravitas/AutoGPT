@@ -1526,33 +1526,38 @@ describe("ExpertDetailPage", () => {
       }),
       getInstallExpertWorkflowMockHandler(() => maria.workflows[0]),
     );
-    render(
-      <>
-        <ExpertDetailPage />
-        <Toaster />
-      </>,
-    );
-    await screen.findByRole("heading", { name: "Maria" });
-    await openTab("Workflows");
-    const open = screen.getByRole("button", { name: "Install workflow" });
-    await user.click(open);
-    const dialog = await screen.findByRole("dialog");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Marketplace" }),
-    );
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: "Install Keyword finder",
-      }),
-    );
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    try {
+      render(
+        <>
+          <ExpertDetailPage />
+          <Toaster />
+        </>,
+      );
+      await screen.findByRole("heading", { name: "Maria" });
+      await openTab("Workflows");
+      const open = screen.getByRole("button", { name: "Install workflow" });
+      await user.click(open);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "Marketplace" }),
+      );
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: "Install Keyword finder",
+        }),
+      );
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    await user.click(open);
-    await screen.findByRole("dialog");
-    answer();
-    expect(await screen.findByText("Installed on Maria")).toBeDefined();
-    expect(screen.getByRole("dialog")).toBeDefined();
+      await user.click(open);
+      await screen.findByRole("dialog");
+      answer();
+      expect(await screen.findByText("Installed on Maria")).toBeDefined();
+      expect(screen.getByRole("dialog")).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
   });
 
   test("shows the workflow description rather than an unknown creator", async () => {
