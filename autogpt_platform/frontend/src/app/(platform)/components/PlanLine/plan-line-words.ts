@@ -18,8 +18,8 @@ export type PlanLinePlace =
   | "switches";
 
 // Whether the line there depends on what the reader's chats run on. By a
-// Connect and under the switches it says nothing of chats, and in a chat that is
-// off it is known.
+// Connect, under the switches and on Files, skills and submissions it says
+// nothing of chats, and in a chat that is off it is known.
 export function dependsOnConnection(place: PlanLinePlace) {
   return !(place in CAN_BE || ["connect", "switches", "chat"].includes(place));
 }
