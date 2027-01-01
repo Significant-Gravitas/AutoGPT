@@ -1,6 +1,6 @@
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { pendingUploadKey, useCopilotStreamStore } from "./copilotStreamStore";
-import { backInComposer, giveBackToChat } from "./helpers/backInComposer";
+import { returnAndSay } from "./returnedMessages";
 import type { ReplyTimingStart } from "./helpers/replyTiming";
 import { toastSendFailure } from "./helpers/sendFailureToast";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
@@ -258,7 +258,7 @@ export function recoverFailedDeferredSend(
   organizationId?: string | null,
 ) {
   const recovery = text
-    ? backInComposer(giveBackToChat(sessionId, { text, attachments: [] }))
+    ? returnAndSay(sessionId, { text, attachments: [] })
     : "your files were not sent";
   if (parts.length > 0)
     useCopilotStreamStore.getState().setPendingFileParts(parts);

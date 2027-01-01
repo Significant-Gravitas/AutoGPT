@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getOrCreateCopilotChatRuntime } from "../copilotChatRegistry";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { getKickoffStatus, kickoffStorageKey } from "../expertKickoff";
+import { useReturnedMessagesStore } from "../returnedMessages";
 import { useCopilotUIStore } from "../store";
 import { getTurnRuntime } from "../stream/turnRuntime";
 import {
@@ -85,7 +86,8 @@ vi.mock("@/hooks/usePlatformPayment", () => ({
 beforeEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ initialPrompt: null, refusedMessages: {} });
+  useCopilotUIStore.setState({ initialPrompt: null });
+  useReturnedMessagesStore.setState({ messages: {} });
   window.localStorage.clear();
   flagState.billing = false;
   tokenAnswer.current = { token: "test-token" };
@@ -94,7 +96,8 @@ beforeEach(() => {
 afterEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ initialPrompt: null, refusedMessages: {} });
+  useCopilotUIStore.setState({ initialPrompt: null });
+  useReturnedMessagesStore.setState({ messages: {} });
   window.localStorage.clear();
   flagState.billing = false;
 });
@@ -257,13 +260,13 @@ describe.each(STREAM_PATHS)("on the %s path", WHOLE_CHAT, (path) => {
       ).toBeNull();
       expect(
         useCopilotStreamStore.getState().getCoord(TEST_SESSION_ID),
-      ).toEqual({
+      ).toMatchObject({
         lastSubmittedMessageText: null,
         lastSubmittedAttachments: [],
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-      expect(useCopilotUIStore.getState().refusedMessages).toEqual({});
+      expect(useReturnedMessagesStore.getState().messages).toEqual({});
       expect(screen.getByLabelText("Chat message input")).toHaveProperty(
         "value",
         "",

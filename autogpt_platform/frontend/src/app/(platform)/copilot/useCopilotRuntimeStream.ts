@@ -18,6 +18,7 @@ import {
 import { handleStreamError } from "./copilotStreamErrorHandlers";
 import { giveBackLastSend } from "./helpers/giveBackLastSend";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
+import { nextSendOrder } from "./returnedMessages";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -284,6 +285,7 @@ export function useCopilotRuntimeStream({
     useCopilotStreamStore.getState().updateCoord(sessionId, {
       lastSubmittedMessageText: text,
       lastSubmittedAttachments: attachmentsOfMessage(message),
+      lastSubmittedOrder: nextSendOrder(),
       lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(
         message.metadata,
       ),

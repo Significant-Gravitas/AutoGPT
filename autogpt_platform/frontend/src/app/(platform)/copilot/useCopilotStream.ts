@@ -27,6 +27,7 @@ import type { CopilotTenantScope } from "./helpers";
 import { handleStreamError } from "./copilotStreamErrorHandlers";
 import { giveBackLastSend } from "./helpers/giveBackLastSend";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
+import { nextSendOrder } from "./returnedMessages";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -573,6 +574,7 @@ export function useCopilotStream({
       useCopilotStreamStore.getState().updateCoord(sid, {
         lastSubmittedMessageText: text,
         lastSubmittedAttachments: attachmentsOfMessage(args[0]),
+        lastSubmittedOrder: nextSendOrder(),
         lastSubmittedKickoffExpertId: kickoffExpertId,
         lastSubmittedKickoffAttemptToken: kickoffAttemptToken,
       });

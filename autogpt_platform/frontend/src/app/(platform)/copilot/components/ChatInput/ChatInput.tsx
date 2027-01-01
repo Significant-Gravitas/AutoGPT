@@ -24,10 +24,10 @@ import {
   ReactNode,
   memo,
   useEffect,
-  useInsertionEffect,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
@@ -64,6 +64,14 @@ import { StopButton } from "./components/StopButton";
 import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
 import { serializeCredentialMention } from "../CredentialMention/helpers";
+import { isTouchDevice } from "@/lib/platform";
+import {
+  isInBox,
+  nextSendOrder,
+  returnAndSay,
+  returnMessage,
+  useReturnedMessagesStore,
+} from "../../returnedMessages";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -77,11 +85,12 @@ import {
   COMPACT_ICON_BUTTON_CLASS,
   COMPACT_SEND_BUTTON_CLASS,
   MOBILE_SEND_BUTTON_CLASS,
+  focusComposer,
   getFilesFromClipboard,
 } from "./helpers";
 import { useChatInput } from "./useChatInput";
-import { useRefusedMessage } from "./useRefusedMessage";
-import type { CameBack } from "./useReturnedText";
+import { useDraftKey } from "./useChatDraft";
+import { useReturnedMessages } from "./useReturnedMessages";
 import { useChatMentions } from "./useChatMentions";
 import { useConnectedIntegrations } from "./useConnectedIntegrations";
 import { useOnboardingMicGlow } from "./useOnboardingMicGlow";
@@ -122,7 +131,7 @@ interface Props {
   onDroppedFilesConsumed?: () => void;
   /** When true, the dry-run toggle is disabled (session is active and immutable). */
   hasSession?: boolean;
-  /** The chat the box writes to: a message the server refused comes back to it.
+  /** The chat the box writes to: a message that didn't go out comes back to it.
    *  Also names the chat in the dev-only token readout. */
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
@@ -229,14 +238,21 @@ export const ChatInput = memo(function ChatInput({
   // hide both survivors until someone created them.
   const showAdvancedComposerControls = useGetFlag(Flag.CHAT_MODE_OPTION);
   const showWorkspaceFiles = useGetFlag(Flag.CHAT_WORKSPACE_FILES);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const attachmentsRef = useRef(attachments);
-  useInsertionEffect(() => {
-    attachmentsRef.current = attachments;
-  });
-  // Files of a send that is out: if it fails, they come back.
-  const [sendingCount, setSendingCount] = useState(0);
-  const cameBackRef = useRef<CameBack | null>(null);
+  const draftStorageKey = useDraftKey(draftKey);
+  // Whose returned messages the box shows.
+  const chat = sessionId ?? draftStorageKey ?? inputId;
+  const returned = useReturnedMessagesStore((s) => s.messages[chat]);
+  const changeReturned = useReturnedMessagesStore((s) => s.change);
+  const returnedFiles = (returned ?? [])
+    .filter(isInBox)
+    .flatMap((message) => message.attachments);
+  const [ownFiles, setOwnFiles] = useState<Attachment[]>([]);
+  const attachments = appendWithinCap(returnedFiles, ownFiles).next;
+  // The files of a send that is out: if it fails, they come back.
+  const sendingRef = useRef<{ files: Attachment[]; order: number } | null>(
+    null,
+  );
+  const [sendingFiles, setSendingFiles] = useState<Attachment[]>([]);
   // How many files the cap turned away on the last attach; 0 hides the notice.
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
@@ -261,7 +277,7 @@ export const ChatInput = memo(function ChatInput({
       attachments,
       incoming,
     );
-    setAttachments(next);
+    setOwnFiles([...ownFiles, ...next.slice(attachments.length)]);
     setRefusedCount(refused);
     if (refusedFolders > 0) {
       toast({
@@ -310,81 +326,56 @@ export const ChatInput = memo(function ChatInput({
       throw new ReportedSendError(uploadOffReason);
     }
     // Chips clear eagerly for the same reason the text does (see
-    // useChatInput.handleSend); a failed send puts them back, after those that
-    // came back before it and ahead of any attached since.
-    const sent = attachments;
-    setAttachments([]);
-    setSendingCount(sent.length);
+    // useChatInput.handleSend); a failed send gives them back with it.
+    const sending = { files: attachments, order: nextSendOrder() };
+    sendingRef.current = sending;
+    setSendingFiles(attachments);
+    setOwnFiles([]);
+    changeReturned(chat, (messages) =>
+      messages.filter((message) => !isInBox(message)),
+    );
     setRefusedCount(0);
     const files = localFiles.length > 0 ? localFiles : undefined;
     const workspaceFiles =
       workspaceAttachments.length > 0 ? workspaceAttachments : undefined;
-    try {
-      await onSend(message, files, workspaceFiles);
-      setSendingCount(0);
-    } catch (error) {
-      setSendingCount(0);
-      const earlier = new Set(
-        cameBackRef.current?.message.attachments.map(attachmentKey),
-      );
-      const isEarlier = (held: Attachment) => earlier.has(attachmentKey(held));
-      const { next, refused } = appendWithinCap(
-        [],
-        [
-          ...attachmentsRef.current.filter(isEarlier),
-          ...sent,
-          ...attachmentsRef.current.filter((held) => !isEarlier(held)),
-        ],
-      );
-      setAttachments(next);
-      setRefusedCount(refused);
-      throw error;
-    }
+    await onSend(message, files, workspaceFiles);
+    if (sendingRef.current !== sending) return;
+    sendingRef.current = null;
+    setSendingFiles([]);
   }
 
-  const {
-    value,
-    setValue,
-    handleSubmit,
-    handleEnqueue,
-    isEnqueueing,
-    giveBack,
-    onCompositionStart,
-    onCompositionEnd,
-  } = useChatInput({
-    onSend: atReset?.onSchedule ?? sendWithAttachments,
-    onEnqueue,
-    isStreaming,
-    hasAttachments,
-    // A scheduled send carries text only, so attachments hold it back.
-    disabled: isTextareaDisabled || (atReset ? hasAttachments : sendDisabled),
-    canSendEmpty: hasAttachments && !atReset,
-    inputId,
-    draftKey,
-    autoFocus,
-    cameBackRef,
-    failureTitle: atReset ? sendAtResetFailureTitle : undefined,
-  });
+  function giveBack(text: string, from: "send" | "queue" | "elsewhere") {
+    if (from === "elsewhere") {
+      returnMessage(chat, { text, attachments: [] });
+      return "";
+    }
+    const sending = from === "send" ? sendingRef.current : null;
+    if (sending) {
+      sendingRef.current = null;
+      flushSync(() => setSendingFiles([]));
+    }
+    return returnAndSay(chat, {
+      text,
+      attachments: sending?.files ?? [],
+      order: sending?.order,
+    });
+  }
 
-  useRefusedMessage({
-    sessionId,
-    inputId,
-    value,
-    attachments,
-    // A dropped file on its way in is counted first.
-    freeSlots: droppedFiles?.length
-      ? 0
-      : MAX_ATTACHMENTS - attachments.length - sendingCount,
-    cameBackRef,
-    putBack({ text, attachments: files }) {
-      if (text) giveBack(text);
-      if (files.length > 0) addAttachments(files);
-    },
-    keep(text, files) {
-      setValue(text);
-      setAttachments(files);
-    },
-  });
+  const { value, setValue, handleSubmit, handleEnqueue, isEnqueueing } =
+    useChatInput({
+      onSend: atReset?.onSchedule ?? sendWithAttachments,
+      onEnqueue,
+      isStreaming,
+      hasAttachments,
+      // A scheduled send carries text only, so attachments hold it back.
+      disabled: isTextareaDisabled || (atReset ? hasAttachments : sendDisabled),
+      canSendEmpty: hasAttachments && !atReset,
+      inputId,
+      draftKey,
+      autoFocus,
+      giveBack,
+      failureTitle: atReset ? sendAtResetFailureTitle : undefined,
+    });
 
   const integrations = useConnectedIntegrations(expertId);
 
@@ -432,6 +423,20 @@ export const ChatInput = memo(function ChatInput({
 
   const { isGlowing: isMicGlowing, dismissGlow } = useOnboardingMicGlow({
     isTranscribing,
+  });
+
+  const { onCompositionStart, onCompositionEnd } = useReturnedMessages({
+    chat,
+    inputId,
+    value,
+    setValue,
+    isDraftKept: draftStorageKey !== null,
+    others: [...ownFiles, ...sendingFiles],
+    isReady: !droppedFiles?.length,
+    isFieldOff: isInputDisabled,
+    onEmptyFilled() {
+      if (autoFocus && !isTouchDevice()) focusComposer(inputId);
+    },
   });
 
   function handleChange(nextValue: string, input: MentionInput) {
@@ -512,7 +517,16 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handleRemoveAttachment(index: number) {
-    setAttachments((prev) => prev.filter((_, i) => i !== index));
+    const key = attachmentKey(attachments[index]);
+    const isOther = (held: Attachment) => attachmentKey(held) !== key;
+    setOwnFiles(ownFiles.filter(isOther));
+    changeReturned(chat, (messages) =>
+      messages.map((message) =>
+        isInBox(message)
+          ? { ...message, attachments: message.attachments.filter(isOther) }
+          : message,
+      ),
+    );
     // Removing one frees a slot, so the count the notice quotes is now stale.
     setRefusedCount(0);
   }

@@ -5,6 +5,7 @@ import {
   buildKickoffMessage,
   type ExpertKickoffMetadata,
 } from "../expertKickoff";
+import { useReturnedMessagesStore } from "../returnedMessages";
 import { useCopilotUIStore } from "../store";
 import { useSendMessage } from "../useSendMessage";
 import {
@@ -65,7 +66,7 @@ beforeEach(() => {
   uploadFileDirectMock.mockReset();
   toastMock.mockReset();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ refusedMessages: {} });
+  useReturnedMessagesStore.setState({ messages: {} });
 });
 
 describe("useSendMessage with local attachments", () => {
@@ -433,7 +434,7 @@ describe("useSendMessage first send failing after the session exists", () => {
 
     await waitFor(() =>
       expect(
-        useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
+        useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
       ).toBe("first"),
     );
     expect(created.sendMessage).not.toHaveBeenCalled();
@@ -479,7 +480,7 @@ describe("useSendMessage first send failing after the session exists", () => {
       ]),
     );
     expect(
-      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
+      useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
     ).toBe("compare");
   });
 
@@ -495,7 +496,7 @@ describe("useSendMessage first send failing after the session exists", () => {
     });
 
     expect(
-      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
+      useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
     ).toBeUndefined();
     expect(toastMock).not.toHaveBeenCalled();
   });

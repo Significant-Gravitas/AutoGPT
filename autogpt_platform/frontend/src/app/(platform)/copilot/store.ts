@@ -1,6 +1,5 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
-import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import {
   clearContentCache,
   forgetArtifactContent,
@@ -235,13 +234,6 @@ function persistCompletedSessions(ids: Set<string>) {
   }
 }
 
-export interface RefusedMessage {
-  text: string;
-  attachments: WorkspaceAttachment[];
-  /** What the server refused it with, whose reason the chat shows. */
-  error?: Error;
-}
-
 interface CopilotUIState {
   /** Prompt extracted from URL hash (e.g. /copilot#prompt=...) for input prefill. */
   initialPrompt: string | null;
@@ -252,17 +244,6 @@ interface CopilotUIState {
   recoveredDraft: string | null;
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
-
-  /** Messages that didn't go out, by chat, oldest first, until that chat's box
-   *  takes them back (`useRefusedMessage`). */
-  refusedMessages: Record<string, RefusedMessage[]>;
-  giveBackRefused: (sessionId: string, message: RefusedMessage) => void;
-  /** Takes the `count` oldest. */
-  takeRefused: (sessionId: string, count: number) => void;
-
-  /** Says where the message behind a chat's error went. */
-  givenBack: { error: Error; sentence: string } | null;
-  noteGivenBack: (givenBack: { error: Error; sentence: string }) => void;
 
   /**
    * Bumped every time the composer actually sends a message. Chain action
@@ -435,28 +416,6 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         : text,
     })),
   clearRecoveredDraft: () => set({ recoveredDraft: null }),
-
-  refusedMessages: {},
-  giveBackRefused: (sessionId, message) =>
-    set(({ refusedMessages }) => ({
-      refusedMessages: {
-        ...refusedMessages,
-        [sessionId]: [...(refusedMessages[sessionId] ?? []), message],
-      },
-    })),
-  takeRefused: (sessionId, count) =>
-    set(({ refusedMessages }) => {
-      const { [sessionId]: waiting = [], ...others } = refusedMessages;
-      const rest = waiting.slice(count);
-      return {
-        refusedMessages: rest.length
-          ? { ...others, [sessionId]: rest }
-          : others,
-      };
-    }),
-
-  givenBack: null,
-  noteGivenBack: (givenBack) => set({ givenBack }),
 
   sentMessageCount: 0,
   notifyMessageSent: () =>

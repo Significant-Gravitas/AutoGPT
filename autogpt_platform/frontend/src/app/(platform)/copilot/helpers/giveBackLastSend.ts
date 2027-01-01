@@ -1,5 +1,5 @@
 import { useCopilotStreamStore } from "../copilotStreamStore";
-import { giveBackRefused } from "./backInComposer";
+import { returnMessage } from "../returnedMessages";
 
 // No plan (402), another reply holds the chat (409), a usage limit (429).
 const REFUSALS = new Set<unknown>([402, 409, 429]);
@@ -10,18 +10,19 @@ export function isRefusedSend(error: Error) {
   return REFUSALS.has((error as { status?: unknown }).status);
 }
 
-/** Keeps the chat's last message, which failed with `error`, for its own box to
- *  take back, words and files, whether or not the chat is open. Returns false when there is none, or only
- *  an expert's kickoff, which is no one's message. */
+/** Gives the chat's last message, which failed with `error`, back to it, words
+ *  and files, whether or not the chat is open. Returns false when there is none,
+ *  or only an expert's kickoff, which is no one's message. */
 export function giveBackLastSend(sessionId: string, error: Error) {
   const { getCoord, updateCoord } = useCopilotStreamStore.getState();
   const {
     lastSubmittedMessageText: text,
     lastSubmittedAttachments: attachments,
+    lastSubmittedOrder: order,
     lastSubmittedKickoffExpertId: kickoffExpertId,
   } = getCoord(sessionId);
   if (kickoffExpertId || (!text && attachments.length === 0)) return false;
-  giveBackRefused(sessionId, { text: text ?? "", attachments }, error);
+  returnMessage(sessionId, { text: text ?? "", attachments, order, error });
   updateCoord(sessionId, {
     lastSubmittedMessageText: null,
     lastSubmittedAttachments: [],

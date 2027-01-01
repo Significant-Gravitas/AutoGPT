@@ -1,19 +1,16 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { isTouchDevice } from "@/lib/platform";
 import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
-import { backInComposer, holdsWords } from "../../helpers/backInComposer";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
-import { useChatDraft } from "./useChatDraft";
-import { useReturnedText, type CameBack } from "./useReturnedText";
+import { restoreFailedDraft, useChatDraft } from "./useChatDraft";
 import {
   ChangeEvent,
   FormEvent,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  useLayoutEffect,
-  type RefObject,
 } from "react";
 
 interface Args {
@@ -31,7 +28,9 @@ interface Args {
   inputId?: string;
   draftKey?: string;
   autoFocus?: boolean;
-  cameBackRef?: RefObject<CameBack | null>;
+  /** Puts text back that didn't go out: the message just sent or queued, or one
+   *  from elsewhere. Returns where it is, for the toast of the first two. */
+  giveBack?: (text: string, from: "send" | "queue" | "elsewhere") => string;
   /** Names what failed in the toast, e.g. a scheduled send. */
   failureTitle?: string | ((error: unknown) => string);
 }
@@ -46,10 +45,15 @@ export function useChatInput({
   inputId = "chat-input",
   draftKey,
   autoFocus = true,
-  cameBackRef,
+  giveBack: giveBackElsewhere,
   failureTitle = "Couldn't send message",
 }: Args) {
-  const [value, setValue, isShown] = useChatDraft(draftKey);
+  const [value, setValue] = useChatDraft(draftKey);
+  const giveBack = giveBackElsewhere ?? putBackInDraft;
+  function putBackInDraft(text: string) {
+    setValue((current) => restoreFailedDraft(current, text));
+    return "your message is back in the composer";
+  }
   const [isSending, setIsSending] = useState(false);
   const [isEnqueueing, setIsEnqueueing] = useState(false);
   // Synchronous guard against double-submit — refs update immediately,
@@ -61,18 +65,6 @@ export function useChatInput({
   const recoveredDraft = useCopilotUIStore((s) => s.recoveredDraft);
   const clearRecoveredDraft = useCopilotUIStore((s) => s.clearRecoveredDraft);
   const notifyMessageSent = useCopilotUIStore((s) => s.notifyMessageSent);
-
-  const { giveBack, onCompositionStart, onCompositionEnd } = useReturnedText({
-    inputId,
-    value,
-    setValue,
-    isShown,
-    disabled,
-    cameBackRef,
-    onEmptyFilled() {
-      if (autoFocus && !isTouchDevice()) focusComposer(inputId);
-    },
-  });
 
   useEffect(
     function consumeInitialPrompt() {
@@ -92,7 +84,7 @@ export function useChatInput({
   useLayoutEffect(
     function consumeRecoveredDraft() {
       if (!recoveredDraft) return;
-      giveBack(recoveredDraft);
+      giveBack(recoveredDraft, "elsewhere");
       clearRecoveredDraft();
     },
     [recoveredDraft, clearRecoveredDraft, giveBack],
@@ -136,8 +128,7 @@ export function useChatInput({
     }
     await sendAndNotify()
       .catch((error) => {
-        const recovery = backInComposer(holdsWords(inputId));
-        giveBack(message);
+        const recovery = giveBack(message, "send");
         toastSendFailure({
           title:
             typeof failureTitle === "function"
@@ -172,8 +163,7 @@ export function useChatInput({
     }
     await enqueue(onEnqueue)
       .catch((error) => {
-        const recovery = backInComposer(holdsWords(inputId));
-        giveBack(message);
+        const recovery = giveBack(message, "queue");
         toastSendFailure({
           title: "Couldn't send message",
           error,
@@ -219,8 +209,5 @@ export function useChatInput({
     handleChange,
     isSending,
     isEnqueueing,
-    giveBack,
-    onCompositionStart,
-    onCompositionEnd,
   };
 }

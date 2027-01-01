@@ -8,8 +8,11 @@ import {
   describeChatError,
   type ChatErrorAction,
 } from "../../../../chatErrorGuidance";
-import { thenSay } from "../../../../helpers/backInComposer";
-import { useCopilotUIStore } from "../../../../store";
+import {
+  thenSay,
+  useReturnedMessagesStore,
+  whereItIs,
+} from "../../../../returnedMessages";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -31,10 +34,14 @@ export function ChatErrorBanner({ error, onResend }: Props) {
   const reason = noPlans
     ? "Ask whoever runs this server to set one up."
     : guidance.note;
-  const givenBack = useCopilotUIStore((state) => state.givenBack);
+  const returned = useReturnedMessagesStore((state) =>
+    Object.values(state.messages)
+      .flat()
+      .find((message) => message.error === error),
+  );
   const note = thenSay(
     reason,
-    givenBack?.error === error ? givenBack.sentence : undefined,
+    returned?.place && `${whereItIs(returned, "It")}.`,
   );
   return (
     <div

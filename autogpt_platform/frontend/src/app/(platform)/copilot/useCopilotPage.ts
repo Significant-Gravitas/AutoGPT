@@ -39,7 +39,7 @@ import {
   rememberHeldFollowUp,
   takeHeldFollowUps,
 } from "./helpers/heldFollowUps";
-import { giveBackToChat } from "./helpers/backInComposer";
+import { returnMessage } from "./returnedMessages";
 import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
 import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
@@ -531,7 +531,7 @@ function useCopilotPageChat(
     if (!sessionId) return;
     const leftBehind = takeHeldFollowUps(sessionId);
     if (leftBehind.length === 0) return;
-    giveBackToChat(sessionId, {
+    returnMessage(sessionId, {
       text: leftBehind.join("\n\n"),
       attachments: [],
     });

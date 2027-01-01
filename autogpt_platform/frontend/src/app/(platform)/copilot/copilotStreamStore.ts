@@ -33,6 +33,8 @@ export interface SessionCoord {
   lastSubmittedMessageText: string | null;
   /** What went out with it, for a refusal to put back in the box. */
   lastSubmittedAttachments: WorkspaceAttachment[];
+  /** Of `nextSendOrder`. */
+  lastSubmittedOrder: number | null;
   lastSubmittedKickoffExpertId: string | null;
   lastSubmittedKickoffAttemptToken: string | null;
 }
@@ -40,6 +42,7 @@ export interface SessionCoord {
 const defaultCoord: SessionCoord = {
   lastSubmittedMessageText: null,
   lastSubmittedAttachments: [],
+  lastSubmittedOrder: null,
   lastSubmittedKickoffExpertId: null,
   lastSubmittedKickoffAttemptToken: null,
 };

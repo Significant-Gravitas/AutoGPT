@@ -8,7 +8,6 @@ import {
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
 import { useCopilotUIStore } from "../../store";
-import { restoreFailedDraft } from "./useReturnedText";
 
 const subscribers = new Map<string, Set<(value: string) => void>>();
 // Drafts browser storage refused, for a reader that doesn't follow the draft.
@@ -37,7 +36,8 @@ function writeDraft(key: string | null, value: string) {
   subscribers.get(key)?.forEach((receive) => receive(value));
 }
 
-function useDraftKey(draftKey?: string) {
+/** Where the browser keeps a draft, or null when it is kept nowhere. */
+export function useDraftKey(draftKey?: string) {
   const userID = useAuthStore((state) => state.user?.id);
   return draftKey && userID
     ? `autogpt:chat-draft:${encodeURIComponent(userID)}:${encodeURIComponent(draftKey)}`
@@ -80,23 +80,21 @@ export function useChatDraft(draftKey?: string) {
       if (!listeners.size) subscribers.delete(key);
     };
   }, [key]);
-  function isShown() {
-    return mounted.current && current.current.key === key;
-  }
   function setValue(update: SetStateAction<string>) {
     const previous =
       mounted.current && current.current.key === key
         ? current.current.value
         : readDraft(key);
     const value = typeof update === "function" ? update(previous) : update;
+    if (value === previous) return;
     writeDraft(key, value);
-    if (isShown()) {
+    if (mounted.current && current.current.key === key) {
       const next = { key, value };
       current.current = next;
       setSnapshot(next);
     }
   }
-  return [visible.value, setValue, isShown] as const;
+  return [visible.value, setValue] as const;
 }
 
 /** The draft for a hook that acts on it without showing it. It is read when
@@ -117,4 +115,13 @@ export function useChatDraftAccess(draftKey?: string) {
     else write((current) => restoreFailedDraft(current, text));
   }
   return { read, write, giveBack };
+}
+
+/** A failed send must never cost the user their words. The composer was
+ *  cleared eagerly, so the failed message goes back in — and if they started
+ *  a new draft during the stream, BOTH are kept: silently picking a winner
+ *  deletes the other one for good. */
+export function restoreFailedDraft(current: string, failed: string) {
+  if (!current.trim() || current === failed) return failed;
+  return `${failed}\n\n${current}`;
 }

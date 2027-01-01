@@ -16,6 +16,7 @@ import {
 
 import { SESSION_COMPOSER_ID } from "../components/SendAtReset/helpers";
 import { useCopilotStreamStore } from "../copilotStreamStore";
+import { returnMessage, useReturnedMessagesStore } from "../returnedMessages";
 import { useCopilotUIStore } from "../store";
 import { getTurnRuntime } from "../stream/turnRuntime";
 import {
@@ -86,7 +87,7 @@ let letGo = () => {};
 beforeEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ refusedMessages: {} });
+  useReturnedMessagesStore.setState({ messages: {} });
   server.use(
     http.post(`${TEST_BACKEND_BASE_URL}/api/workspace/files/upload`, () => {
       uploads();
@@ -218,7 +219,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       letGo();
       await waitFor(() =>
         expect(
-          useCopilotUIStore.getState().refusedMessages[TEST_SESSION_ID]?.[0]
+          useReturnedMessagesStore.getState().messages[TEST_SESSION_ID]?.[0]
             .text,
         ).toBe("Use these prices"),
       );
@@ -266,7 +267,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       await waitForInputReady();
       // The box is filled as by a message that came back before.
       act(() =>
-        useCopilotUIStore.getState().giveBackRefused(TEST_SESSION_ID, {
+        returnMessage(TEST_SESSION_ID, {
           text: "Review the invoices",
           attachments: [INVOICES],
         }),
@@ -284,7 +285,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       if (chat === "closed") {
         await waitFor(() =>
           expect(
-            useCopilotUIStore.getState().refusedMessages[TEST_SESSION_ID],
+            useReturnedMessagesStore.getState().messages[TEST_SESSION_ID],
           ).toHaveLength(1),
         );
         renderHost();
