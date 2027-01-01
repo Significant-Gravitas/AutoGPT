@@ -65,7 +65,7 @@ export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
           </WorkButton>
         </div>
       </header>
-      {withHeading ? <PlanLine /> : null}
+      <PlanLine />
 
       {partialError && (
         <div className="rounded-md border border-warning-border bg-warning-surface px-3 py-2">

@@ -61,10 +61,10 @@ it.each(STOPPED)(
   },
 );
 
-it("leaves the line out of a dialog", async () => {
+it("says so in the dialog of a chat too", async () => {
   await open("ended", { withHeading: false });
   expect(whatIsOff()).toEqual(["New scheduled task", "Resume Briefing"]);
-  expect(screen.queryByText(/^Acme/)).toBeNull();
+  expect(screen.getAllByText(/^Acme's plan ended/)).toHaveLength(1);
 });
 
 it("switches nothing off while the plan runs", async () => {
