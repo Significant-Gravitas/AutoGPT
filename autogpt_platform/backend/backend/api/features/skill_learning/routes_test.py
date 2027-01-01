@@ -679,22 +679,21 @@ def test_detail_of_a_deleted_skill_stays_deleted_under_a_later_proposal(
 
 
 @pytest.mark.parametrize("reason", ["no_plan", "org_plan_ended"])
-def test_without_a_plan_a_proposal_can_be_declined_but_not_applied(
+@pytest.mark.asyncio
+async def test_without_a_plan_a_proposal_can_be_declined_but_not_applied(
     store, test_user_id, monkeypatch, reason
 ):
-    _, version = run(_publish(store, test_user_id))
-    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
-    proposal = run(
-        store.create_version(
-            test_user_id,
-            head=head,
-            content=version.content + "\n3. Log it\n",
-            description="Import CSV",
-            triggers=[],
-            origin="saved_overnight",
-            state="needs_decision",
-            base_version_id=head.current_version_id,
-        )
+    _, version = await _publish(store, test_user_id)
+    head = await store.get_head(test_user_id, OWNER, "csv-import-checks")
+    proposal = await store.create_version(
+        test_user_id,
+        head=head,
+        content=version.content + "\n3. Log it\n",
+        description="Import CSV",
+        triggers=[],
+        origin="saved_overnight",
+        state="needs_decision",
+        base_version_id=head.current_version_id,
     )
     monkeypatch.setattr(
         "backend.data.entitlement.paywall_reason", AsyncMock(return_value=reason)
@@ -723,7 +722,7 @@ def test_without_a_plan_a_proposal_can_be_declined_but_not_applied(
     kept = decide(action="keep_current")
     assert (kept.status_code, kept.json()["status"]) == (200, "applied")
     assert still_open() == []
-    now = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
+    now = await store.get_head(test_user_id, OWNER, "csv-import-checks")
     assert now.current_version_id == head.current_version_id
 
 
