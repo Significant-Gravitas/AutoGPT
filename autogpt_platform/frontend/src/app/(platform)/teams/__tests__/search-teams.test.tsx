@@ -117,6 +117,19 @@ describe("Searching All teams", () => {
     ).toBe("");
   });
 
+  it("never offers a name that is longer than a name may be", async () => {
+    openPage(EIGHT);
+    const typed = `ß${"a".repeat(99)}`;
+    await userEvent.click(await screen.findByRole("searchbox"));
+    await userEvent.paste(typed);
+
+    expect(await screen.findByText("It doesn't exist yet.")).toBeDefined();
+    const [, offered] = screen.getAllByRole("button", { name: "New team" });
+    await userEvent.click(offered);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe(typed);
+  });
+
   it("tells everyone else who to ask", async () => {
     signInAs(GRACE);
     openPage(EIGHT);
@@ -127,10 +140,10 @@ describe("Searching All teams", () => {
         "It may be private, or not exist yet. Nicholas or Elena can tell you, and can start one.",
       ),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /New team/ })).toBeNull();
-    // The search field's own cross says the same.
-    const [, clear] = screen.getAllByRole("button", { name: "Clear search" });
-    await userEvent.click(clear);
+    expect(screen.queryByRole("button", { name: /^New team/ })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show all teams" }),
+    );
     expect(shown()[0]).toEqual(["Your teams 2", "General", "Design"]);
   });
 });

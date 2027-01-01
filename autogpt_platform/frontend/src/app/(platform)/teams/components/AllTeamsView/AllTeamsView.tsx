@@ -151,7 +151,9 @@ export function AllTeamsView({ orgID, orgName }: Props) {
               {own.map(renderRow)}
             </TeamGroup>
           ) : null}
-          {isOnlyGeneral ? <OnlyGeneral whoCanStart={whoCanStart} /> : null}
+          {isOnlyGeneral && !areRightsLoading ? (
+            <OnlyGeneral seesEveryTeam={isOrgAdmin} whoCanStart={whoCanStart} />
+          ) : null}
           {open.length ? (
             <TeamGroup
               title="Teams you can join"

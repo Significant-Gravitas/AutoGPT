@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ import {
 } from "../[teamId]/__tests__/place";
 import AllTeamsPage from "../page";
 import { DESIGN, GENERAL, OPS, SECRET } from "./fixtures";
+import { settled } from "./settled";
 
 const TEAMS_PATH = "/api/proxy/api/orgs/:orgId/workspaces";
 
@@ -58,7 +60,7 @@ function openAllTeams(listed: TeamResponse[]) {
       teams = teams.map((team) =>
         team.id === params.wsId ? { ...team, ...changes } : team,
       );
-      return HttpResponse.json(teams[0]);
+      return HttpResponse.json(teams.find((team) => team.id === params.wsId));
     }),
     http.post(`${TEAMS_PATH}/:wsId/leave`, ({ params }) => {
       sent.push(`leave ${params.wsId}`);
@@ -68,11 +70,27 @@ function openAllTeams(listed: TeamResponse[]) {
       return new HttpResponse(null, { status: 204 });
     }),
   );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <>
       <AllTeamsPage />
       <Toaster />
     </>,
+    { queryClient },
+  );
+  return queryClient;
+}
+
+function serveJoining() {
+  server.use(
+    http.post(`${TEAMS_PATH}/:wsId/join`, ({ params }) => {
+      teams = teams.map((team) =>
+        team.id === params.wsId ? { ...team, is_member: true } : team,
+      );
+      return HttpResponse.json(teams.find((team) => team.id === params.wsId));
+    }),
   );
 }
 
@@ -111,10 +129,11 @@ describe("A team's three dots", () => {
     ["a billing manager", PRIYA],
   ])("are on no team for %s", async (_who, person) => {
     signInAs(person);
-    openAllTeams([GENERAL, DESIGN, OPS]);
+    const queryClient = openAllTeams([GENERAL, DESIGN, OPS]);
 
     await screen.findByRole("region", { name: "Your teams" });
-    expect(screen.queryByRole("button", { name: /actions/ })).toBeNull();
+    await settled(queryClient);
+    expect(screen.queryByRole("button", { name: / actions$/ })).toBeNull();
   });
 
   it("are on their own team for a team admin", async () => {
@@ -124,7 +143,9 @@ describe("A team's three dots", () => {
     expect(
       await screen.findByRole("button", { name: "Design actions" }),
     ).toBeDefined();
-    expect(screen.getAllByRole("button", { name: /actions/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: / actions$/ })).toHaveLength(
+      1,
+    );
   });
 
   it("open a team's settings over the list, which follows", async () => {
@@ -182,6 +203,42 @@ describe("A team's three dots", () => {
     ).toBe("/teams/team-design?tab=members");
   });
 
+  it("lead to the people of a private team the reader looks after", async () => {
+    openAllTeams([GENERAL, SECRET]);
+    const menu = await openMenu("Secret");
+
+    expect(
+      menu.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Team settings", "Members"]);
+    expect(
+      menu.getByRole("menuitem", { name: "Members" }).getAttribute("href"),
+    ).toBe(`/teams/${SECRET.id}?tab=members`);
+  });
+
+  it("keep their dialog when the team leaves the list meanwhile", async () => {
+    signInAs(NADIA);
+    const queryClient = openAllTeams([
+      GENERAL,
+      { ...DESIGN, join_policy: "PRIVATE", is_team_admin: true },
+    ]);
+    const menu = await openMenu("Design");
+    await userEvent.click(menu.getByRole("menuitem", { name: "Leave" }));
+    expect(
+      await screen.findByRole("button", { name: "Stay in Design" }),
+    ).toBeDefined();
+
+    teams = [GENERAL];
+    await queryClient.invalidateQueries();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("listitem", { name: "Design", hidden: true }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByRole("button", { name: "Stay in Design" }),
+    ).toBeDefined();
+  });
+
   it("leave a team after the same question as on its page", async () => {
     openAllTeams([GENERAL, DESIGN]);
     const menu = await openMenu("Design");
@@ -235,14 +292,7 @@ describe("A team's three dots", () => {
   });
 
   it("stand after Join, and leave a team joined a moment ago", async () => {
-    server.use(
-      http.post(`${TEAMS_PATH}/:wsId/join`, ({ params }) => {
-        teams = teams.map((team) =>
-          team.id === params.wsId ? { ...team, is_member: true } : team,
-        );
-        return HttpResponse.json(teams[0]);
-      }),
-    );
+    serveJoining();
     openAllTeams([GENERAL, OPS]);
     const row = within(await screen.findByRole("listitem", { name: "Ops" }));
     await row.findByRole("button", { name: "Ops actions" });
@@ -256,12 +306,47 @@ describe("A team's three dots", () => {
     expect(await row.findByText("Joined")).toBeDefined();
     const menu = await openMenu("Ops");
     await userEvent.click(menu.getByRole("menuitem", { name: "Leave" }));
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Leave and delete these" }),
-    );
+    // Off until the dialog knows what goes.
+    const leave = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Leave and delete these",
+    });
+    await waitFor(() => expect(leave.disabled).toBe(false));
+    await userEvent.click(leave);
 
     expect(await row.findByRole("button", { name: "Join Ops" })).toBeDefined();
     expect(sent).toEqual([`leave ${OPS.id}`]);
+  });
+
+  it("make a team joined a moment ago private, which is then one of theirs", async () => {
+    serveJoining();
+    openAllTeams([GENERAL, OPS]);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Join Ops" }),
+    );
+    expect(await screen.findByText("Joined")).toBeDefined();
+
+    const menu = await openMenu("Ops");
+    await userEvent.click(
+      menu.getByRole("menuitem", { name: "Team settings" }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      dialog.getByRole("radio", { name: "Only people who are added" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Make Ops private" }),
+    );
+
+    const own = within(
+      await screen.findByRole("region", { name: "Your teams" }),
+    );
+    const row = within(await own.findByRole("listitem", { name: "Ops" }));
+    expect(row.getByText("Private")).toBeDefined();
+    expect(row.queryByText("Joined")).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Private teams you're not in" }),
+    ).toBeNull();
   });
 
   it("don't offer to leave General", async () => {

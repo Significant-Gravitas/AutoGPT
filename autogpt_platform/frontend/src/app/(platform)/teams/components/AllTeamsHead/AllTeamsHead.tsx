@@ -38,9 +38,11 @@ export function AllTeamsHead({
             <Text variant="h3" as="h1" className="break-words">
               <bdi>{orgName}</bdi>
             </Text>
-            <Text variant="small" tone="secondary">
-              {facts.join(" · ")}
-            </Text>
+            {facts.length ? (
+              <Text variant="small" tone="secondary">
+                {facts.join(" · ")}
+              </Text>
+            ) : null}
           </div>
         </div>
         {/* On a phone "New team" comes last, under what is written here. */}
