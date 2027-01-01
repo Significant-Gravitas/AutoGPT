@@ -25,6 +25,18 @@ class HomeHeadline(BaseModel):
     object: str | None = None
 
 
+class HomeHandOver(BaseModel):
+    """What the page needs to say who asks, and when the routine runs, in the reader's
+    own way of writing times."""
+
+    # Sent along when taking it over, and when saying no.
+    id: str
+    asked_by: str
+    crons: list[str]
+    timezone: str | None
+    run_at: datetime | None
+
+
 class HomeTeamExpertAction(BaseModel):
     """What someone who manages a team's experts can do about the item right there."""
 
@@ -38,6 +50,8 @@ class HomeTeamExpertAction(BaseModel):
     needs_a_new_time: bool = False
     # Somebody wanted it paused, so resuming asks first.
     paused_by_a_person: bool = False
+    # A colleague asks the reader to take the routine over.
+    hand_over: HomeHandOver | None = None
 
 
 class HomeAttentionItem(BaseModel):

@@ -21,6 +21,7 @@ from .models import (
     HomeAction,
     HomeAttentionItem,
     HomeExpert,
+    HomeHandOver,
     HomeHeadline,
     HomeTeamExpertAction,
 )
@@ -248,7 +249,13 @@ def _paused_chat_attention(chat: PausedScheduledChat) -> HomeAttentionItem:
 def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
     """What a team's expert needs from anyone who manages the team's experts."""
     name = need.expert.name
-    if need.action == "take_over":
+    asked = need.asked_by
+    if asked is not None:
+        id = f"team-hand-over-{asked.hand_over_id}"
+        title = f"{asked.name} wants to hand you “{need.routine_title}”"
+        description = f"From then it runs on your usage in {asked.organization_name}."
+        why = f"It stays with {asked.name} until you agree."
+    elif need.action == "take_over":
         id = f"team-routine-{need.routine_id}"
         title = f"“{need.routine_title}” needs someone responsible"
         gone = (
@@ -282,7 +289,7 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
         why = "Its routines, workflows and paid tools don't run for anyone in the team."
     return HomeAttentionItem(
         id=id,
-        kind="approval" if need.action == "approve_more" else "paused",
+        kind="approval" if asked or need.action == "approve_more" else "paused",
         # One paused by hand is how somebody wanted it.
         priority="normal" if need.paused_by else "high",
         title=title,
@@ -298,6 +305,17 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             routine_id=need.routine_id,
             needs_a_new_time=need.needs_a_new_time,
             paused_by_a_person=need.paused_by is not None,
+            hand_over=(
+                HomeHandOver(
+                    id=asked.hand_over_id,
+                    asked_by=asked.name,
+                    crons=asked.crons,
+                    timezone=asked.timezone,
+                    run_at=asked.run_at,
+                )
+                if asked
+                else None
+            ),
         ),
         primary_action=HomeAction(label="Open team", href="/team"),
     )

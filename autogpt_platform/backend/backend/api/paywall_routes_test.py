@@ -164,6 +164,10 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
+    # Who could take it over, and ending the question to one of them.
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/hand-over",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/hand-over/{hand_over_id}/decline",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/hand-over/{hand_over_id}/take-back",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{run_id}",

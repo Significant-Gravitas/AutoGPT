@@ -87,6 +87,7 @@ async def test_a_routine_nobody_is_responsible_for_is_taken_over(
         "routine_id": routine.id,
         "needs_a_new_time": False,
         "paused_by_a_person": False,
+        "hand_over": None,
     }
     # Not for whoever doesn't manage them: the one before, a member, the owner.
     for person in (scene.lead, scene.member, scene.owner):

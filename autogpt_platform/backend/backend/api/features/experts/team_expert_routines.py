@@ -39,10 +39,16 @@ from backend.api.features.experts.team_expert_models import (
 )
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
+    ROUTINE_NOT_FOUND,
     TeamExpertChange,
     changing_team_experts,
 )
 from backend.api.features.experts.team_experts import permissions_of, team_standing
+from backend.api.features.experts.team_routine_hand_over import (
+    agree_to_take_over,
+    end_question,
+    hand_overs_told_to,
+)
 from backend.api.features.experts.team_routine_runs import SHORTEST_INTERVAL
 from backend.copilot.given_addresses import addresses_in
 from backend.copilot.scheduled_chats.forget import forget_failures
@@ -76,7 +82,6 @@ TOO_MANY = (
     "one first."
 )
 TOO_OFTEN = "A routine of a team's expert can run once an hour at most."
-ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
 NOT_THE_EXPERTS = "Give the expert that connection first."
 ITS_ROUTINES = "the expert's routines"
@@ -105,8 +110,18 @@ async def list_team_routines(
         raise NotFoundError(EXPERT_NOT_FOUND)
     rows = expert.Routines or []
     notices = await _notices(prisma_client, standing, expert, rows)
+    hand_overs = (
+        await hand_overs_told_to(user_id, organization_id, team_id, rows)
+        if standing.may_manage
+        else {}
+    )
     routines = [
-        _seen_by(standing, row).model_copy(update={"notice": notices.get(row.id)})
+        _seen_by(standing, row).model_copy(
+            update={
+                "notice": notices.get(row.id),
+                "hand_over": hand_overs.get(row.id),
+            }
+        )
         for row in rows
     ]
     people = {r.responsible_user_id for r in routines if r.responsible_user_id}
@@ -232,7 +247,7 @@ async def change_team_routine(
     """
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await _locked_routine(change, expert_id, routine_id)
+        row = await change.lock_routine(expert_id, routine_id)
         before = row
         row = await _changed(change, row, wanted, timezone)
         moved = before.responsibleUserId != row.responsibleUserId
@@ -285,6 +300,7 @@ async def _changed(
         routineId=row.id,
         changed=wanted.changed,
     )
+    await end_question(change, row, updated)
     return updated
 
 
@@ -299,16 +315,19 @@ async def switch_team_routine_on(
     connection_ids: list[str] | None = None,
     version: str | None = None,
     run_at: datetime | None = None,
+    hand_over_id: str | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """Switch the routine on, with *user_id* responsible for it, also when somebody
     else had switched it on. Its runs may use *connection_ids* of the expert's
     connections; None keeps what it had. With *wanted*, change it first, or neither if
     either is refused; one that is on and gets only a new title goes on as it was.
     *version* is the one they were shown, if the caller knows it. *run_at*, in place of
-    *wanted*, is a new time for one that runs once.
+    *wanted*, is a new time for one that runs once. With *hand_over_id* they agree to
+    what a colleague asked them (`team_routine_hand_over`).
 
     Raises:
-        RoutineChangedError: it isn't that version any more.
+        RoutineChangedError: it isn't that version any more, or they aren't asked that
+            any more.
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
@@ -320,8 +339,10 @@ async def switch_team_routine_on(
         raise ValueError(NOT_BOTH)
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await _locked_routine(change, expert_id, routine_id)
+        row = await change.lock_routine(expert_id, routine_id)
         _refuse_if_changed_since(version, row)
+        if hand_over_id is not None:
+            await agree_to_take_over(change, row, hand_over_id)
         if run_at is not None:
             if row.crons:
                 raise ValueError(IT_REPEATS)
@@ -413,7 +434,7 @@ async def switch_team_routine_off(
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:
-        row = await _locked_routine(change, expert_id, routine_id)
+        row = await change.lock_routine(expert_id, routine_id)
         before = row
         # One its failures switched off still has somebody responsible, who could resume
         # it; this ends that too.
@@ -449,7 +470,7 @@ async def remove_team_routine(
         NotAuthorizedError: they may not manage the team's experts.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await _locked_routine(change, expert_id, routine_id)
+        row = await change.lock_routine(expert_id, routine_id)
         _refuse_if_changed_since(version, row)
         await change.tx.expertroutine.delete(where={"id": row.id})
         await change.record(
@@ -523,27 +544,6 @@ async def _removed_roster_routines(tx: Prisma, expert_id: str) -> set[str]:
 
 
 _ROSTER_KEY = "rosterKey"
-
-
-async def _locked_routine(
-    change: TeamExpertChange, expert_id: str, routine_id: str
-) -> prisma.models.ExpertRoutine:
-    """The routine of the team's expert, which stays as it is read until the change
-    is done: a new roster, which writes the row alone, waits too."""
-    await change.lock_expert(expert_id)
-    await query_raw_with_schema(
-        'SELECT 1 FROM {schema_prefix}"ExpertRoutine" '
-        'WHERE "id" = $1 AND "expertId" = $2 FOR UPDATE',
-        routine_id,
-        expert_id,
-        client=change.tx,
-    )
-    row = await change.tx.expertroutine.find_first(
-        where={"id": routine_id, "expertId": expert_id}
-    )
-    if row is None:
-        raise RoutineNotFoundError(ROUTINE_NOT_FOUND)
-    return row
 
 
 def _is_saved(

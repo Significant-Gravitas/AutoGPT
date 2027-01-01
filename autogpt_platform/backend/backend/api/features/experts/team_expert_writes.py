@@ -25,11 +25,16 @@ from backend.data.expert_access import (
     team_experts_where,
 )
 from backend.data.tenancy import lock_live_scope_shared
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    NotAuthorizedError,
+    NotFoundError,
+    RoutineNotFoundError,
+)
 from backend.util.json import SafeJson
 
 TEAM_NOT_FOUND = "Team not found"
 EXPERT_NOT_FOUND = "Expert not found"
+ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_FIRST = "Join this team to manage its experts."
 ROLE_REFUSES = (
     "Your role in this team doesn't let you manage its experts. Ask one of its "
@@ -109,6 +114,30 @@ class TeamExpertChange:
             client=self.tx,
         )
         return await self.expert(expert_id)
+
+    async def lock_routine(
+        self, expert_id: str, routine_id: str
+    ) -> prisma.models.ExpertRoutine:
+        """The routine of the team's expert, which stays as it is read until the change
+        is done: a new roster, which writes the row alone, waits too.
+
+        Raises:
+            NotFoundError: the team has no such expert, or it has no such routine.
+        """
+        await self.lock_expert(expert_id)
+        await query_raw_with_schema(
+            'SELECT 1 FROM {schema_prefix}"ExpertRoutine" '
+            'WHERE "id" = $1 AND "expertId" = $2 FOR UPDATE',
+            routine_id,
+            expert_id,
+            client=self.tx,
+        )
+        row = await self.tx.expertroutine.find_first(
+            where={"id": routine_id, "expertId": expert_id}
+        )
+        if row is None:
+            raise RoutineNotFoundError(ROUTINE_NOT_FOUND)
+        return row
 
     async def update(
         self, expert_id: str, data: ExpertUpdateManyMutationInput

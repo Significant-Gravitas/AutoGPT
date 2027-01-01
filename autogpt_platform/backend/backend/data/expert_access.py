@@ -113,7 +113,25 @@ async def team_expert_standing(
     (`backend.data.tenancy.lock_live_scope_shared`), so a role taken away
     meanwhile is either seen here or waits for the write."""
     roles = await ownership.team_roles(user_id, organization_id, team_id, client)
-    if roles is None or roles.org.org_is_personal is not False:
+    return _standing(roles, organization_id, team_id) if roles else None
+
+
+async def standings_of_team_members(
+    organization_id: str, team_id: str
+) -> dict[str, TeamExpertStanding]:
+    """`team_expert_standing` of everybody in the team, by their user id."""
+    members = await ownership.roles_of_team_members(organization_id, team_id)
+    standings = {
+        user_id: _standing(roles, organization_id, team_id)
+        for user_id, roles in members.items()
+    }
+    return {user_id: each for user_id, each in standings.items() if each is not None}
+
+
+def _standing(
+    roles: ownership.TeamRoles, organization_id: str, team_id: str
+) -> TeamExpertStanding | None:
+    if roles.org.org_is_personal is not False:
         return None
     in_team = roles.access is TeamAccess.MEMBER
     team_admin = in_team and roles.is_team_admin

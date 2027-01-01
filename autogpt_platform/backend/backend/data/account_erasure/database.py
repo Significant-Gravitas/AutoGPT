@@ -18,7 +18,8 @@ Kept on purpose:
 - `PlatformCostLog` (our provider costs): the foreign key nulls its user ID.
 - `SubscriptionTrialClaim`: hashes that stop a re-signup from claiming a
   second trial; they carry no account ID.
-- `AuditLog` rows of shared orgs the account acted in.
+- `AuditLog` rows of shared orgs the account acted in. Those that only name it, as the
+  colleague somebody asked to take a routine over, stay without it.
 """
 
 from pydantic import BaseModel
@@ -63,6 +64,12 @@ _UNTEAMED = [
 ]
 
 
+# Somebody else's question whether this account takes a routine over
+# (`team_routine_hand_over`). Through the index on the entries' type.
+_ASKED_TO_TAKE_OVER = (
+    "\"entityType\" = 'TeamRoutineHandOver' AND \"afterJson\"->>'askedUserId' = $1"
+)
+
 SqlArg = str | list[str]
 
 
@@ -79,6 +86,10 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
         counts = {
             "executions": await _count(_EXECUTIONS, [subject.user_id]),
             "credit_transactions_scrubbed": await count_unscrubbed(subject.user_id),
+            "hand_overs_unnamed": await _count(
+                f'FROM {{schema_prefix}}"AuditLog" WHERE {_ASKED_TO_TAKE_OVER}',
+                [subject.user_id],
+            ),
         }
         if subject.sole_org_ids:
             for label, table in _UNTEAMED:
@@ -112,6 +123,13 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
                 )
         counts["credit_transactions_scrubbed"] = await scrub_ledger(
             subject.user_id, client=tx
+        )
+        counts["hand_overs_unnamed"] = await execute_raw_with_schema(
+            'UPDATE {schema_prefix}"AuditLog" '
+            'SET "afterJson" = "afterJson" - \'askedUserId\' '
+            f"WHERE {_ASKED_TO_TAKE_OVER}",
+            subject.user_id,
+            client=tx,
         )
         for deletion in deletions:
             counts[deletion.label] = await execute_raw_with_schema(

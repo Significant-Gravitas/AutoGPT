@@ -417,6 +417,21 @@ class GiveTeamExpertConnectionRequest(BaseModel):
 LATEST = timedelta(hours=6)
 
 
+class TeamRoutineHandOver(BaseModel):
+    """A question to a colleague whether they take a routine over, and what came of it."""
+
+    id: str
+    state: Literal["open", "declined", "cannot"] = Field(
+        description="`open` until it is answered or the routine changes. `declined`: the "
+        "colleague said no. `cannot`: they don't manage the team's experts any more, or "
+        "have no account. The last two are for the one who asked, who may ask again."
+    )
+    asked_user_id: str | None = Field(
+        description="The colleague. Null once their account is erased."
+    )
+    at: datetime = Field(description="When it was asked, or declined.")
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -474,6 +489,11 @@ class TeamExpertRoutine(BaseModel):
         default=None,
         description="What whoever switches it on, or takes it over, should know first, "
         "in the list and for those who can.",
+    )
+    hand_over: TeamRoutineHandOver | None = Field(
+        default=None,
+        description="In the list, for whoever is responsible for it and the colleague "
+        "they asked to take it over. Until that one agrees it goes on as it is.",
     )
 
     @staticmethod
@@ -579,6 +599,37 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         default=None,
         description="A new time for one that runs once, which it needs once its own "
         "has passed. Refused for one that repeats.",
+    )
+    hand_over_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Of the question the caller agrees to, `hand_over` in the list. It "
+        "is refused with 409 if it was taken back or is over.",
+    )
+
+
+class TeamRoutineTaker(BaseModel):
+    """A colleague who can be asked to take a routine over."""
+
+    user_id: str
+    is_team_admin: bool
+
+
+class TeamRoutineTakers(BaseModel):
+    people: list[TeamRoutineTaker]
+
+
+class AskToTakeOverRequest(BaseModel):
+    user_id: str = Field(
+        min_length=1,
+        max_length=128,
+        description="A colleague who manages the team's experts.",
+    )
+    version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The routine's version that was shown. It is refused with 409 if "
+        "the routine has changed since.",
     )
 
 
