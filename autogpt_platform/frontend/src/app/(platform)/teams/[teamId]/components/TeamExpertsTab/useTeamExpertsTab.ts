@@ -26,7 +26,7 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     team.id,
   );
   const canConnect = useTeamRights(orgID).canChange(team);
-  const { stoppedPlan } = useOrgWork(orgID);
+  const { offReason } = useOrgWork(orgID);
   const connections = useTeamConnections({
     orgID,
     teamID: team.id,
@@ -53,7 +53,7 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     isError,
     retry,
     managed: isReader && members ? whoManages(team, members) : null,
-    isReadOnly: stoppedPlan !== null,
+    offReason,
     needsOf: (expert: TeamExpert) =>
       describeNeedsFor({
         expert,

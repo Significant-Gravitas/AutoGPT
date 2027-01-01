@@ -1,27 +1,30 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 
 interface Props {
   href: string;
   variant: "primary" | "secondary";
-  /** The company's plan has ended: greyed, and leads nowhere. */
-  isReadOnly: boolean;
+  /** Why it is off (`useOrgWork`): greyed then, and leads nowhere. */
+  offReason: string | null;
   onClick?: () => void;
   children: string;
 }
 
-/** A link to something that needs the company's plan. */
+/** A link to something that needs the organization's plan. */
 export function PlanLinkButton({
   href,
   variant,
-  isReadOnly,
+  offReason,
   onClick,
   children,
 }: Props) {
-  if (isReadOnly) {
+  if (offReason) {
     return (
-      <Button variant={variant} size="small" disabled>
-        {children}
-      </Button>
+      <ReadOnlyReasonTooltip reason={offReason}>
+        <Button variant={variant} size="small" disabled>
+          {children}
+        </Button>
+      </ReadOnlyReasonTooltip>
     );
   }
   return (
