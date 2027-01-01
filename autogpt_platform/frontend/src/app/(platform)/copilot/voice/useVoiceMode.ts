@@ -19,7 +19,6 @@ import {
 } from "./micStateMachine";
 import { setVoiceTurnActive, takeVoiceStart } from "./pendingVoiceStart";
 import { createReplyTextReader } from "./replyText";
-import { useCopilotTenantScope } from "../CopilotTenantScopeContext";
 import { synthesizeSpeech, transcribeUtterance } from "./speechApi";
 import { LATER_CHUNK_MIN_CHARS, takeSpeakableChunks } from "./speechChunker";
 import { createSpeechPlayer, type SpeechPlayer } from "./speechPlayer";
@@ -62,6 +61,8 @@ interface Args {
   isReconnecting?: boolean;
   isFinishProbing?: boolean;
   sessionId: string | null;
+  /** The chat's own, which what is spoken counts in: null for the person's. */
+  organizationId: string | null;
   silenceTimeoutMs?: number;
   onSend: (message: string) => void | Promise<void>;
 }
@@ -73,6 +74,7 @@ export function useVoiceMode({
   isReconnecting = false,
   isFinishProbing = false,
   sessionId,
+  organizationId,
   silenceTimeoutMs = SILENCE_TIMEOUT_MS,
   onSend,
 }: Args) {
@@ -80,7 +82,6 @@ export function useVoiceMode({
   const [state, setState] = useState<VoiceState>("off");
   const { toast } = useToast();
 
-  const { organizationId } = useCopilotTenantScope();
   const inputs = useRef({
     sessionId,
     organizationId,

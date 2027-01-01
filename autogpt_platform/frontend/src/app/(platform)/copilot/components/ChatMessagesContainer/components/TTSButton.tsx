@@ -9,12 +9,15 @@ import { useTTSButton } from "./useTTSButton";
 interface Props {
   text: string;
   sessionID: string | null;
+  /** The chat's own, which what is spoken counts in: null for the person's. */
+  organizationID: string | null;
 }
 
-export function TTSButton({ text, sessionID }: Props) {
+export function TTSButton({ text, sessionID, organizationID }: Props) {
   const { canSpeak, offReason, isPlaying, toggle } = useTTSButton({
     text,
     sessionID,
+    organizationID,
   });
 
   if (!canSpeak) return null;

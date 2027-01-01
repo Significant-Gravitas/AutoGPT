@@ -379,6 +379,7 @@ export const ChatContainer = ({
     isReconnecting,
     isFinishProbing,
     sessionId,
+    organizationId: sessionOrganizationId,
     silenceTimeoutMs,
     onSend: guardedOnSend,
   });

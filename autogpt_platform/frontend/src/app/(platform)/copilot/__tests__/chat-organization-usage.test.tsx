@@ -36,6 +36,7 @@ import { HomeNotices } from "../components/HomeNotices/HomeNotices";
 import { getOrganizationUsageQueryKey } from "../components/UsageLimits/useCopilotUsage";
 import { ShareChatDialog } from "../sharing/ShareChatDialog";
 import { useCopilotUIStore } from "../store";
+import { useVoiceMode } from "../voice/useVoiceMode";
 import {
   openChat,
   PAY_URL,
@@ -94,6 +95,10 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
     ready: true,
   }),
 }));
+vi.mock("../voice/useVoiceMode", async (importActual) => {
+  const actual = await importActual<typeof import("../voice/useVoiceMode")>();
+  return { ...actual, useVoiceMode: vi.fn(actual.useVoiceMode) };
+});
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
 }));
@@ -882,6 +887,11 @@ describe("a reply read aloud by the server", () => {
       );
 
       await waitFor(() => expect(asked).toEqual([own.id]));
+      // Voice mode speaks for the same one.
+      expect(vi.mocked(useVoiceMode).mock.lastCall?.[0]).toMatchObject({
+        sessionId: chat,
+        organizationId: own.id,
+      });
     },
   );
 });
@@ -942,6 +952,7 @@ describe("a chat on the person's own connection, without a plan", () => {
       `Services can be connected ${when} Acme has a plan`,
     );
     fireEvent.mouseDown(connect);
+    await settle();
     expect(screen.queryByRole("dialog")).toBeNull();
     // Enter takes nothing and sends nothing; Tab moves on, and closes the list.
     await userEvent.hover(connect);
@@ -953,6 +964,7 @@ describe("a chat on the person's own connection, without a plan", () => {
       ).toBe("true"),
     );
     await userEvent.keyboard("{Enter}");
+    await settle();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(input.value).toBe("@");
     await userEvent.tab();

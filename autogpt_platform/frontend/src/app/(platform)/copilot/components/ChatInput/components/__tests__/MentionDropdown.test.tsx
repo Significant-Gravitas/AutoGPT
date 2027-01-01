@@ -193,7 +193,7 @@ describe("MentionDropdown", () => {
       hasIntegrations: true,
     });
     const option = screen.getByRole("option", {
-      name: /Connect an integration/,
+      name: /^Connect an integration/,
     });
     expect(option.getAttribute("aria-disabled")).toBe("true");
     expect(option.textContent).toContain(offReason);

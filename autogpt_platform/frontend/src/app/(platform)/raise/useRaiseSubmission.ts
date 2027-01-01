@@ -1,6 +1,7 @@
 import { getExpertLimitCode } from "@/services/experts/expert-limit";
 import { useCreateRaisedExpert } from "@/services/experts/scoped-mutations";
 import type { RaiseResult } from "@/app/api/__generated__/models/raiseResult";
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -9,6 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { roleFor } from "./components/CategoryStep/helpers";
 import {
   type ExpertsLabels,
@@ -28,8 +30,14 @@ import {
 export function useRaiseSubmission(userId: string) {
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { mutateAsync: createRaisedExpert, isPending } =
-    useCreateRaisedExpert();
+  // Where the expert is created, also if another place is open by the time the
+  // answer comes.
+  const scope = usePrivateResourceScope();
+  const { mutateAsync: createRaisedExpert, isPending } = useCreateRaisedExpert(
+    undefined,
+    undefined,
+    scope,
+  );
   // The latch survives re-renders so a double click cannot fire two POSTs
   // before `isPending` has flipped; it is released again on failure so the
   // user can retry.
@@ -92,7 +100,8 @@ export function useRaiseSubmission(userId: string) {
     } catch (error) {
       submitLatch.current = false;
       setIsLocked(false);
-      if (!accountChanged) reportFailure(error, draft.name, labels);
+      if (!accountChanged)
+        reportFailure(error, draft.name, labels, scope.organizationId);
     } finally {
       stopWatchingAccount();
       if (accountChanged) {
@@ -105,7 +114,12 @@ export function useRaiseSubmission(userId: string) {
   return { finish, isSubmitting: isPending || isLocked };
 }
 
-function reportFailure(error: unknown, name: string, labels: ExpertsLabels) {
+function reportFailure(
+  error: unknown,
+  name: string,
+  labels: ExpertsLabels,
+  organizationId: string | null,
+) {
   if (error instanceof ApiError && error.status === 409) {
     if (getExpertLimitCode(error.response) === "raised_expert_lifetime_limit") {
       toast({
@@ -123,8 +137,18 @@ function reportFailure(error: unknown, name: string, labels: ExpertsLabels) {
     });
     return;
   }
+  const title = `Couldn't create ${name || "your expert"}`;
+  // The plan stopped while they answered.
+  if (
+    toastIfPlanRequired(
+      error,
+      `${title}. Your answers are kept.`,
+      organizationId,
+    )
+  )
+    return;
   toast({
-    title: `Couldn't create ${name || "your expert"}`,
+    title,
     description:
       error instanceof ApiError && [400, 422, 503].includes(error.status)
         ? error.message

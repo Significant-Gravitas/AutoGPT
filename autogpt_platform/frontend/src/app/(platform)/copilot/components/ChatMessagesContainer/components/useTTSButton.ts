@@ -13,7 +13,6 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 import { VoiceOffReasonContext } from "../../../VoiceOffReasonContext";
-import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 import { synthesizeSpeech } from "../../../voice/speechApi";
 import { takeSpeakableChunks } from "../../../voice/speechChunker";
 import {
@@ -25,12 +24,13 @@ import { stripMarkdownForSpeech } from "../../../voice/stripMarkdownForSpeech";
 interface Args {
   text: string;
   sessionID: string | null;
+  organizationID: string | null;
 }
 
-export function useTTSButton({ text, sessionID }: Args) {
+export function useTTSButton({ text, sessionID, organizationID }: Args) {
   const cleanText = stripMarkdownForSpeech(text);
   const browser = useTextToSpeech(cleanText);
-  const server = useServerSpeech(cleanText, sessionID);
+  const server = useServerSpeech(cleanText, sessionID, organizationID);
 
   // The speech route 404s when voice mode is off for the user, so without the
   // flag there is nothing to fall back to and the button must not offer one.
@@ -50,16 +50,19 @@ export function useTTSButton({ text, sessionID }: Args) {
   };
 }
 
-function useServerSpeech(text: string, sessionID: string | null) {
+function useServerSpeech(
+  text: string,
+  sessionID: string | null,
+  organizationID: string | null,
+) {
   const { toast } = useToast();
   const [isPlaying, setIsPlaying] = useState(false);
   const playerRef = useRef<SpeechPlayer | null>(null);
   const reportedRef = useRef(false);
-  const { organizationId } = useCopilotTenantScope();
-  const chatRef = useRef({ sessionID, organizationId });
+  const chatRef = useRef({ sessionID, organizationID });
   useInsertionEffect(() => {
-    chatRef.current = { sessionID, organizationId };
-  }, [sessionID, organizationId]);
+    chatRef.current = { sessionID, organizationID };
+  }, [sessionID, organizationID]);
 
   useEffect(() => {
     playerRef.current?.stop();
@@ -94,7 +97,7 @@ function useServerSpeech(text: string, sessionID: string | null) {
           synthesizeSpeech(
             chunk,
             chatRef.current.sessionID,
-            chatRef.current.organizationId,
+            chatRef.current.organizationID,
           ),
         onIdle: () => setIsPlaying(false),
         onError: report,

@@ -21,10 +21,11 @@ interface Args {
   isEnabled: boolean;
 }
 
-/** Whether the person may still own workflows in this team, which go when the
- *  last person does. A workflow made in a team is the team's own and stays;
- *  these are from before. Asked of the workflows themselves: the library leaves
- *  out the archived ones, which go too. True as well when it can't be told. */
+/** The names of the workflows in this team that are still the person's own,
+ *  which go when the last person does. A workflow made in a team is the team's
+ *  own and stays; these are from before. Asked of the workflows themselves: the
+ *  library leaves out the archived ones, which go too. Null when it can't be
+ *  told, or when one has no name to say. */
 export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
   const { userID } = useTeamRights(orgID);
   const { data, isLoading } = useGetV1ListUserGraphs({
@@ -40,12 +41,14 @@ export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
     request: getTenantRequestInit(orgID, teamID),
   });
 
+  const isWhole =
+    data !== undefined && userID !== null && data.length < MOST_SENT;
+  const names = isWhole
+    ? data.filter((graph) => graph.user_id === userID).map(({ name }) => name)
+    : null;
+
   return {
     isLoading,
-    mayHaveOwn:
-      !data ||
-      userID === null ||
-      data.length >= MOST_SENT ||
-      data.some((graph) => graph.user_id === userID),
+    names: names?.every((name) => name.trim()) ? names : null,
   };
 }
