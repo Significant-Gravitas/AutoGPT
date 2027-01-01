@@ -160,9 +160,10 @@ export function useExpertDetailPage({
     // Pending, not loading: the expert waits for the workspace, and a query
     // that waits reports it isn't loading, which read as "not found".
     isLoading: expertQuery.isPending || schedulesQuery.isLoading,
+    // Only while there is nothing to show. A later read that fails, as the open
+    // Soul's own, would take the page away in the middle of a word.
     isError:
-      expertQuery.isError ||
-      schedulesQuery.isError ||
+      schedulesQuery.isLoadingError ||
       (expertQuery.isFetched && expert === null),
     refetch,
     schedules,

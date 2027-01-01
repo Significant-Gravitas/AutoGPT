@@ -7,7 +7,7 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { WaitingDot } from "@/components/atoms/WaitingDot/WaitingDot";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { type MouseEvent, useContext, useState } from "react";
+import { type MouseEvent, useContext } from "react";
 
 interface Props {
   /** Something was typed and isn't saved, and the panel is away. */
@@ -23,7 +23,6 @@ const WAITING = "Edit Soul. Your changes aren't saved yet.";
  *  the keyboard's place away. */
 export function EditSoulButton({ isWaiting, isOnCard, onClick }: Props) {
   const pointerInput = useContext(TooltipPointerInputContext);
-  const [isHintOpen, setIsHintOpen] = useState(false);
 
   // A button that is only an icon shows its label by itself.
   if (isOnCard) {
@@ -44,7 +43,7 @@ export function EditSoulButton({ isWaiting, isOnCard, onClick }: Props) {
     );
   }
   return (
-    <Tooltip open={isWaiting && isHintOpen} onOpenChange={setIsHintOpen}>
+    <Tooltip>
       <TooltipTrigger
         asChild
         onFocus={(event) => {
@@ -67,7 +66,7 @@ export function EditSoulButton({ isWaiting, isOnCard, onClick }: Props) {
           ) : null}
         </span>
       </TooltipTrigger>
-      <TooltipContent>{WAITING}</TooltipContent>
+      {isWaiting ? <TooltipContent>{WAITING}</TooltipContent> : null}
     </Tooltip>
   );
 }

@@ -30,3 +30,23 @@ it.each([
     screen.queryAllByRole("tooltip").map(({ textContent }) => textContent),
   ).toEqual(says);
 });
+
+it("doesn't say it by itself once text waits after a click", async () => {
+  const { rerender } = render(
+    <EditSoulButton isWaiting={false} onClick={() => {}} />,
+  );
+  const button = screen.getByRole("button", { name: "Edit Soul" });
+  fireEvent.pointerMove(button);
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  fireEvent.pointerDown(button);
+  fireEvent.click(button);
+  fireEvent.pointerLeave(button.parentElement!);
+  // The panel was open, and closed with its X.
+  rerender(<EditSoulButton isWaiting onClick={() => {}} />);
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+
+  fireEvent.pointerMove(screen.getByRole("button", { name: WAITING }));
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(screen.getByRole("tooltip").textContent).toBe(WAITING);
+});

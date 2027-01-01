@@ -1021,6 +1021,39 @@ describe("ExpertDetailPage", () => {
       expect(identity().value).toBe("Crisp.");
     });
 
+    test("stays open in its panel while the server fails", async () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: 1, retryDelay: 10 } },
+      });
+      const user = userEvent.setup();
+      render(<ExpertDetailPage />, { queryClient });
+      const edit = await screen.findByRole("button", { name: "Edit Soul" });
+      let refusals = 0;
+      const fail = () => {
+        refusals += 1;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      };
+      server.use(http.get("*/api/experts/:id", fail));
+      await user.click(edit);
+      await user.clear(identity());
+      await user.type(identity(), "Cri");
+      // Its own read has given up, and then everything else the page reads does.
+      await waitFor(() => expect(refusals).toBe(2));
+      server.use(http.get("*/api/schedules", fail));
+      await act(() => queryClient.refetchQueries());
+      await waitFor(() =>
+        expect(
+          queryClient
+            .getQueryCache()
+            .getAll()
+            .filter(({ state }) => state.status === "error").length,
+        ).toBeGreaterThanOrEqual(2),
+      );
+      await user.type(identity(), "sp.");
+      expect(identity().value).toBe("Crisp.");
+      expect(screen.queryByText("We could not load this expert.")).toBeNull();
+    });
+
     test("is none once the page reads that the server has it", async () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
