@@ -20,6 +20,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 interface Props {
   message: UIMessage<unknown, UIDataTypes, UITools>;
   sessionID: string | null;
+  organizationID: string | null;
   savedMessageId?: string | null;
   reveal?: MessageActionsProps["reveal"];
   className?: string;
@@ -38,6 +39,7 @@ function extractTextFromParts(
 export function AssistantMessageActions({
   message,
   sessionID,
+  organizationID,
   savedMessageId,
   reveal,
   className,
@@ -101,7 +103,11 @@ export function AssistantMessageActions({
           </span>
         </MessageAction>
 
-        <TTSButton text={text} sessionID={sessionID} />
+        <TTSButton
+          text={text}
+          sessionID={sessionID}
+          organizationID={organizationID}
+        />
       </MessageActions>
 
       {showFeedbackModal && (

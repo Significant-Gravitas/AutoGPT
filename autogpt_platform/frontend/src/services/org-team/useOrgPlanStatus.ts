@@ -20,21 +20,24 @@ export function useOrgPlanStatus(organizationOverride?: string | null) {
   const { isPaymentEnabled, isResolved: isPaymentResolved } =
     usePlatformPayment();
   const isAsked = Boolean(organizationID) && isTeamOrg && isPaymentEnabled;
-  const { data, isLoading: isStatusLoading } =
-    useGetV2GetOrganizationPlanStatus(organizationID ?? "", {
-      request: getTenantRequestInit(organizationID, null),
-      query: {
-        enabled: isAsked,
-        select: (response) => (response.status === 200 ? response.data : null),
-        staleTime: 60_000,
-        refetchInterval: (query) => {
-          const response = query.state.data;
-          return msUntilPlanStatusChanges(
-            response?.status === 200 ? response.data : null,
-          );
-        },
+  const {
+    data,
+    isLoading: isStatusLoading,
+    refetch,
+  } = useGetV2GetOrganizationPlanStatus(organizationID ?? "", {
+    request: getTenantRequestInit(organizationID, null),
+    query: {
+      enabled: isAsked,
+      select: (response) => (response.status === 200 ? response.data : null),
+      staleTime: 60_000,
+      refetchInterval: (query) => {
+        const response = query.state.data;
+        return msUntilPlanStatusChanges(
+          response?.status === 200 ? response.data : null,
+        );
       },
-    });
+    },
+  });
   const status = isAsked && data ? data : null;
   const isReadOnly = status?.state === "ended";
   return {
@@ -46,5 +49,6 @@ export function useOrgPlanStatus(organizationOverride?: string | null) {
     isLoading:
       isStatusLoading ||
       (Boolean(organizationID) && isTeamOrg && !isPaymentResolved),
+    refetch,
   };
 }

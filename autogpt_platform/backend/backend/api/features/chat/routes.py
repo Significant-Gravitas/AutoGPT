@@ -284,7 +284,7 @@ from backend.util.background import spawn_background_task
 from backend.util.exceptions import InsufficientBalanceError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import Settings
-from backend.util.text_limits import MAX_TITLE_LENGTH, IDText
+from backend.util.text_limits import MAX_TITLE_LENGTH, UNSAVEABLE_CHARACTER, IDText
 
 settings = Settings()
 
@@ -733,6 +733,11 @@ class UpdateSessionTitleRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, v: str) -> str:
+        # Postgres text columns cannot store NUL; letting it through makes
+        # the UPDATE fail and the route misreport the owner's own session
+        # as not found (404) instead of rejecting the invalid title (422).
+        if "\x00" in v:
+            raise ValueError(f"Title {UNSAVEABLE_CHARACTER}")
         stripped = v.strip()
         if not stripped:
             raise ValueError("Title must not be blank")
@@ -2178,6 +2183,13 @@ async def change_session_connection_route(
         raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
     if session is not None and session.metadata.team_expert:
         raise HTTPException(status_code=409, detail=MODEL_IS_FIXED)
+    if session is not None and auth_provider == "xai":
+        if session.metadata.execution_target.kind == "local":
+            raise HTTPException(status_code=422, detail="xai_local_pc_unsupported")
+        if session.metadata.builder_graph_id:
+            raise HTTPException(
+                status_code=422, detail="xai_builder_session_unsupported"
+            )
 
     transports = await get_chat_transports(user_id)
     target = next(

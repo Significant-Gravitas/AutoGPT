@@ -3,7 +3,7 @@
 https://docs.clover.com/dev/docs/paginating-elements
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Generic, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
@@ -103,16 +103,17 @@ async def scan(
 
 
 async def every(
-    fetch: Fetch[Stored], batch_size: int, max_pages: int, too_many: str
+    fetch: Fetch[Stored], batch_size: int, pages: Iterator[int], too_many: str
 ) -> list[Stored]:
-    """All of a list, or an error past the cap: part of one would mislead.
+    """All of a list, or an error when `pages` runs out: part of one would
+    mislead. Lists that are given the same `pages` share what is left of it.
 
     Read until a page is empty, because a short page is not said to be the
     last. A record added meanwhile moves the rest along, so one can come up
     twice."""
     found: dict[str, Stored] = {}
     offset = 0
-    for _ in range(max_pages):
+    for _ in pages:
         batch = await fetch(offset, batch_size)
         if not batch:
             return list(found.values())

@@ -10,7 +10,9 @@ minted, the one-shot it spent, the job it lost).
 import hashlib
 import logging
 from datetime import datetime, timezone
+from typing import Literal, cast
 
+import prisma
 import prisma.models
 import prisma.types
 from pydantic import ValidationError
@@ -22,7 +24,7 @@ from backend.api.features.experts.routine_scope import (
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.permissions import CopilotPermissions
 from backend.util.clients import get_scheduler_client, read_schedules
-from backend.util.exceptions import RoutineUnreadableLimitsError
+from backend.util.exceptions import RoutineChangingError, RoutineUnreadableLimitsError
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +122,33 @@ async def record_routine_fired(routine_id: str) -> None:
     )
 
 
-async def mark_routine_unscheduled(routine_id: str, schedule_id: str) -> None:
+def names_same_jobs(
+    row: prisma.models.ExpertRoutine,
+) -> prisma.types.ExpertRoutineWhereInput:
+    """*row*, while it still names the jobs it was read with.
+
+    A routine never switched on holds NULL there, which reads as an empty list
+    but doesn't equal one."""
+    if row.scheduleIds:
+        return {"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
+    return {
+        "id": row.id,
+        "OR": [{"scheduleIds": {"equals": []}}, {"scheduleIds": {"equals": None}}],
+    }
+
+
+# Matches a Json column holding NULL. The client refuses ``None`` there, and
+# passes this on as Prisma's own name for it.
+_NO_JSON = cast(prisma.Json, "DbNull")
+# Tries at dropping a job from a row that keeps changing under it.
+_UNSCHEDULE_ATTEMPTS = 3
+
+
+async def mark_routine_unscheduled(
+    routine_id: str,
+    schedule_id: str,
+    job_permissions: CopilotPermissions | Literal["lost"] | None = "lost",
+) -> None:
     """Drop a job the fire path removed, and switch the routine off if it was
     the last one.
 
@@ -133,19 +161,41 @@ async def mark_routine_unscheduled(routine_id: str, schedule_id: str) -> None:
     Left enabled when other jobs survive: a routine that fires at 08:30 and
     13:00 and lost one of them is still running, and a reader has the remaining
     ``scheduleIds`` to say so.
+
+    *job_permissions* is the filter the job ran under. The last job of a
+    routine switched on before the row kept one holds the only copy, so it is
+    saved here for the next switch-on. A scheduler from before it was sent
+    leaves it out, which says nothing about the filter, so that counts as lost.
+
+    Written only over the job list it read: a switch-on landing in between
+    names new jobs and saves its own filter, and neither is this job's to undo.
+    Nor is a filter a switch-off saves in between, off the same jobs.
     """
-    row = await prisma.models.ExpertRoutine.prisma().find_unique(
-        where={"id": routine_id}
-    )
-    if row is None or schedule_id not in row.scheduleIds:
-        return
-    remaining = [sid for sid in row.scheduleIds if sid != schedule_id]
-    data: prisma.types.ExpertRoutineUpdateInput = {"scheduleIds": remaining}
-    if not remaining:
-        data["enabledAt"] = None
-    await prisma.models.ExpertRoutine.prisma().update(
-        where={"id": routine_id}, data=data
-    )
+    for _ in range(_UNSCHEDULE_ATTEMPTS):
+        row = await prisma.models.ExpertRoutine.prisma().find_unique(
+            where={"id": routine_id}
+        )
+        if row is None or schedule_id not in row.scheduleIds:
+            return
+        remaining = [sid for sid in row.scheduleIds if sid != schedule_id]
+        data: prisma.types.ExpertRoutineUpdateManyMutationInput = {
+            "scheduleIds": remaining
+        }
+        where = names_same_jobs(row)
+        if not remaining:
+            data["enabledAt"] = None
+            if row.permissions is None:
+                where["permissions"] = {"equals": _NO_JSON}
+                data["permissions"] = (
+                    prisma.Json(LOST_FILTER)
+                    if job_permissions == LOST_FILTER
+                    else stored_filter(job_permissions)
+                )
+        if await prisma.models.ExpertRoutine.prisma().update_many(
+            where=where, data=data
+        ):
+            return
+    raise RoutineChangingError(routine_id)
 
 
 def spread_cron(cron: str, *, seed: str) -> str:
@@ -218,7 +268,14 @@ async def create_routine_schedules(
         _, team_id = await personal_routine_scope(user_id, organization_id, "execute")
     scheduler = get_scheduler_client()
     if permissions is None and replaces:
-        permissions = await jobs_permissions(user_id, replaces)
+        listed, permissions = await listed_jobs_permissions(user_id, replaces)
+        if not listed and row.permissions is None:
+            # The jobs held the only copy of whatever filter it ran under.
+            logger.warning(
+                f"Routine #{row.id} names jobs that are gone and stored no tool "
+                "filter; refusing to switch it on without one"
+            )
+            raise RoutineUnreadableLimitsError(_UNREADABLE_LIMITS)
     if permissions is None:
         # Switching off deletes the jobs, so a routine switched back on has
         # none to inherit from. The row keeps the filter they carried.
@@ -277,6 +334,13 @@ _UNREADABLE_LIMITS = (
 )
 
 
+def stored_filter(permissions: CopilotPermissions | None) -> prisma.Json:
+    """*permissions* as the row stores it, for `stored_permissions` to read."""
+    if permissions is None:
+        return prisma.Json(NO_FILTER)
+    return prisma.Json(permissions.model_dump(mode="json"))
+
+
 def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions | None:
     """The filter stored on the row. One that no longer parses, or one lost
     when the routine was switched off, refuses the switch rather than letting
@@ -297,14 +361,6 @@ def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions |
             f"{loggable_validation_errors(e)}"
         )
         raise RoutineUnreadableLimitsError(_UNREADABLE_LIMITS) from e
-
-
-async def jobs_permissions(
-    user_id: str, schedule_ids: list[str]
-) -> CopilotPermissions | None:
-    """The filter the routine's jobs *schedule_ids* fire under, if they have one."""
-    _, permissions = await listed_jobs_permissions(user_id, schedule_ids)
-    return permissions
 
 
 async def listed_jobs_permissions(

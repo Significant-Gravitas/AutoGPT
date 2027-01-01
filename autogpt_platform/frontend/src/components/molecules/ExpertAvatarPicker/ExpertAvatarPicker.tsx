@@ -1,5 +1,6 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import type { ExpertAvatarRequestCategory } from "@/app/api/__generated__/models/expertAvatarRequestCategory";
 import { Button } from "@/components/atoms/Button/Button";
 import { RefreshIcon } from "@hugeicons/core-free-icons";
@@ -11,10 +12,16 @@ interface Props {
   name: string;
   category: ExpertAvatarRequestCategory;
   avatarUrl?: string | null;
+  // Why drawing and uploading a picture are off; taking one never is.
+  offReason?: string | null;
   onPick: (url: string) => void;
 }
 
-export function ExpertAvatarPicker({ name, ...props }: Props) {
+export function ExpertAvatarPicker({
+  name,
+  offReason = null,
+  ...props
+}: Props) {
   const picker = useExpertAvatarPicker({ name, ...props });
   return (
     <div
@@ -65,7 +72,8 @@ export function ExpertAvatarPicker({ name, ...props }: Props) {
         data-slot="expert-avatar-picker-actions"
         className="flex w-full flex-wrap justify-end gap-2"
       >
-        <Button
+        <WorkButton
+          offReason={offReason}
           variant="ghost"
           size="small"
           onClick={picker.openFilePicker}
@@ -73,8 +81,9 @@ export function ExpertAvatarPicker({ name, ...props }: Props) {
           data-slot="expert-avatar-picker-upload"
         >
           Upload a picture
-        </Button>
-        <Button
+        </WorkButton>
+        <WorkButton
+          offReason={offReason}
           variant="secondary"
           size="small"
           leadingIcon={RefreshIcon}
@@ -84,7 +93,7 @@ export function ExpertAvatarPicker({ name, ...props }: Props) {
           data-slot="expert-avatar-picker-regenerate"
         >
           Regenerate
-        </Button>
+        </WorkButton>
         <Button
           size="small"
           onClick={picker.confirm}

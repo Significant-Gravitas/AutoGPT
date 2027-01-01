@@ -231,9 +231,10 @@ async def test_a_submission_and_the_workflow_it_runs_share_one_lock_transaction(
 
     assert response.status_code == 200, response.text
     made = str(counted)
-    # Both workflows are locked, and nothing else is.
+    # Both workflows are locked, plus the submitted workflow's version
+    # allocation lock (#17078), which serializes concurrent submissions.
     assert counted.lock_statements_on("agent-graph") == 2, made
-    assert counted.lock_statements == 2, made
+    assert counted.lock_statements == 3, made
     assert counted.transactions == 2, made
     assert counted.most_open_transactions == 2, made
 

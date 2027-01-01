@@ -72,10 +72,12 @@ class WebsetEnrichmentModel(BaseModel):
             ),
             title=enrichment.title,
             description=enrichment.description,
+            # exa_py models use use_enum_values=True, so format arrives as a
+            # plain str with no .value; only fall back when it is missing.
             format=(
                 enrichment.format.value
-                if enrichment.format and hasattr(enrichment.format, "value")
-                else "text"
+                if isinstance(enrichment.format, Enum)
+                else (enrichment.format or "text")
             ),
             options=options_list,
             instructions=enrichment.instructions,
@@ -215,7 +217,7 @@ class ExaCreateEnrichmentBlock(ExaWebsetsBlockBase):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         sdk_enrichment = await aexa.websets.enrichments.create(
-            webset_id=input_data.webset_id, params=payload
+            webset_id=segment(input_data.webset_id), params=payload
         )
         merge_exa_cost(self, sdk_enrichment)
 
@@ -235,7 +237,7 @@ class ExaCreateEnrichmentBlock(ExaWebsetsBlockBase):
 
             while time.time() - poll_start < input_data.polling_timeout:
                 current_enrich = await aexa.websets.enrichments.get(
-                    webset_id=input_data.webset_id, id=enrichment_id
+                    webset_id=segment(input_data.webset_id), id=segment(enrichment_id)
                 )
                 merge_exa_cost(self, current_enrich)
                 current_status = (
@@ -343,7 +345,8 @@ class ExaGetEnrichmentBlock(Block):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         sdk_enrichment = await aexa.websets.enrichments.get(
-            webset_id=input_data.webset_id, id=input_data.enrichment_id
+            webset_id=segment(input_data.webset_id),
+            id=segment(input_data.enrichment_id),
         )
         merge_exa_cost(self, sdk_enrichment)
 
@@ -489,7 +492,8 @@ class ExaDeleteEnrichmentBlock(Block):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         deleted_enrichment = await aexa.websets.enrichments.delete(
-            webset_id=input_data.webset_id, id=input_data.enrichment_id
+            webset_id=segment(input_data.webset_id),
+            id=segment(input_data.enrichment_id),
         )
         merge_exa_cost(self, deleted_enrichment)
 
@@ -545,14 +549,15 @@ class ExaCancelEnrichmentBlock(Block):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         canceled_enrichment = await aexa.websets.enrichments.cancel(
-            webset_id=input_data.webset_id, id=input_data.enrichment_id
+            webset_id=segment(input_data.webset_id),
+            id=segment(input_data.enrichment_id),
         )
         merge_exa_cost(self, canceled_enrichment)
 
         # Try to estimate how many items were enriched before cancellation
         items_enriched = 0
         items_response = await aexa.websets.items.list(
-            webset_id=input_data.webset_id, limit=100
+            webset_id=segment(input_data.webset_id), limit=100
         )
         merge_exa_cost(self, items_response)
 

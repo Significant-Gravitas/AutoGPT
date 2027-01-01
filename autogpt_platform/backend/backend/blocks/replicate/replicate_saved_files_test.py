@@ -18,7 +18,7 @@ from backend.blocks.replicate.flux_advanced import ReplicateFluxAdvancedModelBlo
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
-from backend.util.request import HTTPClientError
+from backend.util.request import HTTPServerError
 from backend.util.virus_scanner import LIMITS_EXCEEDED
 
 A = "https://replicate.delivery/xezq/a/out-0.webp"
@@ -320,9 +320,9 @@ async def test_a_signed_link_that_cannot_be_saved_is_logged_by_its_host(
     run_flux, store, caplog
 ):
     try:
-        raise RuntimeError(f"403, url={C}")
+        raise RuntimeError(f"503, url={C}")
     except RuntimeError as cause:
-        error = HTTPClientError(f"HTTP 403 Error: Forbidden, url={C}", 403)
+        error = HTTPServerError(f"HTTP 503 Error: Unavailable, url={C}", 503)
         error.__cause__ = cause
     store.side_effect = error
 
@@ -331,7 +331,7 @@ async def test_a_signed_link_that_cannot_be_saved_is_logged_by_its_host(
     [record] = [r for r in caplog.records if r.name == _helper.__name__]
     assert record.getMessage() == (
         "Could not save a Replicate file from outputs.acct.r2.example.com: "
-        "HTTPClientError 403"
+        "HTTPServerError 503"
     )
     assert record.exc_info is None
 

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import query_raw_with_schema
 from backend.data.org_customer_setup import CustomerSetupTerms, same_name
 from backend.data.proven_email import accounts_with_proven_email
-from backend.util.exceptions import PrivateConflictError
+from backend.data.setup_refusals import PrivateSetupConflictError
 from backend.util.text_limits import MAX_ID_LENGTH
 
 from .customer_setup_account import ExistingAccount
@@ -75,7 +75,7 @@ class OrganizationOption(BaseModel):
 
 class SetupChoice(BaseModel):
     """What the admin has to settle before the setup is saved, one thing at a
-    time. Either the email belongs to an account that has only a password
+    time. Either the email belongs to an account they haven't confirmed
     (``account``), and they save it again with ``confirmed_account_id``. Or the
     account created team organizations that have no plan, and the setup doesn't
     say it is for one of them: they save it again with the id of one of them, or
@@ -145,7 +145,7 @@ async def settle(
     place is then left as the admin gave it, and decided when it is applied.
 
     Raises:
-        PrivateConflictError: the account can't have it where it asks."""
+        PrivateSetupConflictError: the account can't have it where it asks."""
     asked = Destination(
         organization_id=request.organization_id,
         organization_name=request.organization_name,
@@ -155,7 +155,7 @@ async def settle(
         return asked
     if user_id is None or not await _is_theirs(user_id, instead_of):
         if asked.organization_id is not None:
-            raise PrivateConflictError(_NOT_AVAILABLE)
+            raise PrivateSetupConflictError(_NOT_AVAILABLE, "organization_unavailable")
         return asked
     orgs = await owned_team_orgs(user_id)
     name = asked.organization_name
@@ -166,9 +166,9 @@ async def settle(
     if place.org is not None:
         return Destination(organization_id=place.org.id)
     if place.kind == "organization_unavailable":
-        raise PrivateConflictError(_NOT_AVAILABLE)
+        raise PrivateSetupConflictError(_NOT_AVAILABLE, "organization_unavailable")
     if place.kind == "name_taken":
-        raise PrivateConflictError(_already_theirs(of_that_name))
+        raise PrivateSetupConflictError(_already_theirs(of_that_name), "owns_that_name")
     # A new one, or one they create: is it plain that none of these is meant?
     without_plan = [org for org in orgs if org.takes_a_setup]
     is_chosen = place.kind == "on_a_new_one" and request.create_another
@@ -180,7 +180,7 @@ async def settle(
             named=name,
         )
     if place.kind == "on_the_one_they_create" and orgs and not is_unchanged:
-        raise PrivateConflictError(_only_others(orgs))
+        raise _only_others(orgs)
     return asked
 
 
@@ -220,25 +220,27 @@ _NOT_AVAILABLE = (
 def _already_theirs(called_that: list[OwnedOrg]) -> str:
     name = called_that[0].name
     with_plan = any(org.has_plan for org in called_that)
-    what = "Change it" if with_plan else "Set its plan"
+    what = "change" if with_plan else "set"
     return (
         f"This account already owns {name}{', with a plan' if with_plan else ''}. "
-        f"{what} under Team plans, or give another name."
+        f"Open its record to {what} its plan, or give another name."
     )
 
 
-def _only_others(orgs: list[OwnedOrg]) -> str:
+def _only_others(orgs: list[OwnedOrg]) -> PrivateSetupConflictError:
     planned = [org.name for org in orgs if org.has_plan]
     if planned:
-        return (
+        return PrivateSetupConflictError(
             f"This account owns {', '.join(planned)}, which already has a plan. "
-            "Change that plan under Team plans, or give an organization name to "
-            "set up another one."
+            "Open its record to change that plan, or give an organization name to "
+            "set up another one.",
+            "owns_one_with_a_plan",
         )
-    return (
+    return PrivateSetupConflictError(
         f"This account owns {', '.join(org.name for org in orgs)}, which someone "
-        "else created. Set its plan under Team plans, or give an organization "
-        "name to set up another one."
+        "else created. Open its record to set its plan, or give an organization "
+        "name to set up another one.",
+        "owns_one_somebody_else_created",
     )
 
 

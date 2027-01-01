@@ -1,5 +1,6 @@
 """Add up a Clover business's sales over some days."""
 
+from collections.abc import Iterator
 from datetime import date
 from functools import partial
 
@@ -41,7 +42,8 @@ from ._paging import every
 MAX_SUMMARY_DAYS = 366
 # The most Clover returns at once.
 _BATCH_SIZE = 1000
-MAX_SUMMARY_PAGES = 100
+# For the whole summary, all lists and days together. They are read one by one.
+MAX_SUMMARY_PAGES = 300
 _TOO_MANY = (
     "These days hold more orders or payments than one summary can add up, so "
     "there is no total. Use fewer days at a time."
@@ -104,7 +106,7 @@ class CloverSalesSummaryBlock(Block):
         tips: str = SchemaField(description="Tips on those payments")
         refunds: str = SchemaField(
             description="Refunds made on these days, including of earlier "
-            "payments, with their tax and tips"
+            "payments, with their tax and tips. Pending ones count too"
         )
         manual_refunds: str = SchemaField(
             description="Money given back on these days without refunding a payment, "
@@ -162,20 +164,22 @@ class CloverSalesSummaryBlock(Block):
         payments: list[PaymentRecord] = []
         refunds: list[RefundRecord] = []
         credits: list[CreditRecord] = []
+        # One iterator, so that all the lists share the limit.
+        pages = iter(range(MAX_SUMMARY_PAGES))
         for part in period.requests():
             payments += await every(
                 partial(list_payments, api, part),
                 _BATCH_SIZE,
-                MAX_SUMMARY_PAGES,
+                pages,
                 _TOO_MANY,
             )
             refunds += await every(
                 partial(list_refunds, api, part),
                 _BATCH_SIZE,
-                MAX_SUMMARY_PAGES,
+                pages,
                 _TOO_MANY,
             )
-            credits += await _manual_refunds(api, part)
+            credits += await _manual_refunds(api, part, pages)
         return _add_up(
             [payment for payment in payments if period.holds(payment.created_time)],
             [r for r in refunds if r.stands and period.holds(r.created_time)],
@@ -193,12 +197,14 @@ class CloverSalesSummaryBlock(Block):
             yield name, value
 
 
-async def _manual_refunds(api: CloverAPI, period: Period) -> list[CreditRecord]:
+async def _manual_refunds(
+    api: CloverAPI, period: Period, pages: Iterator[int]
+) -> list[CreditRecord]:
     """Clover lists these only with the orders they were made on."""
     orders = await every(
         partial(list_orders, api, period, "credits"),
         _BATCH_SIZE,
-        MAX_SUMMARY_PAGES,
+        pages,
         _TOO_MANY,
     )
     credits = [unwrap(order.credits) for order in orders]

@@ -1,3 +1,4 @@
+import { useNextRun } from "@/app/(platform)/components/PlanLine/useNextRun";
 import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { CopilotTurnJobInfo } from "@/app/api/__generated__/models/copilotTurnJobInfo";
 import { useRelativeTime } from "@/components/atoms/RelativeTime/useRelativeTime";
@@ -27,7 +28,12 @@ export function useFollowupListItem({ followup }: Args) {
   const { messagePreview, sessionHref } = describeFollowup(followup);
 
   const nextRun = useRelativeTime(followup.next_run_time);
-  const nextRunLabel = nextRun ? `Next ${nextRun}` : "Pending";
+  const { paused, onlyIf } = useNextRun(followup.organization_id, {
+    isChat: true,
+    canBeOnce: !followup.cron,
+  });
+  const nextRunLabel =
+    paused ?? (nextRun ? `Next ${nextRun}${onlyIf}` : "Pending");
   const nextRunTitle = formatNextRunTitle(
     followup.next_run_time,
     followup.user_timezone ?? followup.timezone,
@@ -75,7 +81,7 @@ export function useFollowupListItem({ followup }: Args) {
     sessionHref,
     messagePreview,
     nextRunLabel,
-    nextRunTitle,
+    nextRunTitle: paused || !nextRunTitle ? undefined : nextRunTitle + onlyIf,
     recurrenceLabel,
     isDeleteOpen,
     openDelete,

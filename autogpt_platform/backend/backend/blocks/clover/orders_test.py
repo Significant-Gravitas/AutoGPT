@@ -317,6 +317,25 @@ async def test_too_many_payments_gives_no_total_at_all(clover):
         await summary()
 
 
+async def test_all_lists_and_days_of_a_summary_share_one_limit(clover):
+    """Each list alone stays within it."""
+    clover.on_list(PAYMENTS, *[payment(f"PAY-{n}") for n in range(4)])
+    clover.on_list(REFUNDS, *[refund(f"REF-{n}") for n in range(4)])
+
+    with patch.object(sales, "_BATCH_SIZE", 2):
+        with patch.object(sales, "MAX_SUMMARY_PAGES", 7):
+            assert (await summary())["payment_count"] == 4
+        clover.calls.clear()
+        with (
+            patch.object(sales, "MAX_SUMMARY_PAGES", 6),
+            pytest.raises(Exception, match="no total. Use fewer days"),
+        ):
+            await summary()
+
+    routes = (PAYMENTS, REFUNDS, ORDERS)
+    assert sum(len(clover.sent(route)) for route in routes) == 6
+
+
 async def test_manual_refunds_clover_cut_short_give_no_total(clover):
     credits = elements(
         *(

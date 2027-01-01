@@ -153,7 +153,14 @@ export function useAgentInfoStep({
 
       onSuccess(response);
     } catch (error) {
-      if (toastIfPlanRequired(error, "Publishing needs an active plan")) return;
+      if (
+        toastIfPlanRequired(
+          error,
+          "Publishing needs an active plan",
+          selectedAgentOrganizationId,
+        )
+      )
+        return;
       Sentry.captureException(error);
       toast({
         title: "Submit Workflow Error",

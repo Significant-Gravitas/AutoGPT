@@ -25,11 +25,19 @@ class CreditHistoryCursor(BaseModel):
     scope: str
 
 
-def cursor_scope(user_id: str, organization_id: str | None, kind: str | None) -> str:
+def cursor_scope(
+    user_id: str,
+    organization_id: str | None,
+    kind: str | None,
+    filter_key: str = "",
+) -> str:
     ledger = (
         f"org:{organization_id}" if organization_id is not None else f"user:{user_id}"
     )
-    return hashlib.sha256(f"{ledger}|{kind or ''}".encode()).hexdigest()
+    # Without a filter it is what it was before there were any, so the pages
+    # somebody is reading go on.
+    narrowed = f"|{filter_key}" if filter_key else ""
+    return hashlib.sha256(f"{ledger}|{kind or ''}{narrowed}".encode()).hexdigest()
 
 
 def cursor_version(organization_id: str | None) -> CursorVersion:

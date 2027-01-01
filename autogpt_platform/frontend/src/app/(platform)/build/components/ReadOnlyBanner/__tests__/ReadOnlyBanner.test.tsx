@@ -1,4 +1,3 @@
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -82,16 +81,15 @@ describe("ReadOnlyBanner", () => {
     });
     const { rerender } = render(<ReadOnlyBanner />);
 
-    expect(mockUseCreateTeamSelection).toHaveBeenCalledWith(
-      CreateSurface.BuilderDuplicate,
-      "org-workflow",
-    );
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(mockUseCreateTeamSelection).toHaveBeenCalledWith("org-workflow");
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
 
     mockUseCreateTeamSelection.mockReturnValue(selection(true));
     rerender(<ReadOnlyBanner />);
     expect(
-      screen.getByRole("combobox", { name: "Duplicate into team" }),
+      screen.getByRole("button", { name: "Change the team" }),
     ).toBeDefined();
   });
 

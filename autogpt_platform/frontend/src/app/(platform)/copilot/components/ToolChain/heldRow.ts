@@ -9,6 +9,7 @@ import { capabilityTargetRow } from "./capabilityRow";
 import type { ChainRow } from "./helpers";
 import { asObject, str } from "./resultHelpers";
 import { getCatalogLabel } from "./toolCatalog";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 
 export type HeldState =
   | "waiting"
@@ -35,7 +36,8 @@ export interface HeldRowInfo {
 export function applyHeldOutcome(
   row: ChainRow,
   outcomes: ReadonlyMap<string, HeldOutcome>,
-  answers: Readonly<Record<string, HeldAnswer>> = {},
+  answers: Readonly<Record<string, HeldAnswer>>,
+  labels: ExpertsLabels,
 ): ChainRow {
   const data = asObject(row.output);
   if (!row.tool || data?.type !== "approval_required") return row;
@@ -82,7 +84,7 @@ export function applyHeldOutcome(
     return settle(row, didnt, outcome.outcome, reviewId, read, outcome.card);
   }
   const result = asObject(outcome.output);
-  const label = getCatalogLabel(tool, row.input, "done");
+  const label = getCatalogLabel(tool, row.input, "done", { labels });
   const done = label?.text ?? ask;
   const doneInFull = label?.fullText && { fullText: label.fullText };
   // It ran and failed: the normal error row, still marked as approved.

@@ -414,6 +414,26 @@ test("Add routine opens the chat with the start of the request", async () => {
   expect(onCompose).toHaveBeenCalledWith("Set up a routine to ");
 });
 
+test("an expert with other activity but no routines still offers Add routine", async () => {
+  jest.mocked(listRoutines).mockResolvedValue([]);
+  jest.mocked(listFollowupSchedules).mockResolvedValue([]);
+  jest.mocked(listExpertRuns).mockResolvedValue([
+    {
+      execution_id: "run",
+      agent_name: "Lead research",
+      status: "completed",
+      started_at: "2026-12-14T09:00:00Z",
+      ended_at: "2026-12-14T09:02:00Z",
+    },
+  ]);
+  const { onCompose } = await renderTab();
+
+  expect(await screen.findByText("No routines yet")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Add routine" }));
+
+  expect(onCompose).toHaveBeenCalledWith("Set up a routine to ");
+});
+
 test("a routine's details show its runs and why one failed, and Edit goes to chat", async () => {
   jest.mocked(listRoutineRuns).mockResolvedValue([
     {

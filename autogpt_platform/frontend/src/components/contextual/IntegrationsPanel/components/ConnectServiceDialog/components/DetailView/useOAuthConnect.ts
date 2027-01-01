@@ -19,13 +19,11 @@ import {
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
-import {
-  getOrgContextHeaders,
-  ORG_HEADER_NAME,
-  TEAM_HEADER_NAME,
-} from "@/services/org-team/headers";
+import { pinToOpenOrg } from "@/services/org-team/headers";
 
 import { getOAuthErrorMessage } from "./helpers";
+import { useConnectingFor } from "../../owner/ConnectOwner";
+import { saidNotBegun } from "../../owner/sign-in-not-begun";
 
 interface Args {
   provider: string;
@@ -71,6 +69,8 @@ export function useOAuthConnect({
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -120,7 +120,8 @@ export function useOAuthConnect({
       server.markTouched();
       return;
     }
-    const flowRequest = snapshotRequest(request);
+    const flowRequest = pinToOpenOrg(request);
+    const release = hold();
     isPendingRef.current = true;
     setIsPending(true);
     // Open the sign-in window synchronously, before the first await — iOS
@@ -130,11 +131,16 @@ export function useOAuthConnect({
     const preOpenedWindow = preOpenOAuthPopup();
     preOpenedWindowRef.current = preOpenedWindow;
     try {
+      let wanted = connectRequest?.scopes ?? scopes;
+      if (isForOthers) {
+        wanted = (await scopesToAsk(provider)) ?? wanted;
+        if (isUnmountedRef.current) return;
+      }
       // Without the scopes the consent screen grants provider defaults, and
       // a credential missing a required scope never satisfies the caller.
       const initiateResponse = await initiateLogin({
         provider,
-        scopes: connectRequest?.scopes ?? scopes,
+        scopes: wanted,
         credentialID: upgradeID,
         // An upgrade signs in on its connection's own server, which the
         // backend reads from the connection; a typed one would only clash.
@@ -189,6 +195,8 @@ export function useOAuthConnect({
       const { code, state } = await promise;
       abortRef.current = null;
 
+      await readyToMake();
+      if (isUnmountedRef.current) return;
       const exchanged = await postV1ExchangeOauthCodeForTokens(
         provider,
         {
@@ -198,7 +206,8 @@ export function useOAuthConnect({
         flowRequest,
       );
 
-      toast({ title: "Connected via OAuth", variant: "success" });
+      if (!isForOthers)
+        toast({ title: "Connected via OAuth", variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // The provider's in-memory list only reloads off a React Query cache
       // event, which invalidation never emits unless something already
@@ -228,6 +237,7 @@ export function useOAuthConnect({
         return;
       }
       if (toastIfConnectPlanRequired(error, provider)) return;
+      if (saidNotBegun(error)) return;
       if (onError) {
         onError(error);
         return;
@@ -240,29 +250,11 @@ export function useOAuthConnect({
     } finally {
       isPendingRef.current = false;
       setIsPending(false);
+      release();
     }
   }
 
   return { connect, connectWith, isPending, server };
-}
-
-function snapshotRequest(request?: RequestInit): RequestInit {
-  const headers = new Headers(getOrgContextHeaders());
-  new Headers(request?.headers).forEach((value, key) =>
-    headers.set(key, value),
-  );
-  const organizationID = headers.get(ORG_HEADER_NAME) ?? "";
-  const teamID = headers.get(TEAM_HEADER_NAME) ?? "";
-  headers.delete(ORG_HEADER_NAME);
-  headers.delete(TEAM_HEADER_NAME);
-  return {
-    ...request,
-    headers: {
-      ...Object.fromEntries(headers),
-      [ORG_HEADER_NAME]: organizationID,
-      [TEAM_HEADER_NAME]: teamID,
-    },
-  };
 }
 
 function buildLoginParams(

@@ -138,6 +138,9 @@ class DeputyListLeaveRequestsBlock(Block):
             employee = await find_employee(api, input_data.employee)
             where.append(("Employee", "eq", employee.id))
         wanted = _WANTED.get(input_data.status)
+        if wanted:
+            codes = [code for code, label in _STATUSES.items() if label in wanted]
+            where.append(("Status", "in", codes))
         page = await read_page(
             lambda start: api.query(
                 _LeaveRecord,

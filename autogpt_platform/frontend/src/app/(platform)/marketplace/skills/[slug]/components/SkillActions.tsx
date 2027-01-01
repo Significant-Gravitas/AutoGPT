@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
@@ -23,6 +24,8 @@ interface Props {
   isReady: boolean;
   isAdded: boolean;
   isAdding: boolean;
+  /** Why nothing can be installed, if so. */
+  offReason: string | null;
   experts: Expert[];
   onAdd: () => void;
   onAddToExpert: (expert: Expert) => void;
@@ -36,6 +39,7 @@ export function SkillActions({
   isReady,
   isAdded,
   isAdding,
+  offReason,
   experts,
   onAdd,
   onAddToExpert,
@@ -71,27 +75,30 @@ export function SkillActions({
           {/* Already in your own skills is no reason not to hand it to an
               expert too, so the dropdown outlives the main action. */}
           {experts.length > 0 ? (
-            <ExpertInstallMenu
-              experts={experts}
-              isAdding={isAdding}
-              onAddToExpert={onAddToExpert}
-            >
-              <Button
-                variant="secondary"
-                size="small"
-                aria-label={MENU_LABEL}
-                disabled={isAdding}
-                className="!min-w-0"
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <ExpertInstallMenu
+                experts={experts}
+                isAdding={isAdding}
+                onAddToExpert={onAddToExpert}
               >
-                <Icon icon={ArrowDown01Icon} size={16} aria-hidden />
-              </Button>
-            </ExpertInstallMenu>
+                <Button
+                  variant="secondary"
+                  size="small"
+                  aria-label={MENU_LABEL}
+                  disabled={isAdding || offReason !== null}
+                  className="!min-w-0"
+                >
+                  <Icon icon={ArrowDown01Icon} size={16} aria-hidden />
+                </Button>
+              </ExpertInstallMenu>
+            </ReadOnlyReasonTooltip>
           ) : null}
         </div>
       ) : (
         <InstallSkillButton
           experts={experts}
           isAdding={isAdding}
+          offReason={offReason}
           onAddToLibrary={onAdd}
           onAddToExpert={onAddToExpert}
         />

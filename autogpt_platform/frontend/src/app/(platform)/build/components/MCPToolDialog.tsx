@@ -29,6 +29,11 @@ import {
   postV2StoreABearerTokenForAnMcpServer,
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
+import {
+  clearSignInFailure,
+  serverNameOf,
+  showSignInFailure,
+} from "@/lib/sign-in-failure";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { MCPAuthSchemeField } from "@/components/contextual/MCPAuthSchemeField/MCPAuthSchemeField";
 import {
@@ -281,6 +286,8 @@ export function MCPToolDialog({
     const { signal } = controller;
     setError(null);
     setOauthLoading(true);
+    let isSignedIn = false;
+    clearSignInFailure();
 
     try {
       const credential = await connectMCPOAuth({
@@ -294,6 +301,8 @@ export function MCPToolDialog({
         setError(credential.reason);
         return;
       }
+      isSignedIn = true;
+      clearSignInFailure();
       setLoading(true);
       setOauthLoading(false);
       setCredentials({
@@ -317,8 +326,8 @@ export function MCPToolDialog({
       if (signal.aborted) return;
       const status = getErrorStatus(error);
       const message = getErrorMessage(error, "Failed to complete sign-in");
-      if (message === "OAuth flow timed out") {
-        setError("OAuth sign-in timed out. Please try again.");
+      if (!isSignedIn) {
+        showSignInFailure(error, serverNameOf(serverUrl.trim()), setError);
       } else if (status === 401 || status === 403) {
         setError(
           "Authentication succeeded but the server still rejected the request. " +

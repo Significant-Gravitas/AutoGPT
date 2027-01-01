@@ -91,6 +91,9 @@ def pytest_itemcollected(item: pytest.Function) -> None:
     _preload_started = True
 
 
+_HEAP_FROZEN = pytest.StashKey[bool]()
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Keep what importing the tests left behind, over two million objects in
     the big CI shards, out of the garbage collections made while tests run. Each
@@ -100,6 +103,13 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     # First, or garbage would be kept as well.
     gc.collect()
     gc.freeze()
+    session.config.stash[_HEAP_FROZEN] = True
+
+
+@pytest.fixture
+def heap_frozen_for_session(pytestconfig: pytest.Config) -> bool:
+    """Whether ``pytest_collection_finish`` froze the heap for this run."""
+    return pytestconfig.stash.get(_HEAP_FROZEN, False)
 
 
 def _warm_test_forkserver() -> None:

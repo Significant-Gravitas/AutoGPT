@@ -4,16 +4,21 @@ Tests for cloud storage integration in file utilities.
 
 import base64
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
+from backend.blocks.basic import FileStoreBlock
 from backend.data.execution import ExecutionContext
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
 from backend.util import file as file_module
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 from backend.util.file import (
     decode_data_uri,
     get_exec_file_path,
@@ -23,6 +28,7 @@ from backend.util.file import (
     resolve_media_content,
     store_media_file,
 )
+from backend.util.request import Requests
 from backend.util.type import MediaFileType
 
 
@@ -512,6 +518,72 @@ class TestDecodeDataUri:
 # ---------------------------------------------------------------------------
 # resolve_media_content
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def media_site(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """A site that answers ``/<status>`` with that status and an error page. Its
+    reason repeats the address it was asked for."""
+
+    async def answer(request: web.Request) -> web.Response:
+        status = int(request.match_info["status"])
+        return web.Response(
+            status=status,
+            reason=f"Use a listed size, not {request.url}",
+            text="<!DOCTYPE html>",
+        )
+
+    app = web.Application()
+    app.router.add_get("/{status}", answer)
+    async with TestServer(app, host="127.0.0.1") as server:
+        site = f"http://127.0.0.1:{server.port}"
+        monkeypatch.setattr(
+            file_module, "Requests", partial(Requests, trusted_origins=[site])
+        )
+        yield site
+
+
+async def _run_with_media(url: str) -> None:
+    """Run a real block on a media URL, as a workflow does."""
+    block = FileStoreBlock()
+    context = make_test_context()
+    async for _ in block.execute(
+        {"file_in": url}, execution_context=context, graph_exec_id="e", user_id="u"
+    ):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, login, rest",
+    [
+        (400, "", "?sig=secret"),
+        (403, "", "#token=secret"),
+        (404, "", "?sig=secret#token=secret"),
+        (429, "", ""),
+        (401, "user:secret@", ""),
+    ],
+)
+async def test_a_media_url_its_site_refuses_is_a_bad_input(
+    media_site, status: int, login: str, rest: str
+):
+    address = f"{media_site}/{status}"
+    with pytest.raises(BlockExecutionError) as failed:
+        await _run_with_media(address.replace("://", f"://{login}") + rest)
+
+    shown = address.replace("://", "://[REDACTED]@") if login else address
+    assert (
+        f"Could not download the file from {shown}: "
+        f"HTTP {status} Error: Use a listed size, not {address}" in str(failed.value)
+    )
+    assert "DOCTYPE" not in str(failed.value)
+    assert "secret" not in str(failed.value)
+
+
+@pytest.mark.asyncio
+async def test_a_site_that_is_down_stays_an_unknown_error(media_site):
+    with pytest.raises(BlockUnknownError, match="HTTP 503"):
+        await _run_with_media(f"{media_site}/503")
 
 
 class TestResolveMediaContent:

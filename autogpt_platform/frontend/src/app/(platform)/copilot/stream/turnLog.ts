@@ -194,6 +194,45 @@ export function addToolResult(
   };
 }
 
+/** Remove a tool call that never persisted (e.g. a retired compaction),
+ *  dropping its assistant row if nothing else remains in it. */
+export function retireToolCall(log: TurnLog, toolCallId: string): TurnLog {
+  const index = log.rows.findIndex((r) =>
+    r.toolCalls.some((c) => c.id === toolCallId),
+  );
+  if (index === -1) return log;
+  const row = log.rows[index];
+  const toolCalls = row.toolCalls.filter((c) => c.id !== toolCallId);
+  if (
+    row.role === "assistant" &&
+    row.content === "" &&
+    toolCalls.length === 0 &&
+    row.metadata === null
+  ) {
+    const rows = log.rows.filter((_, i) => i !== index);
+    const blocks: Record<string, BlockState> = {};
+    for (const [id, block] of Object.entries(log.blocks)) {
+      blocks[id] =
+        block.row !== null && block.row > index
+          ? { ...block, row: block.row - 1 }
+          : block;
+    }
+    const overlay = log.overlay.map((part) =>
+      part.anchor > index ? { ...part, anchor: part.anchor - 1 } : part,
+    );
+    const assistantRow =
+      log.assistantRow === null
+        ? null
+        : log.assistantRow === index
+          ? null
+          : log.assistantRow > index
+            ? log.assistantRow - 1
+            : log.assistantRow;
+    return { ...log, rows, blocks, overlay, assistantRow };
+  }
+  return patchRow(log, index, { toolCalls });
+}
+
 /** Row rule 6: an error becomes a marker row, unless one already ends the turn. */
 export function appendErrorMarker(
   log: TurnLog,

@@ -7,8 +7,9 @@ import {
 import type { InvoiceListItem } from "@/app/api/__generated__/models/invoiceListItem";
 import { getPersonalBillingQueryOptions } from "@/services/org-team/org-wallet";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { formatCents } from "@/lib/money";
 
-import { formatCents, formatShortDate } from "../../../helpers";
+import { formatShortDate } from "../../../helpers";
 
 const INVOICE_PARAMS = { limit: 24 };
 

@@ -55,7 +55,11 @@ async def test_every_member_reads_what_a_run_found_and_how(
         [run] = await _runs(api, scene, expert_id, person)
         assert (run["routine_id"], run["title"]) == (routine.id, "Digest")
         assert (run["status"], run["reason"]) == ("succeeded", None)
-        assert run["started_at"] <= run["ended_at"]
+        # As times: in text "…09Z" comes after "…09.083Z".
+        started, ended = [
+            datetime.fromisoformat(run[key]) for key in ("started_at", "ended_at")
+        ]
+        assert started <= ended
         assert run["responsible_user_id"] == scene.lead.user_id
         assert run["result"] == FOUND
         assert run["session_id"] == chat.session_id
@@ -71,6 +75,7 @@ async def test_every_member_reads_what_a_run_found_and_how(
         ]
         assert page["messages"][0]["content"] == "Sum up the week."
         assert page["messages"][-1]["content"] == FOUND
+        assert page["messages"][-1]["id"] == run["result_message_id"]
         # Read as any shared chat is: without values kept under a secret's name.
         assert "SECRET-KEY" not in read.text
         assert "metadata" not in page["messages"][0]
@@ -232,11 +237,9 @@ async def test_a_run_whose_chat_is_archived_is_listed_without_it(
         where={"id": chat.session_id}, data={"archivedAt": datetime.now(UTC)}
     )
     [run] = await _runs(api, scene, expert_id, scene.member)
-    assert (run["status"], run["session_id"], run["result"]) == (
-        "succeeded",
-        None,
-        None,
-    )
+    assert run["status"] == "succeeded"
+    for gone in ("session_id", "result", "result_message_id"):
+        assert run[gone] is None
     read = await _read(api, scene, expert_id, chat.session_id, scene.member)
     assert read.status_code == 404
 
@@ -261,8 +264,10 @@ async def test_a_run_that_didnt_start_is_listed_with_its_reason(
     await team_routines.start_due_team_routines()
 
     [run] = await _runs(api, scene, str(routine.expertId), scene.member)
-    assert (run["status"], run["session_id"]) == ("failed", None)
+    assert (run["status"], run["started"], run["session_id"]) == ("failed", False, None)
     assert run["reason"] == "It didn't run: the usage it runs on was used up."
+    one = await _get_run(api, scene, str(routine.expertId), run["id"])
+    assert one.json() == run
 
 
 async def test_a_run_is_said_as_it_is(
@@ -282,6 +287,7 @@ async def test_a_run_is_said_as_it_is(
     await watch.start()
     run = await now()
     assert (run["status"], run["ended_at"], run["result"]) == ("running", None, None)
+    assert run["started"] is True
     assert run["session_id"] == entry.session_id
 
     watch.observe(StreamTurnPaused(pause={"reason": "usage", "started": False}))
@@ -312,6 +318,75 @@ async def test_a_run_is_said_as_it_is(
     run = await now()
     assert (run["session_id"], run["result"]) == (None, None)
     assert run["title"] == "Sum up the week."
+    assert run["started"] is True
+
+
+async def test_one_run_is_read_by_its_id_as_the_list_has_it(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns
+) -> None:
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    for _ in range(2):
+        await turns.run(routine.id, _finds)
+    listed = await _runs(api, scene, expert_id, scene.member)
+    assert len(listed) == 2
+
+    for run in listed:
+        for person in (scene.lead, scene.member):
+            answer = await _get_run(api, scene, expert_id, run["id"], person)
+            assert (answer.status_code, answer.json()) == (200, run)
+
+
+async def test_a_run_that_isnt_there_and_one_not_theirs_are_the_same_answer(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns
+) -> None:
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    await turns.run(routine.id, _finds)
+    [run] = await _runs(api, scene, expert_id, scene.member)
+    raised = await api.post(
+        scene.experts("/raise"),
+        json={"name": "Ada", "role": "Research"},
+        headers=scene.headers(scene.lead),
+    )
+    assert raised.status_code == 200, raised.text
+    other_expert = str(raised.json()["expert"]["id"])
+    end = await db.activityevent.find_first_or_raise(
+        where={"expertId": expert_id, "eventType": "routine.run.finished"}
+    )
+    broken = await db.activityevent.create(
+        data={
+            "User": {"connect": {"id": scene.lead.user_id}},
+            "expertId": expert_id,
+            "category": "RUN",
+            "eventType": "routine.run.started",
+            "title": "Broken",
+        }
+    )
+
+    for expert, run_id, person in (
+        (expert_id, "no-such-run", scene.member),
+        # The end of a run, and an entry the list leaves out.
+        (expert_id, end.id, scene.member),
+        (expert_id, broken.id, scene.member),
+        (other_expert, run["id"], scene.member),
+        ("no-such-expert", run["id"], scene.member),
+        (expert_id, run["id"], scene.outsider),
+        (expert_id, "no-such-run", scene.outsider),
+    ):
+        answer = await _get_run(api, scene, expert, run_id, person)
+        assert (answer.status_code, answer.json()["detail"]) == (404, "No such run")
+    # Who only looks at the team, or isn't in the organization, as for the list,
+    # whether or not there is such a run.
+    for person in (scene.owner, scene.stranger):
+        listed = await _list_runs(api, scene, expert_id, person)
+        assert listed.status_code == 403
+        for run_id in (run["id"], "no-such-run"):
+            answer = await _get_run(api, scene, expert_id, run_id, person)
+            assert (answer.status_code, answer.json()["detail"]) == (
+                403,
+                listed.json()["detail"],
+            )
 
 
 async def test_a_long_result_is_cut_in_the_list(
@@ -380,6 +455,19 @@ async def _runs(
     listed = await _list_runs(api, scene, expert_id, person, **asked)
     assert listed.status_code == 200, listed.text
     return listed.json()["runs"]
+
+
+async def _get_run(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    expert_id: str,
+    run_id: str,
+    person: Account | None = None,
+) -> httpx.Response:
+    return await api.get(
+        scene.experts(f"/{expert_id}/runs/{run_id}"),
+        headers=scene.headers(person or scene.member),
+    )
 
 
 async def _read(

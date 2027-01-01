@@ -65,8 +65,13 @@ export function getCustomIntervalError(
   value: number,
 ): string | undefined {
   const max = CUSTOM_INTERVAL_MAX[unit];
-  if (Number.isInteger(value) && value >= 1 && value <= max) return undefined;
-  return `Enter 1 to ${max} ${unit}`;
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    return `Enter 1 to ${max} ${unit}`;
+  }
+  // Cron starts counting at minute zero again at the top of each hour.
+  if (unit === "minutes" && 60 % value !== 0) {
+    return "Use a number that divides 60, such as 10, 15, 20 or 30";
+  }
 }
 
 export function makeCronExpression(params: CronExpressionParams): string {
@@ -134,16 +139,15 @@ export function humanizeCronExpression(cronExpression: string): string {
     return "Every minute";
   }
 
-  // Handle minute intervals (e.g., */5 * * * *)
+  // Handle minute steps (e.g., */5 * * * *)
   if (
-    minute.startsWith("*/") &&
+    minute.includes("/") &&
     hour === "*" &&
     dayOfMonth === "*" &&
     month === "*" &&
     dayOfWeek === "*"
   ) {
-    const interval = minute.substring(2);
-    return `Every ${interval} minutes`;
+    return describeMinuteStep(minutes) ?? `Cron Expression: ${cronExpression}`;
   }
 
   // Handle hour intervals (e.g., 30 * * * *)
@@ -178,18 +182,6 @@ export function humanizeCronExpression(cronExpression: string): string {
   if (dayOfWeek !== "*" && dayOfMonth === "*" && month === "*" && hasFewTimes) {
     const days = getDayNames(dayOfWeek);
     if (days) return `Every ${days} at ${formatTimes(hours, minutes)}`;
-  }
-
-  // Handle custom minute intervals with other fields as * (e.g., every N minutes)
-  if (
-    minute.includes("/") &&
-    hour === "*" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const interval = minute.split("/")[1];
-    return `Every ${interval} minutes`;
   }
 
   // Handle custom hour intervals with other fields as * (e.g., every N hours)
@@ -252,6 +244,22 @@ export function safeHumanizeCronExpression(cronExpression: string): string {
 }
 
 const MOST_TIMES_NAMED = 4;
+// Beyond this, the minutes of an hour are shown as the cron itself.
+const MOST_MINUTES_NAMED = 12;
+
+// A step that doesn't divide the hour starts again at its top, so an existing
+// schedule with one is described by the minutes it runs at.
+function describeMinuteStep(minutes: number[]): string | null {
+  const step = 60 / minutes.length;
+  if (minutes.every((value, i) => value === i * step)) {
+    return step === 1 ? "Every minute" : `Every ${step} minutes`;
+  }
+  if (minutes.length > MOST_MINUTES_NAMED) return null;
+  const positions = new Intl.ListFormat("en-US").format(
+    minutes.map((value) => padZero(String(value))),
+  );
+  return `At ${minutes.length === 1 ? "minute" : "minutes"} ${positions} of every hour`;
+}
 
 function formatTimes(hours: number[], minutes: number[]): string {
   return hours
@@ -289,6 +297,11 @@ function parseCronNumber(text: string, min: number, max: number) {
   const value = Number(text);
   if (!Number.isSafeInteger(value) || value < min || value > max) return null;
   return value;
+}
+
+/** The hours a cron's hour field stands for, or null when it isn't valid. */
+export function expandCronHours(field: string) {
+  return expandCronField(field, FIELDS[1]);
 }
 
 /**

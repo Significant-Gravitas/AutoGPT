@@ -202,7 +202,9 @@ _NOT_ALLOWED = (
 def _seconds_to_wait(response: Response | None, attempt: int) -> float:
     """Asking again before Clover's retry-after makes the wait longer."""
     asked = response.headers.get("retry-after", "") if response else ""
-    return int(asked) if asked.isdecimal() else 2 ** (attempt - 1) + random.random()
+    if re.fullmatch(r"[0-9]{1,6}", asked):
+        return int(asked)
+    return 2 ** (attempt - 1) + random.random()
 
 
 def _next_step(write: bool) -> str:

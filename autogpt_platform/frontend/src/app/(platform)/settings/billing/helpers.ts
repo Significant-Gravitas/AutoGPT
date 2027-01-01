@@ -41,18 +41,10 @@ export const rowVariants = {
   },
 };
 
-const CURRENCY_FORMATTER = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-export function formatCents(cents: number): string {
-  return CURRENCY_FORMATTER.format(cents / 100);
-}
-
-export function formatRelativeReset(target: Date | string | undefined | null): {
+export function formatRelativeReset(
+  target: Date | string | undefined | null,
+  { withTimeZone = true } = {},
+): {
   prefix: string;
   value: string;
 } {
@@ -65,6 +57,14 @@ export function formatRelativeReset(target: Date | string | undefined | null): {
   if (hours < 24) {
     const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
     return { prefix: "Resets in", value: `${hours}h ${minutes}m` };
+  }
+  if (!withTimeZone) {
+    const day = date.toLocaleDateString(undefined, { weekday: "short" });
+    const time = date.toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return { prefix: "Resets", value: `${day}, ${time}` };
   }
   return {
     prefix: "Resets",

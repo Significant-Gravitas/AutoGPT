@@ -22,7 +22,11 @@ from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession, get_chat_session
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import experts_db
-from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
+from backend.util.exceptions import (
+    RoutineChangingError,
+    RoutineNotFoundError,
+    RoutineUnansweredAsksError,
+)
 
 from .base import BaseTool
 from .capability_gates import SWITCHES_ROUTINES_OFF
@@ -309,6 +313,15 @@ class ScheduleRoutineTool(BaseTool):
             return ErrorResponse(
                 message=str(e),
                 error="unanswered_asks",
+                session_id=session_id,
+            )
+        except RoutineChangingError:
+            return ErrorResponse(
+                message=(
+                    "The routine was being changed somewhere else, so this change "
+                    "wasn't saved. Read it again with `tool:list_routines`, then retry."
+                ),
+                error="routine_changing",
                 session_id=session_id,
             )
         except RoutineNotFoundError:

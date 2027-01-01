@@ -238,6 +238,9 @@ class TestCallbackFailureEvents:
             )
 
         assert resp.status_code == 400
+        assert resp.json()["detail"] == (
+            "This sign-in is no longer valid, so nothing changed. Please try again."
+        )
         record = router_log.only_failure()
         assert record.failure_class == "class_06_provider_registration_wrong"
         assert record.reason == "invalid_state_token"

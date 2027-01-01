@@ -22,13 +22,22 @@ const PUBLIC_API_PREFIXES = [
   "/api/proxy/api/integrations/providers/system",
 ];
 
+// Pictures of the experts that public pages show, under the Experts page's
+// private address.
+const PUBLIC_PICTURE_PREFIXES = [
+  "/experts/covers/",
+  "/experts/otto.svg",
+  "/experts/streak-fire.png",
+  "/experts/transparent/",
+];
+
 // Private routes nested under an allowed prefix need their own, longer
 // disallow to keep winning the match.
 const PRIVATE_API_PREFIXES = ["/api/proxy/api/store/skills/submissions"];
 
 export default function robots(): MetadataRoute.Robots {
   const siteUrl = getSiteUrl();
-  const allow = ["/", ...PUBLIC_API_PREFIXES];
+  const allow = ["/", ...PUBLIC_API_PREFIXES, ...PUBLIC_PICTURE_PREFIXES];
   const disallow = Array.from(
     new Set([
       ...PRIVATE_PREFIXES,

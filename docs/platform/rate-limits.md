@@ -63,7 +63,31 @@ Neither is configurable.
 
 In one chat, Otto can run each workflow up to 30 times and set up to 30 schedules for it. Past that, Otto tells you it has reached the maximum for this chat. Self-hosters can change both with `CHAT_MAX_AGENT_RUNS` and `CHAT_MAX_AGENT_SCHEDULES` (default `30` each).
 
+### Actions outside the Platform in Auto
+
+In a chat set to **Auto**, an automatic check can decide which of Otto's actions outside the Platform run at once: an email, a payment, a post, something typed into a website. Where that check is on, Otto counts what has run since your last message, and asks you before it goes on:
+
+| What Otto did                                                | Asks you after |
+| ------------------------------------------------------------ | -------------- |
+| Something hard to undo, such as an email or a payment        | 10             |
+| Any other use of a service or a website outside the Platform | 50             |
+
+- **Counted per:** chat, each kind by itself. One run of a workflow counts once, whatever its steps do. A single click or look on a website isn't counted, unless something was typed there earlier in the chat or the click is hard to undo.
+- **What you see:** an approval card for the next action. Nothing is refused for good.
+- **Resets:** with your next message, or when you approve that card. Declining it doesn't start the count over.
+
+Not configurable.
+
 ## Experts
+
+### Number of Experts
+
+| Counts                                                | You | A team in a company organization |
+| ----------------------------------------------------- | --- | -------------------------------- |
+| Experts at work, so not archived                      | 20  | 50                               |
+| Experts made from scratch, archived ones included     | 100 | 500                              |
+
+Another one is refused with `409 Conflict`. Archiving an Expert makes room for one at work, not for one more that you make yourself; hiring from the marketplace doesn't count towards that. Not configurable.
 
 ### Weekly budget per Expert
 
@@ -115,6 +139,24 @@ An Expert posts the result of each finished run in its chat, up to 10 a day per 
 
 Failed generations count too. Past either limit, the request is refused with `429`, the message "Please wait before generating again. Limit: 10 avatars per day.", and a `Retry-After` header. Not configurable.
 
+## Shared skill files
+
+Skills can use files kept once in a shared folder, one folder for your own skills and one for each Expert's. A skill uses them in one of two ways:
+
+- It lists files under `shared:` in its frontmatter and reads them from `_shared/` inside its own folder.
+- Its instructions name them as `../_shared/<path>`, as skills kept side by side on disk do. It gets the whole shared folder beside it, with nothing to list.
+
+A file a skill lists or names, itself or through a folder above it, cannot be deleted while the skill uses it. A file that only another shared file uses is not protected.
+
+| Limit | Value |
+|---|---|
+| Files in one shared folder | 500 |
+| Size of one shared file | 2 MB |
+| All the files in one shared folder together | 20 MB |
+| A skill's own files plus the shared files it uses | 20 MB |
+
+An upload that would pass one of the first three limits is refused and the folder stays as it was. A skill over the last limit is not loaded, and Otto or the Expert is told why.
+
 ## Workflows
 
 ### Runs at once
@@ -144,6 +186,15 @@ With a delimiter set, a **File Read** block sends each row of the file on as an 
 
 - **Counted per:** run of the block. Without a delimiter there is no such limit.
 - **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
+- Not configurable.
+
+### Pull request files and review comments a GitHub block reads
+
+With **Include PR Changes** on, a **Read Pull Request** block reads at most 3,000 changed files of a pull request, which is also the most GitHub lists for one. A **Get PR Review Comments** block reads at most 1,000 review comments, from the whole pull request or from the one review it names.
+
+- **Counted per:** run of the block.
+- **What you see:** a **Read Pull Request** block refuses a pull request with more than 3,000 changed files rather than return part of its changes, and reports an error if the changes, together with its other outputs, would pass 32 MiB once encoded. If the base or head commit changes while the block reads files, retry the block. A **Get PR Review Comments** block stops its list at 1,000 comments, or earlier if the comments would pass 32 MiB, and then its **Comments Truncated** output is true, so the workflow can tell the list is incomplete.
+- **Not an atomic snapshot:** GitHub lists a pull request's files and comments in pages. The block checks each changed file against the head commit it first read and reads the head and base again at the end, but a push or base change undone while it reads can still slip through, and the pull request can move after the block finishes. The **Merge Pull Request** and **Create PR Review** blocks don't take a commit to check, so before approving or merging, read the pull request again and compare its `pull_request.head.sha` with the one you reviewed.
 - Not configurable.
 
 ### Schedules

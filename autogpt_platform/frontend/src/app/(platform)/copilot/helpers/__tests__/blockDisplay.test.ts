@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   getChainHeading,
   toChainRow,
-} from "../../components/ToolChain/helpers";
+} from "../../components/ToolChain/__tests__/withTeamLabels";
 import { convertChatSessionMessagesToUiMessages } from "../convertChatSessionToUiMessages";
 import {
   getAgentDisplayName,

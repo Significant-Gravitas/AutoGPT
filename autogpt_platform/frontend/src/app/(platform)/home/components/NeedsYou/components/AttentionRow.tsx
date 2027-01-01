@@ -18,6 +18,8 @@ import { HeldPassageQuote } from "./HeldPassageQuote";
 interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
+  // Why it can't be answered now; its answers are then off.
+  offReason: string | null;
   onDecision: (item: HomeAttentionItem, approved: boolean) => void;
 }
 
@@ -29,7 +31,12 @@ const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
   question: MessageQuestionIcon,
 };
 
-export function AttentionRow({ item, isProcessing, onDecision }: Props) {
+export function AttentionRow({
+  item,
+  isProcessing,
+  offReason,
+  onDecision,
+}: Props) {
   const [confirmDecline, setConfirmDecline] = useState(false);
   const reason = attentionReason(item.review);
 
@@ -97,6 +104,7 @@ export function AttentionRow({ item, isProcessing, onDecision }: Props) {
         <AttentionRowActions
           item={item}
           isProcessing={isProcessing}
+          offReason={offReason}
           confirmDecline={confirmDecline}
           onApprove={() => onDecision(item, true)}
           onDecline={handleDecline}
