@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, test, vi } from "vitest";
 import {
   act,
@@ -50,6 +51,12 @@ describe("SitrepItem", () => {
             status: "running",
           }}
         />,
+        // A cache entry nobody reads any more would leave a timer of its own.
+        {
+          queryClient: new QueryClient({
+            defaultOptions: { queries: { gcTime: Infinity } },
+          }),
+        },
       );
       expect(screen.getByText("Running for 10s")).toBeDefined();
 

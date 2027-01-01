@@ -9,7 +9,7 @@ import { formatCents } from "@/lib/money";
 
 import {
   BLANK_LINE,
-  firstName,
+  nameOnRecord,
   signOff,
   type AmountSentence,
   type Message,
@@ -81,8 +81,8 @@ export function writeToAutoGPT(args: Args): Message {
       subject: `Delete ${orgName} on AutoGPT`,
       paragraphs: [
         `Hi, I own ${orgName} on AutoGPT and would like it deleted, with everything in it.`,
-        firstName(sender?.name),
-      ].filter(Boolean),
+        nameOnRecord(sender?.name),
+      ].filter((paragraph) => paragraph !== null),
     };
   return {
     to: SALES_EMAIL,
@@ -91,7 +91,7 @@ export function writeToAutoGPT(args: Args): Message {
       greeting(sender, orgName),
       ...(topic === "setup" ? [] : [planFacts(plan)]),
       askFor({ ...args, topic }),
-      signOff(firstName(sender?.name)),
+      signOff(nameOnRecord(sender?.name)),
     ],
   };
 }
@@ -116,7 +116,7 @@ function subjectOf({ topic, plan, amounts }: PlanArgs) {
 
 function greeting(sender: OrgMemberResponse | null, orgName: string) {
   if (!sender) return "Hi,";
-  const name = firstName(sender.name);
+  const name = nameOnRecord(sender.name);
   const role = roleOf(sender, orgName);
   return name
     ? `Hi, I'm ${name}, ${role} on AutoGPT.`

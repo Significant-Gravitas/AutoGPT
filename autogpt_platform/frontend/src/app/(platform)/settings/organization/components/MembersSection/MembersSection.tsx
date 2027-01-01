@@ -220,7 +220,7 @@ export function MembersSection({
           isOwner={isOwner}
           isAdmin={isAdmin}
           ownerName={list.ownerName}
-          whoInvites={list.whoInvites}
+          hasAdmins={list.hasAdmins}
           isOpen={invitationPanel.isOpen}
           onClose={invitationPanel.close}
         />

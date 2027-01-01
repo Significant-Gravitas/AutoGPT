@@ -12,7 +12,10 @@ const { giveNew, sayStillYours } = vi.hoisted(() => ({
 }));
 
 vi.mock("../owner/useGiveNewConnection", () => ({
-  useGiveNewConnection: () => giveNew,
+  useGiveNewConnection: () => ({
+    giveNewConnection: giveNew,
+    ownListRead: () => Promise.resolve(),
+  }),
   sayStillYours,
 }));
 
@@ -63,3 +66,43 @@ it.each([
     expect(sayStillYours).toHaveBeenCalledOnce();
   },
 );
+
+it("leaves a dialog alone that was opened again, but tells the page of the connection", () => {
+  const onOpenChange = vi.fn();
+  const onConnected = vi.fn();
+  const { result, rerender } = renderHook(
+    ({ isOpen }) =>
+      useConnectServiceDialog({
+        open: isOpen,
+        onOpenChange,
+        onConnected,
+        askWhose: { orgID: "org-acme", preset: null },
+      }),
+    { initialProps: { isOpen: true } },
+  );
+  const { handleSuccess } = result.current;
+  rerender({ isOpen: false });
+  rerender({ isOpen: true });
+  act(() => handleSuccess(MADE));
+  expect(onConnected).toHaveBeenCalledWith(MADE);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  act(() => result.current.handleSuccess(MADE));
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+it("gives it to nobody when another organization is open by then", () => {
+  const { result, rerender } = renderHook(
+    ({ orgID }) =>
+      useConnectServiceDialog({
+        open: true,
+        onOpenChange: vi.fn(),
+        askWhose: { orgID, preset: DESIGN },
+      }),
+    { initialProps: { orgID: "org-acme" } },
+  );
+  const { handleSuccess } = result.current;
+  rerender({ orgID: "org-elsewhere" });
+  act(() => handleSuccess(MADE));
+  expect(giveNew).not.toHaveBeenCalled();
+  expect(sayStillYours).toHaveBeenCalledOnce();
+});

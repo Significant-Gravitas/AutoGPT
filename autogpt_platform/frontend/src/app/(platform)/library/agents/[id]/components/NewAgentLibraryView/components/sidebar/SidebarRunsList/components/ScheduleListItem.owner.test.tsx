@@ -11,12 +11,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 }));
 
 // A personal workspace: no team plan that could have ended.
-vi.mock("@/services/org-team/useOrgPlanStatus", () => ({
-  useOrgPlanStatus: () => ({
-    status: null,
-    isReadOnly: false,
-    readOnlyReason: null,
-  }),
+vi.mock("@/services/org-team/useOrgWork", () => ({
+  useOrgWork: () => ({ stoppedPlan: null, orgName: "Acme", offReason: null }),
 }));
 
 vi.mock("./SidebarItemCard", () => ({
