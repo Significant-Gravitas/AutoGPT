@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { EditAgentModal } from "@/components/contextual/EditAgentModal/EditAgentModal";
 
@@ -70,6 +71,7 @@ export default function SettingsCreatorDashboardPage() {
         onOpenSubmit={openPublishModal}
         onRequestEdit={onEditFromReview}
       />
+      <PlanLine className="pl-4" />
 
       {isEmpty ? (
         <EmptyState />
