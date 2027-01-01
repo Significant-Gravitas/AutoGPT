@@ -57,3 +57,12 @@ export const Generating: Story = {
 export const ExistingAvatar: Story = {
   args: { category: "marketing", avatarUrl: MANAGED_IDENTITIES[0].url },
 };
+
+/** The organization's plan has stopped: no new picture, but this one can be taken. */
+export const WithoutAPlan: Story = {
+  args: { offReason: "Starts when Acme has a plan" },
+  play: async ({ canvasElement }) => {
+    const [upload] = within(canvasElement).getAllByTestId("read-only-reason");
+    await userEvent.hover(upload);
+  },
+};
