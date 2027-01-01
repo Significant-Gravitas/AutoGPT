@@ -24,18 +24,11 @@ describe("SpendMeter", () => {
     );
   });
 
-  test.each([
-    [4999, false],
-    [5000, true],
-    [8025, true],
-  ])(
-    "marks a limit as reached from its last dollar: %s",
-    (spent, isReached) => {
-      render(<SpendMeter spent={spent} budget={5000} marksReached />);
+  test("is orange for a limit that is reached, also once it is passed", () => {
+    render(<SpendMeter spent={8025} budget={5000} isReached />);
 
-      const meter = screen.getByRole("progressbar", { name: "Weekly spend" });
-      expect(meter.className.includes("bg-warning-foreground")).toBe(isReached);
-      expect(meter.className).not.toContain("bg-error");
-    },
-  );
+    const meter = screen.getByRole("progressbar", { name: "Weekly spend" });
+    expect(meter.className).toContain("bg-warning-foreground");
+    expect(meter.className).not.toContain("bg-error");
+  });
 });

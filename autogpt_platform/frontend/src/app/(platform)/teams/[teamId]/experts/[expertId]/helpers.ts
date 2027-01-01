@@ -59,11 +59,16 @@ function formatMoney(credits: number) {
   });
 }
 
+/** The one rule for when a limit is used up: from its last cent on. */
+export function isLimitReached(used: number | null, limit: number | null) {
+  return used !== null && limit !== null && used >= limit;
+}
+
 interface LimitShown {
   name: string;
   value: string;
   /** Left out for one that isn't set, and while what is used isn't known. */
-  meter?: { used: number; limit: number; period: string };
+  meter?: { used: number; limit: number; period: string; isReached: boolean };
   /** Under the bar of one that is reached. */
   note?: string;
 }
@@ -119,12 +124,13 @@ function describeLimit(
     return { name, value: `${formatMoney(limit)} ${within}` };
   }
   const { used, from_zero_at } = window;
+  const isReached = isLimitReached(used, limit);
   return {
     name,
     value: `${formatMoney(used)} of ${formatMoney(limit)}`,
-    meter: { used, limit, period },
+    meter: { used, limit, period, isReached },
     note:
-      words.startsAnewByItself && used >= limit
+      words.startsAnewByItself && isReached
         ? describeFromZero(from_zero_at)
         : undefined,
   };
@@ -162,12 +168,15 @@ export function describeSpentTile(
   if (!budgets || spent === null)
     return { value: null, detail: "Couldn't load" };
   const { weekly } = budgets;
+  const isReached = isLimitReached(spent, weekly);
   return {
     value: formatMoney(spent),
+    // It pauses the expert.
+    isWarning: isReached,
     detail:
       weekly === null
         ? "No weekly budget"
-        : spent >= weekly
+        : isReached
           ? "The whole weekly budget"
           : `Of a weekly budget of ${formatMoney(weekly)}`,
   };

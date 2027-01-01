@@ -31,7 +31,7 @@ export function LimitsTab({ expert, team, used }: Props) {
                   <dd className="flex flex-col gap-2">
                     <Text as="span" variant="small" tone="secondary" tabular>
                       {value}
-                      {meter && meter.used >= meter.limit ? (
+                      {meter?.isReached ? (
                         <Text as="span" variant="small" tone="warning">
                           {" · Reached"}
                         </Text>
@@ -42,7 +42,7 @@ export function LimitsTab({ expert, team, used }: Props) {
                         spent={meter.used}
                         budget={meter.limit}
                         span={{ label: name, period: meter.period }}
-                        marksReached
+                        isReached={meter.isReached}
                       />
                     ) : null}
                     {note ? (

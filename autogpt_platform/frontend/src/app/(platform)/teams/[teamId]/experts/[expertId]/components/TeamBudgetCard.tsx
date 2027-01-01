@@ -2,6 +2,8 @@ import { SpendMeter } from "@/app/(platform)/experts/components/ExpertTeamCard/c
 import { Text } from "@/components/atoms/Text/Text";
 import { creditsToUsdLabel } from "@/lib/credits";
 
+import { isLimitReached } from "../helpers";
+
 interface Props {
   name: string;
   /** In credits; null is no limit. */
@@ -36,7 +38,12 @@ export function TeamBudgetCard({ name, weekly, used, color }: Props) {
         </Text>
       </div>
       {weekly !== null && used !== null ? (
-        <SpendMeter spent={used} budget={weekly} color={color} marksReached />
+        <SpendMeter
+          spent={used}
+          budget={weekly}
+          color={color}
+          isReached={isLimitReached(used, weekly)}
+        />
       ) : null}
     </section>
   );

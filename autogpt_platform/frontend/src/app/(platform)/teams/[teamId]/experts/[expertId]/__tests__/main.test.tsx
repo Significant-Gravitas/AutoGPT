@@ -640,6 +640,9 @@ describe("A team's expert's page", () => {
   });
 
   it("shows a limit alone while what is used can't be read", async () => {
+    if (MARIA.budgets) {
+      expert = { ...MARIA, budgets: { ...MARIA.budgets, five_hour: 300 } };
+    }
     limitsUsed = usedOf(null, 120, null);
     search.value = "?tab=limits";
     renderPage();
@@ -651,11 +654,23 @@ describe("A team's expert's page", () => {
     ).toEqual([
       "$20.00 a week",
       "$1.20 of $5.00",
-      "No limit",
+      "$3.00 in 5 hours",
       "Past $10.50 in a week",
     ]);
+    expect(within(limits).getAllByRole("progressbar")).toHaveLength(1);
     const card = screen.getByRole("region", { name: "Maria budget" });
     expect(within(card).getByText("$20 a week")).toBeDefined();
+    expect(within(card).queryByRole("progressbar")).toBeNull();
+  });
+
+  it("has no bar on the cover without a weekly budget, whatever was spent", async () => {
+    if (MARIA.budgets) {
+      expert = { ...MARIA, budgets: { ...MARIA.budgets, weekly: null } };
+    }
+    limitsUsed = usedOf(640);
+    renderPage();
+    const card = await screen.findByRole("region", { name: "Maria budget" });
+    expect(within(card).getByText("No limit")).toBeDefined();
     expect(within(card).queryByRole("progressbar")).toBeNull();
   });
 
@@ -678,6 +693,11 @@ describe("A team's expert's page", () => {
         name: /^Spent this week/,
       });
       expect(tile.textContent).toBe(`Spent this week${words}`);
+      // Orange, as on the Limits tab, since it pauses the expert.
+      const line = within(tile).queryByText("The whole weekly budget");
+      expect(line?.className.includes("text-warning-foreground") ?? null).toBe(
+        words.includes("The whole") ? true : null,
+      );
 
       await userEvent.click(tile);
       expect(
@@ -1113,11 +1133,13 @@ describe("A team's expert's page", () => {
 
   it("keeps the budget from an owner outside the team", async () => {
     permissions = { ...MANAGER, access: "view", can_manage: false };
+    limitsUsed = usedOf(640);
     renderPage();
     expect(
       await screen.findByRole("link", { name: "Back to Design" }),
     ).toBeDefined();
     expect(screen.queryByRole("region", { name: "Maria budget" })).toBeNull();
+    expect(screen.queryByText("Spent this week")).toBeNull();
   });
 
   it.each([404, 403])(
