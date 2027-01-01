@@ -3,6 +3,7 @@ import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { server } from "@/mocks/mock-server";
+import { vi } from "vitest";
 
 const DEC_20 = new Date("2026-12-21T00:00:00Z");
 
@@ -60,23 +61,29 @@ export function serveChatConnections(hasOwnConnection: boolean) {
 }
 
 /** Acme's plan, and what the person's chats run on: AutoGPT's own models
- *  unless `hasOwnConnection`. */
+ *  unless `hasOwnConnection`. Returns what is called each time the plan is asked
+ *  for: until it is, a page where nothing is off proves nothing. */
 export function servePlan(
   state: OrgPlanResponse["state"],
   { hasOwnConnection = false } = {},
 ) {
+  const asked = vi.fn();
   server.use(
-    getGetV2GetOrganizationPlanMockHandler({
-      org_id: "org-acme",
-      state,
-      tier: state === "none" ? null : "BUSINESS",
-      ends_at: state === "none" ? null : DEC_20,
-      full_access_until: state === "none" ? null : DEC_20,
-      seats: null,
-      seats_in_use: null,
-      owner_name: "Nicholas",
-      can_renew: false,
+    getGetV2GetOrganizationPlanMockHandler(() => {
+      asked();
+      return {
+        org_id: "org-acme",
+        state,
+        tier: state === "none" ? null : "BUSINESS",
+        ends_at: state === "none" ? null : DEC_20,
+        full_access_until: state === "none" ? null : DEC_20,
+        seats: null,
+        seats_in_use: null,
+        owner_name: "Nicholas",
+        can_renew: false,
+      };
     }),
   );
   serveChatConnections(hasOwnConnection);
+  return asked;
 }

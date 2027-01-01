@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import {
   Avatar,
@@ -46,6 +47,7 @@ export function SkillPage({ slug }: Props) {
     isReady,
     isAdded,
     isAdding,
+    offReason,
     experts,
     addToAutoPilot,
     addToExpert,
@@ -122,11 +124,19 @@ export function SkillPage({ slug }: Props) {
             isReady={isReady}
             isAdded={isAdded}
             isAdding={isAdding}
+            offReason={offReason}
             experts={experts}
             onAdd={addToAutoPilot}
             onAddToExpert={addToExpert}
           />
         </div>
+        {/* Not where nothing is off: it is installed, there is no expert to
+            install it for, and nothing to connect. */}
+        {isLoggedIn &&
+        isReady &&
+        (!isAdded || experts.length > 0 || pendingConnections.length > 0) ? (
+          <PlanLine className="mt-4" />
+        ) : null}
 
         <p className="mt-5 max-w-[60ch] text-body-lg leading-7 text-foreground-secondary">
           {skill.description}
@@ -198,7 +208,11 @@ export function SkillPage({ slug }: Props) {
         </div>
 
         {isAdded && pendingConnections.length > 0 ? (
-          <ConnectStep providers={pendingConnections} onConnect={openConnect} />
+          <ConnectStep
+            offReason={offReason}
+            providers={pendingConnections}
+            onConnect={openConnect}
+          />
         ) : null}
       </header>
 

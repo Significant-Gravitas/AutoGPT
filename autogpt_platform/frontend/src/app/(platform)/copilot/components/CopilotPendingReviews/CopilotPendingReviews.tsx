@@ -17,8 +17,13 @@ import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 type Props = {
   organizationId: string | null;
   teamId: string | null;
-  // The plan's line is on the page, by its own word (`onShownChange`).
+  // The plan's line is on the page, by its own word (`onShownChange`), or the
+  // chat's other box says it.
   hasPlanLine?: boolean;
+  // How many wait in the other box, which leaves the plan's note to this one.
+  alsoWaiting?: number;
+  // Null until the list is in.
+  onWaitingChange?: (count: number | null) => void;
 } & (
   | { runs: RunReviewTarget[] }
   | {
@@ -38,11 +43,11 @@ type Props = {
  */
 export function CopilotPendingReviews(props: Props) {
   const { onSend, onBackendTurn } = useCopilotChatActions();
-  const { hasPlanLine = false } = props;
+  const { hasPlanLine = false, alsoWaiting = 0, onWaitingChange } = props;
   const runs = "runs" in props ? props.runs : null;
   const expertName = "expertName" in props ? props.expertName : null;
   const expert = ("expert" in props ? props.expert : null) ?? null;
-  const { pendingReviews, answeredReviews, refetch } =
+  const { pendingReviews, answeredReviews, refetch, isLoading } =
     useCopilotPendingReviews(props);
 
   const heldReviews = pendingReviews
@@ -54,10 +59,17 @@ export function CopilotPendingReviews(props: Props) {
 
   const { stoppedPlan, orgName, offReason } = useOrgWork(props.organizationId);
   // Said once for all that waits here, under the last of it.
+  const waiting = pendingReviews.length;
   const planNote =
-    stoppedPlan && !hasPlanLine && pendingReviews.length > 0
-      ? waitsUntil(stoppedPlan, orgName, pendingReviews.length)
+    stoppedPlan && !hasPlanLine && waiting > 0
+      ? waitsUntil(stoppedPlan, orgName, waiting + alsoWaiting)
       : null;
+
+  const knownWaiting = isLoading && waiting === 0 ? null : waiting;
+  useEffect(() => {
+    onWaitingChange?.(knownWaiting);
+    return () => onWaitingChange?.(null);
+  }, [knownWaiting, onWaitingChange]);
 
   // The cards leave the screen with their chat. An answer that lands later
   // must not make the chat now open look for a turn it doesn't have; the

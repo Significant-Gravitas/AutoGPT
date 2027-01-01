@@ -35,6 +35,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   asReadBy,
@@ -42,7 +43,6 @@ import {
   NICHOLAS,
   PEOPLE,
   planForMember,
-  planOf,
   SAM,
   TODAY,
 } from "../../../settings/billing/__tests__/org-billing-fixtures";

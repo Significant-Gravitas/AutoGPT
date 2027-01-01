@@ -1,4 +1,5 @@
 "use client";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
 import type { PublishState } from "@/components/contextual/PublishAgentModal/usePublishAgentModal";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -79,6 +80,7 @@ export function MainMarkeplacePage() {
         {/* Above all three shelves because it narrows all three: a filter
             below its content changes what the reader has scrolled past. */}
         <CategoryFilter selected={category} onSelect={setCategory} />
+        <PlanLine className="mb-8" />
         {showExperts ? <ExpertsSection category={category} /> : null}
 
         <SkillsList key={category ?? "all"} category={category} />
