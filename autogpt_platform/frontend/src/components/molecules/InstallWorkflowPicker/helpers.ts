@@ -1,5 +1,7 @@
 import { getV2GetSpecificAgent } from "@/app/api/__generated__/endpoints/store/store";
+import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
+import { fitsOnButton } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
 import type { WorkflowOption } from "./components/PickWorkflow";
 
 export type InstallWorkflowSource = "library" | "marketplace";
@@ -11,6 +13,19 @@ export const INSTALL_WORKFLOW_SOURCES: {
   { id: "library", label: "Your workflows" },
   { id: "marketplace", label: "Marketplace" },
 ];
+
+export const SEARCH_MARKETPLACE = "Search the Marketplace";
+
+/** A team's name where there is little room for it. */
+export function nameOnLabel(teamName: string) {
+  return fitsOnButton(teamName) ? teamName : "the team";
+}
+
+/** Whether an expert has a workflow, an earlier one of its versions included: the
+ *  server would add another beside it. */
+export function isOn(workflows: ExpertWorkflowRef[], graphID: string) {
+  return workflows.some((workflow) => workflow.graph_id === graphID);
+}
 
 export type WorkflowInstallData =
   | { library_agent_id: string }

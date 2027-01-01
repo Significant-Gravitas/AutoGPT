@@ -1,6 +1,7 @@
 "use client";
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useState } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -42,6 +43,8 @@ export function IntegrationsPanel({
   const openedCompany = useCompany();
   // Only the page has room for what others connected.
   const company = surface === "page" ? openedCompany : null;
+  // For the organization that is open: the server refuses a connection there.
+  const { offReason } = useOrgWork();
 
   function openConnect(providerId: string | null = null) {
     setSelectedProviderId(providerId);
@@ -53,8 +56,9 @@ export function IntegrationsPanel({
       <IntegrationsHeader
         onConnect={() => openConnect()}
         withTitle={withHeading}
+        offReason={offReason}
       />
-      <AIConnectionsSection />
+      <AIConnectionsSection offReason={offReason} />
       <section aria-labelledby="tool-connections-heading">
         <div className="pb-3 pl-4">
           <Text
@@ -91,7 +95,11 @@ export function IntegrationsPanel({
         />
       </section>
       {company ? <CompanyConnections company={company} /> : null}
-      <AvailableIntegrations query={query} onSelect={openConnect} />
+      <AvailableIntegrations
+        query={query}
+        offReason={offReason}
+        onSelect={openConnect}
+      />
       <ConnectServiceDialog
         open={isConnectOpen}
         onOpenChange={setIsConnectOpen}

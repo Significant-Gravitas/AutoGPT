@@ -1,7 +1,12 @@
 import {
+  STOPPED,
+  servePlan,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
@@ -473,7 +478,7 @@ describe("A team's expert's page", () => {
       vi.stubEnv("TZ", zone);
       onTestFinished(() => {
         vi.useRealTimers();
-        vi.stubEnv("TZ", "UTC");
+        vi.unstubAllEnvs();
       });
       if (MARIA.budgets) {
         expert = { ...MARIA, budgets: { ...MARIA.budgets, five_hour: 300 } };
@@ -573,8 +578,8 @@ describe("A team's expert's page", () => {
     let reads: number;
 
     /** The server's answer turns on its own clock alone. */
-    async function openLimits() {
-      vi.useFakeTimers({ shouldAdvanceTime: true, now: START });
+    async function openLimits(now = START) {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now });
       onTestFinished(() => {
         focusManager.setFocused(undefined);
         vi.useRealTimers();
@@ -638,6 +643,74 @@ describe("A team's expert's page", () => {
       await waitFor(() => expect(fiveHours()).toBe("$0.00 of $3.00"));
       expect(reads).toBe(2);
     });
+
+    it("reads it on coming back within a minute too, if the limit has started over", async () => {
+      await openLimits(new Date("2026-12-31T17:59:30Z"));
+      act(() => focusManager.setFocused(false));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      act(() => focusManager.setFocused(true));
+      // Nothing has changed yet, and the answer is fresh.
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(reads).toBe(1);
+
+      act(() => focusManager.setFocused(false));
+      await act(() => vi.advanceTimersByTimeAsync(25_000));
+      expect(reads).toBe(1);
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(fiveHours()).toBe("$0.00 of $3.00"));
+      expect(reads).toBe(2);
+    });
+  });
+
+  it("names no time that has passed when it can't be read again", async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      now: new Date("2026-12-29T17:58:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    limitsUsed = {
+      weekly: { used: 640, from_zero_at: new Date("2027-01-04T00:00:00Z") },
+      daily: { used: 500, from_zero_at: new Date("2026-12-29T18:00:00Z") },
+      five_hour: { used: 0, from_zero_at: new Date("2026-12-29T22:00:00Z") },
+    };
+    search.value = "?tab=limits";
+    renderPage();
+    const daily = () =>
+      screen.getAllByRole("definition")[1].textContent?.replace(/\s/g, " ");
+    await screen.findByRole("region", { name: "Limits" });
+    expect(daily()).toContain("again at 6:00 PM.");
+
+    status = 500;
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
+    // What was read last still stands, without the time.
+    await waitFor(() => expect(daily()).toBe("$5.00 of $5.00 · Reached"));
+  });
+
+  it("says no longer tomorrow once the reader's midnight has passed", async () => {
+    // Two minutes before midnight in Los Angeles.
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      now: new Date("2026-12-29T07:58:00Z"),
+    });
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    });
+    limitsUsed = {
+      weekly: { used: 640, from_zero_at: new Date("2027-01-04T00:00:00Z") },
+      daily: { used: 500, from_zero_at: new Date("2026-12-30T00:00:00Z") },
+      five_hour: { used: 0, from_zero_at: new Date("2026-12-29T12:00:00Z") },
+    };
+    search.value = "?tab=limits";
+    renderPage();
+    const daily = () =>
+      screen.getAllByRole("definition")[1].textContent?.replace(/\s/g, " ");
+    await screen.findByRole("region", { name: "Limits" });
+    expect(daily()).toContain("again tomorrow at 4:00 PM.");
+
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
+    await waitFor(() => expect(daily()).toContain("again at 4:00 PM."));
   });
 
   it("shows a limit alone while what is used can't be read", async () => {
@@ -1243,5 +1316,60 @@ describe("A team's expert's page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
+  });
+});
+
+describe("A team's expert's page once the plan has stopped", () => {
+  beforeEach(() => {
+    expert = { ...MARIA, paused_at: new Date("2026-12-20T00:00:00Z") };
+  });
+
+  it.each(STOPPED)(
+    "resumes nobody (%s), says why, and still fires",
+    async (state, reason) => {
+      servePlan(state);
+      renderPage();
+
+      expect(
+        await screen.findByRole("button", { name: /^Ask / }),
+      ).toBeDefined();
+      const resume = screen.getByRole("button", { name: "Resume" });
+      expect(resume).toHaveProperty("disabled", true);
+      await userEvent.hover(screen.getByTestId("read-only-reason"));
+      expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
+      for (const name of ["Edit Soul", "Fire Maria"]) {
+        expect(screen.getByRole("button", { name })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      }
+    },
+  );
+
+  it("says nothing of the plan to somebody who could do nothing here anyway", async () => {
+    permissions = {
+      ...MANAGER,
+      access: "team_member",
+      can_manage: false,
+      can_stop: false,
+    };
+    servePlan("ended");
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(undefined, queryClient);
+
+    await screen.findByRole("heading", { level: 1, name: "Maria" });
+    // The line would come with the plan, and then with what it asks for.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(
+          getGetV2GetOrganizationPlanQueryKey("org-acme"),
+        ),
+      ).toBeDefined(),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: /^Ask / })).toBeNull();
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
   });
 });

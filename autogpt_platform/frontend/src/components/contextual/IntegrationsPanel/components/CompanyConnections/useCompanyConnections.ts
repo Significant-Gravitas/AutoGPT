@@ -16,6 +16,7 @@ import { useStoppedConnecting } from "@/components/contextual/SharedConnections/
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import type { Org } from "@/services/org-team/store";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 /** What the organization has connected, and the person's teams. */
 export function useCompanyConnections({ id: orgID }: Org) {
@@ -30,6 +31,7 @@ export function useCompanyConnections({ id: orgID }: Org) {
   });
   const { isOrgAdmin } = useTeamRights(orgID);
   const { stopped } = useStoppedConnecting(orgID);
+  const { offReason } = useOrgWork(orgID);
   const { data: members } = useGetV2ListOrganizationMembers(orgID, {
     query: { select: okData },
   });
@@ -63,6 +65,7 @@ export function useCompanyConnections({ id: orgID }: Org) {
     ),
     teams: isClosed ? [] : teams,
     stopped,
+    offReason,
     isConnecting,
     setIsConnecting,
     removal,

@@ -413,6 +413,48 @@ describe("BackendAPI in a team organization the caller was removed from", () => 
     },
   );
 
+  // Removed, and back in it: a request from before they opened it again says
+  // nothing about now.
+  it.each([
+    [
+      "a request",
+      (api: BackendAPI) => (api as any)._makeClientRequest("GET", "/x"),
+    ],
+    [
+      "an upload",
+      (api: BackendAPI) =>
+        (api as any)._uploadFile("/upload", new File(["x"], "x.txt")),
+    ],
+    [
+      "an upload with progress",
+      (api: BackendAPI) => api.uploadFile(new File(["x"], "x.txt")),
+    ],
+  ])(
+    "leaves it open when %s sent before it opened is refused",
+    async (_, call) => {
+      useOrgTeamStore.setState({ activeOrgID: PERSONAL.id });
+      const openIt = () => useOrgTeamStore.getState().setActiveOrg(TEAM_ORG.id);
+      vi.stubGlobal("XMLHttpRequest", refusingXHR(notAMember, openIt));
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        openIt();
+        return new Response(notAMember, {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+      const api = new BackendAPI("http://test", "ws://test").withTenantScope({
+        organizationId: TEAM_ORG.id,
+        teamId: null,
+      });
+
+      await expect(call(api)).rejects.toThrow();
+
+      const { activeOrgID, orgs } = useOrgTeamStore.getState();
+      expect(activeOrgID).toBe(TEAM_ORG.id);
+      expect(orgs).toContainEqual(TEAM_ORG);
+    },
+  );
+
   it("reports the refusal against the organization the request named, so one opened while it was out stays open", async () => {
     const otherTeam = { ...TEAM_ORG, id: "other-team", name: "Other" };
     useOrgTeamStore.setState({ orgs: [PERSONAL, TEAM_ORG, otherTeam] });
@@ -444,7 +486,7 @@ describe("BackendAPI in a team organization the caller was removed from", () => 
   });
 });
 
-function refusingXHR(body: string) {
+function refusingXHR(body: string, whileOut = () => {}) {
   return class RefusedXHR {
     status = 403;
     responseText = body;
@@ -461,6 +503,7 @@ function refusingXHR(body: string) {
     setRequestHeader() {}
 
     send() {
+      whileOut();
       this.onLoad?.();
     }
   };

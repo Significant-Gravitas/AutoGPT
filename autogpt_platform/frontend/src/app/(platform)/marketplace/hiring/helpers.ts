@@ -2,6 +2,7 @@ import {
   nameInSentence,
   startSentence,
 } from "@/components/molecules/TeamRow/helpers";
+import { paywallDetail } from "@/components/contextual/PaywallToast/paywall-detail";
 import { OWN_LIMIT_SENTENCE } from "@/services/experts/expert-limit";
 import { listNames } from "@/services/experts/team-managers";
 import type { Team } from "@/services/org-team/store";
@@ -99,7 +100,13 @@ function describeOneTeam(
     : `${everyone} will see ${expertName}. Chat with a team's expert is not ready yet. ${uses}`;
 }
 
-export type HireStatus = "joined" | "unfinished" | "failed" | "full";
+export type HireStatus =
+  | "joined"
+  | "unfinished"
+  | "failed"
+  | "full"
+  /** The plan refuses it, now and each time. */
+  | "planless";
 
 export interface HireOutcome {
   /** The part of the hire this is about: the person, or one team. */
@@ -109,6 +116,8 @@ export interface HireOutcome {
   failures: string[];
   /** How many experts it can have, for one that is full. */
   limit?: number | null;
+  /** What refused it, if it was. */
+  error?: unknown;
 }
 
 function pickTargets(outcomes: HireOutcome[], statuses: HireStatus[]) {
@@ -136,7 +145,7 @@ function listFailures(outcomes: HireOutcome[]) {
 /** What to say after a hire that includes a team, and who to try again for. */
 export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
   const joined = pickTargets(outcomes, ["joined", "unfinished"]);
-  const failed = pickTargets(outcomes, ["failed"]);
+  const failed = pickTargets(outcomes, ["failed", "planless"]);
   const full = pickTargets(outcomes, ["full"]);
   const unfinished = pickTargets(outcomes, ["unfinished"]);
   const names = isAnyone(joined) ? describeJoined(expertName, joined) : "";
@@ -155,6 +164,9 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
     };
     const again = pickTargets(outcomes, ["failed", "unfinished"]);
     const details = [
+      paywallDetail(
+        outcomes.find(({ status }) => status === "planless")?.error,
+      ),
       full.isYou && OWN_LIMIT_SENTENCE,
       first && limit && `A team can have ${limit} experts at work.`,
       first && `Fire one of ${fullName}'s on the Experts page first.`,

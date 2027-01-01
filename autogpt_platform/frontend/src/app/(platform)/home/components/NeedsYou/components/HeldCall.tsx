@@ -12,6 +12,8 @@ interface Props {
   failed: boolean;
   // Inside an Expert's group the header carries the avatar.
   avatarSize?: number | null;
+  // Why it can't be answered now; its answers are then off.
+  offReason: string | null;
   onOpen: () => void;
   onDecide: (approved: boolean) => void;
 }
@@ -23,6 +25,7 @@ export function HeldCall({
   status,
   failed,
   avatarSize = 40,
+  offReason,
   onOpen,
   onDecide,
 }: Props) {
@@ -35,6 +38,7 @@ export function HeldCall({
       status={status}
       failed={failed}
       avatarSize={avatarSize}
+      offReason={offReason}
       onOpen={onOpen}
       onDecide={onDecide}
     />

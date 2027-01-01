@@ -70,7 +70,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
                     team={team}
                     permissions={permissions}
                     needs={tab.needsOf(expert)}
-                    isReadOnly={tab.isReadOnly}
+                    offReason={tab.offReason}
                     onOpenConnections={() => tab.open(expert)}
                   />
                 ))}

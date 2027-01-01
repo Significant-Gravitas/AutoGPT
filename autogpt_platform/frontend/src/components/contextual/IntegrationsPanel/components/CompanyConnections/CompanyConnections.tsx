@@ -42,6 +42,7 @@ export function CompanyConnections({ company }: Props) {
               <ConnectButton
                 name={name}
                 stopped={list.stopped}
+                hint={list.offReason}
                 onClick={() => list.setIsConnecting(true)}
               />
             </div>
@@ -70,6 +71,7 @@ export function CompanyConnections({ company }: Props) {
                 name={name}
                 isPrimary
                 stopped={list.stopped}
+                hint={list.offReason}
                 onClick={() => list.setIsConnecting(true)}
               />
             ) : null}

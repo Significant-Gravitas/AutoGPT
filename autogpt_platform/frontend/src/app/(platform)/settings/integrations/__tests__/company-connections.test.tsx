@@ -13,6 +13,7 @@ import {
   GOOGLE,
   SLACK,
   STRIPE,
+  servePlanStopped,
 } from "@/app/(platform)/teams/[teamId]/__tests__/experts";
 import {
   ELENA,
@@ -32,7 +33,12 @@ import {
   SECRET,
 } from "@/app/(platform)/teams/__tests__/fixtures";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import SettingsIntegrationsPage from "../page";
 
@@ -117,6 +123,35 @@ const section = async (name: string) =>
 
 describe("Whose each connection is", () => {
   afterEach(signOut);
+
+  it("connects nothing for the organization once its plan has stopped, and says so once", async () => {
+    signInAs(NICHOLAS);
+    servePlanStopped("none");
+    openPage();
+    const acme = await section("Acme's");
+    await waitFor(() =>
+      expect(
+        acme.getByRole("button", { name: "Connect for Acme" }),
+      ).toHaveProperty("disabled", true),
+    );
+    await userEvent.hover(acme.getByTestId("read-only-reason"));
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Starts when Acme has a plan",
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/nothing new can be connected/)).toHaveLength(
+        1,
+      ),
+    );
+    await userEvent.click(
+      acme.getByRole("button", { name: "More for Slack, Acme workspace" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", {
+        name: "Remove for everyone at Acme…",
+      }),
+    ).toBeDefined();
+  });
 
   it("says that one's own are one's own, and what each is", async () => {
     signInAs(NICHOLAS);

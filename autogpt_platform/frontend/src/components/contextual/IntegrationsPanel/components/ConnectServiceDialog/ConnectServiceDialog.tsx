@@ -175,6 +175,7 @@ export function ConnectServiceDialog({
                           description={
                             description ?? describeFor(askWhose?.preset)
                           }
+                          orgID={askWhose?.orgID}
                         />
                       )}
                     </motion.div>

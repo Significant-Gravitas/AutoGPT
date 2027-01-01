@@ -1,5 +1,7 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
 
 interface BecomeACreatorProps {
@@ -14,9 +16,11 @@ export function BecomeACreator({
   buttonText = "Publish your workflow",
   onPublish,
 }: BecomeACreatorProps) {
+  const { offReason } = useOrgWork();
   const publishTrigger = (
     <button
-      className="inline-flex h-12 cursor-pointer items-center justify-center rounded-pill bg-action-hover px-8 text-body-md leading-inherit font-medium text-action-foreground shadow-sm shadow-scrim/10 transition-all duration-200 hover:-translate-y-0.5 hover:bg-action hover:shadow-drop hover:shadow-scrim/40"
+      disabled={offReason !== null}
+      className="inline-flex h-12 cursor-pointer items-center justify-center rounded-pill bg-action-hover px-8 text-body-md leading-inherit font-medium text-action-foreground shadow-sm shadow-scrim/10 transition-all duration-200 hover:-translate-y-0.5 hover:bg-action hover:shadow-drop hover:shadow-scrim/40 disabled:pointer-events-none disabled:opacity-50"
       onClick={onPublish}
     >
       {buttonText}
@@ -35,8 +39,12 @@ export function BecomeACreator({
           {description}
         </p>
 
-        {onPublish ? (
-          publishTrigger
+        {onPublish || offReason ? (
+          <div className="flex justify-center">
+            <ReadOnlyReasonTooltip reason={offReason}>
+              {publishTrigger}
+            </ReadOnlyReasonTooltip>
+          </div>
         ) : (
           <PublishAgentModal trigger={publishTrigger} />
         )}

@@ -17,7 +17,6 @@ const SEARCH_DEBOUNCE_MS = 300;
 const RESULTS_PAGE_SIZE = 10;
 
 interface Args {
-  isOpen: boolean;
   /** Whose library: a team's, or without it the one that is open. */
   team?: { orgID: string; teamID: string };
   /** What the expert has already isn't known yet: no more is read for it. */
@@ -28,7 +27,6 @@ interface Args {
 
 /** The workflows to pick from: a library's, or the Marketplace's. */
 export function useWorkflowSearch({
-  isOpen,
   team,
   isWaiting = false,
   isOffered,
@@ -60,7 +58,7 @@ export function useWorkflowSearch({
         last.data.pagination.current_page < last.data.pagination.total_pages
           ? last.data.pagination.current_page + 1
           : undefined,
-      enabled: isOpen && source === "library",
+      enabled: source === "library",
     },
     request: team ? getTenantRequestInit(team.orgID, team.teamID) : undefined,
   });
@@ -71,7 +69,6 @@ export function useWorkflowSearch({
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } =
     libraryQuery;
   const needsMore =
-    isOpen &&
     source === "library" &&
     !isWaiting &&
     libraryResults.length === 0 &&
@@ -88,7 +85,7 @@ export function useWorkflowSearch({
     {
       query: {
         select: (x) => (x.data as StoreAgentsResponse).agents,
-        enabled: isOpen && source === "marketplace",
+        enabled: source === "marketplace",
       },
     },
   );
