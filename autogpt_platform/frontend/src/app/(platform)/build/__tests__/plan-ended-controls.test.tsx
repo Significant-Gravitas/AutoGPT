@@ -33,7 +33,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { BuilderChatPanel } from "../components/BuilderChatPanel/BuilderChatPanel";
 import { BlockMenuContent } from "../components/NewControlPanel/NewBlockMenu/BlockMenuContent/BlockMenuContent";
 import { DefaultStateType } from "../components/NewControlPanel/NewBlockMenu/types";
-import { ReadOnlyBanner } from "../components/ReadOnlyBanner/ReadOnlyBanner";
+import { ReadOnlyControls } from "../components/ReadOnlyControls/ReadOnlyControls";
 import { Block } from "../components/NewControlPanel/NewBlockMenu/Block";
 import { useBlockMenuStore } from "../stores/blockMenuStore";
 import { WorkOffReasonContext } from "../WorkOffReasonContext";
@@ -119,7 +119,7 @@ test("a read-only workflow can't be duplicated, and a line says why", async () =
       getGetV2GetLibraryAgentByGraphIdResponseMock({ id: "lib-1" }),
     ),
   );
-  show(<ReadOnlyBanner />);
+  show(<ReadOnlyControls startsFromTrigger={false} />);
 
   const notice = await screen.findByTestId("builder-plan-notice");
   await waitFor(() =>
