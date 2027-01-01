@@ -170,3 +170,40 @@ async def test_a_chat_last_spoken_to_by_another_session_is_not_use(
     await _message(chat, author=user_id, hours_ago=3, sequence=3)
 
     assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=1)
+
+
+async def test_a_refused_run_gives_its_claim_back(owner_and_expert):
+    user_id, expert_id = owner_and_expert
+    row = await idle.set_idle_instruction(
+        user_id, expert_id, idle.IdleInstructionInput(prompt="Check the inbox.")
+    )
+    # A real clock reading has microseconds; the column keeps milliseconds.
+    claimed_at = NOW.replace(microsecond=123_789)
+
+    assert await idle.claim_idle_instruction(row.id, None, claimed_at, row.updated_at)
+    assert await idle.release_idle_claim(row.id, claimed_at, None, "Busy.")
+
+    after = await idle.get_idle_instruction(user_id, expert_id)
+    assert after is not None
+    assert after.last_run_at is None
+    assert after.last_skip_reason == "Busy."
+
+
+async def test_saving_again_updates_the_same_row(owner_and_expert):
+    user_id, expert_id = owner_and_expert
+    first = await idle.set_idle_instruction(
+        user_id, expert_id, idle.IdleInstructionInput(prompt="Check the inbox.")
+    )
+
+    second = await idle.set_idle_instruction(
+        user_id,
+        expert_id,
+        idle.IdleInstructionInput(prompt="Tidy.", use_connected_services=True),
+    )
+
+    assert second.id == first.id
+    assert (second.prompt, second.use_connected_services) == ("Tidy.", True)
+    assert second.workflow_id is None
+    assert await idle.has_unpaused_idle_instruction(user_id, expert_id)
+    await idle.set_idle_paused(user_id, expert_id, paused=True)
+    assert not await idle.has_unpaused_idle_instruction(user_id, expert_id)

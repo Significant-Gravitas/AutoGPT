@@ -10,7 +10,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useState } from "react";
 import { getErrorMessage } from "@/lib/mcp-errors";
 
 export const MIN_IDLE_MINUTES = 5;
@@ -95,6 +95,8 @@ export function useExpertIdleSection({ expert }: Args) {
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
   const [timezone, setTimezone] = useState(browserTimezone);
+  const [useServices, setUseServices] = useState(false);
+  const [shownVersion, setShownVersion] = useState<string | null>(null);
 
   // Show what is saved, and follow it after every save, pause or removal.
   // Bookkeeping such as last_skip_reason also bumps updated_at, and must not
@@ -110,10 +112,14 @@ export function useExpertIdleSection({ expert }: Args) {
         saved.active_start_minute,
         saved.active_end_minute,
         saved.active_timezone,
+        saved.use_connected_services,
         saved.paused,
       ].join("|")
     : null;
-  useEffect(() => {
+  // Adjusted while rendering, so the fields never show a stale draft for a frame.
+  if (shownVersion !== savedVersion) {
+    setShownVersion(savedVersion);
+    setUseServices(saved?.use_connected_services ?? false);
     setPrompt(saved?.prompt ?? "");
     setWorkflowId(saved?.workflow_id ?? "");
     setIdleMinutes(String(saved?.idle_minutes ?? DEFAULT_IDLE_MINUTES));
@@ -125,8 +131,7 @@ export function useExpertIdleSection({ expert }: Args) {
     setStartTime(minutesToTime(saved?.active_start_minute));
     setEndTime(minutesToTime(saved?.active_end_minute));
     setTimezone(saved?.active_timezone || browserTimezone());
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- reset only when the saved version changes, not on every field of it
-  }, [savedVersion, saved === null]);
+  }
 
   const idle = parseWhole(idleMinutes);
   const idleInvalid =
@@ -141,6 +146,7 @@ export function useExpertIdleSection({ expert }: Args) {
   const hasPrompt = prompt.trim().length > 0;
   const hasAction = hasPrompt || workflowId.length > 0;
   const promptTooLong = prompt.length > MAX_PROMPT_CHARS;
+  const needsServices = workflowId.length > 0 && !useServices;
   const start = timeToMinutes(startTime);
   const end = timeToMinutes(endTime);
   const startText = startTime.trim();
@@ -160,7 +166,8 @@ export function useExpertIdleSection({ expert }: Args) {
     !idleInvalid &&
     !cooldownInvalid &&
     !promptTooLong &&
-    !hoursError;
+    !hoursError &&
+    !needsServices;
 
   function toggleDay(day: number) {
     setActiveDays((current) =>
@@ -226,6 +233,7 @@ export function useExpertIdleSection({ expert }: Args) {
         cooldown_minutes: cooldownText ? cooldown : null,
         paused: saved?.paused ?? false,
         count_automation_activity: countAutomation,
+        use_connected_services: useServices,
         active_days: activeDays,
         active_start_minute: start,
         active_end_minute: end,
@@ -262,6 +270,9 @@ export function useExpertIdleSection({ expert }: Args) {
     idleInvalid,
     cooldownInvalid,
     promptTooLong,
+    useServices,
+    setUseServices,
+    needsServices,
     canSave,
     isPending,
     isSaving: save.isPending,

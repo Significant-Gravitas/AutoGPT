@@ -72,15 +72,18 @@ IdleRunOutcome = Literal["started", "unconfirmed", "skipped", "lost_claim", "fai
 # through the instructions. Process-local, like the sweep itself.
 _resume_after_id: str | None = None
 
+# How long a sweep reads due instructions before it stops asking for more.
+_LISTING_SECONDS = 35
 
-def idle_turn_permissions() -> CopilotPermissions:
+
+def idle_turn_permissions(*, granted: bool) -> CopilotPermissions:
     """The filter an idle turn runs under.
 
-    The owner wrote the instruction themselves, so it keeps the reach their own
-    chat has (it may run an installed workflow), minus the tools that schedule
-    more standing work.
+    *granted* is the owner's answer to "may idle runs use my connected
+    services", off until they say so: nobody watches an idle run read a page or
+    an inbox. No idle run gets the tools that schedule more standing work.
     """
-    return CopilotPermissions(tools=sorted(routine_disabled_tools(granted=True)))
+    return CopilotPermissions(tools=sorted(routine_disabled_tools(granted=granted)))
 
 
 async def _enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
@@ -139,12 +142,7 @@ async def start_idle_run(
         )
         # Archived and paused experts are filtered out before this point, so
         # what is left here is the budget, or an expert that just went away.
-        reason_text = str(e).lower()
-        return await skip(
-            SKIP_BUDGET
-            if "budget" in reason_text or "limit" in reason_text
-            else SKIP_UNAVAILABLE
-        )
+        return await skip(SKIP_BUDGET if e.spend_limit else SKIP_UNAVAILABLE)
 
     if due.organization_id is not None:
         # As a routine's turn does when it fires: organizations switched off
@@ -316,7 +314,7 @@ async def _schedule_idle_turn(due: DueIdleInstruction, session, on_publishing) -
             team_id=session.team_id,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
-            permissions=idle_turn_permissions(),
+            permissions=idle_turn_permissions(granted=due.use_connected_services),
             scheduled=ScheduledTurnOrigin(
                 schedule_id=f"{IDLE_SCHEDULE_PREFIX}{due.id}"
             ),
@@ -379,9 +377,9 @@ async def run_idle_sweep(now: datetime | None = None) -> dict[str, int]:
     global _resume_after_id
     now = now or datetime.now(timezone.utc)
     counts: dict[str, int] = {}
-    # Stop listing before the scheduler's 55-second cancel, so the cursor can
-    # move past rows this pass already judged.
-    deadline = monotonic() + 50
+    # Stop listing well before the scheduler's 55-second cancel, so there is
+    # time left to start what was found and to move the cursor past it.
+    deadline = monotonic() + _LISTING_SECONDS
     while True:
         page = await experts_db().list_due_idle_instructions(
             now, _resume_after_id, budget_seconds=max(0.0, deadline - monotonic())

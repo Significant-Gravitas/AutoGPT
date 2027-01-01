@@ -1134,6 +1134,8 @@ model ChatSession {
   @@index([organizationId])
   @@index([shareToken])
   @@index([expertId])
+  // The idle sweep reads an expert's newest chat every minute.
+  @@index([expertId, updatedAt])
 }
 
 // Tracks which workspace files are exposed via a shared chat session.
@@ -2007,6 +2009,10 @@ model ExpertIdleInstruction {
   // as the expert being active. Off by default: only chats someone is using do.
   // The idle run's own chat never counts.
   countAutomationActivity Boolean @default(false)
+
+  // Whether idle runs may use the owner's connected services. Off until the
+  // owner turns it on: nobody watches an idle run.
+  useConnectedServices Boolean @default(false)
 
   // When a run may start, in the owner's timezone. Weekdays are 0 (Monday) to 6
   // (Sunday); none means every day. The window is minutes after midnight and

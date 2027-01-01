@@ -576,8 +576,8 @@ async def wake(
                     tree_id=_tree_of(latest),
                 )
             except ExpertAdmitLockTimeout as busy_expert:
-                # Another chat of this expert is starting or running a turn, and
-                # its end wakes only that chat: say so here, not a silent no-op.
+                # Another chat of this expert is being admitted, and that turn's
+                # end wakes only that chat: say so here, not a silent no-op.
                 await post_refusal(
                     session_id, f"{busy_expert} {WAKE_LATER}", message_id=refusal_id
                 )

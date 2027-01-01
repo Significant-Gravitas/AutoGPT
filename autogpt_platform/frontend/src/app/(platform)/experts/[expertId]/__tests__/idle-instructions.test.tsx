@@ -108,6 +108,7 @@ function makeInstruction(patch: Partial<IdleInstruction> = {}) {
     cooldown_minutes: 240,
     paused: false,
     count_automation_activity: false,
+    use_connected_services: false,
     active_days: [],
     active_start_minute: null,
     active_end_minute: null,
@@ -250,6 +251,7 @@ describe("Expert idle instructions", () => {
           cooldown_minutes: 120,
           paused: false,
           count_automation_activity: false,
+          use_connected_services: false,
           active_days: [],
           active_start_minute: null,
           active_end_minute: null,
@@ -270,6 +272,13 @@ describe("Expert idle instructions", () => {
     const { user } = await openSettings();
 
     pick("Workflow to run", "Weekly report");
+    // A run needs the owner's permission to start a workflow.
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText(/Turn this on to run a workflow/)).toBeTruthy();
+    await user.click(screen.getByLabelText("Use my connected services"));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -281,6 +290,7 @@ describe("Expert idle instructions", () => {
           cooldown_minutes: null,
           paused: false,
           count_automation_activity: false,
+          use_connected_services: true,
           active_days: [],
           active_start_minute: null,
           active_end_minute: null,
@@ -319,6 +329,7 @@ describe("Expert idle instructions", () => {
           cooldown_minutes: null,
           paused: false,
           count_automation_activity: true,
+          use_connected_services: false,
           active_days: [4],
           active_start_minute: 540,
           active_end_minute: 1050,
@@ -326,6 +337,23 @@ describe("Expert idle instructions", () => {
         },
       ]),
     );
+  });
+
+  test("removes the instruction only once confirmed", async () => {
+    stored = makeInstruction();
+    render(<ExpertDetailPage />);
+    const { user } = await openSettings();
+
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(deleteCalls).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(
+      screen.getByRole("button", { name: "Remove idle instructions" }),
+    );
+
+    await waitFor(() => expect(deleteCalls).toBe(1));
   });
 
   test("needs both a start and an end time", async () => {
@@ -452,6 +480,9 @@ describe("Expert idle instructions", () => {
     expect(await screen.findByRole("button", { name: "Pause" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(
+      screen.getByRole("button", { name: "Remove idle instructions" }),
+    );
     await waitFor(() => expect(deleteCalls).toBe(1));
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Remove" })).toBeNull(),

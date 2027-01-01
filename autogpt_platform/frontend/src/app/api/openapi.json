@@ -38532,6 +38532,10 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Active Timezone"
           },
+          "use_connected_services": {
+            "type": "boolean",
+            "title": "Use Connected Services"
+          },
           "last_run_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -38572,6 +38576,7 @@
           "active_start_minute",
           "active_end_minute",
           "active_timezone",
+          "use_connected_services",
           "last_run_at",
           "last_run_session_id",
           "last_skip_reason",
@@ -38635,6 +38640,11 @@
           "active_timezone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Active Timezone"
+          },
+          "use_connected_services": {
+            "type": "boolean",
+            "title": "Use Connected Services",
+            "default": false
           }
         },
         "type": "object",

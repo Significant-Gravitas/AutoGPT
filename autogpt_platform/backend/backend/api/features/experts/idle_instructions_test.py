@@ -193,7 +193,7 @@ def test_input_needs_a_prompt_or_a_workflow():
         IdleInstructionInput()
     with pytest.raises(ValueError):
         IdleInstructionInput(prompt="   ")
-    assert IdleInstructionInput(workflow_id="w").idle_minutes == 60
+    assert IdleInstructionInput(prompt="p").idle_minutes == 60
 
 
 def test_input_checks_the_active_hours():
@@ -346,13 +346,15 @@ async def test_a_workflow_from_another_expert_is_refused():
         pytest.raises(IdleInstructionInvalidError),
     ):
         await idle.set_idle_instruction(
-            "user-1", "expert-1", IdleInstructionInput(workflow_id="foreign")
+            "user-1",
+            "expert-1",
+            IdleInstructionInput(workflow_id="foreign", use_connected_services=True),
         )
 
     assert workflows.find_first.await_args.kwargs["where"] == {
         "id": "foreign",
         "expertId": "expert-1",
-        **idle._LIVE_WORKFLOW_WHERE,
+        **idle.RUNNABLE_WORKFLOWS,
     }
     rows.create.assert_not_awaited()
 
@@ -517,6 +519,7 @@ def _row(**overrides) -> SimpleNamespace:
         cooldownMinutes=None,
         pausedAt=None,
         countAutomationActivity=False,
+        useConnectedServices=False,
         activeDays=[],
         activeStartMinute=None,
         activeEndMinute=None,
@@ -848,3 +851,13 @@ async def test_every_quiet_in_flight_chat_is_handed_to_the_live_check():
 
     assert len(ids) == idle._STALE_PAGE + 1 and ids[-1] == "c999"
     assert sessions.find_many.await_args_list[1].kwargs["cursor"] == {"id": "c099"}
+
+
+def test_a_workflow_needs_permission_to_use_connected_services():
+    with pytest.raises(ValueError, match="connected services"):
+        IdleInstructionInput(workflow_id="w")
+
+    allowed = IdleInstructionInput(workflow_id="w", use_connected_services=True)
+
+    assert allowed.use_connected_services is True
+    assert IdleInstructionInput(prompt="Tidy.").use_connected_services is False

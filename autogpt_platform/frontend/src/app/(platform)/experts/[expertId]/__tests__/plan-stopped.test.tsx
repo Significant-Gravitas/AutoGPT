@@ -76,6 +76,7 @@ const PAUSED_IDLE_INSTRUCTION: IdleInstruction = {
   cooldown_minutes: null,
   paused: true,
   count_automation_activity: false,
+  use_connected_services: false,
   active_days: [],
   active_start_minute: null,
   active_end_minute: null,

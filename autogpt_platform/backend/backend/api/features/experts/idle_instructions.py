@@ -26,6 +26,7 @@ import prisma.models
 import prisma.types
 from pydantic import BaseModel, Field, model_validator
 
+from backend.api.features.experts.live_workflows import RUNNABLE_WORKFLOWS
 from backend.copilot.scheduled_chats.streaks import PAUSE_AFTER
 from backend.data.db import query_raw_with_schema
 from backend.data.expert_access import ExpertAccess, expert_access, owner_access_where
@@ -100,6 +101,10 @@ class IdleInstructionInput(BaseModel):
     active_start_minute: int | None = Field(default=None, ge=0, lt=_MINUTES_PER_DAY)
     active_end_minute: int | None = Field(default=None, ge=0, lt=_MINUTES_PER_DAY)
     active_timezone: str | None = None
+    # Whether idle runs may use the owner's connected services: blocks, MCP,
+    # the shell, chat posting and running workflows. Nobody watches an idle
+    # run, so this is off until the owner turns it on.
+    use_connected_services: bool = False
 
     @model_validator(mode="after")
     def _needs_something_to_run(self) -> "IdleInstructionInput":
@@ -107,6 +112,10 @@ class IdleInstructionInput(BaseModel):
             self.prompt = self.prompt.strip() or None
         if self.prompt is None and not self.workflow_id:
             raise ValueError("Give a prompt or pick an installed workflow.")
+        if self.workflow_id and not self.use_connected_services:
+            raise ValueError(
+                "To run a workflow, allow idle runs to use your connected services."
+            )
         return self
 
     @model_validator(mode="after")
@@ -147,6 +156,7 @@ class IdleInstruction(BaseModel):
     active_start_minute: int | None
     active_end_minute: int | None
     active_timezone: str | None
+    use_connected_services: bool
     # When it last ran, the chat it ran in (which holds what the expert did),
     # and why it last did not run.
     last_run_at: datetime | None
@@ -166,6 +176,7 @@ class DueIdleInstruction(BaseModel):
     workflow_name: str | None
     workflow_library_agent_id: str | None
     idle_minutes: int
+    use_connected_services: bool = False
     # The value ``last_run_at`` had when this was judged due. Claiming compares
     # against it, so two sweeps that both saw the same row cannot both run it.
     observed_last_run_at: datetime | None
@@ -310,18 +321,13 @@ def idle_turn_message(
     return "\n\n".join(lines)
 
 
-# The same rule as `experts_db.LIVE_WORKFLOWS` (not imported: that module
-# imports this one), except that a row with no library agent is left out too:
-# there is nothing a run could be told to start. A library agent the owner
-# deleted is a soft delete, so the row stays; it must not be sent as a task.
-_LIVE_WORKFLOW_WHERE: dict[str, Any] = {"LibraryAgent": {"is": {"isDeleted": False}}}
-
-
-def _live_workflow(workflow: Any) -> Any:
+def _live_workflow(
+    workflow: prisma.models.ExpertWorkflow | None,
+) -> prisma.models.ExpertWorkflow | None:
     """The workflow row when it has a library agent that still exists, else None."""
     if workflow is None or workflow.libraryAgentId is None:
         return None
-    agent = getattr(workflow, "LibraryAgent", None)
+    agent = workflow.LibraryAgent
     if agent is None or agent.isDeleted:
         return None
     return workflow
@@ -353,6 +359,7 @@ def _to_model(row: prisma.models.ExpertIdleInstruction) -> IdleInstruction:
         active_start_minute=row.activeStartMinute,
         active_end_minute=row.activeEndMinute,
         active_timezone=row.activeTimezone,
+        use_connected_services=row.useConnectedServices,
         last_run_at=row.lastRunAt,
         last_run_session_id=row.lastRunSessionId,
         last_skip_reason=row.lastSkipReason,
@@ -381,6 +388,16 @@ async def get_idle_instruction(user_id: str, expert_id: str) -> IdleInstruction 
     return _to_model(row) if row else None
 
 
+async def has_unpaused_idle_instruction(user_id: str, expert_id: str) -> bool:
+    """Whether the sweep could start a run for this expert."""
+    return (
+        await prisma.models.ExpertIdleInstruction.prisma().count(
+            where={"expertId": expert_id, "userId": user_id, "pausedAt": None}
+        )
+        > 0
+    )
+
+
 async def set_idle_instruction(
     user_id: str, expert_id: str, data: IdleInstructionInput
 ) -> IdleInstruction:
@@ -395,16 +412,16 @@ async def set_idle_instruction(
             where={
                 "id": data.workflow_id,
                 "expertId": expert_id,
-                **_LIVE_WORKFLOW_WHERE,
+                **RUNNABLE_WORKFLOWS,
             }
         )
         if workflow is None:
             raise IdleInstructionInvalidError(
                 "That workflow is not installed on this expert."
             )
-    fields: dict[str, Any] = {
+    fields: prisma.types.ExpertIdleInstructionUpdateManyMutationInput = {
+        "useConnectedServices": data.use_connected_services,
         "prompt": data.prompt,
-        "workflowId": data.workflow_id,
         "idleMinutes": data.idle_minutes,
         "cooldownMinutes": data.cooldown_minutes,
         "pausedAt": datetime.now(timezone.utc) if data.paused else None,
@@ -416,14 +433,25 @@ async def set_idle_instruction(
         # A saved edit may be the fix, so failures are counted afresh.
         "failureStreak": 0,
     }
+    create: prisma.types.ExpertIdleInstructionCreateInput = {
+        **fields,
+        "expertId": expert_id,
+        "userId": user_id,
+        "workflowId": data.workflow_id,
+    }
+    update: prisma.types.ExpertIdleInstructionUpdateInput = {
+        **fields,
+        "Workflow": (
+            {"connect": {"id": data.workflow_id}}
+            if data.workflow_id
+            else {"disconnect": True}
+        ),
+    }
     table = prisma.models.ExpertIdleInstruction.prisma()
     try:
         row = await table.upsert(
             where={"expertId": expert_id},
-            data={
-                "create": {"expertId": expert_id, "userId": user_id, **fields},  # type: ignore[typeddict-item]
-                "update": fields,  # type: ignore[typeddict-item]
-            },
+            data={"create": create, "update": update},
             include=_INCLUDE,
         )
     except prisma.errors.UniqueViolationError:
@@ -431,7 +459,7 @@ async def set_idle_instruction(
         # another first save can create the row in between.
         row = await table.update(
             where={"expertId": expert_id},
-            data=fields,  # type: ignore[arg-type]
+            data=update,
             include=_INCLUDE,
         )
     assert row is not None
@@ -478,9 +506,13 @@ class _LastActivity(BaseModel):
 # run opens those (subtasks, AutoPilot blocks), and would start the next one.
 # Nor does a chat that another session spoke in after its owner last did
 # (``message_session``, which an idle run or its subtasks can call).
+#
+# Both halves stop early, as the sweep asks this every minute: the first walks
+# chats newest first and takes the first that counts, the second takes only the
+# owner's newest message of each chat.
 _LAST_ACTIVITY_SQL = """
 SELECT GREATEST(
-    (SELECT MAX(s."updatedAt") FROM {schema_prefix}"ChatSession" s
+    (SELECT s."updatedAt" FROM {schema_prefix}"ChatSession" s
       WHERE s."userId" = $1 AND s."expertId" = $2 AND s."archivedAt" IS NULL
         AND NOT (s."id" = ANY($3::text[]))
         AND (s."metadata"->>'origin' IS DISTINCT FROM 'automation'
@@ -492,11 +524,16 @@ SELECT GREATEST(
               WHERE m."sessionId" = s."id" AND m."role" = 'user'
                 AND (m."authorUserId" IS NOT NULL
                   OR m."metadata"->>'from_session_id' IS NOT NULL)
-              ORDER BY m."sequence" DESC LIMIT 1) IS NULL),
-    (SELECT MAX(m."createdAt") FROM {schema_prefix}"ChatMessage" m
-      JOIN {schema_prefix}"ChatSession" s ON s."id" = m."sessionId"
-      WHERE m."authorUserId" = $1 AND m."role" = 'user'
-        AND s."userId" = $1 AND s."expertId" = $2 AND s."archivedAt" IS NULL)
+              ORDER BY m."sequence" DESC LIMIT 1) IS NULL
+      ORDER BY s."updatedAt" DESC LIMIT 1),
+    (SELECT MAX(said."createdAt") FROM {schema_prefix}"ChatSession" s
+      CROSS JOIN LATERAL (
+        SELECT m."createdAt" FROM {schema_prefix}"ChatMessage" m
+        WHERE m."sessionId" = s."id" AND m."role" = 'user'
+          AND m."authorUserId" = $1
+        ORDER BY m."sequence" DESC LIMIT 1
+      ) said
+      WHERE s."userId" = $1 AND s."expertId" = $2 AND s."archivedAt" IS NULL)
 ) AS "lastActivity"
 """
 
@@ -741,6 +778,7 @@ async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
         workflow_name=_workflow_name(workflow) if workflow else None,
         workflow_library_agent_id=workflow.libraryAgentId if workflow else None,
         idle_minutes=row.idleMinutes,
+        use_connected_services=row.useConnectedServices,
         observed_last_run_at=row.lastRunAt,
         observed_updated_at=row.updatedAt,
         observed_workflow_id=row.workflowId,

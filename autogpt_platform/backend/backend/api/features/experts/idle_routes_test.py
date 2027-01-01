@@ -38,6 +38,7 @@ _IDLE = IdleInstruction(
     cooldown_minutes=None,
     paused=False,
     count_automation_activity=False,
+    use_connected_services=False,
     active_days=[],
     active_start_minute=None,
     active_end_minute=None,
@@ -208,7 +209,13 @@ def test_put_with_a_workflow_that_is_not_installed_is_a_400(
         AsyncMock(side_effect=IdleInstructionInvalidError("not installed")),
     )
 
-    response = client.put(_URL, json={"workflow_id": "someone-elses-workflow"})
+    response = client.put(
+        _URL,
+        json={
+            "workflow_id": "someone-elses-workflow",
+            "use_connected_services": True,
+        },
+    )
 
     assert response.status_code == 400
 

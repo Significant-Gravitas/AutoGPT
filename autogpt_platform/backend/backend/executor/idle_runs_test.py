@@ -128,7 +128,7 @@ async def test_an_idle_run_cannot_schedule_more_work(started):
 
 async def test_the_spend_limit_stops_the_run_and_says_so(started):
     started.budget.side_effect = ExpertRunPausedError(
-        "This expert reached its weekly budget.", "expert-1"
+        "This expert reached its weekly budget.", "expert-1", spend_limit=True
     )
 
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
@@ -457,3 +457,35 @@ async def test_a_cancelled_sweep_resumes_after_the_last_finished_run(monkeypatch
             await idle_runs.run_idle_sweep(NOW)
 
     assert idle_runs._resume_after_id == "a"
+
+
+async def test_a_run_without_permission_cannot_reach_connected_services(started):
+    await idle_runs.start_idle_run(_due(), now=NOW)
+
+    denied = set(started.schedule.await_args.kwargs["permissions"].tools)
+    assert {"run_agent", "bash_exec", "post_to_chat_platform"} <= denied
+
+
+async def test_a_permitted_run_may_reach_connected_services(started):
+    await idle_runs.start_idle_run(_due(use_connected_services=True), now=NOW)
+
+    denied = set(started.schedule.await_args.kwargs["permissions"].tools)
+    assert denied.isdisjoint({"run_agent", "bash_exec", "post_to_chat_platform"})
+    assert "schedule_routine" in denied
+
+
+async def test_a_spend_limit_is_named_whatever_its_wording(started):
+    started.budget.side_effect = ExpertRunPausedError(
+        "The team has used its weekly credits.", "expert-1", spend_limit=True
+    )
+
+    assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
+
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_BUDGET)
+
+
+async def test_listing_leaves_time_to_start_what_it_found(started):
+    await idle_runs.run_idle_sweep(now=NOW)
+
+    listed = started.db.list_due_idle_instructions.await_args.kwargs
+    assert listed["budget_seconds"] <= 35

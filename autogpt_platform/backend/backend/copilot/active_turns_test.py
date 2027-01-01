@@ -264,6 +264,7 @@ async def test_an_owner_admit_refuses_when_the_expert_lock_times_out() -> None:
 
     with (
         patch.object(active_turns, "chat_db", return_value=db),
+        patch.object(active_turns, "_can_idle_run", AsyncMock(return_value=True)),
         patch(
             "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
             not_held,
@@ -293,6 +294,7 @@ async def test_an_owner_admit_goes_ahead_while_another_chat_of_the_expert_runs()
 
     with (
         patch.object(active_turns, "chat_db", return_value=db),
+        patch.object(active_turns, "_can_idle_run", AsyncMock(return_value=True)),
         patch(
             "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
             held,
@@ -323,6 +325,7 @@ async def test_an_admit_stops_when_the_expert_lock_is_lost() -> None:
 
     with (
         patch.object(active_turns, "chat_db", return_value=db),
+        patch.object(active_turns, "_can_idle_run", AsyncMock(return_value=True)),
         patch(
             "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
             held,
@@ -404,3 +407,24 @@ async def test_a_failed_release_on_a_clean_exit_still_raises() -> None:
         with pytest.raises(ConnectionError, match="db blip"):
             async with acquire_turn_slot("user-1", "session-a"):
                 pass
+
+
+@pytest.mark.asyncio
+async def test_an_expert_with_no_idle_instruction_admits_without_the_lock() -> None:
+    db = _mock_db()
+    experts = MagicMock()
+    experts.has_unpaused_idle_instruction = AsyncMock(return_value=False)
+    lock = MagicMock(side_effect=AssertionError("no lock expected"))
+
+    with (
+        patch.object(active_turns, "chat_db", return_value=db),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
+            lock,
+        ),
+        patch("backend.data.db_accessors.experts_db", return_value=experts),
+    ):
+        async with acquire_turn_slot("user-1", "session-a", expert_id="expert-1"):
+            pass
+
+    db.admit_chat_session_turn.assert_awaited_once()

@@ -564,15 +564,17 @@ class NewChatUnavailableError(DatabaseError):
 class ExpertRunPausedError(ValueError):
     """An expert-attributed run (schedule, trigger, or ``run_agent`` from her
     chat) was refused because the expert's schedules are paused (weekly credit
-    budget reached or archive)."""
+    budget reached or archive). ``spend_limit`` is set when what refused it is
+    a credit limit rather than a pause or a missing expert."""
 
-    def __init__(self, message: str, expert_id: str):
+    def __init__(self, message: str, expert_id: str, spend_limit: bool = False):
         super().__init__(message)
-        # args carries both values so the RPC layer can reconstruct the
+        # args carries every value so the RPC layer can reconstruct the
         # exception; __str__ keeps user-facing rendering to the message.
-        self.args = (message, expert_id)
+        self.args = (message, expert_id, spend_limit)
         self.message = message
         self.expert_id = expert_id
+        self.spend_limit = spend_limit
 
     def __str__(self):
         return self.message

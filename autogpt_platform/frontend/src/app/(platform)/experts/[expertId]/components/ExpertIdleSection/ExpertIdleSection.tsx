@@ -14,6 +14,8 @@ import { TimeInput } from "@/components/atoms/TimeInput/TimeInput";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import Link from "next/link";
+import { useState } from "react";
+import { RemoveIdleDialog } from "./components/RemoveIdleDialog";
 import { NO_WORKFLOW, workflowOptions } from "./helpers";
 import {
   MAX_COOLDOWN_MINUTES,
@@ -57,6 +59,9 @@ export function ExpertIdleSection({ expert }: Props) {
     idleInvalid,
     cooldownInvalid,
     promptTooLong,
+    useServices,
+    setUseServices,
+    needsServices,
     canSave,
     isPending,
     isSaving,
@@ -66,6 +71,12 @@ export function ExpertIdleSection({ expert }: Props) {
     removeInstruction,
   } = useExpertIdleSection({ expert });
   const { offReason } = useOrgWork();
+  const [isRemoveOpen, setIsRemoveOpen] = useState(false);
+
+  function confirmRemove() {
+    setIsRemoveOpen(false);
+    removeInstruction();
+  }
 
   return (
     <section
@@ -77,9 +88,10 @@ export function ExpertIdleSection({ expert }: Props) {
       </Text>
       <Text variant="small" tone="secondary" className="mt-1">
         What {expert.name} does on its own once it has been left alone for a
-        while. It runs once as a turn, never while {expert.name} is working or
-        was just messaged, and stops when its spend limit is reached. Only you
-        can see or change this.
+        while. Each run is one turn: once per quiet spell, or again every
+        cooldown if you set one. It never starts while {expert.name} is working
+        or was just messaged, and stops when its spend limit is reached. Only
+        you can see or change this.
       </Text>
 
       {saved ? (
@@ -164,6 +176,34 @@ export function ExpertIdleSection({ expert }: Props) {
               wrapperClassName="!mb-0"
             />
           ) : null}
+
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="expert-idle-use-services"
+              checked={useServices}
+              onCheckedChange={(checked) => setUseServices(checked === true)}
+              aria-describedby="expert-idle-use-services-hint"
+            />
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="expert-idle-use-services">
+                Use my connected services
+              </Label>
+              <Text
+                id="expert-idle-use-services-hint"
+                variant="small"
+                tone="secondary"
+              >
+                Off: idle runs can read, search and draft, but can&apos;t run
+                workflows, post messages or act through your connections. Nobody
+                watches an idle run.
+              </Text>
+              {needsServices ? (
+                <Text variant="small" tone="danger">
+                  Turn this on to run a workflow.
+                </Text>
+              ) : null}
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input
@@ -321,7 +361,7 @@ export function ExpertIdleSection({ expert }: Props) {
                 size="small"
                 variant="secondary"
                 disabled={isPending}
-                onClick={removeInstruction}
+                onClick={() => setIsRemoveOpen(true)}
               >
                 Remove
               </Button>
@@ -339,6 +379,12 @@ export function ExpertIdleSection({ expert }: Props) {
           </WorkButton>
         </div>
       </form>
+      <RemoveIdleDialog
+        expertName={expert.name}
+        open={isRemoveOpen}
+        onClose={() => setIsRemoveOpen(false)}
+        onConfirm={confirmRemove}
+      />
     </section>
   );
 }
