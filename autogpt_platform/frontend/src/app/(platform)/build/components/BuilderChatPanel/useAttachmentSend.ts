@@ -64,10 +64,10 @@ export function useAttachmentSend({
         message,
         scope: tenantScope,
         waitUntilReady: () => waitForTurn(forSessionId),
-        async sendMessage(input) {
+        sendMessage(input) {
           // A held follow-up can start a turn between the wait and this.
-          while (!(wentOut = dispatch(forSessionId, input)))
-            if (!(await waitForTurn(forSessionId))) return;
+          wentOut = dispatch(forSessionId, input);
+          return wentOut && Promise.resolve();
         },
       });
     } catch (error) {

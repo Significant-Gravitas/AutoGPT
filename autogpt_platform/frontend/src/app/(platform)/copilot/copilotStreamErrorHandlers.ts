@@ -203,6 +203,13 @@ interface HandleStreamErrorArgs {
   providerFailure?: ProviderFailure | null;
 }
 
+/** The server refused the message before saving it: no plan (402), another reply
+ *  holds the chat (409) or a usage limit (429). */
+export function isRefusedSend(error: Error) {
+  const { status } = error as { status?: unknown };
+  return status === 402 || status === 409 || status === 429;
+}
+
 /**
  * Process a stream error from `useChat.onError`. Surfaces the right toast
  * (or rate-limit UI), and decides whether to retry via reconnect.

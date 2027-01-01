@@ -235,6 +235,11 @@ function persistCompletedSessions(ids: Set<string>) {
   }
 }
 
+export interface RefusedMessage {
+  text: string;
+  attachments: WorkspaceAttachment[];
+}
+
 interface CopilotUIState {
   /** Prompt extracted from URL hash (e.g. /copilot#prompt=...) for input prefill. */
   initialPrompt: string | null;
@@ -246,9 +251,11 @@ interface CopilotUIState {
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
 
-  /** Files of a message the server refused; the composer adds them to its own. */
-  returnedAttachments: WorkspaceAttachment[] | null;
-  returnAttachments: (attachments: WorkspaceAttachment[] | null) => void;
+  /** Messages the server refused, by chat, until that chat's box takes them
+   *  back (`useRefusedMessage`). */
+  refusedMessages: Record<string, RefusedMessage>;
+  giveBackRefused: (sessionId: string, message: RefusedMessage) => void;
+  takeRefused: (sessionId: string) => void;
 
   /**
    * Bumped every time the composer actually sends a message. Chain action
@@ -422,8 +429,23 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     })),
   clearRecoveredDraft: () => set({ recoveredDraft: null }),
 
-  returnedAttachments: null,
-  returnAttachments: (attachments) => set({ returnedAttachments: attachments }),
+  refusedMessages: {},
+  giveBackRefused: (sessionId, message) =>
+    set(({ refusedMessages }) => {
+      const earlier = refusedMessages[sessionId];
+      const both = earlier && {
+        text: [earlier.text, message.text].filter(Boolean).join("\n\n"),
+        attachments: [...earlier.attachments, ...message.attachments],
+      };
+      return {
+        refusedMessages: { ...refusedMessages, [sessionId]: both ?? message },
+      };
+    }),
+  takeRefused: (sessionId) =>
+    set(({ refusedMessages }) => {
+      const { [sessionId]: _, ...others } = refusedMessages;
+      return { refusedMessages: others };
+    }),
 
   sentMessageCount: 0,
   notifyMessageSent: () =>

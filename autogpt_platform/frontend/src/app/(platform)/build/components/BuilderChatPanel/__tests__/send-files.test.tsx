@@ -163,6 +163,7 @@ it("lets a follow-up that starts first have its turn", async () => {
 
   view.update({ status: "ready" });
   await waitFor(() => expect(sentIn).toEqual([[0, "And be quick"]]));
+  expect(view.chat().pendingSend).toMatchObject({ text: "Use these prices" });
 
   turn = 1;
   view.update({ status: "streaming" });
@@ -172,6 +173,7 @@ it("lets a follow-up that starts first have its turn", async () => {
     [0, "And be quick"],
     [1, "Use these prices"],
   ]);
+  expect(view.chat().pendingSend).toBeNull();
 });
 
 it("fails aloud when nothing could be uploaded, for the composer to put it back", async () => {

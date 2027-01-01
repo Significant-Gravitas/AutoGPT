@@ -1,12 +1,10 @@
 const KEY_PREFIX = "copilot-held-follow-ups:";
 
-// What the browser wouldn't keep, its storage being off or full. It lasts as
-// long as the page does.
+// What the browser wouldn't keep, its storage being off or full, beside what it
+// kept before. It lasts as long as the page does.
 const unsaved = new Map<string, string[]>();
 
-function read(key: string): string[] {
-  const kept = unsaved.get(key);
-  if (kept) return kept;
+function readSaved(key: string): string[] {
   try {
     const parsed: unknown = JSON.parse(
       window.sessionStorage.getItem(key) ?? "[]",
@@ -19,14 +17,19 @@ function read(key: string): string[] {
   }
 }
 
-function write(key: string, texts: string[]) {
-  unsaved.delete(key);
+function save(key: string, texts: string[]) {
   try {
     if (texts.length === 0) window.sessionStorage.removeItem(key);
     else window.sessionStorage.setItem(key, JSON.stringify(texts));
+    return true;
   } catch {
-    if (texts.length > 0) unsaved.set(key, texts);
+    return false;
   }
+}
+
+function without(texts: string[], text: string) {
+  const index = texts.indexOf(text);
+  return index === -1 ? null : texts.filter((_, i) => i !== index);
 }
 
 /**
@@ -37,24 +40,27 @@ function write(key: string, texts: string[]) {
  */
 export function rememberHeldFollowUp(sessionId: string, text: string) {
   const key = `${KEY_PREFIX}${sessionId}`;
-  write(key, [...read(key), text]);
+  const texts = [...(unsaved.get(key) ?? []), text];
+  if (save(key, [...readSaved(key), ...texts])) unsaved.delete(key);
+  else unsaved.set(key, texts);
 }
 
 export function forgetHeldFollowUp(sessionId: string, text: string) {
   const key = `${KEY_PREFIX}${sessionId}`;
-  const texts = read(key);
-  const index = texts.indexOf(text);
-  if (index === -1) return;
-  write(
-    key,
-    texts.filter((_, i) => i !== index),
-  );
+  const others = without(unsaved.get(key) ?? [], text);
+  if (others) {
+    unsaved.set(key, others);
+    return;
+  }
+  const otherSaved = without(readSaved(key), text);
+  if (otherSaved) save(key, otherSaved);
 }
 
 /** Returns and clears what was left behind for this chat. */
 export function takeHeldFollowUps(sessionId: string): string[] {
   const key = `${KEY_PREFIX}${sessionId}`;
-  const texts = read(key);
-  write(key, []);
+  const texts = [...readSaved(key), ...(unsaved.get(key) ?? [])];
+  unsaved.delete(key);
+  save(key, []);
   return texts;
 }

@@ -191,6 +191,7 @@ export function BuilderChatPanel({ className }: Props) {
                           "Ask the builder to edit or run this workflow…"
                         }
                         hasSession={true}
+                        sessionId={sessionId}
                       />
                     </div>
                   </CopilotTenantScopeProvider>

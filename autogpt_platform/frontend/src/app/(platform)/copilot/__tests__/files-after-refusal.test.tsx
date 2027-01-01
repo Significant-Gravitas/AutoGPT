@@ -8,6 +8,7 @@ import {
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
 
+import { SESSION_COMPOSER_ID } from "../components/SendAtReset/helpers";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
 import {
@@ -64,7 +65,10 @@ const WHOLE_CHAT_MS = 30_000;
 
 const uploads = vi.fn();
 const sends = vi.fn();
+const refused = vi.fn();
 let refusal: [number, unknown] | null = null;
+let holdsRefusal = false;
+let letGo = () => {};
 
 beforeEach(() => {
   resetChatRuntimes();
@@ -85,6 +89,9 @@ beforeEach(() => {
       `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`,
       async ({ request }) => {
         sends(await request.clone().json());
+        if (holdsRefusal)
+          await new Promise<void>((resolve) => (letGo = resolve));
+        if (refusal) refused();
         if (refusal)
           return HttpResponse.json(refusal[1] as object, {
             status: refusal[0],
@@ -98,6 +105,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  letGo();
+  holdsRefusal = false;
+  resetChatRuntimes();
   streamPath.runtime = false;
   refusal = null;
   vi.clearAllMocks();
@@ -177,6 +187,51 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       expect(uploads).toHaveBeenCalledTimes(1);
       // One word, as the chat shows an answer word by word.
       await screen.findByText("Received.", undefined, { timeout: 8_000 });
+    },
+    WHOLE_CHAT_MS,
+  );
+
+  it(
+    "comes back when the chat was closed as the refusal came",
+    async () => {
+      refusal = REFUSALS[0];
+      holdsRefusal = true;
+      const { unmount } = renderHost();
+      await attachAndSend("Use these prices");
+      await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+      unmount();
+      letGo();
+      await waitFor(() => expect(refused).toHaveBeenCalled());
+
+      renderHost();
+      await waitFor(() => expect(box().value).toBe("Use these prices"));
+      await form().findByText("prices.pdf");
+      expect(inChat("prices.pdf")).toBeNull();
+    },
+    WHOLE_CHAT_MS,
+  );
+
+  it.each(["", "Use these prices"])(
+    "waits while the next message is being typed, its words: %j",
+    async (text) => {
+      refusal = REFUSALS[0];
+      holdsRefusal = true;
+      renderHost();
+      await attachAndSend(text);
+      await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(form().queryByText("prices.pdf")).toBeNull());
+      expect(box().id).toBe(SESSION_COMPOSER_ID);
+      fireEvent.change(box(), { target: { value: "And the totals" } });
+
+      letGo();
+      await waitFor(() => expect(inChat("prices.pdf")).toBeNull());
+      await screen.findByTestId("chat-error-banner");
+      expect(box().value).toBe("And the totals");
+      expect(form().queryByText("prices.pdf")).toBeNull();
+
+      fireEvent.change(box(), { target: { value: "" } });
+      await form().findByText("prices.pdf");
+      expect(box().value).toBe(text);
     },
     WHOLE_CHAT_MS,
   );

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   forgetHeldFollowUp,
   rememberHeldFollowUp,
@@ -60,6 +60,21 @@ describe("heldFollowUps", () => {
         configurable: true,
       });
     }
+  });
+
+  it("keeps an earlier one when storage fails for a while", () => {
+    rememberHeldFollowUp("s1", "first");
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    onTestFinished(() => setItem.mockRestore());
+    rememberHeldFollowUp("s1", "second");
+    setItem.mockRestore();
+
+    expect(takeHeldFollowUps("s1")).toEqual(["first", "second"]);
+    expect(takeHeldFollowUps("s1")).toEqual([]);
   });
 
   it("ignores a corrupt entry instead of throwing", () => {

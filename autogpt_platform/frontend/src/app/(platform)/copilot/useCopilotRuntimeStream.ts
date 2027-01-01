@@ -104,8 +104,7 @@ export function useCopilotRuntimeStream({
   copilotModel,
 }: Args) {
   const queryClient = useQueryClient();
-  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
-  const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
+  const giveBackRefused = useCopilotUIStore((s) => s.giveBackRefused);
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   const [platformLimitFailure, setPlatformLimitFailure] =
     useState<ProviderFailure | null>(null);
@@ -168,20 +167,17 @@ export function useCopilotRuntimeStream({
       });
     // The backend refuses a turn over our cap (429), without a plan (402) or
     // while another reply holds the chat (409) before persisting its prompt:
-    // put it back in an empty composer, files included, and drop the bubble.
+    // hand it back to the composer, files included, and drop the bubble.
     function restoreUnsentSend() {
       const {
         lastSubmittedMessageText: text,
         lastSubmittedAttachments: files,
       } = coord;
       if (!text && files.length === 0) return;
-      if (kickoffExpertId) clearRecovery();
-      else if (isComposerEmpty()) {
-        if (text) setInitialPrompt(text);
-        returnAttachments(files);
-        clearRecovery();
-      }
+      clearRecovery();
       runtime?.dropUnsentUserRow();
+      if (!kickoffExpertId && sessionId)
+        giveBackRefused(sessionId, { text: text ?? "", attachments: files });
     }
     handleStreamError({
       error,
@@ -532,13 +528,6 @@ function viewOf(data: unknown): SessionView | null {
 
 function textOf(input: { parts: UIMessage["parts"] }) {
   return input.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
-}
-
-function isComposerEmpty() {
-  const composer = document.getElementById(
-    "chat-input",
-  ) as HTMLTextAreaElement | null;
-  return !composer || composer.value.length === 0;
 }
 
 function subscribeNothing() {
