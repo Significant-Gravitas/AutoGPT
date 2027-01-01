@@ -4,9 +4,9 @@ import { useSearchParams } from "next/navigation";
 import { OrganizationsOff } from "@/app/(platform)/components/OrganizationsOff/OrganizationsOff";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useAskForOrganizations } from "@/services/org-team/useAskForOrganizations";
+import { useOrganizationsAnswer } from "@/services/org-team/useOrganizationsAnswer";
 import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
 import { resolveTab, SPEND_TAB } from "./components/TeamOrgSettings/helpers";
@@ -14,15 +14,19 @@ import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
 
 export default function OrganizationSettingsPage() {
-  const { enabled, ready, answered } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
-  if (!ready) return <OrganizationSettingsSkeleton />;
-  if (enabled) return <OrganizationSettingsGate />;
-  // Not knowing is not off: only the server's own answer says so.
-  return answered ? (
-    <OrganizationsOff page="settings" />
-  ) : (
-    <OrganizationsError />
-  );
+  const organizations = useOrganizationsAnswer();
+  switch (organizations) {
+    case "loading":
+      return <OrganizationSettingsSkeleton />;
+    case "on":
+      return <OrganizationSettingsGate />;
+    case "off":
+      return <OrganizationsOff page="settings" />;
+    case "failed":
+      return <OrganizationsError />;
+    default:
+      return organizations satisfies never;
+  }
 }
 
 function OrganizationSettingsGate() {

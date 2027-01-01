@@ -124,7 +124,7 @@ describe.each(PAGES)(
       ).toBeDefined();
       expect(
         screen.getByText(
-          /ask them to invite you\. An invitation switches organizations on for you\.$/,
+          /If a colleague sent you the link, ask them to invite you to their(s| organization)\.$/,
         ),
       ).toBeDefined();
       expect(
@@ -262,6 +262,34 @@ describe("Not you? Sign out", () => {
     );
     expect(logOut).toHaveBeenCalledOnce();
   });
+
+  it.each(PAGES)(
+    "reports no failure on $address while the sign-in page is on its way",
+    async ({ Page }) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({
+        advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+      });
+      useAuthStore.setState({
+        logOut: async () => {
+          getQueryClient().clear();
+          useAuthStore.setState({ user: null, hasLoadedUser: false });
+        },
+      });
+      open(Page);
+      const signOut = await screen.findByRole("button", {
+        name: "Not you? Sign out",
+      });
+      // Longer than a page waits for the flags.
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      onAddress();
+      await user.click(signOut);
+
+      await waitFor(() => expect(window.location.href).toMatch(/^\/login/));
+      expect(screen.queryByText(NOT_LOADED)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
+    },
+  );
 
   it("stays, and says so, when the sign-out doesn't reach the server", async () => {
     useAuthStore.setState({ logOut: () => Promise.reject(new Error("down")) });

@@ -1,8 +1,8 @@
 "use client";
 
 import { usePlaceNow } from "@/components/layout/Navbar/components/OrganizationSwitcher/usePlaceNow";
-import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
+import { useOrganizationsAnswer } from "@/services/org-team/useOrganizationsAnswer";
 
 /**
  * What the team pages show: a company organization's teams, or in the
@@ -12,7 +12,7 @@ import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
  * it answers.
  */
 export function useTeamPagesGate() {
-  const { enabled, ready, answered } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
+  const organizations = useOrganizationsAnswer();
   const place = usePlaceNow();
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
   const orgID = useOrgTeamStore((state) => state.activeOrgID);
@@ -21,9 +21,7 @@ export function useTeamPagesGate() {
       state.orgs.find((org) => org.id === state.activeOrgID)?.name ?? "",
   );
 
-  if (!ready) return { status: "loading" } as const;
-  // Not knowing is not off: only the server's own answer closes these pages.
-  if (!enabled) return { status: answered ? "off" : "failed" } as const;
+  if (organizations !== "on") return { status: organizations } as const;
   if (place !== "organization") return { status: place } as const;
   if (!isTeamOrg || !orgID) return { status: "hidden" } as const;
   return { status: "shown", orgID, orgName } as const;
