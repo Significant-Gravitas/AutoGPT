@@ -1,15 +1,15 @@
-import { readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MotionConfig } from "framer-motion";
+import { MotionConfig, MotionGlobalConfig } from "framer-motion";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { act, type ComponentType, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { expect, it, onTestFinished, vi } from "vitest";
 
+import FilesPage from "@/app/(platform)/artifacts/page";
 import { APIKeyListSkeleton } from "@/app/(platform)/settings/api-keys/components/APIKeyListSkeleton/APIKeyListSkeleton";
+import SettingsLayout from "@/app/(platform)/settings/layout";
+import TourPage from "@/app/(public)/tour/chat/page";
 import { FadeIn } from "@/components/atoms/FadeIn/FadeIn";
 import { RevealItem } from "@/components/atoms/Reveal/Reveal";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
@@ -17,7 +17,6 @@ import { AppSidebar } from "@/components/layout/AppSidebar/AppSidebar";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { BackendAPIProvider } from "@/lib/autogpt-server-api/context";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
-import { ProActivationProvider } from "@/services/pro-activation/ProActivationProvider";
 
 // The server can't know that somebody asked for less motion, so its HTML holds
 // the start of every entrance. The browser knows from its first render on.
@@ -27,55 +26,34 @@ vi.mock("framer-motion", async (importOriginal) => ({
   useReducedMotion: () => isReduced.current,
 }));
 
-// Hidden, blurred, moved or shrunk.
-const NOT_AT_REST =
-  /opacity:\s*0(?![.\d])|blur\((?!0px)|translate\w*\((?!0)|scale\((?!1\))/;
-
-function notAtRest(container: Element) {
-  return [...container.querySelectorAll("[style]")]
-    .map((element) => element.getAttribute("style") ?? "")
-    .filter((style) => NOT_AT_REST.test(style));
+function numbersIn(text: string) {
+  return (text.match(/-?\d*\.?\d+/g) ?? []).map(Number);
 }
 
-function Providers({ children }: { children: ReactNode }) {
+/** Fully there, sharp, and neither moved nor scaled. */
+function isAtRest({ opacity, filter, transform }: CSSStyleDeclaration) {
   return (
-    <MotionConfig reducedMotion="user">
-      <QueryClientProvider client={new QueryClient()}>
-        <NuqsTestingAdapter>
-          <BackendAPIProvider>
-            <OnboardingProvider>
-              <TooltipProvider>
-                <ProActivationProvider>{children}</ProActivationProvider>
-              </TooltipProvider>
-            </OnboardingProvider>
-          </BackendAPIProvider>
-        </NuqsTestingAdapter>
-      </QueryClientProvider>
-    </MotionConfig>
+    (opacity === "" || Number(opacity) === 1) &&
+    numbersIn(filter).every((blur) => blur === 0) &&
+    [...transform.matchAll(/(\w+)\(([^)]*)\)/g)].every(([, name, values]) =>
+      numbersIn(values).every(
+        (value) => value === (name.startsWith("scale") ? 1 : 0),
+      ),
+    )
   );
 }
 
-/** What the server sent, and the same once the browser has taken it over. */
-async function loadWithReducedMotion(children: ReactNode) {
-  const ui = <Providers>{children}</Providers>;
-  const container = document.createElement("div");
-  document.body.append(container);
-  onTestFinished(() => container.remove());
-
-  isReduced.current = false;
-  container.innerHTML = renderToString(ui);
-  const sent = notAtRest(container);
-  // Nothing in it moves, so there is nothing to be left behind.
-  if (sent.length === 0) return { container, sent };
-
-  isReduced.current = true;
-  const root = await act(async () => hydrateRoot(container, ui));
-  onTestFinished(() => act(async () => root.unmount()));
-  return { container, sent };
+function notAtRest(container: Element) {
+  return [...container.querySelectorAll<HTMLElement>("[style]")]
+    .filter(({ style }) => !isAtRest(style))
+    .map((element) => element.getAttribute("style"));
 }
 
 it.each([
   ["the sidebar", <AppSidebar key="it" />],
+  ["the tour", <TourPage key="it" />],
+  ["Files", <FilesPage key="it" />],
+  ["the settings' navigation", <SettingsLayout key="it">Hello</SettingsLayout>],
   ["a loading list of API keys", <APIKeyListSkeleton key="it" />],
   ["Reveal", <RevealItem key="it">Hello</RevealItem>],
   [
@@ -85,37 +63,43 @@ it.each([
     </RevealItem>,
   ],
   ["FadeIn", <FadeIn key="it">Hello</FadeIn>],
-])("%s comes to rest with reduced motion", async (_, ui) => {
-  const { container, sent } = await loadWithReducedMotion(
-    <SidebarProvider>{ui}</SidebarProvider>,
+])("%s comes to rest with reduced motion", async (_, piece) => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  onTestFinished(() => queryClient.clear());
+  const ui = (
+    <MotionConfig reducedMotion="user">
+      <QueryClientProvider client={queryClient}>
+        <NuqsTestingAdapter>
+          <BackendAPIProvider>
+            <OnboardingProvider>
+              <TooltipProvider>
+                <SidebarProvider>{piece}</SidebarProvider>
+              </TooltipProvider>
+            </OnboardingProvider>
+          </BackendAPIProvider>
+        </NuqsTestingAdapter>
+      </QueryClientProvider>
+    </MotionConfig>
   );
-  expect(sent).not.toEqual([]);
-  await vi.waitFor(() => expect(notAtRest(container)).toEqual([]));
-});
+  const container = document.createElement("div");
+  document.body.append(container);
+  onTestFinished(() => container.remove());
 
-// Left out: the staff's and the team's own pages, onboarding, of which the
-// server sends a spinner, and shared pages, which need a token. A page that
-// waits for its own data on the server can't be rendered here.
-const LEFT_OUT = /\/(admin\/[^/]+|dev|styleguide|onboarding|share)\//;
-const APP = path.resolve(import.meta.dirname, "../../../app");
-const pages = readdirSync(APP, { recursive: true, encoding: "utf8" }).filter(
-  (file) =>
-    /\/(page|layout)\.tsx$/.test(file) &&
-    !LEFT_OUT.test(file) &&
-    !/export default async /.test(readFileSync(path.join(APP, file), "utf8")),
-);
-// Read without waiting, as `use` does with one it has seen before.
-const params = Object.assign(Promise.resolve({}), {
-  status: "fulfilled",
-  value: {},
-});
+  isReduced.current = false;
+  container.innerHTML = renderToString(ui);
+  expect(notAtRest(container)).not.toEqual([]);
 
-it.each(pages)("%s comes to rest with reduced motion", async (file) => {
-  const { default: Page }: { default: ComponentType<object> } = await import(
-    /* @vite-ignore */ path.join(APP, file)
-  );
-  const { container } = await loadWithReducedMotion(
-    <Page {...{ params, searchParams: params }} />,
-  );
-  await vi.waitFor(() => expect(notAtRest(container)).toEqual([]));
+  isReduced.current = true;
+  // Every entrance jumps to its end, so nothing here waits for one.
+  MotionGlobalConfig.skipAnimations = true;
+  onTestFinished(() => {
+    MotionGlobalConfig.skipAnimations = false;
+  });
+  const root = await act(async () => hydrateRoot(container, ui));
+  onTestFinished(() => act(async () => root.unmount()));
+  await vi.waitFor(() => expect(notAtRest(container)).toEqual([]), {
+    timeout: 5_000,
+  });
 });

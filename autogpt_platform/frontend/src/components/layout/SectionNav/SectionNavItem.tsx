@@ -72,23 +72,17 @@ function NavItemContent({
 export function SectionNavItem({ item, isActive }: Props) {
   const reduceMotion = useReducedMotion();
 
+  const show = {
+    opacity: 1,
+    x: 0,
+    transition: { duration: duration.base, ease: ease.out },
+  };
   const variants: Variants = reduceMotion
     ? {
         hidden: { opacity: 0 },
-        // `x` too: the server's HTML stands at the offset (see `fadeOnly`).
-        show: { opacity: 1, x: 0, transition: { duration: duration.fast } },
+        show: { ...show, transition: { duration: duration.fast } },
       }
-    : {
-        hidden: { opacity: 0, x: -6 },
-        show: {
-          opacity: 1,
-          x: 0,
-          transition: {
-            duration: duration.base,
-            ease: ease.out,
-          },
-        },
-      };
+    : { hidden: { opacity: 0, x: -6 }, show };
 
   return (
     <motion.div variants={variants} className="w-full">
