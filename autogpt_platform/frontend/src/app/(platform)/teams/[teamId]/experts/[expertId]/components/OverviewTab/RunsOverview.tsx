@@ -31,7 +31,7 @@ export function RunsTile({ expert, onOpenTab }: Props) {
       label="Runs this week"
       icon={PlayIcon}
       value={week?.runs ?? null}
-      detail={week ? describeWeek(week) : isError ? "Unavailable" : undefined}
+      detail={week ? describeWeek(week) : isError ? "Couldn't load" : undefined}
       isLoading={!week && !isError}
       onOpen={() => onOpenTab("runs")}
     />

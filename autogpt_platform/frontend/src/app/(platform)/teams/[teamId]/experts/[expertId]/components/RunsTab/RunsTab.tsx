@@ -39,9 +39,13 @@ export function RunsTab({ expert, team }: Props) {
   useEffect(() => {
     if (!open || !isPressedRef.current) return;
     isPressedRef.current = false;
-    ref.current
-      ?.closest("main")
-      ?.querySelector('[role="tablist"]')
+    const tab = ref.current
+      ?.closest('[role="tabpanel"]')
+      ?.getAttribute("aria-labelledby");
+    if (!tab) return;
+    document
+      .getElementById(tab)
+      ?.closest('[role="tablist"]')
       ?.scrollIntoView?.({ block: "start" });
   }, [open]);
 

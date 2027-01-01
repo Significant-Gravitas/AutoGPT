@@ -362,7 +362,7 @@ describe("The Runs tab of a team's expert", () => {
   it.each([
     [{ runs: 0, did_not_run: 0 }, "Runs this week0None yet"],
     [{ runs: 4, did_not_run: 0 }, "Runs this week4All ran"],
-    [null, "Runs this week—Unavailable"],
+    [null, "Runs this week—Couldn't load"],
   ])("says of a week with %o: %s", async (count, words) => {
     server.use(
       http.get(`${EXPERT_URL}/runs/count`, () =>
