@@ -20,6 +20,9 @@ import {
   getGetV2ListPresetsMockHandler,
   getGetV2ListPresetsMockHandler422,
 } from "@/app/api/__generated__/endpoints/presets/presets.msw";
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { BackendAPIProvider } from "@/lib/autogpt-server-api/context";
@@ -190,6 +193,52 @@ function singlePresetListHandler(
       page_size: PRESETS_PAGE_SIZE,
     },
   });
+}
+
+const SCHEDULE: GraphExecutionJobInfo = {
+  id: "schedule-1",
+  name: "Every Monday",
+  user_id: "user-1",
+  graph_id: TRIGGER_GRAPH_ID,
+  graph_version: 1,
+  cron: "0 9 * * 1",
+  timezone: "UTC",
+  next_run_time: "2027-01-11T09:00:00Z",
+  input_data: {},
+  input_credentials: {},
+};
+
+/** The words of a line that has a link behind them. */
+function says(words: string) {
+  return (_: string, element: Element | null) =>
+    element?.tagName === "P" && !!element.textContent?.startsWith(words);
+}
+
+/** Acme's trigger workflow, with Acme's plan in this state. */
+function openTrigger(
+  state: OrgPlanResponse["state"],
+  schedules: GraphExecutionJobInfo[],
+) {
+  openCompany();
+  servePlan(state);
+  server.use(
+    ...baseHandlers({ organization_id: "org-acme", team_id: null }),
+    emptyPresetsHandler,
+    getGetV1ListExecutionSchedulesForAGraphMockHandler(schedules),
+    getGetV2ListTriggerAgentsMockHandler([
+      getGetV2GetLibraryAgentResponseMock({
+        id: TRIGGER_ID,
+        graph_id: TRIGGER_GRAPH_ID,
+        graph_version: 1,
+        name: "New mail",
+      }),
+    ]),
+    getGetV2ListOrganizationMembersMockHandler([]),
+  );
+  renderWithInitialParams(
+    <NewAgentLibraryView />,
+    `activeTab=triggers&activeItem=${TRIGGER_ID}`,
+  );
 }
 
 describe("Library agent view — trigger agents", () => {
@@ -666,30 +715,50 @@ describe("Library agent view — trigger agents", () => {
     await screen.findByText("Selected via type-hinted URL");
   });
 
-  test("the detail view says why a trigger workflow waits once the plan ended", async () => {
-    openCompany();
-    servePlan("ended");
-    const triggerAgent = getGetV2GetLibraryAgentResponseMock({
-      id: TRIGGER_ID,
-      graph_id: TRIGGER_GRAPH_ID,
-      name: "New mail",
-    });
-    server.use(
-      ...baseHandlers({ organization_id: "org-acme", team_id: null }),
-      emptyPresetsHandler,
-      emptySchedulesHandler,
-      getGetV2ListTriggerAgentsMockHandler([triggerAgent]),
-    );
-    renderWithInitialParams(
-      <NewAgentLibraryView />,
-      `activeTab=triggers&activeItem=${TRIGGER_ID}`,
-    );
+  test.each([
+    [
+      "ended",
+      "Paused because Acme's plan ended on Dec 20. It runs again by itself once the plan is renewed.",
+      "Paused until the plan is renewed",
+    ],
+    [
+      "canceled",
+      "Acme's plan was canceled. Chats and workflows start again with a new plan.",
+      "Paused until Acme has a plan",
+    ],
+    [
+      "none",
+      "Acme has no plan yet. Chats and workflows start when it has one.",
+      "Paused until Acme has a plan",
+    ],
+  ] as const)(
+    "a trigger workflow's schedule promises no run while the plan is %s",
+    async (state, line, nextRun) => {
+      openTrigger(state, [SCHEDULE]);
 
+      expect(await screen.findByText(nextRun)).toBeDefined();
+      expect(await screen.findAllByText(says(line))).toHaveLength(1);
+      expect(screen.queryByText(/January 11, 2027/)).toBeNull();
+    },
+  );
+
+  test("a trigger workflow's schedule names its next run while the plan runs", async () => {
+    openTrigger("active", [SCHEDULE]);
+
+    expect(await screen.findByText(/January 11, 2027/)).toBeDefined();
+    expect(screen.queryByText(/^Paused/)).toBeNull();
+  });
+
+  test("a trigger workflow without a schedule has the page's line", async () => {
+    openTrigger("ended", []);
+
+    await screen.findByText(/no schedule configured/i);
     expect(
-      await screen.findByText(/^Trigger workflows run on a schedule/),
-    ).toBeDefined();
-    expect(
-      await screen.findAllByText(/^Acme's plan ended on Dec 20/),
+      await screen.findAllByText(
+        says(
+          "Acme's plan ended on Dec 20. It's read-only for now, and everything is saved.",
+        ),
+      ),
     ).toHaveLength(1);
   });
 
