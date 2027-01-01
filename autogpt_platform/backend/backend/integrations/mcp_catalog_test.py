@@ -82,7 +82,6 @@ def test_posthog_catalog_entry_uses_hosted_authentication():
     )
 
 
-
 def test_traxy_catalog_entry_uses_hosted_oauth():
     entry = get_mcp_catalog_entry_for_url("https://api.traxy.ai/api/v1/mcp")
 
@@ -605,7 +604,8 @@ def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
 @pytest.mark.parametrize(
     "name, url",
     [
-        # Both Avalara servers are on one host, so only the path tells them apart.
+        # Avalara's servers are on one host, so only the path tells them apart.
+        ("mcp_avalara", "https://mcp.avalara.com/mcp-gateway"),
         ("mcp_avalara_avatax", "https://mcp.avalara.com/avatax"),
         ("mcp_avalara_exemption_certificates", "https://mcp.avalara.com/ecm"),
         ("mcp_bigcommerce", "https://api.bigcommerce.com/mcp"),
@@ -959,6 +959,7 @@ def test_a_regional_service_asks_for_its_region(name, regions):
         ("mcp_doorloop", "https://app.doorloop.com/mcp"),
         ("mcp_egnyte", "https://mcp-server.egnyte.com/mcp"),
         ("mcp_greenhouse", "https://mcp.greenhouse.io/mcp"),
+        ("mcp_handoff", "https://api.handoff.ai/core/api/v2/mcp"),
         ("mcp_properly", "https://platform.getproperly.com/mcp"),
         # The address TeamViewer's own help page gives.
         ("mcp_teamviewer", "https://tvone-mcp.azurewebsites.net/mcp"),
@@ -1612,6 +1613,21 @@ set_number_properties start_typing stop_call stop_typing update_message update_p
 update_webhook wait_for_event
 """.split()
 
+# The AvaTax tools of https://developer.avalara.com/mcp-servers/avatax/, with the
+# prefix Avalara's MCP page gives gateway tools ("avatax__calculate_tax"), on
+# 2027-01-01. Other products' prefixes aren't published.
+AVALARA_GATEWAY_PUBLISHED_TOOLS = """
+avatax__calculate_tax avatax__create_nexus avatax__get_companies avatax__get_nexus
+avatax__get_nexus_definitions avatax__get_tax_code_definitions
+avatax__get_tax_code_recommendations avatax__get_transaction avatax__get_transactions
+avatax__refund_transaction avatax__validate_address avatax__void_transaction
+""".split()
+
+# The tools https://www.handoff.ai/setup.md names, on 2027-01-01.
+HANDOFF_PUBLISHED_TOOLS = """
+create_construction_estimate create_project get_estimate update_project
+""".split()
+
 
 @pytest.mark.parametrize(
     "name, published",
@@ -1627,6 +1643,8 @@ update_webhook wait_for_event
         ("mcp_ignition", IGNITION_PUBLISHED_TOOLS),
         ("mcp_activecampaign", ACTIVECAMPAIGN_PUBLISHED_TOOLS),
         ("mcp_albi", ALBI_PUBLISHED_TOOLS),
+        ("mcp_avalara", AVALARA_GATEWAY_PUBLISHED_TOOLS),
+        ("mcp_handoff", HANDOFF_PUBLISHED_TOOLS),
     ],
 )
 def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, published):
@@ -1639,6 +1657,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_7shifts",
     "mcp_activecampaign",
     "mcp_albi",
+    "mcp_avalara",
     "mcp_avalara_avatax",
     "mcp_avalara_exemption_certificates",
     "mcp_bigcommerce",
@@ -1672,6 +1691,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_gorilladesk",
     "mcp_greenhouse",
     "mcp_gorgias",
+    "mcp_handoff",
     "mcp_harvest",
     "mcp_highergov",
     "mcp_helium_10",
