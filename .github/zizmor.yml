@@ -29,19 +29,19 @@ rules:
       # fixed command with no expressions, so there is nothing to analyse.
       - platform-installer-ci.yml
 
+  self-repository:
+    # This rule asks for `$/.github/actions/...`. For that, the runner downloads
+    # the whole repository before the job starts, about 20 s per job. Use
+    # `./.github/actions/...` where the job has checked out the workflow's own
+    # commit. Where it checks out another one, only `$/` gets the right action.
+    disable: true
+
   # Classic only below this line.
 
   obfuscation:
     ignore:
       # Classic
       - classic-autogpt-docker-cache-clean.yml
-
-  self-repository:
-    ignore:
-      # Classic
-      - classic-autogpt-ci.yml
-      - classic-autogpt-docker-ci.yml
-      - classic-forge-ci.yml
 
   template-injection:
     ignore:

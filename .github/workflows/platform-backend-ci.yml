@@ -93,7 +93,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python and the dependencies
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
 
       - name: Run Linters
         run: uv run lint --skip-pyright
@@ -127,7 +127,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python and the dependencies
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
         with:
           project: autogpt_platform/autogpt_libs
 
@@ -170,12 +170,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python and the dependencies
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Generate Prisma Client
-        uses: $/.github/actions/generate-prisma-client
+        uses: ./.github/actions/generate-prisma-client
 
       - name: Run Pyright
         run: uv run pyright --pythonversion ${{ matrix.python-version }}
@@ -208,10 +208,10 @@ jobs:
 
       - name: Set up Python and the dependencies
         timeout-minutes: 10
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
 
       - name: Generate Prisma Client
-        uses: $/.github/actions/generate-prisma-client
+        uses: ./.github/actions/generate-prisma-client
 
       - name: Run source checks
         run: >-
@@ -577,12 +577,12 @@ jobs:
       - name: Set up Python and the dependencies
         # A stuck download fails here, not at the job's limit with no test run.
         timeout-minutes: 10
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Generate Prisma Client
-        uses: $/.github/actions/generate-prisma-client
+        uses: ./.github/actions/generate-prisma-client
 
       - name: Cache tokenizer files
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

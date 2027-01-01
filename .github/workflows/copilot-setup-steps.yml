@@ -39,7 +39,7 @@ jobs:
 
       # Backend Python setup (mirrors platform-backend-ci.yml)
       - name: Set up Python and the dependencies
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
         with:
           python-version: "3.11"
 
