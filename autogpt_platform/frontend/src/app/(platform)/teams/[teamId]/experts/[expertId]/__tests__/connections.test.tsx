@@ -65,6 +65,8 @@ interface Served {
   connections?: SharedCredentialMeta[];
   /** The ids of the ones Maria uses. */
   uses?: string[];
+  /** What the expert's own answer says it uses, where that is behind. */
+  providersSaid?: string[];
   tab?: string;
 }
 
@@ -74,6 +76,7 @@ function openPage({
   workflows = [],
   connections = [ofDesign(GOOGLE), ofDesign(STRIPE), SLACK],
   uses = [GOOGLE.id],
+  providersSaid,
   tab = "",
 }: Served = {}) {
   const given: string[] = [];
@@ -91,7 +94,7 @@ function openPage({
       .map(({ provider }) => provider);
   serveExpert(permissions, () => ({
     workflows,
-    connected_providers: providers(),
+    connected_providers: providersSaid ?? providers(),
   }));
   server.use(
     http.get("*/api/integrations/shared-credentials", () =>
@@ -209,16 +212,25 @@ describe("What a team's expert works with, on its Overview", () => {
     ).toBeDefined();
   });
 
-  it("says when the connections can't be read", async () => {
+  it("says when the connections can't be read, and reads them again on request", async () => {
+    let isDown = true;
     openPage();
     server.use(
       http.get("*/api/integrations/shared-credentials", () =>
-        HttpResponse.json({ detail: "no" }, { status: 400 }),
+        isDown
+          ? HttpResponse.json({ detail: "no" }, { status: 400 })
+          : HttpResponse.json([ofDesign(GOOGLE)]),
       ),
     );
 
     expect(
       await screen.findByText("Couldn't load Maria's connections."),
+    ).toBeDefined();
+
+    isDown = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("button", { name: /^Google\s*Design's$/ }),
     ).toBeDefined();
   });
 });
@@ -234,6 +246,19 @@ describe("The Workflows tab", () => {
     const needs = await list.findByText("Needs Webflow");
     expect(list.queryByText("Needs Google")).toBeNull();
     expect(needs.parentElement?.querySelector("svg")).not.toBeNull();
+  });
+
+  it("goes by the connections themselves where the expert's answer is behind", async () => {
+    openPage({
+      workflows: [workflow("Audit", "google"), workflow("Refunds", "stripe")],
+      uses: [STRIPE.id],
+      providersSaid: ["google"],
+      tab: "?tab=workflows",
+    });
+
+    const list = await region("Workflows");
+    expect(await list.findByText("Needs Google")).toBeDefined();
+    expect(list.queryByText("Needs Stripe")).toBeNull();
   });
 
   it("says it to a member without the warning sign", async () => {
@@ -252,7 +277,9 @@ describe("The Connections tab", () => {
   it("switches one on and off for the expert at once", async () => {
     const given = openPage({ tab: "?tab=connections" });
     const tab = await region("What Maria can use");
-    const stripe = await tab.findByRole("switch", { name: /can use Stripe/ });
+    const stripe = await tab.findByRole("switch", {
+      name: /^Maria can use Stripe, /,
+    });
     expect(stripe.getAttribute("aria-checked")).toBe("false");
 
     await userEvent.click(stripe);
@@ -273,7 +300,7 @@ describe("The Connections tab", () => {
 
     await userEvent.click(screen.getByRole("tab", { name: "Connections" }));
     await userEvent.click(
-      await screen.findByRole("switch", { name: /can use Stripe/ }),
+      await screen.findByRole("switch", { name: /^Maria can use Stripe, / }),
     );
     await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
     await waitFor(() => expect(screen.queryByText("Needs Stripe")).toBeNull());
@@ -286,7 +313,7 @@ describe("The Connections tab", () => {
     });
 
     const gap = await region("Webflow");
-    expect(gap.getByText("Maria needs it")).toBeDefined();
+    expect(await gap.findByText("Maria needs it")).toBeDefined();
   });
 
   it("lets a member read it, with nothing to press", async () => {
@@ -301,12 +328,12 @@ describe("The Connections tab", () => {
   });
 
   it("tells a member what waits while the plan has stopped", async () => {
+    servePlan("ended");
     openPage({
       permissions: MEMBER,
       workflows: [workflow("Publish", "webflow")],
       tab: "?tab=connections",
     });
-    servePlan("ended");
 
     const gap = await region("Webflow");
     expect(
@@ -316,12 +343,12 @@ describe("The Connections tab", () => {
   });
 
   it("sends a member to nobody for the first one while the plan has stopped", async () => {
+    servePlan("ended");
     openPage({
       permissions: MEMBER,
       connections: [],
       tab: "?tab=connections",
     });
-    servePlan("ended");
 
     const tab = await region("What Maria can use");
     expect(
@@ -348,10 +375,12 @@ describe("The Connections tab", () => {
       tab: "?tab=connections",
     });
     const list = await region("Design's");
-    expect(list.getByText("Maria needs it")).toBeDefined();
+    expect(await list.findByText("Maria needs it")).toBeDefined();
     expect(list.getAllByRole("listitem")).toHaveLength(10);
 
-    const used = list.getByRole("switch", { name: /p11@acme\.test/ });
+    const used = list.getByRole("switch", {
+      name: /^Maria can use Google, Signs in as p11@acme\.test/,
+    });
     await userEvent.click(used);
     await waitFor(() =>
       expect(used.getAttribute("aria-checked")).toBe("false"),
@@ -373,17 +402,18 @@ describe("The Connections tab", () => {
         now: new Date("2026-12-23T15:00:00Z"),
         toFake: ["Date"],
       });
-      openPage({ tab: "?tab=connections" });
       servePlan(state);
+      openPage({ tab: "?tab=connections" });
       const tab = await region("What Maria can use");
       const stripe = await tab.findByRole<HTMLButtonElement>("switch", {
-        name: /can use Stripe/,
+        name: /^Maria can use Stripe, /,
       });
 
       await waitFor(() => expect(stripe.disabled).toBe(true));
       expect(
-        tab.getByRole<HTMLButtonElement>("switch", { name: /can use Google/ })
-          .disabled,
+        tab.getByRole<HTMLButtonElement>("switch", {
+          name: /^Maria can use Google, /,
+        }).disabled,
       ).toBe(false);
       expect(
         tab.getByText(new RegExp(`It can't be turned back on ${until}$`)),

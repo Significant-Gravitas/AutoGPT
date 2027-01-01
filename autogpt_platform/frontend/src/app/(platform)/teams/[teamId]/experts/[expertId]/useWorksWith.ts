@@ -29,13 +29,16 @@ export function useWorksWith(expert: TeamExpert) {
     /** Null while they aren't known. */
     used,
     isError,
+    retry: connections.refetch,
     /** The names of what it waits for: services, and the parts of Google that no
      *  connection the expert uses allows. */
     needsOf: (workflow: ExpertWorkflowRef) => [
       ...namesOf(gapsIn([workflow], used ?? []).flatMap(({ parts }) => parts)),
       ...neededProviders({
         workflows: [workflow],
-        connected_providers: expert.connected_providers,
+        // The expert itself is read apart from them, and can be a moment behind.
+        connected_providers:
+          used?.map(({ provider }) => provider) ?? expert.connected_providers,
       }).map(serviceLabelFromIcon),
     ],
   };

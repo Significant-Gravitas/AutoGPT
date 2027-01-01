@@ -3,7 +3,6 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
-import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -14,6 +13,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
@@ -42,6 +42,11 @@ import {
 import { useExpertConnections } from "./useExpertConnections";
 
 const FIRST_SHOWN = 8;
+
+interface Group {
+  name: string;
+  connections: SharedCredentialMeta[];
+}
 
 interface Props {
   orgID: string;
@@ -100,7 +105,9 @@ export function ExpertConnections({
   const groups = [
     { name: `${startOfSentence}'s`, connections: ofTeam },
     { name: `${orgName}'s`, connections: ofOrg },
-  ].filter(({ connections }) => connections.length > 0);
+  ]
+    .filter(({ connections }) => connections.length > 0)
+    .map((group) => ({ ...group, shown: shownOf(group) }));
 
   return (
     <div className="flex flex-col gap-5">
@@ -183,7 +190,7 @@ export function ExpertConnections({
               ) : null}
             </NothingConnected>
           ) : null}
-          {groups.map(({ name, connections }) => (
+          {groups.map(({ name, connections, shown }) => (
             <section key={name} aria-label={name}>
               <Text
                 as="h3"
@@ -202,7 +209,7 @@ export function ExpertConnections({
                     : "-mx-3",
                 )}
               >
-                {shownOf(name, connections).map((connection) => (
+                {shown.map((connection) => (
                   <ConnectionRow
                     key={connection.id}
                     connection={connection}
@@ -233,7 +240,9 @@ export function ExpertConnections({
                               !choice.isUsed(connection))
                           }
                           onCheckedChange={(isOn) => {
-                            setPressed((ids) => [...ids, connection.id]);
+                            setPressed((ids) => [
+                              ...new Set([...ids, connection.id]),
+                            ]);
                             void choice.handleSwitch(connection, isOn);
                           }}
                         />
@@ -253,7 +262,7 @@ export function ExpertConnections({
                   </ConnectionRow>
                 ))}
               </ul>
-              {shownOf(name, connections).length < connections.length ? (
+              {shown.length < connections.length ? (
                 <Button
                   variant="link-quiet"
                   size="inline"
@@ -332,8 +341,8 @@ export function ExpertConnections({
   );
 
   // Eight at first, and what it uses or needs wherever it stands.
-  function shownOf(group: string, connections: SharedCredentialMeta[]) {
-    return whole.includes(group)
+  function shownOf({ name, connections }: Group) {
+    return whole.includes(name)
       ? connections
       : connections.filter(
           (connection, index) =>

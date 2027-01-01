@@ -19,6 +19,7 @@ import { server } from "@/mocks/mock-server";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { settled } from "../../__tests__/settled";
 import {
   MANAGES,
   READS,
@@ -406,18 +407,19 @@ describe("What a team's expert can use", () => {
   it("names nobody who could turn one on while the plan has stopped", async () => {
     signInAs(GRACE);
     servePlanStopped("none");
-    openTab(
-      {
-        permissions: READS,
-        experts: [{ ...QUINN, workflows: [workflow("Refunds", ["stripe"])] }],
-        uses: { [QUINN.id]: [] },
-      },
-      DESIGN,
-    );
+    serveTeam({ team: DESIGN });
+    serveTeamExperts({
+      permissions: READS,
+      experts: [{ ...QUINN, workflows: [workflow("Refunds", ["stripe"])] }],
+      connections: [STRIPE],
+      uses: { [QUINN.id]: [] },
+    });
+    const queryClient = renderExpertsTab();
+    const quinn = await row();
+    // Nobody is named before the plan and the members are there, either.
+    await settled(queryClient);
 
-    expect(
-      await (await row()).findByRole("button", { name: "Needs Stripe" }),
-    ).toBeDefined();
+    expect(quinn.getByRole("button", { name: "Needs Stripe" })).toBeDefined();
   });
 
   it("says no more than what is needed when it is several", async () => {

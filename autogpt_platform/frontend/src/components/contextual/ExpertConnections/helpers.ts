@@ -1,5 +1,5 @@
-import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";

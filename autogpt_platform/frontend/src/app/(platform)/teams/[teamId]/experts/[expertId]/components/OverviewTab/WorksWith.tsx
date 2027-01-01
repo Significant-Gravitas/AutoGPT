@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { OverviewCard } from "@/app/(platform)/experts/[expertId]/components/ExpertOverview/components/OverviewCard";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
@@ -29,7 +30,7 @@ interface Props {
 
 /** Its workflows, and the connections it may use: each opens on its tab. */
 export function WorksWith({ expert, orgName, teamName, onOpenTab }: Props) {
-  const { used, isError, needsOf } = useWorksWith(expert);
+  const { used, isError, retry, needsOf } = useWorksWith(expert);
   const { workflows } = expert;
   const openConnections = () => onOpenTab("connections");
 
@@ -73,9 +74,14 @@ export function WorksWith({ expert, orgName, teamName, onOpenTab }: Props) {
         ) : null}
       </ul>
       {used ? null : isError ? (
-        <Text variant="small" tone="muted">
-          Couldn&apos;t load {expert.name}&apos;s connections.
-        </Text>
+        <div role="alert" className="flex flex-wrap items-center gap-2">
+          <Text variant="small" tone="muted">
+            Couldn&apos;t load {expert.name}&apos;s connections.
+          </Text>
+          <Button variant="link" size="inline" onClick={retry}>
+            Try again
+          </Button>
+        </div>
       ) : (
         <Skeleton className="h-16 w-full rounded-lg" />
       )}
