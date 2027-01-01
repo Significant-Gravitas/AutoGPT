@@ -589,7 +589,8 @@ def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
 @pytest.mark.parametrize(
     "name, url",
     [
-        # Both Avalara servers are on one host, so only the path tells them apart.
+        # Avalara's servers are on one host, so only the path tells them apart.
+        ("mcp_avalara", "https://mcp.avalara.com/mcp-gateway"),
         ("mcp_avalara_avatax", "https://mcp.avalara.com/avatax"),
         ("mcp_avalara_exemption_certificates", "https://mcp.avalara.com/ecm"),
         ("mcp_bigcommerce", "https://api.bigcommerce.com/mcp"),
@@ -863,6 +864,7 @@ def test_a_regional_service_asks_for_its_region(name, regions):
         ("mcp_doorloop", "https://app.doorloop.com/mcp"),
         ("mcp_egnyte", "https://mcp-server.egnyte.com/mcp"),
         ("mcp_greenhouse", "https://mcp.greenhouse.io/mcp"),
+        ("mcp_handoff", "https://api.handoff.ai/core/api/v2/mcp"),
         ("mcp_properly", "https://platform.getproperly.com/mcp"),
         # The address TeamViewer's own help page gives.
         ("mcp_teamviewer", "https://tvone-mcp.azurewebsites.net/mcp"),
