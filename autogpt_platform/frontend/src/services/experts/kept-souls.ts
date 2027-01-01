@@ -121,8 +121,9 @@ function without(sent: SoulState["sent"], saveID: number) {
   return sent.filter((save) => save.saveID !== saveID);
 }
 
-// The server has a text without the spaces around it. In an open panel the one
-// just typed stays, since a word may follow.
+// Exactly while it is typed in an open panel, where a word may follow the space.
+// Trimmed once it was sent or the panel is closed, as the server saves it
+// without the spaces around it.
 function settle(state: SoulState): SoulState {
   const { saved, typed, sent, isOrderUnknown, panels } = state;
   if (!saved || sent.length > 0 || isOrderUnknown) return state;

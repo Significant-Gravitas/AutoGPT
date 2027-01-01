@@ -31,7 +31,8 @@ export function useIsSoulWaiting(expertID: string | null) {
 }
 
 /** Experts as the server had them `at` that time. Whatever reads some says so,
- *  and the newest counts. */
+ *  and the newest counts. So every query that feeds this has to be given up in
+ *  the form's `dropReads`, or what it brings from before a save counts as newer. */
 export function useReadSouls(experts: Expert[], at: number) {
   const keyOf = useSoulKey();
   // After every render on purpose: an answer that is known changes nothing.

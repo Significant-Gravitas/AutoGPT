@@ -1,7 +1,12 @@
 import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import { getGetTeamExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import { server } from "@/mocks/mock-server";
-import { forgetKeptSouls } from "@/services/experts/kept-souls";
+import {
+  forgetKeptSouls,
+  getSoul,
+  soulKey,
+} from "@/services/experts/kept-souls";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -181,8 +186,10 @@ test("isn't undone by a read that was sent before the save", async () => {
   );
   const { isAsked, answer } = holdSave(200);
   const { result, queryClient } = renderSoul();
-  const heldRead = queryClient.getQueryCache().getAll()[0].promise;
-  expect(heldRead).toBeInstanceOf(Promise);
+  const held = {
+    queryKey: getGetTeamExpertQueryKey("org-acme", "design", "maria"),
+  };
+  expect(queryClient.isFetching(held)).toBe(1);
   act(() => result.current.updateField("voice_preferences", "Crisp."));
   let saving = Promise.resolve();
   act(() => {
@@ -191,13 +198,13 @@ test("isn't undone by a read that was sent before the save", async () => {
   await isAsked;
   act(() => result.current.updateField("voice_preferences", "Friendly."));
   answer();
-  await act(() => saving);
+  // Only once the save is known: a read that lands before it changes nothing.
+  await waitFor(() =>
+    expect(getSoul(soulKey(null, "maria")).sent).toHaveLength(0),
+  );
   arrive();
-  // It is over once it was given up or its answer is in, and shown a tick later.
-  await act(async () => {
-    await heldRead?.catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await act(() => saving);
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
   expect(reads).toBe(2);
   expect(result.current.soul.voice_preferences).toBe("Friendly.");

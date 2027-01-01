@@ -240,8 +240,8 @@ describe("a Soul's text, in every order of up to six events", () => {
   // The promise in plain words, without the store's own state: what was typed
   // last stands there until the person cancels, or until the server has it and
   // no save is on its way. The server saves it without the spaces around it,
-  // which counts as having it once the person has sent it like that. After two
-  // saves at once only a read tells what the server has.
+  // which counts as having it once the person has sent it like that or closed
+  // the panel. After two saves at once only a read tells what the server has.
   const STEPS = [
     "type B",
     "type B ",
@@ -252,6 +252,8 @@ describe("a Soul's text, in every order of up to six events", () => {
     "saved",
     "refused",
     "cancel",
+    "close",
+    "open",
   ];
 
   function promise(story: string[]) {
@@ -259,6 +261,7 @@ describe("a Soul's text, in every order of up to six events", () => {
     let typed: string | null = null;
     let isSent = false;
     let isUnclear = false;
+    let isOpen = true;
     const sent: string[] = [];
     for (const step of story) {
       const [what] = step.split(" ");
@@ -279,7 +282,10 @@ describe("a Soul's text, in every order of up to six events", () => {
       if (what === "saved") server = sent.shift()?.trim() ?? server;
       if (what === "refused") sent.shift();
       if (what === "cancel") typed = null;
-      const isThere = typed === server || (isSent && typed?.trim() === server);
+      if (what === "close") isOpen = false;
+      if (what === "open") isOpen = true;
+      const isThere =
+        typed === server || ((isSent || !isOpen) && typed?.trim() === server);
       if (sent.length === 0 && !isUnclear && isThere) typed = null;
     }
     return { shows: typed ?? server, waits: typed !== null };
@@ -288,7 +294,7 @@ describe("a Soul's text, in every order of up to six events", () => {
   it("loses nothing and hides nothing", () => {
     const broken: string[] = [];
     let count = 0;
-    function go(story: string[], pending: number) {
+    function go(story: string[], pending: number, isOpen: boolean) {
       count += 1;
       const { shows, waits } = run(story);
       const promised = promise(story);
@@ -299,12 +305,16 @@ describe("a Soul's text, in every order of up to six events", () => {
       for (const step of STEPS) {
         const isAnswer = step === "saved" || step === "refused";
         if (isAnswer && pending === 0) continue;
+        // The same panel: open, closed, and open again.
+        if (step === (isOpen ? "open" : "close")) continue;
         const change = step === "send" ? 1 : isAnswer ? -1 : 0;
-        go([...story, step], pending + change);
+        const isOpenNext = step === "open" || (isOpen && step !== "close");
+        go([...story, step], pending + change, isOpenNext);
       }
     }
-    go([], 0);
+    go([], 0, true);
     expect(broken).toEqual([]);
     expect(count).toBeGreaterThan(50_000);
-  });
+    // Three seconds of counting, more on a busy machine.
+  }, 60_000);
 });
