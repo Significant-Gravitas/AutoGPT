@@ -444,13 +444,28 @@
     }
   },
   {
+    "name": "mcp_avalara",
+    "display_name": "Avalara",
+    "description": "Work with every Avalara product your account has through one connection: sales tax, returns, e-invoicing, exemption certificates, cross-border duties, product classification, tax registrations and business licenses.",
+    "mcp_server": {
+      "server_url": "https://mcp.avalara.com/mcp-gateway",
+      "documentation_url": "https://developer.avalara.com/mcp-servers/mcp-gateway/",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Otto gets the tools for the products your account has, and your Avalara role decides what it can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and asking for an exemption certificate emails your customer. If you already connected Avalara AvaTax or Avalara Exemption Certificates, keep those connections until you've moved your workflows, and the tools selected in them, to this one. Saved workflows don't switch over by themselves.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "avalara"
+    }
+  },
+  {
     "name": "mcp_avalara_avatax",
     "display_name": "Avalara AvaTax",
     "description": "Calculate sales tax, look up, refund or void recorded sales, check where you need to collect tax, and validate addresses in AvaTax.",
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/avatax",
       "documentation_url": "https://developer.avalara.com/mcp-servers/avatax/",
-      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there.",
+      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products. If you already use this one, keep it connected until you've moved your workflows, and the tools selected in them, to Avalara.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -469,7 +484,7 @@
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/ecm",
       "documentation_url": "https://developer.avalara.com/mcp-servers/exemption-certificate-management/",
-      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer.",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products. If you already use this one, keep it connected until you've moved your workflows, and the tools selected in them, to Avalara.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -1588,6 +1603,21 @@
         "oauth"
       ],
       "icon_id": "greenhouse"
+    }
+  },
+  {
+    "name": "mcp_handoff",
+    "display_name": "Handoff",
+    "description": "Create construction projects, itemized estimates, change orders, proposals and invoices in Handoff, and log payments.",
+    "mcp_server": {
+      "server_url": "https://api.handoff.ai/core/api/v2/mcp",
+      "documentation_url": "https://help.handoff.ai/en/articles/16414728-how-to-connect-your-ai-assistant-to-handoff-mcp",
+      "setup_instructions": "Sign in with your Handoff account and approve access. You need the Pro or Scale plan, or the 7-day trial, and permission to edit your organization's settings in Handoff. Otto works on your real records with your Handoff permissions: proposals and invoices it sends reach your clients by email or text, and a sent proposal can't be unsent.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "handoff"
     }
   },
   {

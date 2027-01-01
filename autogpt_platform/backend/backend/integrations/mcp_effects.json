@@ -8210,6 +8210,38 @@
       "delete_task"
     ]
   },
+  "mcp_avalara": {
+    "source": "https://developer.avalara.com/mcp-servers/avatax/",
+    "read": [
+      "avatax__get_companies",
+      "avatax__get_nexus",
+      "avatax__get_nexus_definitions",
+      "avatax__get_tax_code_definitions",
+      "avatax__get_tax_code_recommendations",
+      "avatax__get_transaction",
+      "avatax__get_transactions",
+      "avatax__validate_address"
+    ],
+    "external": [
+      "avatax__create_nexus"
+    ],
+    "irreversible": [
+      "avatax__calculate_tax",
+      "avatax__refund_transaction",
+      "avatax__void_transaction"
+    ]
+  },
+  "mcp_handoff": {
+    "source": "https://www.handoff.ai/setup.md",
+    "read": [
+      "get_estimate"
+    ],
+    "external": [
+      "create_construction_estimate",
+      "create_project",
+      "update_project"
+    ]
+  },
   "mcp_xero": {
     "source": "https://developer.xero.com/documentation/guides/remote-mcp/overview/#tools",
     "read": [

@@ -183,6 +183,11 @@ export function serviceName(ref: ServiceRef): string {
   return ref.service_name || formatProviderName(serviceKey(ref));
 }
 
+/** What people sign in with: for OpenAI that is a ChatGPT account. */
+export function signInNameOf(provider: string) {
+  return provider === "codex" ? "ChatGPT" : serviceName({ provider });
+}
+
 export function serviceIcon(ref: ServiceRef): string {
   return ref.service_icon || serviceKey(ref);
 }

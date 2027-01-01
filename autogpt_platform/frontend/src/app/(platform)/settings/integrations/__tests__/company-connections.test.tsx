@@ -35,7 +35,9 @@ import {
   SECRET,
 } from "@/app/(platform)/teams/__tests__/fixtures";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -317,5 +319,39 @@ describe("Whose each connection is", () => {
       ),
     ).toBeDefined();
     expect(dialog.queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("keeps a half-typed key when the company opens, and asks whose it is then", async () => {
+    signInAs(NADIA);
+    const { orgs, activeOrgID } = useOrgTeamStore.getState();
+    act(() => useOrgTeamStore.setState({ orgs: [], activeOrgID: null }));
+    const askedOfNone = vi.fn();
+    openPage({ teams: [GENERAL, { ...DESIGN, is_team_admin: true }] });
+    server.use(
+      http.get("*/api/orgs//*", () => {
+        askedOfNone();
+        return HttpResponse.json([]);
+      }),
+    );
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: "Connect Service" }))[0],
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: /^HubSpot/ }),
+    );
+    const key = await dialog.findByLabelText("API key", { selector: "input" });
+    await userEvent.type(key, "half-a-k");
+    expect(dialog.queryByText("Which team?")).toBeNull();
+    expect(dialog.queryByText("Only you will be able to use it.")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ orgs, activeOrgID }));
+    expect(
+      await dialog.findByRole("radiogroup", { name: "Which team?" }),
+    ).toBeDefined();
+    expect(
+      dialog.getByLabelText("API key", { selector: "input" }),
+    ).toHaveProperty("value", "half-a-k");
+    expect(askedOfNone).not.toHaveBeenCalled();
   });
 });

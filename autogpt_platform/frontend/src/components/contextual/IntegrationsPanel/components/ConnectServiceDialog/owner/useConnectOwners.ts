@@ -4,7 +4,8 @@ import { okData } from "@/app/api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 /** Whom the person may connect for, besides themselves: the teams they are in
- *  and may connect for, and the organization for its owner and admins. */
+ *  and may connect for, and the organization for its owner and admins. Asks
+ *  nothing for "", where no organization is open. */
 export function useConnectOwners(orgID: string) {
   const rights = useTeamRights(orgID);
   const { isOrgAdmin, canChange } = rights;
@@ -12,7 +13,7 @@ export function useConnectOwners(orgID: string) {
     state.orgs.find((org) => org.id === orgID),
   );
   const { data: teams, isLoading } = useGetV2ListWorkspaces(orgID, undefined, {
-    query: { select: okData },
+    query: { select: okData, enabled: orgID !== "" },
   });
 
   // General is everybody: what is for all of them is the organization's.
