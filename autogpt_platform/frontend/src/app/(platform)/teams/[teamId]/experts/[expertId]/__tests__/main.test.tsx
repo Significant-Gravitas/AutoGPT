@@ -6,6 +6,7 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
@@ -1284,10 +1285,21 @@ describe("A team's expert's page once the plan has stopped", () => {
       can_stop: false,
     };
     servePlan("ended");
-    renderPage();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(undefined, queryClient);
 
     await screen.findByRole("heading", { level: 1, name: "Maria" });
-    await screen.findByRole("tab", { name: "Overview" });
+    // The line would come with the plan, and then with what it asks for.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(
+          getGetV2GetOrganizationPlanQueryKey("org-acme"),
+        ),
+      ).toBeDefined(),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("button", { name: /^Ask / })).toBeNull();
     expect(screen.queryByTestId("read-only-reason")).toBeNull();
   });

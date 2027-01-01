@@ -18,7 +18,8 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 
 import ExpertsPage from "../page";
 
@@ -57,15 +58,32 @@ function setScreenWidth(width: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
-/** The controls that are off, by the name each has. */
+/** Every button that is off, by its name. Each has to say why. */
 function whatIsOff() {
   return screen
-    .queryAllByTestId("read-only-reason")
-    .flatMap((wrapper) => within(wrapper).getAllByRole("button"))
+    .getAllByRole<HTMLButtonElement>("button")
+    .filter((button) => button.disabled)
     .map((button) => {
-      expect((button as HTMLButtonElement).disabled).toBe(true);
+      expect(button.closest('[data-testid="read-only-reason"]')).not.toBeNull();
       return button.getAttribute("aria-label") ?? button.textContent;
     });
+}
+
+/** Otto's, and one's own expert's. */
+function expectChatsOn() {
+  const chats = screen.getAllByRole("button", { name: "Chat" });
+  expect(chats).toHaveLength(2);
+  for (const chat of chats) expect(chat).toHaveProperty("disabled", false);
+}
+
+/** Opens the page and waits until everything it asks for is answered. */
+async function openSettled() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<ExpertsPage />, { queryClient });
+  await screen.findByRole("button", { name: "Frankie actions" });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 }
 
 function theLine() {
@@ -147,19 +165,19 @@ describe("The Experts page of an organization whose plan has stopped", () => {
 
   it.each(RUNNING)("switches nothing off (%s)", async (state) => {
     servePlan(state);
-    render(<ExpertsPage />);
-
-    await screen.findByRole("button", { name: "Frankie actions" });
+    await openSettled();
     expect(screen.getByRole("link", { name: "Hire expert" })).toBeDefined();
+    expectChatsOn();
     expect(whatIsOff()).toEqual([]);
     expect(theLine()).toEqual([]);
   });
 
   it("leaves chats on for somebody whose own AI connection runs them, without a plan", async () => {
     servePlan("none", { hasOwnConnection: true });
-    render(<ExpertsPage />);
+    await openSettled();
 
-    await screen.findByRole("button", { name: /^Ask Nicholas/ });
+    expect(theLine()).toHaveLength(1);
+    expectChatsOn();
     expect(whatIsOff()).toEqual([
       "Create an expert",
       "Hire expert",
@@ -215,10 +233,9 @@ it("switches nothing off for somebody on their own who has no plan yet", async (
       HttpResponse.json({ tier: "NO_TIER" }),
     ),
   );
-  render(<ExpertsPage />);
-
-  await screen.findByRole("button", { name: "Frankie actions" });
+  await openSettled();
   expect(screen.getByRole("link", { name: "Hire expert" })).toBeDefined();
+  expectChatsOn();
   expect(whatIsOff()).toEqual([]);
   expect(theLine()).toEqual([]);
 });
