@@ -951,14 +951,11 @@ async def _resolve_project_start(
     assert target.project_id is not None
     project = await get_project(user_id, target.project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise _project_unavailable("That project no longer exists.")
     if project.machine_id != target.machine_id:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "This project is set up for another computer. "
-                "Pick that computer to use it."
-            ),
+        raise _project_unavailable(
+            "This project is set up for another computer. "
+            "Pick that computer to use it."
         )
     try:
         found, missing = await find_project_folders(
@@ -974,6 +971,14 @@ async def _resolve_project_start(
     if not found:
         raise _project_folders_missing(missing)
     return project, found, missing
+
+
+def _project_unavailable(message: str) -> HTTPException:
+    """The chosen project can't start this chat, so the client drops it."""
+    return HTTPException(
+        status_code=409,
+        detail={"code": "PROJECT_UNAVAILABLE", "message": message},
+    )
 
 
 def _project_folders_missing(missing: list[str]) -> HTTPException:

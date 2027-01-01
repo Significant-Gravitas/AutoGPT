@@ -173,9 +173,15 @@ class _World:
         self.projects[project_id] = (user_id, project)
         return project
 
-    async def start(self, project_id: str = "project-1", user_id: str = "user-1"):
+    async def start(
+        self,
+        project_id: str = "project-1",
+        user_id: str = "user-1",
+        session_id: str | None = None,
+    ):
         return await chat_routes._create_local_chat_session(
             user_id=user_id,
+            session_id=session_id,
             organization_id=None,
             team_id=None,
             dry_run=False,
@@ -190,6 +196,11 @@ class _World:
 @pytest.fixture
 def world(mocker: pytest_mock.MockerFixture) -> _World:
     return _World(mocker)
+
+
+def _code(refusal: HTTPException) -> str | None:
+    detail: Any = refusal.detail
+    return detail.get("code") if isinstance(detail, dict) else None
 
 
 def _roots(session: ChatSession) -> list[str]:
@@ -334,7 +345,8 @@ async def test_another_users_project_cannot_be_started(world: _World):
     with pytest.raises(HTTPException) as refused:
         await world.start(user_id="user-2")
 
-    assert refused.value.status_code == 404
+    assert refused.value.status_code == 409
+    assert _code(refused.value) == "PROJECT_UNAVAILABLE"
     assert world.rows == {}
     assert world.attached == {}
 
@@ -347,7 +359,28 @@ async def test_a_project_for_another_computer_is_refused(world: _World):
         await world.start()
 
     assert refused.value.status_code == 409
+    assert _code(refused.value) == "PROJECT_UNAVAILABLE"
     assert world.attached == {}
+
+
+@pytest.mark.asyncio
+async def test_a_retried_project_start_adopts_the_chat_it_made(
+    world: _World, mocker: pytest_mock.MockerFixture
+):
+    async def _get_chat_session(session_id, user_id=None):
+        return world.rows.get(session_id)
+
+    mocker.patch(
+        "backend.copilot.model.get_chat_session", side_effect=_get_chat_session
+    )
+    world.add_project()
+    first = await world.start(session_id="client-session-1")
+    attached = dict(world.attached)
+
+    again = await world.start(session_id="client-session-1")
+
+    assert again is first
+    assert world.attached == attached
 
 
 @pytest.mark.asyncio

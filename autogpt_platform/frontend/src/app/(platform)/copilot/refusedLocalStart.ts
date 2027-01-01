@@ -23,6 +23,13 @@ export async function refusedLocalStart(
     projectID: null,
     projectName: null,
   };
+  if (error.response?.detail?.code === "PROJECT_UNAVAILABLE") {
+    return {
+      title: "Project not available",
+      message: error.message,
+      target: { ...target, projectID: null, projectName: null },
+    };
+  }
   // The connection is fine when a project's folders are gone, so the project
   // stays chosen for the person to fix.
   const missing = projectFoldersMissing(error);

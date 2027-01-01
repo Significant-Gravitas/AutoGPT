@@ -4584,7 +4584,7 @@ model LocalProject {
 
   name      String
   machineId String
-  // [{"path": "/Users/ada/app", "name": "app"}], validated by the API.
+  // [{"path": "/Users/ada/app"}], validated by the API.
   folders      Json @default("[]")
   // [{"label": "...", "kind": "...", ...}], guidance for the expert only.
   environments Json @default("[]")

@@ -86,7 +86,7 @@ describe("ExecutionTargetPicker with saved projects", () => {
 
     await user.click(screen.getByRole("button", { name: "Use a project" }));
     await user.click(
-      await screen.findByRole("menuitemradio", { name: /Storefront/ }),
+      await screen.findByRole("menuitemradio", { name: /^Storefront/ }),
     );
 
     expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
@@ -111,10 +111,10 @@ describe("ExecutionTargetPicker with saved projects", () => {
     await user.click(screen.getByRole("button", { name: "Use a project" }));
 
     expect(
-      await screen.findByRole("menuitemradio", { name: /Storefront/ }),
+      await screen.findByRole("menuitemradio", { name: /^Storefront/ }),
     ).toBeDefined();
     expect(
-      screen.queryByRole("menuitemradio", { name: /Elsewhere/ }),
+      screen.queryByRole("menuitemradio", { name: /^Elsewhere/ }),
     ).toBeNull();
   });
 
@@ -136,7 +136,9 @@ describe("ExecutionTargetPicker with saved projects", () => {
       }),
     );
     await user.click(
-      await screen.findByRole("menuitemradio", { name: /Pick folders myself/ }),
+      await screen.findByRole("menuitemradio", {
+        name: /^Pick folders myself/,
+      }),
     );
 
     expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
@@ -167,7 +169,7 @@ describe("ExecutionTargetPicker with saved projects", () => {
     await user.keyboard("{Enter}");
 
     expect(
-      await screen.findByRole("menuitemradio", { name: /Storefront/ }),
+      await screen.findByRole("menuitemradio", { name: /^Storefront/ }),
     ).toBeDefined();
   });
 });

@@ -15,6 +15,24 @@ const PROJECT_TARGET = {
 };
 
 describe("refusedLocalStart with a saved project", () => {
+  it("drops a project that can't be used and keeps the computer", async () => {
+    const error = new ApiError("That project no longer exists.", 409, {
+      detail: {
+        code: "PROJECT_UNAVAILABLE",
+        message: "That project no longer exists.",
+      },
+    });
+
+    const refused = await refusedLocalStart(error, PROJECT_TARGET);
+
+    expect(refused.message).toBe("That project no longer exists.");
+    expect(refused.target).toEqual({
+      ...PROJECT_TARGET,
+      projectID: null,
+      projectName: null,
+    });
+  });
+
   it("keeps the project chosen and names the folders that are gone", async () => {
     const error = new ApiError("Conflict", 409, {
       detail: {

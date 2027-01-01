@@ -427,7 +427,9 @@ describe("a running chat started from a project", () => {
       screen.getByText(/Folder not found on this computer: \/home\/ada\/web/),
     ).toBeDefined();
     expect(
-      screen.queryByRole("button", { name: /save these folders/i }),
+      screen.queryByRole("button", {
+        name: /^Save these folders as a project$/,
+      }),
     ).toBeNull();
   });
 });
