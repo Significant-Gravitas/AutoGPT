@@ -31,6 +31,8 @@ interface Props {
   sender: OrgMemberResponse | null;
   credits: CreditsLeft | null;
   canSeeBalance: boolean;
+  /** Opened on the page that shows the plan's numbers. */
+  isOnBilling?: boolean;
   onNeedChange: (need: EmailNeed) => void;
   onClose: () => void;
 }
@@ -73,6 +75,7 @@ function WrittenEmail({
   sender,
   credits,
   canSeeBalance,
+  isOnBilling = false,
   onNeedChange,
 }: WrittenEmailProps) {
   const [amounts, setAmounts] = useState<Amounts>({
@@ -114,7 +117,7 @@ function WrittenEmail({
           }
         />
         <Text variant="small" tone="secondary">
-          {emailNote(topic)}
+          {emailNote({ topic, plan, orgName, isOnBilling })}
         </Text>
       </div>
       <MessageActions message={message} />
