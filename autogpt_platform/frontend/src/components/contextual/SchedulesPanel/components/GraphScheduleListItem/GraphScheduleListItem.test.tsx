@@ -1,10 +1,12 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
-import { act, render, screen } from "@/tests/integrations/test-utils";
+import { render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { GraphScheduleListItem } from "./GraphScheduleListItem";
@@ -53,13 +55,14 @@ describe("GraphScheduleListItem", () => {
   it("leaves one paused by itself as it is: a plan wouldn't start it", async () => {
     openCompany();
     const asked = servePlan("ended");
+    const queryClient = new QueryClient();
     render(
       <GraphScheduleListItem
         schedule={{ ...schedule, organization_id: "org-acme" }}
       />,
+      { queryClient },
     );
-    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await untilPlanDrawn(asked, queryClient);
     expect(screen.getByText("Paused")).toBeDefined();
   });
 

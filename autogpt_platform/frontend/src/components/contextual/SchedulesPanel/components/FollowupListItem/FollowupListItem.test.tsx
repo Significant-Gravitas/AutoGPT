@@ -1,9 +1,13 @@
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import type { CopilotTurnJobInfo } from "@/app/api/__generated__/models/copilotTurnJobInfo";
-import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
+  servePlan,
+  untilPlanDrawn,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { render, screen } from "@/tests/integrations/test-utils";
 
 import { FollowupListItem } from "./FollowupListItem";
 
@@ -59,10 +63,10 @@ it.each(["0 9 * * *", null])(
   "on the person's own AI connection a chat keeps its next run without a plan (%s)",
   async (cron) => {
     const asked = servePlan("canceled", { hasOwnConnection: true });
-    render(<FollowupListItem followup={followup(cron)} />);
+    const queryClient = new QueryClient();
+    render(<FollowupListItem followup={followup(cron)} />, { queryClient });
 
-    await waitFor(() => expect(asked).toHaveBeenCalled());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await untilPlanDrawn(asked, queryClient);
     expect(screen.getByText("Next in about 1 hour")).toBeDefined();
   },
 );

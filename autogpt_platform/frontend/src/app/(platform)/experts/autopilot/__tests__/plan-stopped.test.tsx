@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -16,6 +17,7 @@ import {
   RUNNING,
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { server } from "@/mocks/mock-server";
@@ -128,9 +130,10 @@ it("leaves the chat on for somebody whose own AI connection runs it", async () =
 
 it.each(RUNNING)("says nothing while the plan is %s", async (state) => {
   const asked = servePlan(state);
-  render(<AutopilotPage />);
+  const queryClient = new QueryClient();
+  render(<AutopilotPage />, { queryClient });
 
-  await waitFor(() => expect(asked).toHaveBeenCalled());
+  await untilPlanDrawn(asked, queryClient);
   expect(await screen.findByRole("link", { name: "Chat" })).toBeDefined();
   expect(screen.queryByText(LINE)).toBeNull();
 });
