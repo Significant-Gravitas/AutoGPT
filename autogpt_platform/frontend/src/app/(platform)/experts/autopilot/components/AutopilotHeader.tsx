@@ -47,7 +47,7 @@ export function AutopilotHeader() {
         </div>
         {offReason ? (
           <ReadOnlyReasonTooltip reason={offReason} className="shrink-0">
-            <Button variant="primary" size="small" disabled>
+            <Button variant="primary" size="small" className="w-full" disabled>
               Chat
             </Button>
           </ReadOnlyReasonTooltip>
