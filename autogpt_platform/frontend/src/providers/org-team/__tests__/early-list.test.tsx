@@ -41,11 +41,13 @@ vi.mock("nuqs/adapters/next/app", async () => ({
   NuqsAdapter: (await import("nuqs/adapters/testing")).NuqsTestingAdapter,
 }));
 
+// Past the app's 5 s wait for the flags.
+const LATE_MS = 6_000;
 const OWN = organization("own-sam", true);
 const ACME = organization("acme", false);
 const held: (() => void)[] = [];
-// What the next lists of organizations are refused with, in turn.
-const refusals: (() => Response)[] = [];
+// What the next lists of organizations are answered with instead, in turn.
+const insteads: (() => Response)[] = [];
 // Whom each list of organizations was asked for.
 const askedFor: string[] = [];
 // Every organization the store has ever held, which is what screens read.
@@ -114,7 +116,7 @@ beforeEach(() => {
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
   askedFor.length = 0;
-  refusals.length = 0;
+  insteads.length = 0;
   seen.clear();
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
   vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
@@ -145,8 +147,8 @@ beforeEach(() => {
     http.get("*/api/orgs", async () => {
       const who = useAuthStore.getState().user?.id ?? "nobody";
       askedFor.push(who);
-      const refuse = refusals.shift();
-      if (refuse) return refuse();
+      const instead = insteads.shift();
+      if (instead) return instead();
       await isListOut;
       return HttpResponse.json(who === "sam" ? [OWN, ACME] : [OWN]);
     }),
@@ -308,12 +310,26 @@ it("is asked for anew where organizations are turned on later", async () => {
   await until(() => expect(askedFor).toEqual(["sam", "sam"]));
 });
 
+it("is asked for anew where the flags come after the app stopped waiting for them", async () => {
+  rememberAcme();
+  await openPage();
+  await until(() => expect(askedFor).toEqual(["sam"]));
+  await pass(LATE_MS);
+  await until(() =>
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(OWN.id),
+  );
+
+  act(() => answerFlags(true));
+
+  await until(() => expect(askedFor).toEqual(["sam", "sam"]));
+});
+
 it.each([
   ["the server failed", () => new HttpResponse(null, { status: 500 })],
   ["nothing got through", () => HttpResponse.error()],
 ])("is asked for once more where %s before the flags came", async (_, fail) => {
   rememberAcme();
-  refusals.push(fail);
+  insteads.push(fail);
   await openPage();
   await until(() => expect(askedFor).toEqual(["sam"]));
 
@@ -328,10 +344,45 @@ it.each([
   expect(askedFor).toEqual(["sam", "sam"]);
 });
 
+it("is asked for once more where the server left the company out before the flags came", async () => {
+  rememberAcme();
+  insteads.push(() => HttpResponse.json([OWN]));
+  await openPage();
+  await until(() => expect(askedFor).toEqual(["sam"]));
+
+  act(() => answerFlags(true));
+
+  await until(() =>
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: ACME.id,
+      isLoaded: true,
+    }),
+  );
+  expect(askedFor).toEqual(["sam", "sam"]);
+  expect(storage.get(Key.ACTIVE_ORG)).toBe(ACME.id);
+});
+
+it("opens their own place, without a third list, where they really lost the company", async () => {
+  rememberAcme();
+  const withoutAcme = () => HttpResponse.json([OWN]);
+  insteads.push(withoutAcme, withoutAcme);
+  await openPage();
+
+  act(() => answerFlags(true));
+
+  await until(() =>
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: OWN.id,
+      isLoaded: true,
+    }),
+  );
+  expect(askedFor).toEqual(["sam", "sam"]);
+});
+
 it("is not asked for again and again where the server keeps failing", async () => {
   rememberAcme();
   const fail = () => new HttpResponse(null, { status: 500 });
-  refusals.push(fail, fail);
+  insteads.push(fail, fail);
   await openPage();
 
   act(() => answerFlags(true));
@@ -343,7 +394,7 @@ it("is not asked for again and again where the server keeps failing", async () =
 it("is not asked for again for an account that is closed", async () => {
   rememberAcme();
   const leave = vi.spyOn(window.location, "replace").mockReturnValue();
-  refusals.push(() =>
+  insteads.push(() =>
     HttpResponse.json({ detail: "This account is closed." }, { status: 401 }),
   );
   await openPage();

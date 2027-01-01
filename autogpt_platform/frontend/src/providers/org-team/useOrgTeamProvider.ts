@@ -240,8 +240,7 @@ export function useOrgTeamProvider() {
       const early = earlyList.current;
       let list = early?.key === lookupKey ? await early.answer : null;
       if (cancelled) return;
-      // One that failed before the flags came is asked for once more.
-      if (!list || (!list.ok && !list.refused)) list = await fetchOrgList();
+      if (!list || !doesEarlyListStand(list)) list = await fetchOrgList();
       if (cancelled) return;
       earlyList.current = null;
       const store = useOrgTeamStore.getState();
@@ -377,6 +376,16 @@ export function useOrgTeamProvider() {
       failedLookup === lookupKey && isLoggedIn && !collaborationEnabled,
     retry: retryLookup,
   };
+}
+
+// Whether the list asked for before the flags came is the answer, or is asked
+// for once more. The server lists only the personal organization while it can't
+// read the flags itself: taking that would open it, and save it as the choice,
+// in place of the company that was open last.
+function doesEarlyListStand(list: Lookup<Org[]>) {
+  if (!list.ok) return list.refused;
+  const saved = readSavedOrg();
+  return list.value.some(({ id }) => id === saved);
 }
 
 // An organization other than the caller's own personal one is active, such as
