@@ -22,6 +22,7 @@ import {
   toastSignInFailure,
 } from "@/lib/sign-in-failure";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
 import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
@@ -79,6 +80,7 @@ export function useOAuthConnect({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const readConnectionsAgain = useReadConnectionsAgain();
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
   const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
@@ -254,8 +256,7 @@ export function useOAuthConnect({
         return;
       if (saidNotBegun(error)) return;
       if (isHandedOver && isAnswerLost(error)) {
-        void invalidateConnectionQueries(queryClient);
-        credentialsActions?.reload();
+        readConnectionsAgain();
         const unknown = signInUnknown(signInNameOf(provider));
         if (sayInPage) sayInPage(inOneLine(unknown));
         else toast(unknown);
