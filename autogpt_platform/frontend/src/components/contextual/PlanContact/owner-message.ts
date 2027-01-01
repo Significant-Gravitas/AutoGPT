@@ -5,7 +5,7 @@ import {
   hasNoPlan,
   hasPlanEnded,
 } from "@/services/org-team/plan-status";
-import { whoCanRenew } from "@/services/org-team/who-can-renew";
+import { renewerRole, whoCanRenew } from "@/services/org-team/who-can-renew";
 
 import {
   BLANK_LINE,
@@ -76,8 +76,7 @@ function wholeLabel(member: OrgMemberResponse) {
 }
 
 function roleOf(member: OrgMemberResponse) {
-  if (member.is_owner) return "owner";
-  return member.is_billing_manager ? "billing manager" : "admin";
+  return renewerRole(member).inASentence;
 }
 
 export function askTitle(

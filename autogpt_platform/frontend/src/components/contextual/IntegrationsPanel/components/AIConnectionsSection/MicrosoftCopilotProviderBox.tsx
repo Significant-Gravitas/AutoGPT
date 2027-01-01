@@ -13,10 +13,16 @@ import { ProviderBox } from "./ProviderBox";
 
 interface Props {
   isLinked: boolean;
+  /** Why it can't be connected, if so. */
+  offReason?: string | null;
   onSuccess: () => void;
 }
 
-export function MicrosoftCopilotProviderBox({ isLinked, onSuccess }: Props) {
+export function MicrosoftCopilotProviderBox({
+  isLinked,
+  offReason = null,
+  onSuccess,
+}: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const { browserAvailable } = useMicrosoftBrowserSignIn();
 
@@ -30,10 +36,11 @@ export function MicrosoftCopilotProviderBox({ isLinked, onSuccess }: Props) {
       name="Microsoft 365 Copilot"
       logoSrc="/integrations/microsoft.webp"
       state={isLinked ? "connected" : "available"}
+      offReason={offReason}
     />
   );
 
-  if (isLinked) return card;
+  if (isLinked || offReason) return card;
 
   return (
     <Dialog
