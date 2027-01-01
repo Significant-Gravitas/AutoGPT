@@ -291,7 +291,7 @@ describe("The experts of a team, from outside it", () => {
       await screen.findByRole("region", { name: `${team.name}'s experts` }),
     );
     expect(experts.getByText("2")).toBeDefined();
-    expect(experts.getByText(line)).toBeDefined();
+    expect(await experts.findByText(line)).toBeDefined();
     expect(experts.queryByRole("link")).toBeNull();
 
     await userEvent.click(
