@@ -5,6 +5,7 @@ import useCredentials from "@/hooks/useCredentials";
 import type { BlockIOCredentialsSubSchema } from "@/lib/autogpt-server-api";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import { OAUTH_ERROR_FLOW_TIMED_OUT, openOAuthPopup } from "@/lib/oauth-popup";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import {
   fireEvent,
   render,
@@ -122,3 +123,42 @@ it("says that no sign-in came in time only until another try connects", async ()
   await waitFor(() => expect(onSelectCredentials).toHaveBeenCalled());
   await waitFor(() => expect(screen.queryByText(LATE)).toBeNull());
 });
+
+it.each([
+  [
+    "its answer got lost",
+    new TypeError("Failed to fetch"),
+    "We don't know whether Google is connected now. The answer got lost. Look for it in your connections before you try again.",
+    1,
+  ],
+  [
+    "it refused",
+    Object.assign(new Error("Not this one."), { status: 400 }),
+    "The Google sign-in didn't work. Not this one.",
+    0,
+  ],
+])(
+  "says what it knows once our server was told: %s",
+  async (_, error, line, readAgain) => {
+    vi.mocked(useCredentials).mockReturnValue(
+      makeCredentialsReturn({
+        oAuthCallback: vi.fn().mockRejectedValue(error),
+      }) as never,
+    );
+    const reload = vi.fn();
+    render(
+      <CredentialsActionsContext.Provider value={{ reload, upsert: vi.fn() }}>
+        <CredentialsInput
+          schema={schema}
+          onSelectCredentials={vi.fn()}
+          showTitle
+          variant="node"
+        />
+      </CredentialsActionsContext.Provider>,
+    );
+    windowGives(() => Promise.resolve({ code: "a-code", state: "state-xyz" }));
+    signIn();
+    expect(await screen.findByText(line)).toBeDefined();
+    expect(reload).toHaveBeenCalledTimes(readAgain);
+  },
+);

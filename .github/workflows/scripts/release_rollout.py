@@ -1162,12 +1162,16 @@ def classify(
     return Audience("beta")
 
 
+def _has_variants(state: dict) -> bool:
+    filters = state.get("filters")
+    multivariate = filters.get("multivariate") if isinstance(filters, dict) else None
+    return isinstance(multivariate, dict) and bool(multivariate.get("variants"))
+
+
 def _carries_a_value(state: dict, filters: dict) -> bool:
-    multivariate = filters.get("multivariate")
-    variants = multivariate.get("variants") if isinstance(multivariate, dict) else None
     payloads = filters.get("payloads")
     return bool(
-        variants
+        _has_variants(state)
         or (
             isinstance(payloads, dict)
             and any(value not in (None, "", "null") for value in payloads.values())
@@ -1426,6 +1430,10 @@ def sheet_lines(ctx: Context) -> list[str]:
                 now_on.append(f"`{key}`{pr_list(sorted({first, *prs} - {None}))}")
         elif audience.kind != "config":
             limited.setdefault(audience, []).append((not prs, key, pr_list(prs)))
+        elif flag and prs and _has_variants(flag.state):
+            # A feature can be in one variant and not in another, which these
+            # rules can't tell, so a person looks up who gets which.
+            by_hand.append(f"- `{key}`: it has variants{pr_list(prs)}")
     to = facts["to"] if facts["to"] in TO_REFS else _version(facts["to"])
     to_commit = facts.get("to_commit")
     at = (

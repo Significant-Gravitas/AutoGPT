@@ -17,6 +17,7 @@ MAX_STATUS_BYTES = 16 * 1024
 PLATFORM_REQUEST_TYPES = frozenset(
     {
         "EXECUTE_COMMAND",
+        "CANCEL_COMMAND",
         "FILE_READ",
         "FILE_WRITE",
         "FILE_STAT",
@@ -67,6 +68,7 @@ SHIM_RESPONSE_TYPES = frozenset(
 )
 EXPECTED_RESPONSE_TYPES: dict[str, frozenset[str]] = {
     "EXECUTE_COMMAND": frozenset({"COMMAND_RESULT"}),
+    "CANCEL_COMMAND": frozenset({"ACK"}),
     "FILE_READ": frozenset({"FILE_CONTENTS"}),
     "FILE_WRITE": frozenset({"ACK"}),
     "FILE_STAT": frozenset({"FILE_STAT_RESPONSE"}),
