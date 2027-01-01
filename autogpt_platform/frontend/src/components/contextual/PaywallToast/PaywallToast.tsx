@@ -50,7 +50,7 @@ export function PlanRequiredDescription({
   organizationId,
 }: PlanRequiredProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { org, isTeamOrg, isOpen } = useBillingOrg(organizationId);
+  const { org, isTeamOrg, isOpen, isTheirOwn } = useBillingOrg(organizationId);
   if (org && isTeamOrg) {
     const reason = detail ?? TEAM_ORG_PLAN_REQUIRED;
     // "This organization" would be read as the one that is open.
@@ -59,8 +59,6 @@ export function PlanRequiredDescription({
       : reason.replace(/^This organization/, () => org.name);
   }
   if (!isBillingEnabled) return "Ask whoever runs this server to set one up.";
-  // Until the organizations are loaded, one that is named isn't known to be theirs.
-  const isTheirOwn = organizationId === null || org?.isPersonal;
   return isTheirOwn && !isOpen
     ? "Choose one for your personal account to continue."
     : "Choose one to continue.";
