@@ -1,31 +1,34 @@
-import { ArrowRight02Icon, LockIcon } from "@hugeicons/core-free-icons";
+import { ArrowRight02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef } from "react";
 
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import Avatar, { AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
+import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
+import { cn } from "@/lib/utils";
 import {
   buttonWithName,
   invitedRole,
   type InvitedRole,
 } from "@/services/org-team/invitation-words";
 
-import {
-  describeTeamSize,
-  type toWelcomePeople,
-  type toWelcomeTeams,
-} from "../helpers";
+import type { toWelcomePeople, toWelcomeTeams } from "../helpers";
 import { useInvitationWelcome } from "./useInvitationWelcome";
 
 interface Props {
   orgId: string;
   orgName: string;
   role: InvitedRole;
+  /** Who sent the invitation, where the server says. */
+  invitedBy?: string | null;
+  /** The account meets the set-up questions before Home. */
+  isNewAccount?: boolean;
+  /** Leaves room for the ✕ of the sheet it is shown in. */
+  isInSheet?: boolean;
   isEntering: boolean;
   /** Opens the organization, on Home or on a page of its own. */
   onEnter: (path?: string) => void;
@@ -35,10 +38,13 @@ export function InvitationWelcome({
   orgId,
   orgName,
   role,
+  invitedBy = null,
+  isNewAccount = false,
+  isInSheet = false,
   isEntering,
   onEnter,
 }: Props) {
-  const { isLoading, teams, people } = useInvitationWelcome(orgId);
+  const { isLoading, teams, people } = useInvitationWelcome(orgId, invitedBy);
   const headingRef = useRef<HTMLDivElement>(null);
 
   // The button that was pressed is gone, so the reader starts at the news.
@@ -52,15 +58,23 @@ export function InvitationWelcome({
       <div
         ref={headingRef}
         tabIndex={-1}
-        className="flex items-start gap-3 pr-10 outline-none"
+        className={cn(
+          "flex items-start gap-3 outline-none",
+          isInSheet && "pr-10",
+        )}
       >
         <OrgTile name={orgName} size="xlarge" />
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* The sheet's own title is the heading. */}
-          <Text variant="h3" as="p" className="break-words">
+          {/* The sheet's own title is its heading. */}
+          <Text
+            variant="h3"
+            as={isInSheet ? "p" : "h1"}
+            className="break-words"
+          >
             You&apos;re in {orgName}
           </Text>
           <Text variant="small" tone="secondary">
+            {invitedBy ? `${invitedBy} invited you. ` : null}
             You&apos;re {invitedRole(role)}.
           </Text>
         </div>
@@ -69,7 +83,7 @@ export function InvitationWelcome({
         <LoadingLists />
       ) : (
         <>
-          {teams ? <TeamsList teams={teams} /> : null}
+          {teams ? <TeamsList teams={teams} orgName={orgName} /> : null}
           {people ? <PeopleLine people={people} /> : null}
         </>
       )}
@@ -79,9 +93,9 @@ export function InvitationWelcome({
           rightIcon={<Icon icon={ArrowRight02Icon} size={18} />}
           onClick={() => onEnter()}
         >
-          {buttonWithName("Open", orgName)}
+          {isNewAccount ? "Continue" : buttonWithName("Open", orgName)}
         </Button>
-        {firstTeam ? (
+        {firstTeam && !isNewAccount ? (
           <Button
             variant="ghost"
             tone="secondary"
@@ -95,6 +109,12 @@ export function InvitationWelcome({
           </Button>
         ) : null}
       </div>
+      {isNewAccount ? (
+        <Text variant="small" tone="muted" className="-mt-2">
+          A few questions first, so Otto knows your work. Then you&apos;re in{" "}
+          {orgName}.
+        </Text>
+      ) : null}
     </div>
   );
 }
@@ -114,13 +134,20 @@ function ListHeading({ label, count }: { label: string; count?: number }) {
   );
 }
 
-function TeamsList({ teams }: { teams: ReturnType<typeof toWelcomeTeams> }) {
+interface TeamsListProps {
+  teams: ReturnType<typeof toWelcomeTeams>;
+  orgName: string;
+}
+
+function TeamsList({ teams, orgName }: TeamsListProps) {
   return (
     <div className="flex flex-col gap-2">
       <ListHeading label="Your teams" count={teams.count} />
       <ul className="flex flex-col divide-y divide-separator rounded-lg border border-border-base">
         {teams.listed.map((team) => (
-          <TeamRow key={team.id} team={team} />
+          <li key={team.id} className="px-3 py-2.5">
+            <TeamRow team={team} detail={formatTeamSize(team, orgName)} />
+          </li>
         ))}
         {teams.more > 0 ? (
           <li className="px-3 py-2.5">
@@ -131,25 +158,6 @@ function TeamsList({ teams }: { teams: ReturnType<typeof toWelcomeTeams> }) {
         ) : null}
       </ul>
     </div>
-  );
-}
-
-function TeamRow({ team }: { team: TeamResponse }) {
-  return (
-    <li className="flex items-center gap-3 px-3 py-2.5">
-      <TeamTile teamId={team.id} name={team.name} isDefault={team.is_default} />
-      <Text variant="body" weight="medium" className="min-w-0 flex-1 truncate">
-        {team.name}
-      </Text>
-      <span className="flex shrink-0 items-center gap-1 text-foreground-secondary">
-        {team.join_policy === "PRIVATE" ? (
-          <Icon icon={LockIcon} size={14} />
-        ) : null}
-        <Text as="span" variant="small" tone="muted">
-          {describeTeamSize(team)}
-        </Text>
-      </span>
-    </li>
   );
 }
 
@@ -191,8 +199,10 @@ function LoadingLists() {
           {[0, 1].map((row) => (
             <div key={row} className="flex items-center gap-3 px-3 py-2.5">
               <Skeleton className="size-6" />
-              <Skeleton className="h-4 w-24" />
-              <Skeleton className="ml-auto h-3 w-14" />
+              <span className="flex flex-col gap-1.5">
+                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-3 w-32" />
+              </span>
             </div>
           ))}
         </div>

@@ -62,6 +62,7 @@ from backend.util.exceptions import (
     NotFoundError,
     RoutineChangedError,
     RoutineNotFoundError,
+    RoutineTimePassedError,
     RoutineUnansweredAsksError,
 )
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -79,6 +80,8 @@ ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
 NOT_THE_EXPERTS = "Give the expert that connection first."
 ITS_ROUTINES = "the expert's routines"
+IT_REPEATS = "This routine repeats. Change its times instead."
+NOT_BOTH = "Give a new time or other changes, not both."
 CHANGED = "Somebody has changed this routine meanwhile. Look at it again first."
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
 
@@ -295,12 +298,14 @@ async def switch_team_routine_on(
     *,
     connection_ids: list[str] | None = None,
     version: str | None = None,
+    run_at: datetime | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """Switch the routine on, with *user_id* responsible for it, also when somebody
     else had switched it on. Its runs may use *connection_ids* of the expert's
     connections; None keeps what it had. With *wanted*, change it first, or neither if
     either is refused; one that is on and gets only a new title goes on as it was.
-    *version* is the one they were shown, if the caller knows it.
+    *version* is the one they were shown, if the caller knows it. *run_at*, in place of
+    *wanted*, is a new time for one that runs once.
 
     Raises:
         RoutineChangedError: it isn't that version any more.
@@ -308,13 +313,20 @@ async def switch_team_routine_on(
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
         ValueError: its times don't work, such as a single one that has passed, or
-            the expert doesn't have one of the connections.
+            the expert doesn't have one of the connections, or both *wanted* and
+            *run_at* are given.
     """
+    if wanted is not None and run_at is not None:
+        raise ValueError(NOT_BOTH)
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
         if version not in (None, TeamExpertRoutine.of(row).version):
             raise RoutineChangedError(CHANGED)
+        if run_at is not None:
+            if row.crons:
+                raise ValueError(IT_REPEATS)
+            wanted = ChangeTeamExpertRoutineRequest(run_at=run_at)
         before = row
         was_on = TeamExpertRoutine.of(row).enabled
         if wanted is not None:
@@ -600,6 +612,9 @@ def _what_to_know(
     expert: prisma.models.Expert,
     organization: prisma.models.Organization,
 ) -> str:
+    # The frontend shows one sentence to a line. It knows where one begins by its
+    # first word (`splitNotice` in services/experts/routine-notice.ts): give it any
+    # other than It, Before, After, An and Its.
     uses = [given[id] for id in row.connectionIds if id in given]
     opens = addresses_in(row.prompt)
     return (
@@ -652,5 +667,5 @@ def _too_often(times: list[CronTrigger]) -> bool:
 
 def _future(at: datetime) -> datetime:
     if at <= datetime.now(UTC):
-        raise ValueError("That time has already passed. Give a future one.")
+        raise RoutineTimePassedError()
     return at

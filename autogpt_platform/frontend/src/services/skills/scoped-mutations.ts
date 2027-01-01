@@ -57,3 +57,39 @@ export function useDeleteCopilotSkill<
     queryClient,
   );
 }
+
+export function usePutCopilotSharedFile<
+  TError = api.PutCopilotSharedFileMutationError,
+  TContext = unknown,
+>(
+  options?: Parameters<typeof api.usePutCopilotSharedFile<TError, TContext>>[0],
+  queryClient?: Parameters<
+    typeof api.usePutCopilotSharedFile<TError, TContext>
+  >[1],
+  scope?: PrivateResourceScope,
+) {
+  const resolved = usePrivateResourceScope(scope);
+  return api.usePutCopilotSharedFile<TError, TContext>(
+    { ...options, request: pinnedResourceRequest(resolved, options?.request) },
+    queryClient,
+  );
+}
+
+export function useDeleteCopilotSharedFile<
+  TError = api.DeleteCopilotSharedFileMutationError,
+  TContext = unknown,
+>(
+  options?: Parameters<
+    typeof api.useDeleteCopilotSharedFile<TError, TContext>
+  >[0],
+  queryClient?: Parameters<
+    typeof api.useDeleteCopilotSharedFile<TError, TContext>
+  >[1],
+  scope?: PrivateResourceScope,
+) {
+  const resolved = usePrivateResourceScope(scope);
+  return api.useDeleteCopilotSharedFile<TError, TContext>(
+    { ...options, request: pinnedResourceRequest(resolved, options?.request) },
+    queryClient,
+  );
+}

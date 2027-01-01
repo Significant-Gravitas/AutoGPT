@@ -1,9 +1,9 @@
 "use client";
 
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 import {
   getGetV2ListLibraryAgentsQueryKey,
   useDeleteV2DeleteLibraryAgent,
-  usePostV2ForkLibraryAgent,
 } from "@/app/api/__generated__/endpoints/library/library";
 import {
   usePostV2BulkMoveAgents,
@@ -21,7 +21,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -35,12 +36,16 @@ import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
+import { useDuplicateWorkflow } from "../../../hooks/useDuplicateWorkflow";
+import { DuplicateWorkflowDialog } from "../../DuplicateWorkflowDialog/DuplicateWorkflowDialog";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
+  /** On a team's own page, that team: a copy starts there. */
+  pageTeamId?: string;
 }
 
-export function AgentCardMenu({ agent }: AgentCardMenuProps) {
+export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const router = useRouter();
@@ -48,12 +53,13 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const [showMoveDialog, setShowMoveDialog] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
-  const [isDuplicatingAgent, setIsDuplicatingAgent] = useState(false);
+  const [showDuplicateDialog, setShowDuplicateDialog] = useState(false);
   const [isRemovingFromFolder, setIsRemovingFromFolder] = useState(false);
 
   // Sharing targets a team, so it only shows in a team organization.
   // Ownership/admin rights are enforced by the backend (surfaced as a toast).
   const canShare = useOrgTeamStore(canShareWithATeam);
+  const { offReason } = useOrgWork(agent.organization_id ?? null);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   const tenantRequest = getTenantRequestInit(
@@ -63,9 +69,13 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent({
     request: tenantRequest,
   });
-  const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent({
-    request: tenantRequest,
-  });
+  // Where there are teams to pick from, a copy is new work and its dialog asks
+  // where it goes. Elsewhere it stays beside the workflow.
+  const isInOpenCompany = useOrgTeamStore(
+    (state) =>
+      isTeamOrgActive(state) && state.activeOrgID === agent.organization_id,
+  );
+  const asksForTeam = showOrgSettings && isInOpenCompany;
   const { mutateAsync: bulkMoveAgents } = usePostV2BulkMoveAgents({
     mutation: {
       onSuccess: () => {
@@ -80,36 +90,14 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
     request: tenantRequest,
   });
 
-  async function handleDuplicateAgent() {
-    if (!agent.id) return;
+  const { duplicate, isDuplicating } = useDuplicateWorkflow({
+    agent,
+    asksForTeam,
+    pageTeamId,
+  });
 
-    setIsDuplicatingAgent(true);
-
-    try {
-      const result = await forkAgent({ libraryAgentId: agent.id });
-
-      if (result.status === 200) {
-        await queryClient.refetchQueries({
-          queryKey: getGetV2ListLibraryAgentsQueryKey(),
-        });
-
-        toast({
-          title: "Workflow duplicated",
-          description: `${result.data.name} has been created.`,
-        });
-      }
-    } catch (error: unknown) {
-      toast({
-        title: "Failed to duplicate workflow",
-        description:
-          error instanceof Error
-            ? error.message
-            : "An unexpected error occurred.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsDuplicatingAgent(false);
-    }
+  async function handleDuplicateAgent(request: RequestInit) {
+    if (await duplicate(request)) setShowDuplicateDialog(false);
   }
 
   async function handleRemoveFromFolder() {
@@ -206,15 +194,20 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               <DropdownMenuSeparator />
             </>
           )}
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              handleDuplicateAgent();
-            }}
-            disabled={isDuplicatingAgent}
-          >
-            Duplicate workflow
-          </DropdownMenuItem>
+          {offReason ? (
+            <OffMenuItem label="Duplicate workflow" reason={offReason} />
+          ) : (
+            <DropdownMenuItem
+              onClick={(e) => {
+                e.stopPropagation();
+                if (asksForTeam) setShowDuplicateDialog(true);
+                else handleDuplicateAgent(tenantRequest);
+              }}
+              disabled={isDuplicating}
+            >
+              Duplicate workflow
+            </DropdownMenuItem>
+          )}
           {showOrgSettings && canShare && (
             <>
               <DropdownMenuSeparator />
@@ -307,6 +300,15 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
         </Dialog.Content>
       </Dialog>
 
+      <DuplicateWorkflowDialog
+        workflowName={agent.name}
+        startTeamId={pageTeamId}
+        isOpen={showDuplicateDialog}
+        setIsOpen={setShowDuplicateDialog}
+        isDuplicating={isDuplicating}
+        onDuplicate={handleDuplicateAgent}
+      />
+
       <MoveToFolderDialog
         agentId={agent.id}
         agentName={agent.name}
@@ -320,6 +322,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
       {canShare && (
         <ShareAgentDialog
           agent={agent}
+          pageTeamId={pageTeamId}
           isOpen={showShareDialog}
           setIsOpen={setShowShareDialog}
         />

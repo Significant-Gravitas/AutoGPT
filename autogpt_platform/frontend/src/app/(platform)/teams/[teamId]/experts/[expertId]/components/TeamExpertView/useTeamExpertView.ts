@@ -5,7 +5,9 @@ import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/o
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { retryUnless } from "@/services/experts/team-experts-closed";
+import { retryUnless } from "@/lib/react-query/retry-unless";
+
+import { hasChangedSince, msUntilItChanges } from "../../helpers";
 
 interface Args {
   orgID: string;
@@ -24,20 +26,39 @@ function isHidden(error: unknown) {
 export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   const retry = retryUnless(useQueryClient(), isHidden);
   const expertQuery = useGetTeamExpert(orgID, teamID, expertID, {
-    query: { select: okData, retry },
+    query: {
+      select: okData,
+      retry,
+      // At the next moment that changes what the page says, or on coming back to
+      // it after that, however fresh the answer is.
+      refetchInterval: ({ state }) =>
+        msUntilItChanges(okData(state.data) ?? null, state.dataUpdatedAt),
+      refetchOnWindowFocus: ({ state }) =>
+        hasChangedSince(okData(state.data) ?? null, state.dataUpdatedAt)
+          ? "always"
+          : true,
+    },
     request: getTenantRequestInit(orgID, null),
   });
   const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
     query: { select: okData, retry },
   });
-  const error = expertQuery.error ?? teamQuery.error;
+  const isTeamHidden = isHidden(teamQuery.error);
+  // Its team says where to look for it, so that has to be read first.
+  const isExpertHidden = isHidden(expertQuery.error) && teamQuery.isSuccess;
 
   return {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
+    limitsUsed: expertQuery.data?.limits_used ?? null,
+    // Also when that failed: the time moves on, whatever is shown.
+    askedAt: Math.max(expertQuery.dataUpdatedAt, expertQuery.errorUpdatedAt),
     team: teamQuery.data ?? null,
-    isHidden: isHidden(error),
-    isError: error !== null,
+    isTeamHidden,
+    isHidden: isExpertHidden,
+    isError:
+      teamQuery.isError ||
+      (expertQuery.isError && !isHidden(expertQuery.error)),
     refetch: () =>
       void Promise.all([expertQuery.refetch(), teamQuery.refetch()]),
   };

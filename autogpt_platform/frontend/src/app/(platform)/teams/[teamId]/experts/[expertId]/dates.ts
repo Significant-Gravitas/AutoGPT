@@ -7,18 +7,18 @@ export interface ReaderClock {
   now?: Date;
 }
 
-/** "Thu, Dec 31" within two weeks of today, "Nov 12" past that, and with its
- *  year when that is another one. */
+/** "Thu, Dec 31" within two weeks of today, where the year can't be in doubt,
+ *  "Nov 12" past that, and "Nov 12, 2026" when it is of another year. */
 export function formatDay(date: Date, { timeZone, now }: ReaderClock = {}) {
   const today = now ?? new Date();
   const isNear = Math.abs(date.getTime() - today.getTime()) < 14 * DAY_MS;
   const yearOf = (at: Date) => dayKey(at, timeZone).slice(0, 4);
+  const isOtherYear = yearOf(date) !== yearOf(today);
   return date.toLocaleDateString("en-US", {
     timeZone,
-    ...(isNear && { weekday: "short" }),
     month: "short",
     day: "numeric",
-    ...(yearOf(date) !== yearOf(today) && { year: "numeric" }),
+    ...(isNear ? { weekday: "short" } : isOtherYear && { year: "numeric" }),
   });
 }
 
@@ -53,15 +53,23 @@ function nameNearDay(date: Date, { timeZone, now }: ReaderClock) {
   return date.toLocaleDateString("en-US", { timeZone, weekday: "short" });
 }
 
-/** Since Monday, where the reader is. */
-export function isThisWeek(date: Date, { timeZone, now }: ReaderClock = {}) {
-  const today = now ?? new Date();
-  const weekday = new Date(`${dayKey(today, timeZone)}T12:00:00Z`).getUTCDay();
-  const monday = new Date(today.getTime() - ((weekday + 6) % 7) * DAY_MS);
-  return dayKey(date, timeZone) >= dayKey(monday, timeZone);
+/** When Monday began, where the reader is. */
+export function getWeekStart({ timeZone, now }: ReaderClock = {}) {
+  const today = new Date(`${dayKey(now ?? new Date(), timeZone)}T00:00:00Z`);
+  const monday = today.getTime() - ((today.getUTCDay() + 6) % 7) * DAY_MS;
+  // Its midnight as if it were UTC, less how far the clock there is ahead. The
+  // second time it is read off on the right side of a change to summer time.
+  let start = monday;
+  for (let i = 0; i < 2; i++) start = monday - getAhead(start, timeZone);
+  return new Date(start);
 }
 
-// "2026-12-31", which sorts as the days do.
+function getAhead(at: number, timeZone?: string) {
+  const clock = new Date(at).toLocaleString("sv-SE", { timeZone });
+  return new Date(`${clock.replace(" ", "T")}Z`).getTime() - at;
+}
+
+// "2026-12-31".
 function dayKey(date: Date, timeZone?: string) {
   return date.toLocaleDateString("en-CA", { timeZone });
 }

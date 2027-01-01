@@ -19,6 +19,7 @@ from typing import Annotated
 from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 from fastapi import APIRouter, Depends, HTTPException, Query, Security
+from pydantic import AwareDatetime
 
 from backend.api.features.experts import (
     team_expert_grants,
@@ -38,7 +39,6 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
     ExpertModeUpdate,
-    ExpertSoulUpdate,
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
@@ -53,12 +53,17 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
+    TeamExpertProfileRefusal,
+    TeamExpertProfileUpdate,
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
 )
-from backend.api.features.experts.team_routine_reading import TeamExpertRunList
+from backend.api.features.experts.team_routine_reading import (
+    TeamExpertRunCount,
+    TeamExpertRunList,
+)
 from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.copilot.sharing.models import SharedChatMessagesPage
@@ -163,12 +168,18 @@ async def get_team_expert(
     "/{expert_id}/profile",
     summary="Change a team expert's profile",
     operation_id="update_team_expert_profile",
+    responses={
+        409: {
+            "model": TeamExpertProfileRefusal,
+            "description": "Somebody saved others since `soul_version`",
+        }
+    },
 )
 async def update_team_expert_profile(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertSoulUpdate,
+    request: TeamExpertProfileUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_profile(user_id, org_id, ws_id, expert_id, request)
@@ -403,6 +414,7 @@ async def enable_team_expert_routine(
             routine_id,
             connection_ids=request.connection_ids if request else None,
             version=request.version if request else None,
+            run_at=request.run_at if request else None,
         )
     except (RoutineUnansweredAsksError, RoutineChangedError) as e:
         raise HTTPException(409, detail=str(e)) from e
@@ -449,6 +461,27 @@ async def list_team_expert_runs(
         routine_id=routine_id,
         before=before,
         limit=limit,
+    )
+
+
+@router.get(
+    "/{expert_id}/runs/count",
+    summary="Count the runs of a team expert's routines",
+    operation_id="count_team_expert_runs",
+)
+async def count_team_expert_runs(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    user_id: Caller,
+    since: Annotated[
+        AwareDatetime,
+        Query(description="With its time zone, e.g. where the reader's week began."),
+    ],
+) -> TeamExpertRunCount:
+    """How often it worked on its own since then, or should have. For the team."""
+    return await team_routine_reading.count_team_runs(
+        user_id, org_id, ws_id, expert_id, since
     )
 
 

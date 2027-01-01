@@ -2,9 +2,14 @@ import { serializeCredentialMention } from "../CredentialMention/helpers";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { filterSystemCredentials } from "@/components/contextual/CredentialsInput/helpers";
 import {
+  serviceKey,
   serviceName,
   stripProviderPrefix,
 } from "@/components/contextual/IntegrationsPanel/helpers";
+import {
+  matchesSearchTerms,
+  serviceSearchAliases,
+} from "@/components/contextual/IntegrationsPanel/service-search";
 
 // Browsers name clipboard screenshots "image.png"; rename so multiple
 // pasted images stay distinguishable in the composer and workspace.
@@ -77,6 +82,7 @@ export function describeSendFailure(error: unknown, recovery: string) {
 export interface IntegrationMention {
   credentialId: string;
   provider: string;
+  serviceId?: string;
   providerName: string;
   name: string;
   username: string | null;
@@ -98,6 +104,7 @@ export function connectedIntegrationsFromCredentials<
     .filter((credential) => credential.provider)
     .map((credential) => {
       const provider = credential.provider;
+      const serviceId = serviceKey(credential);
       const providerName = serviceName(credential);
       const title = stripProviderPrefix(
         credential.title?.trim() ?? "",
@@ -107,6 +114,7 @@ export function connectedIntegrationsFromCredentials<
       const account = {
         credentialId: credential.id,
         provider,
+        serviceId,
         providerName,
         name,
         username: credential.username,
@@ -120,22 +128,23 @@ export function connectedIntegrationsFromCredentials<
   );
 }
 
-function normalizeMentionText(text: string): string {
-  return text.replace(/\s+/g, "").toLowerCase();
-}
-
 export function filterIntegrationMentions(
   integrations: IntegrationMention[],
   query: string,
 ): IntegrationMention[] {
-  const q = normalizeMentionText(query);
-  if (!q) return integrations;
-  return integrations.filter(
-    (integration) =>
-      normalizeMentionText(integration.name).includes(q) ||
-      normalizeMentionText(integration.provider).includes(q) ||
-      normalizeMentionText(integration.providerName).includes(q) ||
-      normalizeMentionText(integration.username ?? "").includes(q),
+  if (!query.trim()) return integrations;
+  return integrations.filter((integration) =>
+    matchesSearchTerms(
+      [
+        integration.name,
+        integration.provider,
+        integration.serviceId,
+        integration.providerName,
+        integration.username,
+        ...serviceSearchAliases(integration.serviceId ?? integration.provider),
+      ],
+      query,
+    ),
   );
 }
 

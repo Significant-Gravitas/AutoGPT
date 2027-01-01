@@ -10,10 +10,10 @@ that comes to use the address later has to prove it first (``proven_email``).
 from datetime import datetime
 
 from prisma import Prisma
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.data.db import query_raw_with_schema
-from backend.util.exceptions import ConflictError
+from backend.data.setup_refusals import SetupConflictError
 
 
 class ExistingAccount(BaseModel):
@@ -23,6 +23,11 @@ class ExistingAccount(BaseModel):
     sign_in_methods: list[str]
     # None when no sign-in is on record; older ones aren't kept.
     last_signed_in_at: datetime | None
+    email_now: str | None = Field(
+        default=None,
+        description="The address it signs in with, when it has claimed the setup and "
+        "that isn't the setup's any more.",
+    )
 
     def is_to_be_confirmed(self, confirmed_account_id: str | None) -> bool:
         """Whether an admin, who confirmed *confirmed_account_id* if any, has to
@@ -37,18 +42,19 @@ async def account_signing_in_with(email: str) -> ExistingAccount | None:
         ConflictError: more than one account does, in different capitals."""
     accounts = await query_raw_with_schema(_ACCOUNTS, email, model=ExistingAccount)
     if len(accounts) > 1:
-        raise ConflictError(
+        raise SetupConflictError(
             "More than one account signs in with this address, in different "
-            "capitals, so nothing says which one is the customer's."
+            "capitals, so nothing says which one is the customer's.",
+            "several_accounts",
         )
     return accounts[0] if accounts else None
 
 
-async def account_that_claimed(user_id: str) -> ExistingAccount | None:
-    """The account a setup belongs to since they signed in, whatever address it
-    uses now. None when it has no sign-in any more."""
+async def account_that_claimed(user_id: str, email: str) -> ExistingAccount | None:
+    """The account a setup for *email* belongs to since they signed in, whatever
+    address it uses now. None when it has no sign-in any more."""
     accounts = await query_raw_with_schema(
-        _ACCOUNT_BY_ID, user_id, model=ExistingAccount
+        _ACCOUNT_BY_ID, user_id, email, model=ExistingAccount
     )
     return accounts[0] if accounts else None
 
@@ -65,9 +71,10 @@ async def refuse_another_account(
     if not await query_raw_with_schema(
         _STILL_SIGNS_IN_WITH, account.id, email, client=tx
     ):
-        raise ConflictError(
+        raise SetupConflictError(
             "The account that signs in with this address changed meanwhile, so "
-            "nothing was saved. Save it again to check the account it is now."
+            "nothing was saved. Save it again to check the account it is now.",
+            "account_changed",
         )
 
 
@@ -88,8 +95,14 @@ _ACCOUNT = """
             SELECT max(event."createdAt")
             FROM {schema_prefix}"UserAuthIPEvent" event
             WHERE event."userId" = account."id" AND event."kind" = 'SIGN_IN'
-        ) AS last_signed_in_at
+        ) AS last_signed_in_at,
+        {email_now} AS email_now
     FROM {schema_prefix}"UserAuthIdentity" account
 """
-_ACCOUNTS = _ACCOUNT + """WHERE lower(account."email") = $1"""
-_ACCOUNT_BY_ID = _ACCOUNT + """WHERE account."id" = $1"""
+_ACCOUNTS = (
+    _ACCOUNT.replace("{email_now}", "NULL") + """WHERE lower(account."email") = $1"""
+)
+_ACCOUNT_BY_ID = (
+    _ACCOUNT.replace("{email_now}", """NULLIF(lower(account."email"), $2)""")
+    + """WHERE account."id" = $1"""
+)

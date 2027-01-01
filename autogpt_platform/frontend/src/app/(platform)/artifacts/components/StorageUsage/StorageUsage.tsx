@@ -7,35 +7,35 @@ import {
 import { Progress } from "@/components/atoms/Progress/Progress";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { useFilesScope } from "../../useFilesScope";
 import { formatFileSize } from "../ArtifactsList/helpers";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 export function StorageUsage() {
   const words = useExpertsLabels();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
-  const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const { teamId, isReady } = useFilesScope();
   const { data, isLoading, isError } = useGetWorkspaceStorageUsage({
     query: {
-      enabled: isTenantReady,
+      enabled: isReady,
       queryKey: getTeamScopedQueryKey(
         getGetWorkspaceStorageUsageQueryKey(),
         activeOrgID,
-        activeTeamID,
+        teamId,
       ),
       select: (res) => (res.status === 200 ? res.data : null),
     },
-    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+    request: getTenantRequestInit(activeOrgID, teamId, isReady),
   });
 
   // Until the workspace loads the query waits, which it reports as not
   // loading; that wait is loading too.
-  if (isLoading || !isTenantReady) {
+  if (isLoading || !isReady) {
     return (
       <div
         className="flex items-center gap-3"

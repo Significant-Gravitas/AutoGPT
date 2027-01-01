@@ -1,12 +1,13 @@
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { TabHeading } from "../TabHeading";
 import { RoutineDialogs } from "./components/RoutineDialogs";
@@ -31,11 +32,14 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
     orgName,
     canManage,
   });
-  const { isReadOnly } = useOrgPlanStatus(expert.organization_id);
+  const { offReason } = useOrgWork(expert.organization_id);
   const managing = useRoutineManaging({ expert, openRoutine: tab.openRoutine });
   // Null for somebody who only reads.
-  const manage = canManage ? { ...managing, isReadOnly } : null;
+  const manage = canManage ? { ...managing, offReason } : null;
   const { routines } = tab;
+  const emptyLine = canManage
+    ? `A routine is work ${name} does at set times. Everyone in ${nameInSentence(team.name)} can read what comes of it.`
+    : tab.managers;
   const { dialog } = managing;
   // Not about one that somebody else removed meanwhile.
   const isDialogOpen =
@@ -52,16 +56,18 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         line={`Work ${name} does at set times`}
         action={
           manage ? (
-            <Button
-              variant="secondary"
-              size="small"
-              leadingIcon={PlusSignIcon}
-              className="max-sm:min-w-0"
-              disabled={isReadOnly}
-              onClick={managing.add}
-            >
-              <span className="max-sm:sr-only">Add a routine</span>
-            </Button>
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                variant="secondary"
+                size="small"
+                leadingIcon={PlusSignIcon}
+                className="max-sm:min-w-0"
+                disabled={offReason !== null}
+                onClick={managing.add}
+              >
+                <span className="max-sm:sr-only">Add a routine</span>
+              </Button>
+            </ReadOnlyReasonTooltip>
           ) : null
         }
       />
@@ -83,11 +89,11 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
           <Text variant="body" weight="medium" tone="primary">
             No routines yet
           </Text>
-          <Text variant="small" tone="secondary">
-            {canManage
-              ? `A routine is work ${name} does at set times. Everyone in ${nameInSentence(team.name)} can read what comes of it.`
-              : tab.managers}
-          </Text>
+          {emptyLine ? (
+            <Text variant="small" tone="secondary">
+              {emptyLine}
+            </Text>
+          ) : null}
         </div>
       ) : null}
       {routines && routines.length > 0 ? (
@@ -117,6 +123,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         shown={isDialogOpen ? null : tab.open}
         expert={expert}
         timeZone={tab.timeZone}
+        onRetryConnections={tab.retryConnections}
         manage={manage}
         onClose={tab.closeRoutine}
       />

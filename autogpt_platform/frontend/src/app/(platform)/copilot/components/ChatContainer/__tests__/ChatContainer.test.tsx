@@ -1,9 +1,11 @@
 import React from "react";
 import { getGetV2GetChatShareStateMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
-import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { ChatShareStateResponse } from "@/app/api/__generated__/models/chatShareStateResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { server } from "@/mocks/mock-server";
 import { getUsageExperience } from "@/services/usageExperience/helpers";
+import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperience";
 import {
   act,
   render,
@@ -121,15 +123,23 @@ vi.mock("@/app/(platform)/copilot/components/ChatInput/ChatInput", () => ({
   ChatInput: ({
     disabled,
     sendDisabled,
+    placeholder,
+    topStrip,
   }: {
     disabled?: boolean;
     sendDisabled?: boolean;
+    placeholder?: string;
+    topStrip?: React.ReactNode;
   }) => (
-    <input
-      data-testid="chat-input"
-      disabled={disabled}
-      data-send-disabled={String(!!sendDisabled)}
-    />
+    <>
+      {topStrip}
+      <input
+        data-testid="chat-input"
+        disabled={disabled}
+        placeholder={placeholder}
+        data-send-disabled={String(!!sendDisabled)}
+      />
+    </>
   ),
 }));
 
@@ -184,6 +194,27 @@ vi.mock(
     UsageLimitReachedCard: () => <div role="alert">Usage limit reached</div>,
   }),
 );
+
+// What the server says of a member's usage where no plan is in effect.
+const NEEDS_TEAM_PLAN = {
+  budget: null,
+  experience: { needsTeamPlan: true },
+} as unknown as UsageSnapshot;
+
+function acmePlan(state: OrgPlanResponse["state"]): OrgPlanResponse {
+  const hasEnd = state === "ended" || state === "grace";
+  return {
+    org_id: ACME.id,
+    state,
+    tier: state === "none" ? null : "BUSINESS",
+    ends_at: hasEnd ? new Date("2027-01-16T00:00:00Z") : null,
+    full_access_until: hasEnd ? new Date("2027-01-16T00:00:00Z") : null,
+    seats: null,
+    seats_in_use: null,
+    owner_name: "Dana",
+    can_renew: false,
+  };
+}
 
 class MockResizeObserver {
   observe() {}
@@ -627,10 +658,10 @@ describe("ChatContainer", () => {
     });
     const asked = vi.fn();
     server.use(
-      getGetV2GetOrganizationPlanStatusMockHandler(async () => {
+      getGetV2GetOrganizationPlanMockHandler(async () => {
         asked();
         await answered;
-        return planStatus({ state: "ended" });
+        return acmePlan("ended");
       }),
     );
     render(<ChatContainer {...baseProps} sessionOrganizationId={ACME.id} />);
@@ -648,7 +679,51 @@ describe("ChatContainer", () => {
     const input = screen.getByTestId("chat-input") as HTMLInputElement;
     await waitFor(() => expect(input.disabled).toBe(true));
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(input.placeholder).toBe(
+      "Chats start again when the plan is renewed",
+    );
+    expect(
+      await screen.findByText(
+        "Acme's plan ended on Jan 15. This chat is open to read, and everything is saved.",
+      ),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Ask Dana to renew" }),
+    ).toBeDefined();
   });
+
+  it.each([
+    [
+      "none",
+      "Acme has no plan yet. Chats and workflows start when it has one.",
+      "Chats start when Acme has a plan",
+    ],
+    [
+      "canceled",
+      "Acme's plan was canceled. Chats and workflows start again with a new plan.",
+      "Chats start again when Acme has a plan",
+    ],
+  ] as const)(
+    "says that the plan is %s in place of the usage card",
+    async (state, sentence, hint) => {
+      mockIsUsageLimitReached.mockReturnValue(true);
+      workInAcme(planStatus({ state: "none" }));
+      server.use(getGetV2GetOrganizationPlanMockHandler(acmePlan(state)));
+      render(
+        <ChatContainer
+          {...baseProps}
+          sessionOrganizationId={ACME.id}
+          usage={NEEDS_TEAM_PLAN}
+        />,
+      );
+
+      expect(await screen.findByText(sentence)).toBeDefined();
+      const input = screen.getByTestId("chat-input") as HTMLInputElement;
+      expect(input.disabled).toBe(true);
+      expect(input.placeholder).toBe(hint);
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("keeps the session composer disabled while expert kickoff is starting", () => {
     render(

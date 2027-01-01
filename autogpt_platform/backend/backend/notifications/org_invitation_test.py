@@ -2,6 +2,7 @@
 one link to join, in both parts, in the shared service-email frame."""
 
 import re
+from datetime import date, datetime, time, timedelta, timezone
 from html import unescape
 
 import pytest
@@ -24,7 +25,7 @@ def _email(**overrides) -> OrgInvitationEmail:
         "inviter_name": "Jane Doe",
         "inviter_email": "jane@acme.test",
         "join_url": JOIN_URL,
-        "expires_in_days": 7,
+        "expires_at": datetime(2026, 12, 29, 17, tzinfo=timezone.utc),
     }
     return OrgInvitationEmail(**{**fields, **overrides})
 
@@ -34,16 +35,25 @@ def test_it_names_the_inviter_and_the_organization():
     html = unescape(email.html)
 
     assert email.subject == "Jane Doe invited you to join Acme Inc on AutoGPT"
-    assert email.preheader == "Accept the invitation to join Acme Inc on AutoGPT."
+    assert email.preheader == (
+        "Join Acme Inc on AutoGPT. Open until Monday, December 28."
+    )
     assert f"<title>{email.subject}</title>" in html
-    assert ">Join Acme Inc on AutoGPT<" in html
-    intro = "Jane Doe (jane@acme.test) invited you to join Acme Inc on AutoGPT."
+    assert ">INVITATION<" in html
+    assert ">Jane Doe invited you to join Acme Inc<" in html
+    assert email.text.startswith("Jane Doe invited you to join Acme Inc\n")
     for part in (html, email.text):
-        assert intro in part
-        assert "The invitation expires in 7 days." in part
-        assert "with this address, sam@example.com, so the invitation finds you" in (
-            part
-        )
+        assert (
+            "AutoGPT is where Acme Inc works with Otto and a team of AI experts. "
+            "You'll be a member, and Acme Inc pays for the work you do there."
+        ) in part
+        assert ("The invitation opens only for it, until Monday, December 28.") in part
+        assert (
+            "Jane Doe (jane@acme.test) sent this to sam@example.com. If you "
+            "weren't expecting it, you can ignore this email."
+        ) in part
+    assert "Use this address:</b> sam@example.com." in html
+    assert "Use this address: sam@example.com." in email.text
 
 
 def test_the_only_join_link_is_the_invitations_in_both_parts():
@@ -53,43 +63,91 @@ def test_the_only_join_link_is_the_invitations_in_both_parts():
     in_html = set(re.findall(r'href="([^"]*/org/invite/[^"]*)"', email.html))
     assert in_text == [JOIN_URL]
     assert in_html == {JOIN_URL}
-    assert ">Accept invitation<" in email.html
+    assert ">Join Acme Inc<" in email.html
+
+
+def test_a_long_name_stays_off_the_button():
+    email = render_org_invitation_email(
+        _email(org_name="Northwind Trading and Logistics Holdings")
+    )
+
+    assert ">Join<" in email.html
+    assert "\nJoin:\n" in email.text
 
 
 @pytest.mark.parametrize(
-    "is_admin, is_billing_manager, phrase",
+    "is_admin, is_billing_manager, role",
     [
-        (True, False, "on AutoGPT as an admin."),
-        (False, True, "on AutoGPT as a billing manager."),
-        (True, True, "on AutoGPT as an admin and billing manager."),
-        (False, False, "on AutoGPT."),
+        (True, False, "an admin"),
+        (False, True, "a billing manager"),
+        (True, True, "an admin and billing manager"),
+        (False, False, "a member"),
     ],
 )
-def test_it_says_the_role_the_invitation_gives(is_admin, is_billing_manager, phrase):
+def test_it_says_the_role_the_invitation_gives(is_admin, is_billing_manager, role):
     email = render_org_invitation_email(
         _email(is_admin=is_admin, is_billing_manager=is_billing_manager)
     )
 
-    assert f"invited you to join Acme Inc {phrase}" in email.text
+    for part in (unescape(email.html), email.text):
+        assert f"You'll be {role}, and Acme Inc pays" in part
 
 
 @pytest.mark.parametrize(
-    "name, inviter_email, subject_start, intro_start",
+    "expires_at",
     [
-        (None, "jane@acme.test", "jane@acme.test invited", "jane@acme.test invited"),
-        ("jane@acme.test", "jane@acme.test", "jane@acme.test", "jane@acme.test inv"),
-        (None, None, "You're invited", "Someone invited"),
+        datetime(2026, 12, 29, 3, tzinfo=timezone.utc),
+        datetime(2026, 12, 29, 17, tzinfo=timezone.utc),
+        # Midnight in the last time zone, and the second before it.
+        datetime(2026, 12, 29, 12, tzinfo=timezone.utc),
+        datetime(2026, 12, 29, 11, 59, 59, tzinfo=timezone.utc),
+        # The named day is in another month and year.
+        datetime(2027, 1, 1, 17, tzinfo=timezone.utc),
+    ],
+)
+def test_the_day_it_names_is_open_to_its_end_in_every_time_zone(expires_at):
+    email = render_org_invitation_email(_email(expires_at=expires_at))
+
+    named = re.search(r"only for it, until (\w+, \w+ \d+)\.", email.text)
+    assert named
+    day = next(
+        day
+        for day in (expires_at - timedelta(days=n) for n in range(4))
+        if f"{day:%A, %B} {day.day}" == named[1]
+    ).date()
+
+    def end_of(day: date, hours: int) -> datetime:
+        zone = timezone(timedelta(hours=hours))
+        return datetime.combine(day + timedelta(days=1), time.min, zone)
+
+    assert all(end_of(day, hours) <= expires_at for hours in range(-12, 15))
+    # And it is the last such day.
+    assert end_of(day + timedelta(days=1), -12) > expires_at
+
+
+@pytest.mark.parametrize(
+    "name, inviter_email, headline, closing",
+    [
+        (None, "jane@acme.test", "jane@acme.test invited you", "jane@acme.test sent"),
+        (
+            "jane@acme.test",
+            "jane@acme.test",
+            "jane@acme.test invited you",
+            "jane@acme.test sent",
+        ),
+        (None, None, "You're invited", "Someone at Acme Inc sent"),
     ],
 )
 def test_an_inviter_without_a_name_is_shown_by_their_email(
-    name, inviter_email, subject_start, intro_start
+    name, inviter_email, headline, closing
 ):
     email = render_org_invitation_email(
         _email(inviter_name=name, inviter_email=inviter_email)
     )
 
-    assert email.subject.startswith(subject_start)
-    assert email.text.splitlines()[2].startswith(intro_start)
+    assert email.subject.startswith(headline)
+    assert email.text.startswith(f"{headline} to join Acme Inc\n")
+    assert f"\n{closing} this to sam@example.com." in email.text
 
 
 def test_a_name_stays_on_one_line_and_is_cut_short():

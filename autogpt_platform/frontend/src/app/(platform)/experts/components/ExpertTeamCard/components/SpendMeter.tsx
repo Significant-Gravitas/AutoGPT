@@ -12,6 +12,9 @@ interface Props {
   color?: string;
   /** The window the meter covers, as in "Weekly spend". Defaults to weekly. */
   span?: { label: string; period: string };
+  /** Its limit is reached, which turns the fill orange. Whoever shows the meter
+   *  decides that. */
+  isReached?: boolean;
 }
 
 const WEEKLY = { label: "Weekly spend", period: "this week" };
@@ -22,6 +25,7 @@ export function SpendMeter({
   muted,
   color,
   span = WEEKLY,
+  isReached = false,
 }: Props) {
   const ratio = budget > 0 ? Math.min(Math.max(spent / budget, 0), 1) : 0;
   const isOverBudget = spent > budget;
@@ -51,11 +55,13 @@ export function SpendMeter({
       className={cn(
         "h-1.5 w-full bg-surface-hover",
         color && "h-2 ![background-color:var(--meter-track)]",
-        isOverBudget
-          ? "[&>div]:bg-error"
-          : color
-            ? "[&>div]:![background-color:var(--meter-fill)]"
-            : "[&>div]:bg-fill-subtle",
+        isReached
+          ? "[&>div]:bg-warning-foreground"
+          : isOverBudget
+            ? "[&>div]:bg-error"
+            : color
+              ? "[&>div]:![background-color:var(--meter-fill)]"
+              : "[&>div]:bg-fill-subtle",
         muted && "opacity-50",
       )}
     />

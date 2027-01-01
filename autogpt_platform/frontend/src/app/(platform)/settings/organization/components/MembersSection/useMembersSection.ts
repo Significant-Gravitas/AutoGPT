@@ -1,131 +1,168 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { useGetV2ListPendingInvitations } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import {
-  getGetV2ListOrganizationMembersQueryKey,
-  useDeleteV2RemoveMemberFromOrganization,
-  usePatchV2UpdateMemberRole,
-  type getV2ListOrganizationMembersResponse,
+  useGetV2GetOrganizationPlan,
+  useGetV2ListWorkspaces,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
-import { toast } from "@/components/molecules/Toast/use-toast";
-
+import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { useNowMinute } from "@/hooks/useNowMinute";
+import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 import {
-  roleLabel,
-  roleToFlags,
-  type OrgRole,
-} from "../OrgRoleSelect/roleAccess";
+  nameOnRecord,
+  theOwner,
+} from "@/components/contextual/PlanContact/message";
+
+import { flagsToRole } from "../../roleAccess";
+import {
+  invitedTeamNames,
+  matchesSearch,
+  personName,
+  sortMembers,
+  splitInvitations,
+} from "./helpers";
+import { planMailHref } from "./mail";
+import { invitedFromSeats, isPlanStopped } from "./plan";
+
+const SEARCH_ABOVE = 20;
 
 interface Args {
-  orgId: string;
-  onChanged: () => unknown;
+  org: OrgResponse;
+  members: OrgMemberResponse[];
+  currentMember: OrgMemberResponse | null;
+  isAdmin: boolean;
 }
 
-interface PendingRole {
-  userId: string;
-  role: OrgRole;
-}
+export function useMembersSection({
+  org,
+  members,
+  currentMember,
+  isAdmin,
+}: Args) {
+  const [search, setSearch] = useState("");
+  const seesInvitations = isAdmin || Boolean(currentMember?.is_billing_manager);
+  // An invitation runs out while the page is open.
+  useNowMinute(seesInvitations);
 
-export function useMembersSection({ orgId, onChanged }: Args) {
-  const queryClient = useQueryClient();
-  // The role being saved, which its row shows from the moment it is picked.
-  const [pendingRole, setPendingRole] = useState<PendingRole | null>(null);
-  const [memberToRemove, setMemberToRemove] =
-    useState<OrgMemberResponse | null>(null);
-
-  const { mutateAsync: updateRole, isPending: isUpdatingRole } =
-    usePatchV2UpdateMemberRole({
-      mutation: {
-        onError: (error) => {
-          toast({
-            title: "Failed to update role",
-            description:
-              error instanceof Error ? error.message : "Please try again.",
-            variant: "destructive",
-          });
-        },
+  const planQuery = useGetV2GetOrganizationPlan(org.id, {
+    query: {
+      select: (res) => (res.status === 200 ? res.data : undefined),
+      refetchInterval: (query) => {
+        const response = query.state.data;
+        return msUntilPlanStatusChanges(
+          response?.status === 200 ? response.data : null,
+        );
       },
-    });
+    },
+  });
 
-  const { mutateAsync: removeMember, isPending: isRemoving } =
-    useDeleteV2RemoveMemberFromOrganization({
-      mutation: {
-        onError: (error) => {
-          toast({
-            title: "Failed to remove member",
-            description:
-              error instanceof Error ? error.message : "Please try again.",
-            variant: "destructive",
-          });
-        },
+  const invitationsQuery = useGetV2ListPendingInvitations(
+    org.id,
+    { include_expired: true },
+    {
+      query: {
+        enabled: seesInvitations,
+        select: (res) => res.data as InvitationResponse[],
       },
-    });
+    },
+  );
 
-  async function handleRoleChange(member: OrgMemberResponse, role: OrgRole) {
-    setPendingRole({ userId: member.user_id, role });
-    try {
-      await updateRole({
-        orgId,
-        uid: member.user_id,
-        data: roleToFlags(role),
-      });
-      await showSavedRole(member.user_id, role);
-    } catch {
-      return;
-    } finally {
-      setPendingRole(null);
-    }
-    toast({
-      title: `${member.name || member.email} is now ${roleLabel(role)}`,
-      variant: "success",
-    });
-    onChanged();
+  const teamsQuery = useGetV2ListWorkspaces(org.id, undefined, {
+    query: {
+      enabled: seesInvitations,
+      select: (res) => res.data as TeamResponse[],
+    },
+  });
+
+  // Asking again after a failure keeps the page as it is.
+  const hasInvitationsFailed =
+    !invitationsQuery.data && invitationsQuery.errorUpdateCount > 0;
+  const isLoadingInvitations =
+    invitationsQuery.isLoading && !hasInvitationsFailed;
+  const plan = planQuery.data;
+  const teams = teamsQuery.data ?? [];
+  const invitations = splitInvitations(invitationsQuery.data ?? []);
+  const invitedCount =
+    invitationsQuery.data || isLoadingInvitations
+      ? invitations.waiting.length
+      : invitedFromSeats(plan, members.length);
+  const peopleCount =
+    members.length + invitations.waiting.length + invitations.expired.length;
+  const isSearching = search.trim() !== "";
+
+  const owner = members.find((member) => member.is_owner);
+  const ownerName = nameOnRecord(owner?.name);
+  const hasAdmins = members.some(
+    (member) => member.is_admin && !member.is_owner,
+  );
+  const isPlainMember =
+    currentMember !== null &&
+    !isAdmin &&
+    flagsToRole(currentMember) === "member";
+
+  function matchesInvitation(invitation: InvitationResponse) {
+    return !isSearching || matchesSearch(search, invitation.email);
   }
 
-  // Puts the saved role in the list the page reads, so the row keeps it while
-  // the list is read again.
-  async function showSavedRole(userId: string, role: OrgRole) {
-    const queryKey = getGetV2ListOrganizationMembersQueryKey(orgId);
-    await queryClient.cancelQueries({ queryKey });
-    queryClient.setQueryData<getV2ListOrganizationMembersResponse>(
-      queryKey,
-      (list) =>
-        list?.status === 200
-          ? {
-              ...list,
-              data: list.data.map((row) =>
-                row.user_id === userId ? { ...row, ...roleToFlags(role) } : row,
-              ),
-            }
-          : list,
-    );
-  }
-
-  async function handleRemoveConfirmed() {
-    if (!memberToRemove) return;
-    try {
-      await removeMember({ orgId, uid: memberToRemove.user_id });
-    } catch {
-      // onError already surfaced the failure toast.
-      return;
-    }
-    toast({
-      title: `Removed ${memberToRemove.name || memberToRemove.email}`,
-      variant: "success",
-    });
-    setMemberToRemove(null);
-    onChanged();
-  }
+  const waiting = invitations.waiting.filter(matchesInvitation);
+  const expired = invitations.expired.filter(matchesInvitation);
+  const shownMembers = sortMembers(members).filter(
+    (member) =>
+      !isSearching || matchesSearch(search, member.name, member.email),
+  );
 
   return {
-    memberToRemove,
-    setMemberToRemove,
-    pendingRole,
-    isUpdatingRole,
-    isRemoving,
-    handleRoleChange,
-    handleRemoveConfirmed,
+    plan,
+    isPlanLoading: planQuery.isLoading,
+    teams,
+    teamNamesOf: (invitation: InvitationResponse) =>
+      invitedTeamNames(invitation, teams),
+    hasInvitations: invitationsQuery.data !== undefined,
+    isLoadingInvitations,
+    hasInvitationsFailed,
+    isRetryingInvitations: invitationsQuery.isFetching,
+    refetchInvitations: invitationsQuery.refetch,
+    invitedCount,
+    invitations: invitationsQuery.data ?? [],
+    allWaiting: invitationsQuery.data ? invitations.waiting : null,
+    nextToEnd: invitations.waiting.at(0),
+    waiting,
+    expired,
+    shownMembers,
+    hasInvitationGroups:
+      isLoadingInvitations ||
+      hasInvitationsFailed ||
+      waiting.length > 0 ||
+      expired.length > 0,
+    // Invitations that didn't load weren't looked through.
+    isNobodyFound:
+      !isLoadingInvitations &&
+      !hasInvitationsFailed &&
+      waiting.length + expired.length + shownMembers.length === 0,
+    isPlainMember,
+    ownerName,
+    hasAdmins,
+    whomToAsk: hasAdmins
+      ? `${theOwner(ownerName)} or an admin`
+      : theOwner(ownerName),
+    askOwnerHref:
+      plan && isPlanStopped(plan) && owner && currentMember && isPlainMember
+        ? planMailHref({
+            plan,
+            orgName: org.name,
+            ownerEmail: owner.email,
+            ownerName,
+            senderName: personName(currentMember),
+          })
+        : null,
+    hasSearch: peopleCount > SEARCH_ABOVE || search !== "",
+    isSearching,
+    search,
+    setSearch,
   };
 }

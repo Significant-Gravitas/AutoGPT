@@ -290,6 +290,7 @@ async def test_an_address_is_matched_whatever_its_case(shop: Shop) -> None:
     assert saved["pending"]["email"] == f"{buyer}@example.com"
     assert again.status_code == 409
     assert "already waiting" in again.json()["detail"]
+    assert again.json()["code"] == "setup_already_waiting"
     assert len(await shop.orgs(buyer)) == 1
 
 
@@ -1035,6 +1036,7 @@ async def test_the_guided_flow_creates_nothing_without_the_plan(
 
     assert refused.status_code == 409
     assert "Reload the page" in refused.json()["detail"]
+    assert refused.json()["code"] == "team_plan_not_ready"
     assert await shop.orgs(buyer) == []
     assert (await shop.create_org(buyer)).status_code == 200
 
@@ -1047,6 +1049,143 @@ async def test_the_guided_flow_starts_the_plan(shop: Shop) -> None:
     assert (await shop.create_org(buyer, for_team_plan=True)).status_code == 200
 
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+
+
+_LAST_DAY = (datetime.now(timezone.utc) + timedelta(days=90)).replace(microsecond=0)
+
+
+@pytest.mark.parametrize("guided", [True, False])
+@pytest.mark.parametrize(
+    "term, changed",
+    [
+        ("tier", "ENTERPRISE"),
+        ("seats", 4),
+        ("credits", 4999),
+        ("ends_at", (_LAST_DAY + timedelta(days=1)).isoformat()),
+        ("ends_at", None),
+    ],
+)
+async def test_a_plan_starts_only_on_the_terms_that_were_shown(
+    shop: Shop, term: str, changed: Any, guided: bool
+) -> None:
+    buyer, terms = shop.buyer(), {
+        "credits": 5000,
+        "credit_reference": f"INV-{uuid.uuid4().hex}",
+        "ends_at": _LAST_DAY.isoformat(),
+    }
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    await shop.sign_in(buyer)
+    asked = {
+        "for_team_plan": guided,
+        "team_plan_version": await _version_shown(shop, buyer),
+    }
+    answer = await shop.change(setup, **{**terms, term: changed})
+    assert answer.status_code == 200, answer.text
+
+    refused = await shop.create_org(buyer, **asked)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "team_plan_changed")
+    assert "Reload the page" in refused.json()["detail"]
+    assert await shop.orgs(buyer) == []
+    # Nothing is used up: they see the new ones, and it starts on those.
+    asked["team_plan_version"] = await _version_shown(shop, buyer)
+    assert (await shop.create_org(buyer, **asked)).status_code == 200
+    assert len(await shop.orgs(buyer)) == 1
+
+
+async def test_what_is_no_term_keeps_the_version(shop: Shop) -> None:
+    """Staff's own note, the text about the company, and a save that changes nothing."""
+    buyer = shop.buyer()
+    terms = {"credits": 5000, "credit_reference": f"INV-{buyer}"}
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    await shop.sign_in(buyer)
+    shown = await _version_shown(shop, buyer)
+
+    for more in ({}, {"note": "Paid by card."}, {"about": "Makes anvils."}):
+        answer = await shop.change(setup, **terms, **more)
+        assert answer.status_code == 200, answer.text
+        assert await _version_shown(shop, buyer) == shown
+
+    started = await shop.create_org(buyer, for_team_plan=True, team_plan_version=shown)
+    assert started.status_code == 200, started.text
+
+
+async def test_with_no_plan_waiting_a_version_stops_nothing(shop: Shop) -> None:
+    """Outside the guided flow: they create an organization, and none waits."""
+    buyer = await _team_owner(shop)
+
+    created = await shop.create_org(buyer, team_plan_version="gone")
+
+    assert created.status_code == 200, created.text
+
+
+@pytest.mark.parametrize("why", ["another name", "one they own", "ended"])
+async def test_a_version_stops_no_organization_the_plan_is_not_for(
+    shop: Shop, why: str
+) -> None:
+    """Its terms aren't about this one, whatever they were when it was opened."""
+    buyer = await _team_owner(shop)
+    before = 0
+    if why == "one they own":
+        acme = (await shop.create_org(buyer)).json()["id"]
+        await shop.saved_not_applied(buyer, organization_id=acme)
+        before = 1
+    else:
+        setup = (await shop.saved(buyer))["pending"]
+        if why == "ended":
+            await _setup_past_its_last_day(shop, buyer)
+        else:
+            await prisma.orgcustomersetup.update(
+                where={"id": setup["id"]}, data={"organizationName": "Other"}
+            )
+
+    created = await shop.create_org(buyer, "Beta", team_plan_version="old")
+
+    assert created.status_code == 200, created.text
+    orgs = await shop.orgs(buyer)
+    assert len(orgs) == before + 1
+    assert _plan(orgs[-1]) != WHOLE
+
+
+async def test_a_change_saved_while_it_starts_is_seen(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staff hold the setup as the person confirms, who then waits and finds the new
+    terms."""
+    buyer = shop.buyer()
+    terms = {"credits": 5000, "credit_reference": f"INV-{buyer}"}
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    await shop.sign_in(buyer)
+    shown = await _version_shown(shop, buyer)
+    held, others = asyncio.Event(), list[asyncio.Task[Any]]()
+    hold = customer_setup_admin.hold_setup
+    waited_for: list[str | None] = []
+
+    async def hold_until_they_wait(tx: Any, setup_id: str) -> Any:
+        found = await hold(tx, setup_id)
+        held.set()
+        waited_for.append(await _until(tx, lambda: bool(others and others[0].done())))
+        return found
+
+    monkeypatch.setattr(customer_setup_admin, "hold_setup", hold_until_they_wait)
+
+    saved, refused = await _one_then_other(
+        shop.change(setup, **{**terms, "seats": 9}),
+        held,
+        lambda: shop.create_org(buyer, for_team_plan=True, team_plan_version=shown),
+        others,
+    )
+
+    assert saved.status_code == 200, saved.text
+    assert waited_for == [await _account_lock(buyer)]
+    assert (refused.status_code, refused.json()["code"]) == (409, "team_plan_changed")
+    assert await shop.orgs(buyer) == []
+
+
+async def _version_shown(shop: Shop, buyer: str) -> str:
+    told = await shop.send(buyer, "GET", "/api/orgs/default")
+    assert told.status_code == 200, told.text
+    return told.json()["team_plan_terms"]["version"]
 
 
 async def test_a_claimed_setup_stays_theirs_without_the_proof(shop: Shop) -> None:
@@ -1262,6 +1401,7 @@ async def test_no_setup_outlives_the_erasure_it_was_saved_during(
             )
             assert saved.status_code == 409
             assert "being erased" in saved.json()["detail"]
+            assert saved.json()["code"] == "account_being_erased"
         else:
             audit = customer_setup_admin.audit
 
@@ -1439,6 +1579,7 @@ async def test_an_account_without_the_proof_settles_and_stops_nothing(
     # Staff are told, as they may have meant to stop it too.
     assert switched_off["setup_keeps_waiting"] is True
     assert chosen.status_code == 409
+    assert chosen.json()["code"] == "organization_unavailable"
     assert (pending["organization_id"], pending["organization_name"]) == (None, None)
     assert waiting and waiting["state"] == "email_not_verified"
     assert (await shop.create_org(buyer)).status_code == 200
@@ -1557,7 +1698,14 @@ async def test_an_admin_is_told_when_someone_else_created_their_organization(
     another = await shop.saved(buyer, organization_name="Acme")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "someone else created" in unnamed.json()["detail"]
+    assert "someone else created. Open its record to set its plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to set its plan" in same_name.json()["detail"]
+    assert [refused.json()["code"] for refused in (unnamed, same_name)] == [
+        "owns_one_somebody_else_created",
+        "owns_that_name",
+    ]
     assert another["organization_created"] is True
     plans = {org["org_id"]: _plan(org) for org in await shop.orgs(buyer)}
     assert plans.pop(handed_over)[:3] == (None, None, 0)
@@ -1660,7 +1808,14 @@ async def test_an_existing_plan_is_never_overwritten(shop: Shop) -> None:
     another = await shop.saved(buyer, organization_name="Acme Labs")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "already has a plan" in unnamed.json()["detail"]
+    assert "already has a plan. Open its record to change that plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to change its plan" in same_name.json()["detail"]
+    assert [refused.json()["code"] for refused in (unnamed, same_name)] == [
+        "owns_one_with_a_plan",
+        "owns_that_name",
+    ]
     assert another["organization_created"] is True
     first, second = await shop.orgs(buyer)
     assert _plan(first) == ("PRO", 9, 0, True)
@@ -1842,6 +1997,7 @@ async def test_a_payment_reference_adds_its_credits_once_whoever_it_is_for(
     for refused in (again, for_another, by_hand):
         assert refused.status_code == 409
         assert "went to Acme" in refused.json()["detail"]
+        assert refused.json()["code"] == "invoice_used"
     assert repeated.json()["granted"] is False
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
     assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
@@ -1927,6 +2083,23 @@ async def test_the_same_save_again_waits_for_the_sign_in_that_applies_it(
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
+async def test_an_organization_says_whether_a_setup_was_put_on_it(shop: Shop) -> None:
+    buyer, by_hand = shop.buyer(), await _team_owner(shop, "Globex")
+    [globex] = await shop.orgs(by_hand)
+    await _set_plan_by_hand(shop, globex["org_id"])
+    await shop.sign_in(buyer)
+    await shop.saved(buyer, organization_name="Acme")
+
+    [acme] = await shop.orgs(buyer)
+    [globex] = await shop.orgs(by_hand)
+    assert (acme["from_setup"], globex["from_setup"]) == (True, False)
+
+    # Whatever staff change afterwards.
+    await _set_plan_by_hand(shop, acme["org_id"])
+    [acme] = await shop.orgs(buyer)
+    assert acme["from_setup"] is True
+
+
 async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> None:
     first, second, third = shop.buyer(), shop.buyer(), shop.buyer()
     other = await _team_owner(shop, "Globex")
@@ -1943,6 +2116,7 @@ async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> No
     for refused in (saved, changed, by_hand):
         assert refused.status_code == 409
         assert f"waiting for {first}@example.com" in refused.json()["detail"]
+        assert refused.json()["code"] == "invoice_on_a_setup"
     assert itself.json()["pending"]["seats"] == 9
     assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
     # Canceled, the reference is free again.
@@ -2042,6 +2216,8 @@ async def test_an_account_is_confirmed_first_whatever_it_signs_in_with(
 
     account = asked["choice"]["account"]
     assert (account["id"], account["sign_in_methods"]) == (buyer, methods)
+    # The address that was typed: nothing to say about it.
+    assert account["email_now"] is None
     assert datetime.fromisoformat(account["last_signed_in_at"]) == seen
     assert account["created_at"]
     assert wrong["choice"] == asked["choice"]
@@ -2105,6 +2281,7 @@ async def test_another_account_on_the_address_by_the_save_is_asked_about(
 
     assert refused.status_code == 409
     assert "changed meanwhile" in refused.json()["detail"]
+    assert refused.json()["code"] == "account_changed"
     assert again.json()["choice"]["account"]["id"] == other
     waiting = await shop.waiting(buyer)
     assert (waiting and waiting["seats"]) == (3 if changing else None)
@@ -2150,8 +2327,12 @@ async def test_the_account_that_claimed_a_setup_is_asked_about_too(
 
     for wrong in (None, other):
         body = {**named, "confirmed_account_id": wrong}
-        asked = await shop.send(shop.staff, "PUT", url, json=body)
-        assert asked.json()["choice"]["account"]["id"] == buyer
+        asked = (await shop.send(shop.staff, "PUT", url, json=body)).json()
+        account = asked["choice"]["account"]
+        assert (account["id"], account["email_now"]) == (
+            buyer,
+            f"{buyer}-old@example.com",
+        )
     row = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup["id"]})
     assert (row.seats, row.accessRevoked) == (3, stopped)
     grant = await prisma.orgaccessgrant.find_unique(where={"userId": buyer})
@@ -2203,6 +2384,7 @@ async def test_two_accounts_on_one_address_are_refused(shop: Shop) -> None:
 
     assert refused.status_code == 409
     assert "More than one account" in refused.json()["detail"]
+    assert refused.json()["code"] == "several_accounts"
     assert await shop.waiting(buyer) is None
 
 
@@ -2389,7 +2571,7 @@ async def test_changing_a_waiting_setup(shop: Shop) -> None:
     assert more_seats.json()["pending"]["seats"] == 8
     # Naming it creates it: they have proved the address already.
     assert named.json()["organization_created"] is True
-    assert too_late.status_code == 404
+    assert (too_late.status_code, too_late.json()["code"]) == (404, "setup_gone")
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("MAX", 8, 0, True)]
 
 
@@ -2464,17 +2646,17 @@ async def test_canceling_as_the_customer_signs_in_says_so(
 ) -> None:
     buyer = shop.buyer()
     setup = (await shop.saved(buyer))["pending"]
-    read = customer_setup_admin._waiting
+    read = customer_setup_admin.waiting_setup
 
     async def read_then_they_sign_in(setup_id: str) -> Any:
         found = await read(setup_id)
         await shop.sign_in(buyer)
         return found
 
-    monkeypatch.setattr(customer_setup_admin, "_waiting", read_then_they_sign_in)
+    monkeypatch.setattr(customer_setup_admin, "waiting_setup", read_then_they_sign_in)
     canceled = await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
 
-    assert canceled.status_code == 409
+    assert (canceled.status_code, canceled.json()["code"]) == (409, "setup_changed")
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "organization"
 
@@ -2490,7 +2672,7 @@ async def test_a_setup_whose_last_day_passed_waits_for_an_admin(shop: Shop) -> N
     refused = await shop.set_up(shop.buyer(), ends_at=past.isoformat())
     await shop.sign_in(buyer)
 
-    assert refused.status_code == 400
+    assert (refused.status_code, refused.json()["code"]) == (400, "last_day_passed")
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "ended"
     assert await shop.orgs(buyer) == []

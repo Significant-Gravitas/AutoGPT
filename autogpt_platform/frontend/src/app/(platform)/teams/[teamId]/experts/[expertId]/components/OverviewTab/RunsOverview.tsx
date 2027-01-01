@@ -7,32 +7,33 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
-import { formatWhen } from "../../dates";
+import { formatWhen, getWeekStart } from "../../dates";
 import { useReader } from "../../useReader";
-import type { TeamExpertTab } from "../../useTeamExpertTab";
-import { useLatestRuns } from "../../useTeamRuns";
+import type { useTeamExpertTab } from "../../useTeamExpertTab";
+import { useLatestRuns, useRunCount } from "../../useTeamRuns";
 import { RunSign } from "../RunsTab/components/RunSign";
-import { countThisWeek, nameRun } from "../RunsTab/helpers";
+import { describeWeek, nameRun } from "../RunsTab/helpers";
 
 interface Props {
   expert: TeamExpert;
-  onOpenTab: (tab: TeamExpertTab, within?: { run?: string }) => void;
+  onOpenTab: ReturnType<typeof useTeamExpertTab>["openTab"];
 }
-
-const LATEST = 3;
 
 /** How many runs there were this week. */
 export function RunsTile({ expert, onOpenTab }: Props) {
-  const { runs, isError } = useLatestRuns(expert);
-  const { timeZone } = useReader(expert.organization_id);
-  const week = runs ? countThisWeek(runs, timeZone) : null;
+  const { timeZone, isTimeZoneKnown } = useReader(expert.organization_id);
+  const { data: week, isError } = useRunCount(
+    expert,
+    getWeekStart({ timeZone }),
+    isTimeZoneKnown,
+  );
   return (
     <StatTile
       label="Runs this week"
       icon={PlayIcon}
-      value={week?.value ?? null}
-      detail={week?.detail ?? (isError ? "Unavailable" : undefined)}
-      isLoading={runs === null && !isError}
+      value={week?.runs ?? null}
+      detail={week ? describeWeek(week) : isError ? "Couldn't load" : undefined}
+      isLoading={!week && !isError}
       onOpen={() => onOpenTab("runs")}
     />
   );
@@ -60,7 +61,7 @@ export function LatestRuns({ expert, onOpenTab }: Props) {
         ) : null}
         {runs && runs.length > 0 ? (
           <ul className="divide-y divide-separator">
-            {runs.slice(0, LATEST).map((run) => (
+            {runs.map((run) => (
               <li key={run.id}>
                 <button
                   type="button"
@@ -77,6 +78,10 @@ export function LatestRuns({ expert, onOpenTab }: Props) {
                     className="min-w-0 flex-1 truncate"
                   >
                     {nameRun(run)}
+                    {/* Else only its sign says so. */}
+                    {run.status === "running" ? (
+                      <span className="sr-only"> is running now</span>
+                    ) : null}
                   </Text>
                   <Text
                     as="span"

@@ -61,7 +61,7 @@ export function RoutineRow({ shown, expertName, manage, onOpen }: Props) {
         <span className="hidden sm:flex">
           <IntegrationIcons
             expertName={expertName}
-            providers={listServices(uses)}
+            providers={listServices(uses ?? [])}
             isTeams
           />
         </span>

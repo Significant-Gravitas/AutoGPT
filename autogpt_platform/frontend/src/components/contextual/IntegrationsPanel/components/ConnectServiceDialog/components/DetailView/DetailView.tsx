@@ -19,8 +19,11 @@ import {
   opensOnNativeMethods,
   type AuthMethod,
 } from "../../helpers";
+import { useConnectOwner, useIsForOthers } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { McpConnectPanel } from "./McpConnectPanel";
 import { McpFirstPanel } from "./McpFirstPanel";
+import { MicrosoftForOthers } from "./MicrosoftForOthers";
 import { getAuthMethodLabel, MethodPanel } from "./MethodPanel";
 import { ProviderAvatar } from "./ProviderAvatar";
 import { UnsupportedNotice } from "./UnsupportedNotice";
@@ -62,6 +65,12 @@ export function DetailView({
 }: Props) {
   const description = provider.description;
   const reduceMotion = useReducedMotion();
+  const isForOthers = useIsForOthers();
+  // Another form in its place would hide what is being connected.
+  const isSettled = useConnectOwner()?.isSettled ?? false;
+  const hasBrowserSignIn = provider.supportedAuthTypes.includes(
+    AuthType.oauth2,
+  );
   const tabs = TAB_PRIORITY.filter((method) =>
     provider.supportedAuthTypes.includes(method),
   );
@@ -80,8 +89,9 @@ export function DetailView({
           variant="icon"
           size="icon"
           onClick={onBack}
+          disabled={isSettled}
           aria-label="Back to services"
-          className="size-9"
+          className="size-9 shrink-0"
           withTooltip={false}
         >
           <Icon icon={ArrowLeft02Icon} size={18} />
@@ -103,12 +113,20 @@ export function DetailView({
       </div>
 
       {provider.id === MICROSOFT_PROVIDER ? (
-        <MicrosoftConnectionPanel
-          browserAvailable={provider.supportedAuthTypes.includes(
-            AuthType.oauth2,
+        <>
+          <ConnectOwnerField isSignIn />
+          {isForOthers ? (
+            <MicrosoftForOthers
+              browserAvailable={hasBrowserSignIn}
+              onSuccess={onSuccess}
+            />
+          ) : (
+            <MicrosoftConnectionPanel
+              browserAvailable={hasBrowserSignIn}
+              onDone={onSuccess}
+            />
           )}
-          onDone={onSuccess}
-        />
+        </>
       ) : provider.mcpServer && !showNative ? (
         <McpFirstPanel
           server={provider.mcpServer}
@@ -139,7 +157,11 @@ export function DetailView({
             >
               <TabsLineList>
                 {tabs.map((method) => (
-                  <TabsLineTrigger key={method} value={method}>
+                  <TabsLineTrigger
+                    key={method}
+                    value={method}
+                    disabled={isSettled}
+                  >
                     {getAuthMethodLabel(provider, method)}
                   </TabsLineTrigger>
                 ))}
@@ -169,6 +191,7 @@ export function DetailView({
             <Button
               variant="ghost"
               size="small"
+              disabled={isSettled}
               onClick={() => setShowNative(false)}
             >
               {getSignInFallbackLabel(provider)}

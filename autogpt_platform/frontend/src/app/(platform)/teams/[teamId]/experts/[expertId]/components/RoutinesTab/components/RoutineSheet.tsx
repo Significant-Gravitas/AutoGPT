@@ -1,10 +1,12 @@
 import { ArrowRight01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
@@ -17,6 +19,7 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { sayWhen } from "../../../dates";
 import { useTeamExpertTab } from "../../../useTeamExpertTab";
 import { useLastRun } from "../../../useTeamRuns";
+import { sayLastRun } from "../../RunsTab/helpers";
 import { listServices, nameService } from "../services";
 import type { Manage } from "../useRoutineManaging";
 import type { ShownRoutine } from "../useRoutinesTab";
@@ -28,6 +31,8 @@ interface Props {
   shown: ShownRoutine | null;
   expert: TeamExpert;
   timeZone: string;
+  /** Only once the connections couldn't be read. */
+  onRetryConnections?: () => void;
   /** Null for somebody who only reads. */
   manage: Manage | null;
   onClose: () => void;
@@ -38,13 +43,16 @@ export function RoutineSheet({
   shown,
   expert,
   timeZone,
+  onRetryConnections,
   manage,
   onClose,
 }: Props) {
+  // The row that opened it, which has the keyboard again afterwards.
+  const opener = useRef<HTMLElement | null>(null);
   const isLarge = isLargeScreen(useBreakpoint());
   // What was open stays drawn while it slides away.
   const [last, setLast] = useState(shown);
-  if (shown && shown !== last && shown.routine.id !== last?.routine.id) {
+  if (shown && shown.routine.id !== last?.routine.id) {
     setLast(shown);
   }
   const drawn = shown ?? last;
@@ -56,6 +64,7 @@ export function RoutineSheet({
       shown={drawn}
       expert={expert}
       timeZone={timeZone}
+      onRetryConnections={onRetryConnections}
       manage={manage}
     />
   );
@@ -75,6 +84,15 @@ export function RoutineSheet({
     <Sheet open={isOpen} onOpenChange={setIsOpen}>
       <SheetContent
         aria-describedby={undefined}
+        onOpenAutoFocus={() => {
+          const { activeElement } = document;
+          opener.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          opener.current?.focus();
+        }}
         className="w-full overflow-y-auto sm:max-w-[30rem]"
       >
         <SheetTitle asChild>
@@ -92,10 +110,17 @@ interface DetailsProps {
   shown: ShownRoutine;
   expert: TeamExpert;
   timeZone: string;
+  onRetryConnections?: () => void;
   manage: Manage | null;
 }
 
-function RoutineDetails({ shown, expert, timeZone, manage }: DetailsProps) {
+function RoutineDetails({
+  shown,
+  expert,
+  timeZone,
+  onRetryConnections,
+  manage,
+}: DetailsProps) {
   const expertName = expert.name;
   const { routine, words, uses } = shown;
   return (
@@ -121,15 +146,18 @@ function RoutineDetails({ shown, expert, timeZone, manage }: DetailsProps) {
           </Text>
         ) : null}
         {manage && words.isStopped ? (
-          <Button
-            variant="secondary"
-            size="small"
-            className="mt-1 self-start"
-            disabled={manage.isReadOnly}
-            onClick={() => manage.takeOver(routine.id)}
-          >
-            Take it over
-          </Button>
+          <div className="mt-1 flex">
+            <ReadOnlyReasonTooltip reason={manage.offReason}>
+              <Button
+                variant="secondary"
+                size="small"
+                disabled={manage.offReason !== null}
+                onClick={() => manage.takeOver(routine.id)}
+              >
+                Take it over
+              </Button>
+            </ReadOnlyReasonTooltip>
+          </div>
         ) : null}
         {routine.from_roster ? (
           <Text variant="small" tone="secondary">
@@ -143,7 +171,22 @@ function RoutineDetails({ shown, expert, timeZone, manage }: DetailsProps) {
         </Text>
       </Part>
       <Part title="What it may use">
-        {uses.length === 0 ? (
+        {uses === null && onRetryConnections ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3">
+            <Text variant="body" tone="secondary">
+              Couldn&apos;t load {expertName}&apos;s connections.
+            </Text>
+            <Button
+              variant="secondary"
+              size="small"
+              onClick={onRetryConnections}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : uses === null ? (
+          <Skeleton className="h-6 w-40 rounded-md" />
+        ) : uses.length === 0 ? (
           <Text variant="body" tone="secondary">
             No connection
           </Text>
@@ -237,7 +280,10 @@ function ItsRuns({ expert, routineID, timeZone }: ItsRunsProps) {
         {runs ? (
           <Text as="span" variant="small" tone="secondary">
             {last
-              ? `Last ran ${sayWhen(new Date(last.started_at), { timeZone })}`
+              ? sayLastRun(
+                  last,
+                  sayWhen(new Date(last.started_at), { timeZone }),
+                )
               : "Has not run yet"}
           </Text>
         ) : null}

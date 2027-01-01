@@ -35,7 +35,11 @@ from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import credit_db
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.graph import GraphSettings
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
@@ -262,16 +266,17 @@ async def list_library_agents(
             listing itself — e.g. ``has_external_trigger`` / ``trigger_setup_info``,
             which are False/None without nodes (used by the copilot to recognise
             webhook-trigger agents without re-reading the full graph).
-        organization_id: List what the user can see in this organization
-            (``visibility_filter``); without it, only the user's own entries.
+        organization_id: List what the user can open in this organization: of
+            the entries placed where they are (``visibility_filter``), their own
+            and those the team or organization keeps
+            (``shared_entries.usable_entries_where``); without it, only their own.
         team_id_restriction: With ``organization_id``, only entries in this
             team.
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
         exact_place: With ``organization_id``, only entries in exactly
-            ``team_id_restriction`` (``None`` being the organization's home),
-            whoever owns them.
+            ``team_id_restriction`` (``None`` being the organization's home).
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -312,7 +317,8 @@ async def list_library_agents(
                 organization_id,
                 [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
-            )
+            ),
+            shared_entries.usable_entries_where(user_id),
         ]
         if exact_place:
             where_clause["AND"].append(
@@ -458,7 +464,7 @@ async def list_library_agents(
                 can_delete=deletable.get(agent.id),
             )
             valid_library_agents.append(
-                _with_settings_that_count(library_agent, agent, user_id)
+                _as_its_reader_has_it(library_agent, agent, user_id)
             )
         except Exception as e:
             # Skip this agent if there was an error
@@ -936,23 +942,14 @@ async def get_library_agent_refs_by_graph_ids(
     )
     agents.sort(
         key=lambda agent: (
+            not shared_entries.is_usable_entry(agent, user_id),
             agent.isDeleted,
             *graph_db.nearest_entry_first(agent, user_id),
         )
     )
     newest_by_scope = {
         (agent.agentGraphId, agent.organizationId, agent.teamId): (
-            library_model.LibraryAgentRef(
-                id=agent.id,
-                graph_id=agent.agentGraphId,
-                name=library_model.library_display_name(
-                    agent.name, agent.AgentGraph.name if agent.AgentGraph else None
-                ),
-                image_url=agent.imageUrl,
-                is_deleted=agent.isDeleted,
-                organization_id=agent.organizationId,
-                team_id=agent.teamId,
-            )
+            _ref_of(agent, user_id)
         )
         # The last one for a graph stays.
         for agent in reversed(agents)
@@ -960,16 +957,60 @@ async def get_library_agent_refs_by_graph_ids(
     return list(newest_by_scope.values())
 
 
-def _with_settings_that_count(
+def _ref_of(
+    entry: prisma.models.LibraryAgent, user_id: str
+) -> library_model.LibraryAgentRef:
+    """How *user_id* names and opens *entry*'s workflow. A teammate's own entry only
+    lends the workflow's name: they can't open it, and its picture and the name it was
+    given are the teammate's."""
+    opens = shared_entries.is_usable_entry(entry, user_id)
+    return library_model.LibraryAgentRef(
+        id=entry.id if opens else None,
+        graph_id=entry.agentGraphId,
+        name=library_model.library_display_name(
+            entry.name if opens else None,
+            entry.AgentGraph.name if entry.AgentGraph else None,
+        ),
+        image_url=entry.imageUrl if opens else None,
+        is_deleted=entry.isDeleted,
+        organization_id=entry.organizationId,
+        team_id=entry.teamId,
+    )
+
+
+def _as_its_reader_has_it(
     shown: library_model.LibraryAgent,
     entry: prisma.models.LibraryAgent,
     user_id: str,
 ) -> library_model.LibraryAgent:
-    """*entry* as *user_id* sees it. Nobody runs with a teammate's settings: theirs
-    are the ones a workflow has without any."""
-    if entry.userId in (None, user_id):
+    """*entry* as *user_id* sees it. What a teammate did with their own is theirs: its
+    name, picture and description, its folder, its marks, when they added and last ran
+    it. Nor does anybody run with a teammate's settings. Each is as a workflow has it
+    without any."""
+    if shared_entries.is_usable_entry(entry, user_id):
         return shown
-    return shown.model_copy(update={"settings": GraphSettings()})
+    workflow = entry.AgentGraph
+    return shown.model_copy(
+        update={
+            "settings": GraphSettings(),
+            "image_url": None,
+            "folder_id": None,
+            "folder_name": None,
+            "is_favorite": False,
+            "is_hidden": False,
+            "last_run_at": None,
+            "name": (workflow and workflow.name) or "",
+            "description": (workflow and workflow.description) or "",
+            **(
+                {
+                    "created_at": workflow.createdAt,
+                    "updated_at": workflow.updatedAt or workflow.createdAt,
+                }
+                if workflow
+                else {}
+            ),
+        }
+    )
 
 
 async def get_library_agent_by_graph_id(
@@ -1055,16 +1096,8 @@ async def get_library_agent_by_graph_id(
             ]
 
         for grant in grants:
-            graph_filter: prisma.types.AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                graph_filter["isActive"] = True
-            else:
-                graph_filter["version"] = grant.agentGraphVersion
             candidate = await prisma.models.AgentGraph.prisma().find_first(
-                where=graph_filter,
+                where=version_it_opens(grant),
                 order={"version": "desc"},
             )
             if candidate is not None and graph_version in (None, candidate.version):
@@ -1127,7 +1160,7 @@ async def get_library_agent_by_graph_id(
             organization_id,
             team_id_restriction,
         )
-    return _with_settings_that_count(result, agent, user_id)
+    return _as_its_reader_has_it(result, agent, user_id)
 
 
 async def add_generated_agent_image(

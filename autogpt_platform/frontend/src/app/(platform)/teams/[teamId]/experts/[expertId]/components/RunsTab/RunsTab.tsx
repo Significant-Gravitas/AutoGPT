@@ -10,40 +10,51 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
 import { TabHeading } from "../TabHeading";
+import { RunNotice } from "./components/RunNotice";
 import { RunRow } from "./components/RunRow";
 import { RunView } from "./components/RunView";
-import { useRunsTab } from "./useRunsTab";
+import { type RunsTabState, useRunsTab } from "./useRunsTab";
 
 interface Props {
   expert: TeamExpert;
   team: TeamResponse;
+  /** From the Overview, where the page may have been scrolled, not by a link. */
+  isOpenedHere: boolean;
 }
 
 /** What came of the expert's routines. On a computer the list with a run open
  *  beside it, else one or the other. */
-export function RunsTab({ expert, team }: Props) {
+export function RunsTab({ expert, team, isOpenedHere }: Props) {
   const tab = useRunsTab(expert);
   const ref = useRef<HTMLElement>(null);
-  const isPressedRef = useRef(false);
+  const isPressedRef = useRef(isOpenedHere);
   const { open, isBeside } = tab;
   const teamName = nameInSentence(team.name);
-  const isListShown = isBeside || !open;
+  const isLooking = tab.sought === "looking";
+  // A list that can't be read at all says so itself.
+  const isNotice =
+    tab.sought !== null && !(tab.sought === "failed" && tab.runs === null);
+  const isListShown = isBeside || !(open || isLooking);
 
   function openRun(id: string) {
     tab.openRun(id);
-    isPressedRef.current = !isBeside;
+    isPressedRef.current = true;
   }
 
   // The run takes the list's place, under the row of tabs. Only once it is
   // drawn: a short list leaves the page no room to scroll that far.
   useEffect(() => {
-    if (!open || !isPressedRef.current) return;
+    if (!open || isBeside || !isPressedRef.current) return;
     isPressedRef.current = false;
-    ref.current
-      ?.closest("main")
-      ?.querySelector('[role="tablist"]')
+    const tab = ref.current
+      ?.closest('[role="tabpanel"]')
+      ?.getAttribute("aria-labelledby");
+    if (!tab) return;
+    document
+      .getElementById(tab)
+      ?.closest('[role="tablist"]')
       ?.scrollIntoView?.({ block: "start" });
-  }, [open]);
+  }, [open, isBeside]);
 
   const view = open ? (
     <RunView
@@ -55,6 +66,7 @@ export function RunsTab({ expert, team }: Props) {
       usage={tab.usageOf(open)}
     />
   ) : null;
+  const notice = isNotice ? <RunNotice tab={tab} /> : null;
 
   return (
     <RoutineRunMedia>
@@ -63,6 +75,7 @@ export function RunsTab({ expert, team }: Props) {
         aria-label="Runs"
         className="flex flex-col gap-5 lg:flex-row lg:items-start"
       >
+        {isBeside ? null : notice}
         {isListShown ? (
           <div className="flex flex-col gap-2 lg:w-[23rem] lg:shrink-0">
             <div className="lg:hidden">
@@ -90,9 +103,9 @@ export function RunsTab({ expert, team }: Props) {
             <RunList tab={tab} expertName={expert.name} onOpen={openRun} />
           </div>
         ) : null}
-        {view && isBeside ? (
+        {(view || notice) && isBeside ? (
           <div className="min-w-0 flex-1 rounded-2xl bg-surface p-6 smooth-shadow-ring-sm">
-            {view}
+            {view ?? notice}
           </div>
         ) : null}
         {view && !isBeside ? (
@@ -114,7 +127,7 @@ export function RunsTab({ expert, team }: Props) {
 }
 
 interface ListProps {
-  tab: ReturnType<typeof useRunsTab>;
+  tab: RunsTabState;
   expertName: string;
   onOpen: (id: string) => void;
 }

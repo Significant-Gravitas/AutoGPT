@@ -1,25 +1,21 @@
-import {
-  getGetWorkspaceStorageUsageQueryKey,
-  getListWorkspaceFoldersQueryKey,
-} from "@/app/api/__generated__/endpoints/workspace/workspace";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useArtifactsFolders } from "../../useArtifactsFolders";
-import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 import { useFilesScope } from "../../useFilesScope";
+import { invalidateWorkspaceFileQueries } from "../ArtifactsList/helpers";
 import { uploadFiles } from "./helpers";
 
 export function useNewMenu(selectedFolderId: string | null) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { organizationId, teamId } = useFilesScope();
+  const { organizationId, teamId, isReady } = useFilesScope();
+  const { offReason } = useOrgWork(organizationId);
   const { createFolder, isCreating } = useArtifactsFolders();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const isWorkspaceReady = useOrgTeamStore((state) => state.isLoaded);
 
   const upload = useMutation({
     // Read once, so a batch lands whole in the workspace it was started in.
@@ -46,15 +42,7 @@ export function useNewMenu(selectedFolderId: string | null) {
         });
       }
     },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ARTIFACTS_LIST_QUERY_KEY });
-      queryClient.invalidateQueries({
-        queryKey: getListWorkspaceFoldersQueryKey(),
-      });
-      queryClient.invalidateQueries({
-        queryKey: getGetWorkspaceStorageUsageQueryKey(),
-      });
-    },
+    onSettled: () => invalidateWorkspaceFileQueries(queryClient),
   });
 
   function openFilePicker() {
@@ -78,8 +66,12 @@ export function useNewMenu(selectedFolderId: string | null) {
   return {
     fileInputRef,
     isUploading: upload.isPending,
-    // Before the workspace loads there is none to upload to yet.
-    canUpload: isWorkspaceReady && !upload.isPending,
+    // Until it is known whose files the page is open on, what is added could
+    // land outside the team the page is about to name.
+    canAdd: isReady,
+    // The server takes no file without a plan, but a folder all the same.
+    uploadOffReason: offReason,
+    canUpload: isReady && !upload.isPending && offReason === null,
     openFilePicker,
     handleFilesSelected,
     isCreateOpen,

@@ -5457,24 +5457,19 @@ async def _detach_turn_local_executor_unshielded(
 
 
 class _ScreenTools(BaseModel):
-    """The turn's tools for the screen of the computer it runs on: ``computer_use`` and
-    ``recording`` say which groups Otto gets."""
+    """Which tools for the screen of its computer a turn has. Where the chat's
+    organization keeps Otto off the screen it has them too, so that Otto can say why:
+    each call answers with the organization's reason instead of running."""
 
-    # What the computer, the account and the person's answers give the chat, which
-    # is what a call that waited goes by.
-    has_computer_use: bool = False
-    has_recording: bool = False
-    # The chat's organization keeps Otto off the screen, or could not be asked:
-    # the turn has neither group.
+    computer_use: bool = False
+    recording: bool = False
+    # The organization keeps Otto off the screen, or could not be asked.
     refused: bool = False
 
     @property
-    def computer_use(self) -> bool:
-        return self.has_computer_use and not self.refused
-
-    @property
-    def recording(self) -> bool:
-        return self.has_recording and not self.refused
+    def may_use_computer(self) -> bool:
+        """Whether computer use is there to be used, not only to say why it isn't."""
+        return self.computer_use and not self.refused
 
     def held_handlers(
         self,
@@ -5482,12 +5477,10 @@ class _ScreenTools(BaseModel):
         local_pc_computer_tool_names: frozenset[str] | None = None,
         hidden_tool_names: frozenset[str] = frozenset(),
     ) -> dict[str, McpHandler]:
-        """What runs a call the user approved after an earlier turn. One the
-        organization refuses by now goes to its handler too, which says why:
-        without one it reads as a tool that no longer exists."""
+        """What runs a call the user approved after an earlier turn."""
         return held_call_handlers(
-            use_local_pc_computer=self.has_computer_use,
-            use_recording=self.has_recording,
+            use_local_pc_computer=self.computer_use,
+            use_recording=self.recording,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             hidden_tool_names=hidden_tool_names,
         )
@@ -5499,12 +5492,15 @@ async def _screen_tools(
     """Each handler asks everything here again at its own call."""
     if not isinstance(sandbox, LocalPCShim):
         return _ScreenTools()
+    refused = await screens_refused_to_otto(session.organization_id) is not None
     return _ScreenTools(
-        refused=await screens_refused_to_otto(session.organization_id) is not None,
-        has_computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
+        refused=refused,
+        computer_use=await _offers_local_pc_computer(
+            sandbox, session, user_id, refused=refused
+        ),
         # Behind its own flag, off by default. The shim connects only for users
         # the LOCAL_PC_EXECUTOR flag lets in.
-        has_recording="recording" in (sandbox.capabilities or [])
+        recording="recording" in (sandbox.capabilities or [])
         and await is_feature_enabled(
             Flag.WORKFLOW_RECORDING, user_id or "anonymous", default=False
         ),
@@ -5515,10 +5511,14 @@ async def _offers_local_pc_computer(
     sandbox: Any | None,
     session: ChatSession,
     user_id: str | None,
+    *,
+    refused: bool = False,
 ) -> bool:
     """Whether the turn has the computer-use tools. Where a card asks, wherever
     the computer offers them, from the chat's first turn: each call then asks.
-    Where the pop-up asks, once its answer is yes."""
+    Where the pop-up asks, once its answer is yes. *refused* by the organization,
+    wherever the computer offers them too: the pop-up never opens there, and each
+    call says so."""
     if not (
         user_id
         and isinstance(sandbox, LocalPCShim)
@@ -5530,8 +5530,9 @@ async def _offers_local_pc_computer(
     scope = guard_scope(guard, sandbox.capability_set)
     if scope is None:
         return False
-    asking = await how_it_asks(user_id, session, scope)
-    return asking.may_use and sandbox.connection_guard_matches(guard)
+    # A refusal allows nothing: it keeps the tools so that each call can say why.
+    offered = refused or (await how_it_asks(user_id, session, scope)).may_use
+    return offered and sandbox.connection_guard_matches(guard)
 
 
 async def _maybe_prepend_skills_update(
@@ -6469,13 +6470,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Compute the computer-use and workflow-recording gates once — reused
         # for both the MCP-tool registration (below) and the CLI beta env var
-        # (further down). Both need a chat whose organization lets Otto use its
-        # members' screens.
-        # Computer use: its flag + a chat that asks on a card or has the
-        # pop-up's yes + the active executor is a LocalPCShim that advertised
-        # the ``computer_use`` capability in HELLO. If any check fails, the LLM
-        # still sees no local_pc_* tools registered, and the CLI subprocess gets
-        # the OpenRouter-safe default env
+        # (further down).
+        # Computer use: its flag + a chat that asks on a card, has the pop-up's
+        # yes or belongs to an organization that keeps Otto off the screen (each
+        # call then says so) + the active executor is a LocalPCShim that
+        # advertised the ``computer_use`` capability in HELLO. If any check
+        # fails, the LLM still sees no local_pc_* tools registered, and the CLI
+        # subprocess gets the OpenRouter-safe default env
         # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
         # Recording: its flag (default off, per-user rollout) + the shim's
         # ``recording`` capability.
@@ -6582,12 +6583,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             fallback_model = _resolve_fallback_model()
 
         # Opt the CLI subprocess into the Anthropic ``computer-use-2025-11-24``
-        # beta (via ANTHROPIC_BETAS) under the same gate that exposes the
-        # local_pc_* MCP tools. build_sdk_env applies the final
-        # OpenRouter-compatibility guard internally — OpenRouter rejects
-        # Anthropic beta headers, so OpenRouter mode keeps the strip flag
-        # regardless of what we pass here.
-        if use_local_pc_computer:
+        # beta (via ANTHROPIC_BETAS) where the turn may use the local_pc_* MCP
+        # tools, not where they are there only to say that the organization
+        # refuses. build_sdk_env applies the final OpenRouter-compatibility
+        # guard internally — OpenRouter rejects Anthropic beta headers, so
+        # OpenRouter mode keeps the strip flag regardless of what we pass here.
+        if screen_tools.may_use_computer:
             logger.info(
                 "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
                 session_id[:12],
@@ -6599,7 +6600,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
-            enable_computer_use_beta=use_local_pc_computer,
+            enable_computer_use_beta=screen_tools.may_use_computer,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
