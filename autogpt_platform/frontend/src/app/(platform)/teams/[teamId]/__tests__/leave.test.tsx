@@ -259,12 +259,12 @@ describe("Leaving a team", () => {
     [
       "goes to the owner",
       GRACE,
-      "Nobody else is in the team to keep them. Their Marketplace listings are taken down too. Any that other people still use go to Nicholas, who owns Acme.",
+      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings. Any that other people still use go to Nicholas, who owns Acme, with their listings.",
     ],
     [
       "isn't said to the owner",
       NICHOLAS,
-      "Nobody else is in the team to keep them. Their Marketplace listings are taken down too.",
+      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings.",
     ],
   ])(
     "deletes the person's own workflows in a team nobody else is in: what others use %s",
