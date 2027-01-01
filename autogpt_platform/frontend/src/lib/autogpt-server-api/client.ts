@@ -11,7 +11,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
-import { handleRefusedScope } from "@/services/org-team/lost-organization";
+import { watchForRefusal } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type {
   AddUserCreditsResponse,
@@ -776,6 +776,10 @@ export default class BackendAPI {
     formData: FormData,
   ): Promise<string> {
     const tenantHeaders = this.getTenantHeaders();
+    const handleRefusedScope = watchForRefusal(
+      tenantHeaders[ORG_HEADER_NAME],
+      tenantHeaders[TEAM_HEADER_NAME],
+    );
     // Dynamic import is required even for client-only functions because helpers.ts
     // has server-only imports (like getBackendAuthToken) at the top level. Static imports
     // would bundle server-only code into the client bundle, causing runtime errors.
@@ -793,12 +797,7 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
-      handleRefusedScope(
-        error.status,
-        error.response,
-        tenantHeaders[ORG_HEADER_NAME],
-        tenantHeaders[TEAM_HEADER_NAME],
-      );
+      handleRefusedScope(error.status, error.response);
       throw error;
     }
 
@@ -835,6 +834,10 @@ export default class BackendAPI {
 
     return new Promise((resolve, reject) => {
       const tenantHeaders = this.getTenantHeaders();
+      const handleRefusedScope = watchForRefusal(
+        tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
+      );
       const xhr = new XMLHttpRequest();
 
       if (onProgress) {
@@ -866,12 +869,7 @@ export default class BackendAPI {
           try {
             const errorData = JSON.parse(xhr.responseText);
             handleRefusedAccount(xhr.status, errorData);
-            handleRefusedScope(
-              xhr.status,
-              errorData,
-              tenantHeaders[ORG_HEADER_NAME],
-              tenantHeaders[TEAM_HEADER_NAME],
-            );
+            handleRefusedScope(xhr.status, errorData);
             if (errorData.detail) {
               if (
                 typeof errorData.detail === "string" &&
@@ -951,6 +949,10 @@ export default class BackendAPI {
     payload?: Record<string, any>,
   ) {
     const tenantHeaders = this.getTenantHeaders();
+    const handleRefusedScope = watchForRefusal(
+      tenantHeaders[ORG_HEADER_NAME],
+      tenantHeaders[TEAM_HEADER_NAME],
+    );
     // Dynamic import is required even for client-only functions because helpers.ts
     // has server-only imports (like getBackendAuthToken) at the top level. Static imports
     // would bundle server-only code into the client bundle, causing runtime errors.
@@ -993,12 +995,7 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
-      handleRefusedScope(
-        error.status,
-        error.response,
-        tenantHeaders[ORG_HEADER_NAME],
-        tenantHeaders[TEAM_HEADER_NAME],
-      );
+      handleRefusedScope(error.status, error.response);
       if (
         isAuthenticationError(response, error.message) &&
         isLogoutInProgress()

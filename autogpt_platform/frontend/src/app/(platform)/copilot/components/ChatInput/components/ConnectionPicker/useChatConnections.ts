@@ -6,7 +6,8 @@ import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionSc
 import { useCopilotUIStore, type CopilotLlmModel } from "../../../../store";
 import {
   isSelectable,
-  matchesSelection,
+  lockedForLocalPC,
+  nextChatConnection,
   tierLock,
   visibleOffers,
 } from "./helpers";
@@ -35,20 +36,25 @@ export function useChatConnections(
   const copilotLlmAuth = useCopilotUIStore((s) => s.copilotLlmAuth);
   const chosenTier = useCopilotUIStore((s) => s.copilotLlmModel);
 
+  const isNewLocalChat = useCopilotUIStore(
+    (s) =>
+      chatAuthProvider === null && s.newChatExecutionTarget?.kind === "local",
+  );
+
   const isLoaded = query.data?.status === 200;
-  const offers = visibleOffers(
+  const served = visibleOffers(
     query.data?.status === 200 ? query.data.data.offers : undefined,
   );
+  const offers = isNewLocalChat ? served.map(lockedForLocalPC) : served;
   // Only ever consider what can actually run: a locked offer is listed to
   // explain itself, never to be landed on.
   const choosable = offers.filter(isSelectable);
   const onChatProvider = choosable.filter(
     (offer) => offer.auth_provider === chatAuthProvider,
   );
-  const selected =
+  const ofThisChat =
     onChatProvider.find((offer) => offer.credential_id === chatCredentialId) ??
-    onChatProvider[0] ??
-    choosable.find((offer) => matchesSelection(offer, copilotLlmAuth));
+    onChatProvider[0];
 
   // Nothing chosen yet, or the chosen connection is gone: show the one the
   // server marks default. Showing it is all this does -- writing it into the
@@ -58,8 +64,7 @@ export function useChatConnections(
   // Settings could never take over, and the create call would always name a
   // route, which makes the server skip its own default. Deciding where a chat
   // starts is the server's job, so an unmade choice stays unmade.
-  const fallback = choosable.find((offer) => offer.is_default) ?? choosable[0];
-  const active = selected ?? fallback;
+  const active = ofThisChat ?? nextChatConnection(offers, copilotLlmAuth);
   // The person's choice, or Balanced where the server locks Advanced. The
   // choice itself is kept: another organization's plan may include it.
   const tier: CopilotLlmModel = tierLock(active, "advanced")

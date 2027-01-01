@@ -38,6 +38,8 @@ export function useConnectedIntegrations(expertId?: string | null) {
         provider: credential.provider,
         title: credential.title,
         username: null,
+        service: credential.service,
+        service_name: credential.service_name,
       })),
     );
   }

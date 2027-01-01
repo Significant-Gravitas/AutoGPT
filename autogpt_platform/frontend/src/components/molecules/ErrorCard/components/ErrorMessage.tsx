@@ -17,20 +17,24 @@ export function ErrorMessage({
   return (
     <div data-slot="error-card-message" className="space-y-2">
       <Text variant={textSize} data-slot="error-card-context" tone="body">
-        We had the following error when retrieving {context ?? "your data"}:
+        {errorMessage || hint
+          ? `We had the following error when retrieving ${context}:`
+          : `Couldn't load ${context}.`}
       </Text>
-      <div
-        data-slot="error-card-detail"
-        className="rounded-lg border border-separator bg-surface-muted p-3"
-      >
-        <Text
-          variant={textSize}
-          data-slot="error-card-detail-text"
-          tone="error-strong"
+      {errorMessage ? (
+        <div
+          data-slot="error-card-detail"
+          className="rounded-lg border border-separator bg-surface-muted p-3"
         >
-          {errorMessage}
-        </Text>
-      </div>
+          <Text
+            variant={textSize}
+            data-slot="error-card-detail-text"
+            tone="error-strong"
+          >
+            {errorMessage}
+          </Text>
+        </div>
+      ) : null}
       {hint && (
         <div data-slot="error-card-hint" className="!mt-4">
           <Text variant={textSize} data-slot="error-card-hint-text" tone="body">

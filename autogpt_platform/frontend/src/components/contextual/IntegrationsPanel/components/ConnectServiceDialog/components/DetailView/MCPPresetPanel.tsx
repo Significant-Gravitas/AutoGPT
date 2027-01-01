@@ -11,6 +11,7 @@ import {
   TabsLineTrigger,
   TabsLineContent,
 } from "@/components/molecules/TabsLine/TabsLine";
+import { useConnectOwner } from "../../owner/ConnectOwner";
 import { McpConnectPanel } from "./McpConnectPanel";
 import { PublicMCPPanel } from "./PublicMCPPanel";
 
@@ -26,14 +27,21 @@ const METHOD_LABELS: Record<AuthMethod, string> = {
 };
 
 interface Props {
+  serviceName: string;
   server: NonNullable<ProviderMetadata["mcp_server"]>;
   onSuccess: (credential?: CredentialsMetaResponse) => void;
   /** Extra buttons for the row that holds Connect. */
   actions?: ReactNode;
 }
 
-export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
+export function MCPPresetPanel({
+  serviceName,
+  server,
+  onSuccess,
+  actions,
+}: Props) {
   const methods = server.auth_methods;
+  const isSettled = useConnectOwner()?.isSettled ?? false;
   return (
     <div className="flex flex-col gap-4">
       <Text variant="body" tone="secondary">
@@ -44,6 +52,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
       </Link>
       {methods.length === 1 ? (
         <PresetMethod
+          serviceName={serviceName}
           server={server}
           onSuccess={onSuccess}
           method={methods[0]}
@@ -53,7 +62,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
         <TabsLine defaultValue={methods[0]}>
           <TabsLineList aria-label="Connection method">
             {methods.map((method) => (
-              <TabsLineTrigger key={method} value={method}>
+              <TabsLineTrigger key={method} value={method} disabled={isSettled}>
                 {METHOD_LABELS[method]}
               </TabsLineTrigger>
             ))}
@@ -61,6 +70,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
           {methods.map((method) => (
             <TabsLineContent key={method} value={method}>
               <PresetMethod
+                serviceName={serviceName}
                 server={server}
                 onSuccess={onSuccess}
                 method={method}
@@ -75,6 +85,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
 }
 
 function PresetMethod({
+  serviceName,
   server,
   onSuccess,
   method,
@@ -87,6 +98,7 @@ function PresetMethod({
   }
   return (
     <McpConnectPanel
+      serviceName={serviceName}
       onSuccess={onSuccess}
       initialServerURL={
         (method === "oauth" ? server.oauth_server_url : null) ??

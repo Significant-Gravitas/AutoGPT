@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -7,7 +9,11 @@ import { cn } from "@/lib/utils";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
-import { getWeeklySpend, getWeeklySpendLabel } from "../../helpers";
+import {
+  getThisWeekSpendLabel,
+  getWeeklySpend,
+  getWeeklySpendLabel,
+} from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
 import { ShortWindowMeter } from "./ShortWindowMeter";
 import { useResetBudgetWindow } from "./useResetBudgetWindow";
@@ -21,6 +27,7 @@ interface Props {
 
 export function ExpertBudgetSection({ expert, color, className }: Props) {
   const weeklySpend = getWeeklySpend(expert);
+  const { offReason } = useOrgWork();
   const [isEditOpen, setIsEditOpen] = useState(false);
   const { reset: resetWeek, isPending: isResettingWeek } = useResetBudgetWindow(
     expert,
@@ -74,7 +81,8 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
               into a new week or past a reset whose resume failed, and this
               Reset is what lifts it. */}
           {weeklySpend ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               type="button"
               variant="ghost"
               size="small"
@@ -84,7 +92,7 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
               onClick={resetWeek}
             >
               Reset
-            </Button>
+            </WorkButton>
           ) : null}
         </div>
       </div>
@@ -98,6 +106,7 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
       <ShortWindowMeter expert={expert} window="day" color={color} />
       <EditBudgetDialog
         expert={expert}
+        note={`This week: ${getThisWeekSpendLabel(expert)}`}
         open={isEditOpen}
         onClose={() => setIsEditOpen(false)}
       />

@@ -294,6 +294,8 @@ def test_codex_callback_persists_one_safe_credential():
         "service_icon": "codex",
         "mcp_catalog_entry": None,
         "microsoft_identity": None,
+        # It is saved before this answer, which doesn't know.
+        "made_new": False,
     }
     raw_response = response.text
     assert "access-secret" not in raw_response

@@ -37,7 +37,9 @@ export function useOrganizationNavigation() {
     const { activeOrgID, setActiveOrg } = useOrgTeamStore.getState();
     if (activeOrgID !== organizationId) {
       const { pathname } = window.location;
-      setActiveOrg(organizationId, pathname === path ? null : pathname);
+      // A page is told from another by its path: a tab of the same one isn't left.
+      const isLeaving = pathname !== path.split("?")[0];
+      setActiveOrg(organizationId, isLeaving ? pathname : null);
       emptyScopedQueries();
     }
     router.replace(path);

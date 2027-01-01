@@ -295,6 +295,7 @@ class _FakeWorkspaceManager:
         self.files[path] = content
         self.metadata[path] = metadata or {}
         self.scanned[path] = frozenset(scanned_checksums)
+        return await self.get_file_info_by_path(path)
 
     async def write_skill_package(
         self,
@@ -376,6 +377,7 @@ class _FakeWorkspaceManager:
         info = MagicMock()
         info.path = path
         info.id = f"id-{path}"
+        info.size_bytes = len(self.files[path])
         info.metadata = self.metadata.get(path, {})
         info.checksum = hashlib.sha256(self.files[path]).hexdigest()
         return info
@@ -3648,3 +3650,25 @@ async def test_unknown_command_does_not_read_workspace_skill_files(warm_cache):
                 is None
             )
     fake.read_file.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("/skills/_shared/guide.md", True),
+        ("/skills/_shared/refs/guide.md", True),
+        ("/experts/e1/skills/_shared/guide.md", True),
+        ("/skills/_shared", False),
+        ("/skills/my-skill/SKILL.md", False),
+        ("/skills/_shared_notes/a.md", False),
+        ("/experts/e1/skills/my-skill/SKILL.md", False),
+        ("/experts/e1/skills/_shared", False),
+        ("/sessions/s1/_shared/a.md", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_shared_file_path(path, expected):
+    from backend.copilot.tools.skills import is_shared_file_path
+
+    assert is_shared_file_path(path) is expected

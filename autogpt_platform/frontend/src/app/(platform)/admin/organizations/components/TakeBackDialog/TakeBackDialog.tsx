@@ -1,0 +1,100 @@
+"use client";
+
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
+import type { OrgPlanView } from "@/app/api/__generated__/models/orgPlanView";
+import { Text } from "@/components/atoms/Text/Text";
+import { type ReactNode, useState } from "react";
+import { getPlanName, pluralize } from "../../../users/helpers";
+import { formatDollars } from "../../dollars";
+import { isCanceled } from "../../plan";
+import { fitsButton, nameInTitle, possessive } from "../CustomerSetups/names";
+import { EffectLine } from "../EffectLine";
+import { OrganizationHead } from "../OrganizationHead";
+import { StaffDialog } from "../StaffDialog";
+import { TypedName } from "../TypedName";
+import { useTakeBack } from "./useTakeBack";
+
+interface Props {
+  org: OrgPlanSummary;
+  plan: OrgPlanView;
+  /** The setup's invoice, when it was given just now. Otherwise the page can't
+   * tell whether it gave credits. */
+  invoice?: string;
+  onClose: () => void;
+}
+
+export function TakeBackDialog({ org, plan, invoice, onClose }: Props) {
+  const [isNameTyped, setIsNameTyped] = useState(false);
+  const back = useTakeBack({ org, plan, onClose });
+  const what = org.from_setup ? "setup" : "plan";
+  const owner = org.owner_email
+    ? ` For ${org.owner_email} too, if nothing else needs them.`
+    : "";
+
+  return (
+    <StaffDialog
+      title={`Take back ${possessive(nameInTitle(org.name))} ${what}?`}
+      maxWidth="34rem"
+      error={back.error}
+      keepLabel={back.error ? "Close" : "Keep it"}
+      actionLabel={
+        back.error
+          ? "Try again"
+          : fitsButton(org.name)
+            ? `Take back ${possessive(org.name)} ${what}`
+            : `Take back this ${what}`
+      }
+      isDestructive
+      isOff={!isNameTyped}
+      isSending={back.isSending}
+      onAction={back.takeBack}
+      onClose={onClose}
+      needed={
+        <TypedName
+          name={org.name}
+          label={`Type ${org.name} to take it back`}
+          disabled={back.isSending}
+          onChange={setIsNameTyped}
+        />
+      }
+    >
+      <OrganizationHead org={org} />
+      <Effects title="It does this">
+        {isCanceled(plan) ? null : (
+          <EffectLine>
+            {`Cancels the ${getPlanName(plan.tier)} plan. Nobody can be invited or accept.`}
+          </EffectLine>
+        )}
+        <EffectLine>
+          {`Turns organizations off for ${org.name}, within a minute.${owner} Its members stop seeing it, unless they have organizations another way.`}
+        </EffectLine>
+      </Effects>
+      {org.balance > 0 ? (
+        <Effects title="It can't do this">
+          <EffectLine isNot>
+            {`Take back ${invoice ? "the credits it gave" : "credits"}. ${possessive(org.name)} balance stays as it is, ${formatDollars(org.balance)}.`}
+          </EffectLine>
+          {invoice ? (
+            <EffectLine isNot>
+              {`Free ${invoice}. It stays used, so it can't add credits for the right customer.`}
+            </EffectLine>
+          ) : null}
+        </Effects>
+      ) : null}
+      <Text variant="body" tone="secondary" className="break-words">
+        {`${org.name}, its ${pluralize(org.members, "member")} and their work are kept. To bring it back, start its plan again and turn organizations on for it, both in its record.`}
+      </Text>
+    </StaffDialog>
+  );
+}
+
+function Effects({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Text variant="small" as="h3" weight="medium" tone="muted">
+        {title}
+      </Text>
+      <ul className="flex flex-col gap-2">{children}</ul>
+    </div>
+  );
+}

@@ -4,10 +4,7 @@ import { useSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
-import {
-  useExpertWords,
-  useExpertsLabels,
-} from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { trackFirstRun } from "@/services/onboarding/first-run-analytics";
 import { useUsageExperience } from "@/services/usageExperience/useUsageExperience";
 import { useStableCallback } from "@/hooks/useStableCallback";
@@ -30,7 +27,6 @@ export function useFirstRunTour() {
   } = useSidebar();
   const { experience } = useUsageExperience();
   const expertsLabels = useExpertsLabels();
-  const expertWords = useExpertWords();
   const isBillingEnabled = useIsBillingEnabled();
   const source = useFirstRunTourStore((state) => state.source);
   const stepID = useFirstRunTourStore((state) => state.stepID);
@@ -48,7 +44,6 @@ export function useFirstRunTour() {
   const context = {
     isTrial: experience.isActiveTrial,
     expertsLabels,
-    expertWords,
   };
 
   // A collapsed sidebar is borrowed: opened without saving the preference,

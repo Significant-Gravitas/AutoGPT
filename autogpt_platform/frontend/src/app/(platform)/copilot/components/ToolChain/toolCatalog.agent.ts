@@ -1,6 +1,5 @@
 import { quoted, quotedName, type ToolMeta } from "./toolCatalog.shared";
 import { getAgentDisplayName } from "../../helpers/toolDisplay";
-import { getExpertWords } from "@/services/experts/experts-label";
 
 export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   add_understanding: {
@@ -207,8 +206,8 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   },
   confirm_expert_change: {
     category: "team",
-    running: "Adding to the team",
-    done: "Added to the team",
+    running: (labels) => labels.adding,
+    done: (labels) => labels.added,
   },
   update_expert_soul: {
     category: "team",
@@ -227,12 +226,8 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   },
   list_team: {
     category: "team",
-    get running() {
-      return getExpertWords().checking;
-    },
-    get done() {
-      return getExpertWords().checked;
-    },
+    running: (labels) => labels.checking,
+    done: (labels) => labels.checked,
     empty: "no one yet",
   },
   list_expert_chats: {

@@ -37,7 +37,8 @@ vi.mock("@/lib/auth/actions", () => ({
   getWebSocketToken: vi.fn(),
 }));
 
-vi.mock("@/lib/impersonation", () => ({
+vi.mock("@/lib/impersonation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/impersonation")>()),
   getSystemHeaders: vi.fn(),
 }));
 

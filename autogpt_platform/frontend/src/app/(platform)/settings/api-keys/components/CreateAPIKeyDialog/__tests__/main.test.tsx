@@ -77,7 +77,7 @@ function captureCreate() {
 async function createKey() {
   await userEvent.type(screen.getByLabelText("Name"), "CI key");
   fireEvent.click(screen.getAllByRole("checkbox")[0]);
-  await userEvent.click(screen.getByRole("button", { name: "Create Key" }));
+  await userEvent.click(screen.getByRole("button", { name: "Create key" }));
 }
 
 describe("CreateAPIKeyDialog scope", () => {
@@ -112,7 +112,7 @@ describe("CreateAPIKeyDialog scope", () => {
 
     expect(await screen.findByLabelText("Name")).toBeDefined();
     expect(
-      screen.queryByRole("combobox", { name: "Restrict to team" }),
+      screen.queryByRole("button", { name: /^This key works in/ }),
     ).toBeNull();
   });
 });

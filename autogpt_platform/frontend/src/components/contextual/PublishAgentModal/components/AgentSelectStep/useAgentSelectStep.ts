@@ -13,6 +13,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useOpenPlace } from "./useOpenPlace";
 
 export interface Agent {
   name: string;
@@ -148,6 +149,10 @@ export function useAgentSelectStep({
   const totalPages = agentsData?.pagination?.total_pages ?? 0;
   const totalItems = agentsData?.pagination?.total_items ?? 0;
 
+  // What an empty list says depends on whose place is open.
+  const isEmpty = agentsData?.pagination?.total_items === 0 && !debouncedSearch;
+  const openPlace = useOpenPlace(isEmpty);
+
   function handleAgentClick(_: string, agentId: string, agentVersion: number) {
     const clicked = myAgents.find((a) => a.id === agentId) ?? null;
     setSelectedAgentId(agentId);
@@ -189,9 +194,11 @@ export function useAgentSelectStep({
     myAgents,
     // The list waits for the workspace, and a query that waits reports it
     // isn't loading: "no workflows yet" would show before it was asked.
-    isLoading: isLoading || !isTenantReady,
+    isLoading: isLoading || !isTenantReady || (isEmpty && openPlace.isUnknown),
+    /** The open organization's; null in the person's own account. */
+    orgName: openPlace.orgName,
     isFetching,
-    error,
+    hasFailed: Boolean(error) || (isEmpty && openPlace.hasFailed),
     selectedAgentId,
     page,
     totalPages,

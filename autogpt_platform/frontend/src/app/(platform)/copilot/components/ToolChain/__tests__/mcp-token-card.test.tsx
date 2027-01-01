@@ -28,8 +28,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 }));
 
 const openOAuthPopup = vi.fn();
-vi.mock("@/lib/oauth-popup", () => ({
-  OAUTH_ERROR_POPUP_BLOCKED: "popup blocked",
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: () => null,
   openOAuthPopup: (...args: unknown[]) => openOAuthPopup(...args),
 }));

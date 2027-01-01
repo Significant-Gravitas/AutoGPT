@@ -1,12 +1,9 @@
-import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
-import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useArchiveExpert } from "@/services/experts/scoped-mutations";
 import { useGetExpertDetachPreview } from "@/services/experts/scoped-queries";
 import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
-import { useExpertWords } from "@/services/experts/experts-label";
-import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
+import { forgetFiredExpert } from "@/services/experts/invalidate-experts";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useQueryClient } from "@tanstack/react-query";
 
 interface Args {
@@ -25,7 +22,7 @@ export function useFireExpertDialog({
   onFired,
 }: Args) {
   const queryClient = useQueryClient();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
 
   const previewQuery = useGetExpertDetachPreview(expertId, {
     query: { enabled: open, select: (res) => okData(res) ?? null },
@@ -33,23 +30,14 @@ export function useFireExpertDialog({
 
   const { mutate, isPending: isFiring } = useArchiveExpert({
     mutation: {
-      onSuccess: async () => {
-        await Promise.all([
-          invalidateExpertRosterQueries(queryClient),
-          queryClient.invalidateQueries({
-            queryKey: getGetExpertQueryKey(expertId),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: getGetHomeDashboardQueryKey(),
-          }),
-          invalidateAllScheduleQueries(queryClient),
-        ]);
+      onSuccess: () => {
         toast({
           title: `${expertName} was fired`,
           description: `You can re-hire ${expertName} anytime from the marketplace.`,
         });
         onClose();
         onFired?.();
+        forgetFiredExpert(queryClient, expertId);
       },
       onError: () => {
         toast({

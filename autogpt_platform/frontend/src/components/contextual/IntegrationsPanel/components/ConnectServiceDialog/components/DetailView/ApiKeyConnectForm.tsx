@@ -12,6 +12,8 @@ import {
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
+import { useConnectLabel } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useApiKeyConnectForm } from "./useApiKeyConnectForm";
 
 interface Props {
@@ -29,6 +31,7 @@ export function ApiKeyConnectForm({
     provider,
     onSuccess,
   });
+  const label = useConnectLabel("Connect", "Save API key");
 
   return (
     <Form form={form} onSubmit={handleSubmit} spacing="stack">
@@ -65,7 +68,7 @@ export function ApiKeyConnectForm({
                 autoComplete="new-password"
                 spellCheck={false}
                 label="API key"
-                placeholder="sk-..."
+                placeholder="Paste your API key"
                 wrapperClassName="!mb-0"
               />
             </FormControl>
@@ -95,6 +98,8 @@ export function ApiKeyConnectForm({
         )}
       />
 
+      <ConnectOwnerField isSignIn={false} />
+
       <Button
         type="submit"
         variant="primary"
@@ -102,7 +107,7 @@ export function ApiKeyConnectForm({
         disabled={!form.formState.isValid || isPending}
         loading={isPending}
       >
-        Save API key
+        {label}
       </Button>
     </Form>
   );

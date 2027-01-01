@@ -55,14 +55,22 @@ export function RunDetailHeader({
                   )}
                 </div>
               ) : scheduleRecurrence ? (
-                <div className="inline-flex items-center gap-1 rounded-md bg-warning-surface p-1 text-yellow-foreground">
+                <div
+                  className={
+                    isSchedulePaused
+                      ? "inline-flex items-center gap-1 rounded-md bg-surface-hover p-1 text-foreground-secondary"
+                      : "inline-flex items-center gap-1 rounded-md bg-warning-surface p-1 text-yellow-foreground"
+                  }
+                >
                   <Icon icon={TimeScheduleIcon} size={16} />
                   <Text variant="small" weight="medium" tone="inherit">
                     {isSchedulePaused ? "Paused" : "Scheduled"}
                   </Text>
                 </div>
               ) : null}
-              <Text variant="h2">{agent.name}</Text>
+              <Text variant="h2" className="[overflow-wrap:anywhere]">
+                {agent.name}
+              </Text>
             </div>
           </div>
           {run ? (

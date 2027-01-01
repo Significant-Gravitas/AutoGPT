@@ -71,6 +71,11 @@ class TeamExpertStanding(BaseModel):
     # without being in the team.
     may_stop: bool
 
+    @property
+    def only_looks(self) -> bool:
+        """At a team they aren't in, without a say in its experts either."""
+        return self.access is ExpertAccess.VIEW and not self.may_stop
+
 
 def expert_access(
     user_id: str, expert: Expert, standing: TeamExpertStanding | None = None
@@ -153,6 +158,19 @@ def all_team_experts_where(organization_id: str, team_id: str) -> ExpertWhereInp
         "teamId": team_id,
         "visibility": ResourceVisibility.TEAM,
         "isTemplate": False,
+    }
+
+
+def live_teams_experts_where(organization_id: str) -> ExpertWhereInput:
+    """Those of every team of the organization that isn't archived, for what counts
+    them all and shows nobody any of them."""
+    return {
+        "ownerType": OwnerType.TEAM,
+        "ownerUserId": None,
+        "organizationId": organization_id,
+        "visibility": ResourceVisibility.TEAM,
+        "isTemplate": False,
+        "Team": {"is": {"archivedAt": None}},
     }
 
 

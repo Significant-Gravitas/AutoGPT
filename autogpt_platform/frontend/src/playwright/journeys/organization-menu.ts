@@ -1,9 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Org } from "./organizations";
 
-// The account menu's organizations, opened as a person opens them: the profile
-// button. For someone in no organization they are one step further, behind
-// their name at the top of the menu.
+// The account menu, where the open place is the card at the top and the others
+// are listed under it.
 
 // One try at opening a menu waits this long at each step, all of them within
 // OPEN_WITHIN_MS. The organization list may wait for someone's first page to
@@ -11,6 +10,9 @@ import type { Org } from "./organizations";
 const TRY_MS = 2_000;
 const OPEN_WITHIN_MS = 15_000;
 const ORG_LIST_WITHIN_MS = 30_000;
+// After a switch the app is built anew, then Home's scripts load: a busy CI
+// machine can need longer for both than the usual wait.
+export const HOME_WITHIN_MS = 30_000;
 
 const ACTIVE = '[data-org-id][aria-current="true"]';
 
@@ -20,28 +22,18 @@ export async function openAccountMenu(page: Page) {
   return accountMenu;
 }
 
+/** The account menu, once it says where the person is. */
 export async function openOrgMenu(page: Page) {
-  const accountMenu = page.getByTestId("account-menu-popover");
-  const trigger = accountMenu.getByTestId("account-menu-org-trigger");
-  const places = accountMenu.getByRole("group", { name: "Switch to" });
-  const orgMenu = page.getByTestId("account-menu-org-popover");
-  let opened = accountMenu;
+  const menu = page.getByTestId("account-menu-popover");
   // On someone's first page the app renders its pages again once it knows
   // their organization, closing any menu opened before then. The one that is
   // open is marked only after that, so each try opens again whatever has
   // closed and waits for the mark.
   await expect(async () => {
     await openOnce(profileButton(page));
-    await expect(trigger.or(places)).toBeVisible({ timeout: TRY_MS });
-    if (await trigger.isVisible()) {
-      await openOnce(trigger);
-      opened = orgMenu;
-    } else {
-      opened = accountMenu;
-    }
-    await expect(opened.locator(ACTIVE)).toBeVisible({ timeout: TRY_MS });
+    await expect(menu.locator(ACTIVE)).toBeVisible({ timeout: TRY_MS });
   }).toPass({ timeout: ORG_LIST_WITHIN_MS });
-  return opened;
+  return menu;
 }
 
 // A click that lands before the sidebar has hydrated does nothing, so the
@@ -67,6 +59,40 @@ async function openOnce(trigger: Locator) {
 
 function profileButton(page: Page) {
   return page.getByRole("button", { name: "Open profile menu" });
+}
+
+/** On a phone the menu lists no other place: this chip on the page says where
+ * the person is, and opens a sheet with the others. */
+export function placeChip(page: Page) {
+  return page.getByTestId("place-chip");
+}
+
+/** The sheet the chip opens, titled `place`: the open organization's name, or
+ * "Personal". */
+export async function openPlaceSheet(page: Page, place: string) {
+  const sheet = page.getByRole("dialog", { name: place, exact: true });
+  await openWith(placeChip(page), sheet);
+  return sheet;
+}
+
+/** Switches to `org` from the open sheet. Home opens there, and the chip then
+ * reads `place`. */
+export async function switchFromPlaceSheet(
+  page: Page,
+  sheet: Locator,
+  org: Org,
+  place: string,
+) {
+  await orgRow(sheet, org).click();
+  await expect(page, `switching to ${place} should open Home`).toHaveURL(
+    /\/home(\?|$)/,
+    { timeout: HOME_WITHIN_MS },
+  );
+  await expect(sheet).toBeHidden();
+  await expect(
+    placeChip(page),
+    `on Home the chip should say that ${place} is open`,
+  ).toContainText(place);
 }
 
 /** The organization in the menu: the open one's card, or its row in the list.
@@ -109,18 +135,14 @@ export async function switchOrganization(page: Page, menu: Locator, org: Org) {
   await expect(
     page,
     `switching to ${org.name} should open Home in it`,
-  ).toHaveURL(/\/home(\?|$)/);
+  ).toHaveURL(/\/home(\?|$)/, { timeout: HOME_WITHIN_MS });
   await closeMenus(page);
   await expectMarkedActive(await openOrgMenu(page), [org], org);
   await closeMenus(page);
 }
 
-/** Closes the organization list, if it is a menu of its own, then the account
- * menu: Escape closes the innermost one first. */
 export async function closeMenus(page: Page) {
-  for (const testID of ["account-menu-org-popover", "account-menu-popover"]) {
-    const menu = page.getByTestId(testID);
-    if (await menu.isVisible()) await page.keyboard.press("Escape");
-    await expect(menu).toBeHidden();
-  }
+  const menu = page.getByTestId("account-menu-popover");
+  if (await menu.isVisible()) await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
 }

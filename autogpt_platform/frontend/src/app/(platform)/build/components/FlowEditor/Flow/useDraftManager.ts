@@ -119,6 +119,8 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   }, []);
 
   useEffect(() => {
+    const { setHasFoundDraft } = useGraphStore.getState();
+    setHasFoundDraft(false);
     const effectiveFlowId = flowID || getTempFlowId(organizationId);
     if (!isInitialLoadComplete || !effectiveFlowId || !userId) return;
     let cancelled = false;
@@ -140,6 +142,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
           currentEdges,
         );
         const shownVersion = useGraphStore.getState().loadedGraph?.version;
+        setHasFoundDraft(isDifferent);
         if (isDifferent) {
           setRecovery({
             flowId: flowID,
@@ -197,6 +200,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
       }
 
       useHistoryStore.getState().initializeHistory();
+      useGraphStore.getState().setHasFoundDraft(false);
       setRecovery(null);
     } catch (error) {
       console.error("[DraftRecovery] Failed to load draft:", error);
@@ -208,6 +212,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
 
     try {
       await draftService.deleteDraft(draft.id);
+      useGraphStore.getState().setHasFoundDraft(false);
     } catch (error) {
       console.error("[DraftRecovery] Failed to discard draft:", error);
     }

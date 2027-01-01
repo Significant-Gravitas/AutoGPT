@@ -1,4 +1,8 @@
 import { getV1GetUserCredits } from "@/app/api/__generated__/endpoints/credits/credits";
+import {
+  getGetV2GetPersonalOrganizationContextQueryKey,
+  type getV2GetPersonalOrganizationContextResponse,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -9,7 +13,15 @@ import { useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 vi.mock("@/providers/onboarding/onboarding-provider", () => ({
   default: ({ children }: { children: ReactNode }) => children,
@@ -42,7 +54,8 @@ vi.mock("nuqs/adapters/next/app", () => ({
 }));
 
 // A team organization saved by a member who switched to it on dev, where
-// organizations are on. Here they are off, so it must never be used.
+// organizations are on. Here they are off, so it must never be used. The one
+// request that names it asks whether they are still in it.
 const SAVED_ORG = "old-shared-org";
 const SAVED_TEAM = "old-shared-team";
 const PERSONAL_ORG = "personal-1";
@@ -99,9 +112,13 @@ function flagsAnswer(answer: "off" | "none") {
   );
 }
 
+const ASKS_ABOUT_IT = `/api/proxy/api/orgs/${SAVED_ORG}`;
+
 function carryingTheSavedScope() {
   return sent.filter(
-    (request) => request.org === SAVED_ORG || request.team === SAVED_TEAM,
+    (request) =>
+      request.path !== ASKS_ABOUT_IT &&
+      (request.org === SAVED_ORG || request.team === SAVED_TEAM),
   );
 }
 
@@ -142,6 +159,12 @@ beforeEach(() => {
     ),
     http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
     http.get("*/api/credits", () => HttpResponse.json({ credits: 100 })),
+    http.get(`*/api/orgs/${SAVED_ORG}`, () =>
+      HttpResponse.json(
+        { detail: "Organization collaboration is not enabled" },
+        { status: 403 },
+      ),
+    ),
     flagsAnswer("off"),
     // The personal workspace in one answer: the org and its default team.
     http.get("*/api/orgs/default", () =>
@@ -208,12 +231,45 @@ describe("a saved team organization, with organizations off", () => {
     // nothing is fetched again.
     expect(resetQueries).not.toHaveBeenCalled();
     // The workspace opened from the personal organization's one answer.
-    expect(
-      sent
-        .map((request) => request.path)
-        .filter((path) => path.startsWith("/api/proxy/api/orgs")),
-    ).toEqual(["/api/proxy/api/orgs/default"]);
+    await waitFor(() =>
+      expect(
+        sent
+          .map((request) => request.path)
+          .filter((path) => path.startsWith("/api/proxy/api/orgs")),
+      ).toEqual(["/api/proxy/api/orgs/default", ASKS_ABOUT_IT]),
+    );
     expect(screen.getByText("Page content")).toBeDefined();
+  });
+
+  it("leaves the personal organization's answer for the screens that read more of it, as old as its request", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    let answer = () => {};
+    const isAnswered = new Promise<void>((resolve) => (answer = resolve));
+    onTestFinished(() => answer());
+    server.use(
+      // Without an answer of its own, the one above gives it.
+      http.get("*/api/orgs/default", async () => void (await isAnswered)),
+    );
+    renderApp();
+    await waitFor(() =>
+      expect(sent.map(({ path }) => path)).toContain(
+        "/api/proxy/api/orgs/default",
+      ),
+    );
+
+    vi.setSystemTime(1_005_000);
+    answer();
+    await waitFor(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+
+    const state =
+      getQueryClient().getQueryState<getV2GetPersonalOrganizationContextResponse>(
+        getGetV2GetPersonalOrganizationContextQueryKey(),
+      );
+    expect(state?.data).toMatchObject({
+      status: 200,
+      data: { id: PERSONAL_ORG },
+    });
+    expect(state?.dataUpdatedAt).toBe(1_000_000);
   });
 
   it("asks for the personal organization while the flag is still unanswered, and opens nothing until it answers", async () => {

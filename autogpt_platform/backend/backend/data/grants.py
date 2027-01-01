@@ -7,7 +7,8 @@ stores (SECRT-3068).
 """
 
 from prisma.enums import GrantCapability, GrantPrincipalType
-from prisma.models import AgentGraphGrant
+from prisma.models import AgentGraph, AgentGraphGrant
+from prisma.types import AgentGraphWhereInput
 
 from backend.data.db import prisma
 
@@ -141,6 +142,49 @@ async def _held_by(
             row.id,
         ),
     )
+
+
+def version_it_opens(grant: AgentGraphGrant) -> AgentGraphWhereInput:
+    """The version *grant* opens, the newest of those this finds: the active one if it
+    follows the workflow, the one it was shared at otherwise. It opens its workflow only
+    in its own organization, so none that has moved to another."""
+    where: AgentGraphWhereInput = {
+        "id": grant.agentGraphId,
+        "organizationId": grant.organizationId,
+    }
+    if grant.followLatest:
+        where["isActive"] = True
+    else:
+        where["version"] = grant.agentGraphVersion
+    return where
+
+
+async def versions_opened(grants: list[AgentGraphGrant]) -> dict[str, AgentGraph]:
+    """`version_it_opens` of each of *grants*, by the grant's id, without those that
+    open nothing."""
+    if not grants:
+        return {}
+    newest_first = await prisma.agentgraph.find_many(
+        where={"OR": [version_it_opens(grant) for grant in grants]},
+        order={"version": "desc"},
+    )
+    active: dict[tuple[str, str | None], AgentGraph] = {}
+    exact: dict[tuple[str, str | None, int], AgentGraph] = {}
+    for graph in newest_first:
+        exact[(graph.id, graph.organizationId, graph.version)] = graph
+        if graph.isActive:
+            active.setdefault((graph.id, graph.organizationId), graph)
+    opened: dict[str, AgentGraph] = {}
+    for grant in grants:
+        place = (grant.agentGraphId, grant.organizationId)
+        graph = (
+            active.get(place)
+            if grant.followLatest
+            else exact.get((*place, grant.agentGraphVersion))
+        )
+        if graph is not None:
+            opened[grant.id] = graph
+    return opened
 
 
 def grant_covers_version(grant: AgentGraphGrant, version: int) -> bool:

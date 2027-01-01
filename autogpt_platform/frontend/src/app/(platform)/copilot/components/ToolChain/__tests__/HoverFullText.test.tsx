@@ -8,7 +8,8 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChainRowView } from "../ChainRowView";
 import type { MessagePart } from "../../ChatMessagesContainer/helpers";
-import { toChainRow, type ChainRow } from "../helpers";
+import { type ChainRow } from "../helpers";
+import { toChainRow } from "./withTeamLabels";
 
 const LONG =
   "Ran: docker compose -f docker-compose.platform.yml up -d --build --force-recreate backend rest_server";

@@ -35,3 +35,12 @@ export class ApiError<R = any> extends Error {
     );
   }
 }
+
+/** What the server says where it writes for the person: that they may not, or that
+ *  it changed at the same moment. Null for any other failure, whose words are for
+ *  developers. */
+export function readRefusal(error: unknown) {
+  return error instanceof ApiError && [403, 409].includes(error.status)
+    ? error.message
+    : null;
+}

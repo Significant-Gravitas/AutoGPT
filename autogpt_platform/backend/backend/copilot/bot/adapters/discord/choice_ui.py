@@ -27,10 +27,14 @@ from backend.copilot.bot.adapters.base import (
 )
 from backend.copilot.bot.bot_backend import BotBackend
 from backend.copilot.bot.choices import QUESTION_KIND, ButtonKind
+from backend.copilot.constants import CARD_MARK
 
 from .location import location_of
 
 logger = logging.getLogger(__name__)
+
+# The first line of an approval card (``gate/channel.py``).
+_HEADS_A_CARD = re.compile(rf"{re.escape(CARD_MARK)} \*\*.+\*\*(\n|$)")
 
 # Set once by `register_choice_handler`. The click handler is reconstructed by
 # discord.py from the custom_id alone (possibly in a process that never sent
@@ -71,6 +75,26 @@ def build_choice_view(
     for index, option in enumerate(options):
         view.add_item(_ChoiceButton(kind, token, index, option))
     return view
+
+
+def is_card(message: discord.Message, us: discord.ClientUser | None) -> bool:
+    """Whether it is an approval card that nobody has answered: that takes its buttons
+    and its words away. One whose buttons failed was sent without them."""
+    if us is None or message.author.id != us.id:
+        return False
+    if heads_a_card(message.content):
+        return True
+    rows = [row for row in message.components if isinstance(row, discord.ActionRow)]
+    return any(
+        isinstance(item, discord.Button)
+        and (item.custom_id or "").startswith(f"{choices.CARD_KIND}:")
+        for row in rows
+        for item in row.children
+    )
+
+
+def heads_a_card(text: str) -> bool:
+    return _HEADS_A_CARD.match(text) is not None
 
 
 class _ChoiceButton(

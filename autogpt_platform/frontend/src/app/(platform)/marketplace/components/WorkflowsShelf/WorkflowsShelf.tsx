@@ -1,5 +1,7 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import { Button } from "@/components/atoms/Button/Button";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
@@ -28,13 +30,19 @@ export function WorkflowsShelf({
   onPublish,
 }: Props) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const { offReason } = useOrgWork();
   const ordered = featuredFirst(agents, featuredAgents);
 
   if (ordered.length === 0) return null;
 
   const shown = isExpanded ? ordered : ordered.slice(0, SHELF_PREVIEW_SIZE);
   const publishTrigger = (
-    <Button variant="secondary" size="small" onClick={onPublish}>
+    <Button
+      variant="secondary"
+      size="small"
+      disabled={offReason !== null}
+      onClick={onPublish}
+    >
       Publish your workflows
     </Button>
   );
@@ -68,8 +76,10 @@ export function WorkflowsShelf({
         {/* The old full-width creator banner sat at the bottom of the page and
             spoke louder than the shelf it advertised; one line under the
             workflows is the whole invitation. */}
-        {onPublish ? (
-          publishTrigger
+        {onPublish || offReason ? (
+          <ReadOnlyReasonTooltip reason={offReason}>
+            {publishTrigger}
+          </ReadOnlyReasonTooltip>
         ) : (
           <PublishAgentModal trigger={publishTrigger} />
         )}
