@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { MotionConfig, MotionGlobalConfig } from "framer-motion";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
@@ -88,14 +88,19 @@ export function loadWithReducedMotion(
   render(ui, {
     container,
     hydrate: true,
-    onRecoverableError: (error) => hydrationErrors.push(String(error)),
+    onRecoverableError: (error, { componentStack }) =>
+      hydrationErrors.push(`${error}${componentStack ?? ""}`),
   });
   expect(hydrationErrors).toEqual([]);
-  return { sent, container };
-}
 
-export async function expectToRest(container: Element) {
-  await vi.waitFor(() => expect(notAtRest(container)).toEqual([]), {
-    timeout: 5_000,
-  });
+  async function expectToRest() {
+    await vi.waitFor(() => expect(notAtRest(container)).toEqual([]), {
+      timeout: 5_000,
+    });
+    // A part that loads later can differ too.
+    await act(async () => {});
+    expect(hydrationErrors).toEqual([]);
+  }
+
+  return { sent, container, expectToRest };
 }

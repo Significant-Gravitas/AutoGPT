@@ -4,10 +4,7 @@ import type { ComponentType } from "react";
 import { expect, it, vi } from "vitest";
 
 import SearchPage from "@/app/(platform)/marketplace/search/page";
-import {
-  expectToRest,
-  loadWithReducedMotion,
-} from "@/tests/integrations/reduced-motion";
+import { loadWithReducedMotion } from "@/tests/integrations/reduced-motion";
 
 const isReduced = vi.hoisted(() => ({ current: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
@@ -21,9 +18,22 @@ vi.mock("framer-motion", async (importOriginal) => ({
 const LEFT_OUT = /\/(admin\/[^/]+|build|dev|styleguide|onboarding|share)\//;
 const APP = path.resolve(import.meta.dirname, "../../../app");
 // The slash before the name leaves the root's own page and layout out as well.
-const pages = readdirSync(APP, { recursive: true, encoding: "utf8" }).filter(
+const files = readdirSync(APP, { recursive: true, encoding: "utf8" }).filter(
   (file) => /\/(page|layout)\.tsx$/.test(file) && !LEFT_OUT.test(file),
 );
+
+// Loaded before there are cases, whose time it would take: the first big page
+// brings most of the app along.
+const pages: { file: string; Page: ComponentType<object> }[] = [];
+const waitForData: string[] = [];
+for (const file of files) {
+  const { default: Page } = await import(
+    /* @vite-ignore */ path.join(APP, file)
+  );
+  // An async one waits for data on the server, which can't be rendered here.
+  if (Page.constructor.name === "AsyncFunction") waitForData.push(file);
+  else pages.push({ file, Page });
+}
 
 // The server sends these with something hidden, blurred or moved. Not finding
 // them, or nothing in them, means that this file looks at nothing.
@@ -51,28 +61,19 @@ it("renders what a page shows, also one that reads its params", () => {
   expect(length).toBeGreaterThan(0);
 });
 
-it("finds the pages that move", () => {
-  expect(pages).toEqual(expect.arrayContaining(MOVING));
+// Its name says in the report what isn't looked at.
+it(`looks at the pages that move, and not at those that wait for data on the server: ${waitForData.join(", ")}`, () => {
+  expect(pages.map(({ file }) => file)).toEqual(expect.arrayContaining(MOVING));
 });
 
-// The first to load a big page compiles all of it, on a slow machine for longer
-// than a test may take otherwise.
-const LOADING_TIME_MS = 60_000;
-
-it.for(pages)(
+it.each(pages.map(({ file, Page }) => [file, Page] as const))(
   "%s comes to rest with reduced motion",
-  { timeout: LOADING_TIME_MS },
-  async (file, { skip }) => {
-    const { default: Page }: { default: ComponentType<object> } = await import(
-      /* @vite-ignore */ path.join(APP, file)
-    );
-    // It waits for its own data on the server, which can't be rendered here.
-    if (Page.constructor.name === "AsyncFunction") skip();
-    const { sent, container } = loadWithReducedMotion(
+  async (file, Page) => {
+    const { sent, expectToRest } = loadWithReducedMotion(
       <Page {...{ params, searchParams: params }} />,
       isReduced,
     );
     if (MOVING.includes(file)) expect(sent).not.toEqual([]);
-    await expectToRest(container);
+    await expectToRest();
   },
 );
