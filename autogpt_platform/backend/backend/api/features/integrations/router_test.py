@@ -1471,6 +1471,9 @@ class TestDeviceAuthEndpoints:
             )
 
         assert response.status_code == 400
+        assert response.json()["detail"] == (
+            "This sign-in is no longer valid, so nothing changed. Please try again."
+        )
 
     def test_poll_rejects_a_non_device_flow_state_token(self):
         """A plain OAuth state token has no device code and must not be usable."""
@@ -1680,6 +1683,9 @@ class TestDeviceAuthEndpoints:
             )
 
         assert response.status_code == 400
+        assert response.json()["detail"] == (
+            "This sign-in is no longer valid, so nothing changed. Please try again."
+        )
         assert "Expected a record" not in response.text
 
     def test_every_state_operation_is_scoped_to_the_authenticated_user(self):

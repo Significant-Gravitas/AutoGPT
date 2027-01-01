@@ -34,7 +34,7 @@ export function RecentConversations({
   onRetry,
   onChat,
 }: Props) {
-  const { offReason } = useChatWork();
+  const { offReason } = useChatWork(undefined, { startsOnSaved: true });
   return (
     <OverviewCard title="Recent conversations">
       {isLoading ? (

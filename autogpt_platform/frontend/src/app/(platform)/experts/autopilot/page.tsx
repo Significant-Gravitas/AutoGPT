@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
@@ -75,6 +76,7 @@ export default function AutopilotPage() {
     <main className={MAIN_CLASS}>
       <BackToTeamLink />
       <AutopilotHeader />
+      <PlanLine />
 
       <Text variant="body" tone="muted">
         {expertsLabels.ottoAlwaysThere}

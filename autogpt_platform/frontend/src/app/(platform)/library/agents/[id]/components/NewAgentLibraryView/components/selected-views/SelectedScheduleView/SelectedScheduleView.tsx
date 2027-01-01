@@ -1,5 +1,6 @@
 "use client";
 
+import { pausedUntil } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Text } from "@/components/atoms/Text/Text";
@@ -168,9 +169,7 @@ export function SelectedScheduleView({
                     </Text>
                     {stoppedPlan ? (
                       <Text variant="body">
-                        {stoppedPlan.state === "ended"
-                          ? "Paused until the plan is renewed"
-                          : `Paused until ${orgName} has a plan`}
+                        {pausedUntil(stoppedPlan, orgName)}
                       </Text>
                     ) : (
                       <div className="flex items-center gap-3">

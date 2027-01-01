@@ -229,7 +229,7 @@ export function useBuilderChatPanel({
     },
   });
 
-  const { onSend, queuedMessages } = useBuilderChatSend({
+  const { onSend, pendingSend, queuedMessages } = useBuilderChatSend({
     tenantScope: tenantScope,
     sessionId,
     status,
@@ -624,6 +624,7 @@ export function useBuilderChatPanel({
     error,
     stop,
     onSend,
+    pendingSend,
     followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
