@@ -33,14 +33,20 @@ export function useRunsTab(expert: TeamExpert) {
   const open = runID ? (sought ? null : chosen) : isBeside ? newest : null;
 
   const { isLoadingOlder, showOlder } = list;
+  // The server leaves out what it can't read, which may be a whole page.
+  const isEmptySoFar = !list.runs?.length && list.hasOlder;
   const isLoadingOn =
-    sought === "looking" && list.runs !== null && !isLoadingOlder;
+    (sought === "looking" || (isEmptySoFar && !list.isError)) &&
+    list.runs !== null &&
+    !isLoadingOlder;
   useEffect(() => {
     if (isLoadingOn) showOlder();
   });
 
   return {
     ...list,
+    /** Null until there is one to show, or it's known that there is none. */
+    runs: isEmptySoFar ? null : list.runs,
     timeZone,
     isBeside,
     open: open ?? null,

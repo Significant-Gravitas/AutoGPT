@@ -1,7 +1,6 @@
 "use client";
 
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
-import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 import { BillingLink } from "@/services/usageExperience/BillingLink";
 import { useBillingOrg } from "@/services/usageExperience/useBillingOrg";
 import { toast as sonnerToast } from "sonner";
@@ -41,11 +40,16 @@ export function PaywallToastDescription({
 interface PlanRequiredProps {
   /** The backend's reason for the refusal, when it gave one. */
   detail?: string;
+  /** The organization it refused; the open one when it isn't given. */
+  organizationId?: string;
 }
 
-export function PlanRequiredDescription({ detail }: PlanRequiredProps) {
+export function PlanRequiredDescription({
+  detail,
+  organizationId,
+}: PlanRequiredProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { isTeamOrg } = useActiveOrgWallet();
+  const { isTeamOrg } = useBillingOrg(organizationId);
   if (isTeamOrg) return detail ?? TEAM_ORG_PLAN_REQUIRED;
   return isBillingEnabled
     ? "Choose one to continue."

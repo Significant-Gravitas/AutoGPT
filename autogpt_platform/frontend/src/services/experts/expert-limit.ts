@@ -1,5 +1,8 @@
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
+/** Over the server's reason, when the plan refuses a hire. */
+export const HIRING_NEEDS_A_PLAN = "Hiring an expert needs an active plan";
+
 /** Said to somebody who can't hire another expert for themselves. */
 export const OWN_LIMIT_SENTENCE =
   "You have as many experts as you can have. Fire one on the Experts page first.";

@@ -15,6 +15,7 @@ import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generate
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -141,6 +142,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
         "Create an expert",
         "Hire expert",
         "Chat",
+        "Retry setup",
         "Resume schedules",
         "Chat",
         "Install workflow",
@@ -149,10 +151,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
       await userEvent.hover(screen.getAllByTestId("read-only-reason")[0]);
       expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
 
-      // Setting up again, firing and the rest of the menu need no plan.
-      expect(
-        screen.getByRole("button", { name: "Retry setup" }),
-      ).toHaveProperty("disabled", false);
+      // Firing and the rest of the menu need no plan.
       expect(
         screen.getByRole("button", { name: "Frankie actions" }),
       ).toHaveProperty("disabled", false);
@@ -181,9 +180,30 @@ describe("The Experts page of an organization whose plan has stopped", () => {
     expect(whatIsOff()).toEqual([
       "Create an expert",
       "Hire expert",
+      "Retry setup",
       "Resume schedules",
       "Install workflow",
     ]);
+  });
+
+  it("says the server's reason when it stops before a setup is tried again", async () => {
+    const reason =
+      "This organization's plan has ended, so you can't use this feature until it's renewed. Ask Mei to renew it.";
+    servePlan("active");
+    server.use(
+      http.post("*/api/experts", () =>
+        HttpResponse.json({ detail: reason }, { status: 402 }),
+      ),
+    );
+    await openSettled();
+    render(<Toaster />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry setup" }));
+    expect(
+      await screen.findByText("Hiring an expert needs an active plan"),
+    ).toBeDefined();
+    expect(screen.getByText(reason)).toBeDefined();
+    expect(screen.queryByText("Could not retry setup")).toBeNull();
   });
 
   it("still leads to the Marketplace from an empty page", async () => {
@@ -216,6 +236,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
       "Hire expert",
       "Chat with Otto",
       "Chat with Frankie",
+      "Retry setup",
       "Resume schedules",
     ]);
   });

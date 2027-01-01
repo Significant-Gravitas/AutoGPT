@@ -10,6 +10,7 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
 import { TabHeading } from "../TabHeading";
+import { LoadFailure } from "./components/LoadFailure";
 import { RunNotice } from "./components/RunNotice";
 import { RunRow } from "./components/RunRow";
 import { RunView } from "./components/RunView";
@@ -136,14 +137,9 @@ function RunList({ tab, expertName, onOpen }: ListProps) {
   const { runs, open, isBeside } = tab;
   if (runs === null && tab.isError) {
     return (
-      <div role="alert" className="flex items-center gap-3 px-1.5">
-        <Text variant="body" tone="muted">
-          Couldn&apos;t load {expertName}&apos;s runs.
-        </Text>
-        <Button variant="secondary" size="small" onClick={tab.retry}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailure className="px-1.5" onRetry={tab.retry}>
+        Couldn&apos;t load {expertName}&apos;s runs.
+      </LoadFailure>
     );
   }
   if (runs === null) return <Skeleton className="h-60 w-full rounded-2xl" />;
@@ -172,7 +168,16 @@ function RunList({ tab, expertName, onOpen }: ListProps) {
           />
         ))}
       </ul>
-      {tab.hasOlder ? (
+      {/* While a named run is looked for, its notice says so. */}
+      {tab.isOlderError && tab.sought !== "failed" ? (
+        <LoadFailure
+          className="mt-1 px-1.5"
+          isRetrying={tab.isLoadingOlder}
+          onRetry={tab.showOlder}
+        >
+          Couldn&apos;t load older runs.
+        </LoadFailure>
+      ) : tab.hasOlder ? (
         <Button
           variant="link"
           size="inline-xs"
