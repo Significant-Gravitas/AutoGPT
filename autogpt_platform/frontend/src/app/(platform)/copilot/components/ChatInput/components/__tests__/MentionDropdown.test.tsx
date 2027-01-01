@@ -186,6 +186,20 @@ describe("MentionDropdown", () => {
     expect(onSelect).toHaveBeenCalledWith(connect);
   });
 
+  it("says why nothing can be connected, in place of the search", () => {
+    const offReason = "Services can be connected when Acme has a plan";
+    renderDropdown({
+      options: [{ kind: "connect", query: "linear", offReason }],
+      hasIntegrations: true,
+    });
+    const option = screen.getByRole("option", {
+      name: /^Connect an integration/,
+    });
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    expect(option.textContent).toContain(offReason);
+    expect(option.textContent).not.toContain("Search services");
+  });
+
   it("keeps connecting an integration as the last row below results", () => {
     const { onHighlight } = renderDropdown({
       options: [GOOGLE_ITEM, FILE_ITEM, { kind: "connect", query: "" }],

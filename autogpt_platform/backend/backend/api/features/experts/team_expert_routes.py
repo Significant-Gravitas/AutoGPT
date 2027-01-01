@@ -61,6 +61,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutineSwitchedOn,
 )
 from backend.api.features.experts.team_routine_reading import (
+    TeamExpertRun,
     TeamExpertRunCount,
     TeamExpertRunList,
 )
@@ -482,6 +483,24 @@ async def count_team_expert_runs(
     """How often it worked on its own since then, or should have. For the team."""
     return await team_routine_reading.count_team_runs(
         user_id, org_id, ws_id, expert_id, since
+    )
+
+
+# Declared after /runs/count, or "count" would match as a run_id.
+@router.get(
+    "/{expert_id}/runs/{run_id}",
+    summary="Get a run of a team expert's routine",
+    operation_id="get_team_expert_run",
+    responses={
+        404: {"description": "No such run of the expert, or the caller can't see it"}
+    },
+)
+async def get_team_expert_run(
+    org_id: str, ws_id: str, expert_id: str, run_id: str, user_id: Caller
+) -> TeamExpertRun:
+    """One run by its id, as the list has it. For the team."""
+    return await team_routine_reading.get_team_run(
+        user_id, org_id, ws_id, expert_id, run_id
     )
 
 

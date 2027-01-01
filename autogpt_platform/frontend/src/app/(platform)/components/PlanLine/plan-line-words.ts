@@ -16,6 +16,8 @@ export type PlanLinePlace =
   | "schedule"
   | "chat"
   | "connect"
+  // Where a service is connected and nothing is removed.
+  | "get"
   // Under the switches for what an expert may use.
   | "switches";
 
@@ -23,7 +25,9 @@ export type PlanLinePlace =
 // Connect, under the switches and on Files, skills and submissions it says
 // nothing of chats, and in a chat that is off it is known.
 export function dependsOnConnection(place: PlanLinePlace) {
-  return !(place in CAN_BE || ["connect", "switches", "chat"].includes(place));
+  return !(
+    place in CAN_BE || ["connect", "get", "switches", "chat"].includes(place)
+  );
 }
 
 // The page's own line, and not one under a control.
@@ -42,8 +46,10 @@ interface Args {
 
 export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
   const stopped = whatStopped(plan, orgName);
-  if (place === "connect")
-    return `${stopped}, so nothing new can be connected until ${WHEN_BACK[plan.state]}. Removing still works.`;
+  if (place === "connect" || place === "get") {
+    const nothingNew = `${stopped}, so nothing new can be connected until ${WHEN_BACK[plan.state]}.`;
+    return place === "get" ? nothingNew : `${nothingNew} Removing still works.`;
+  }
   if (place === "switches")
     return `${stopped}, so nothing new can be turned on until ${WHEN_BACK[plan.state]}. Turning one off still works.`;
 

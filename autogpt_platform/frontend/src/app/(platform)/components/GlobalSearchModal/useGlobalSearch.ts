@@ -1,3 +1,5 @@
+import { startsWhen } from "@/app/(platform)/components/PlanLine/plan-line-words";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
@@ -17,6 +19,7 @@ import { buildNavigationBucket } from "./navigation";
 
 const DEBOUNCE_MS = 200;
 const PER_TYPE_LIMIT = 4;
+const WHAT_STARTS = "Search in your chats, workflows and files starts";
 
 export function useGlobalSearch(isOpen: boolean) {
   const pathname = usePathname();
@@ -40,10 +43,16 @@ export function useGlobalSearch(isOpen: boolean) {
     return () => window.clearTimeout(timeout);
   }, [query]);
 
+  // Once a word is typed the server refuses the search while the plan has
+  // stopped. The recent items, and what is filtered here, need no plan.
+  const { stoppedPlan, orgName, isLoading } = useOrgWork();
+  const isSearchOff = stoppedPlan !== null && query.trim() !== "";
+
   const params = {
     q: debouncedQuery.trim(),
     per_type_limit: PER_TYPE_LIMIT,
   };
+  const isPlanComing = activeOrgID !== null && isLoading && params.q !== "";
   const { data, isFetching, isError } = useGetSearchGlobalSearch(params, {
     request: getTenantRequestInit(activeOrgID, activeTeamID),
     query: {
@@ -52,7 +61,8 @@ export function useGlobalSearch(isOpen: boolean) {
         activeOrgID,
         activeTeamID,
       ),
-      enabled: isOpen,
+      enabled:
+        isOpen && !isPlanComing && (stoppedPlan === null || params.q === ""),
       // Keep the previous bucket of results visible while a new
       // query is in-flight so the modal doesn't flash empty on every
       // keystroke.
@@ -64,7 +74,9 @@ export function useGlobalSearch(isOpen: boolean) {
   });
 
   const response =
-    data?.status === 200 ? (data.data as GlobalSearchResponse) : undefined;
+    data?.status === 200 && !isSearchOff
+      ? (data.data as GlobalSearchResponse)
+      : undefined;
 
   // First fetch after opening: no results have landed yet (``placeholderData``
   // keeps the previous response on every later fetch, so ``response`` is only
@@ -73,7 +85,8 @@ export function useGlobalSearch(isOpen: boolean) {
   // "done", and the async results pop in a second later and shove everything
   // down. Returning no buckets lets the modal show its loading skeleton, then
   // results + commands appear together with no re-layout.
-  const isInitialLoading = isFetching && !response;
+  const isSearching = (isFetching || isPlanComing) && !isSearchOff;
+  const isInitialLoading = isSearching && !response;
 
   const { buckets: searchBuckets, itemsById } =
     buildBucketsFromResponse(response);
@@ -103,7 +116,10 @@ export function useGlobalSearch(isOpen: boolean) {
     setQuery,
     buckets,
     itemsById,
-    isFetching,
-    isError,
+    isFetching: isSearching,
+    isError: isError && !isSearchOff,
+    offNote: isSearchOff
+      ? `${startsWhen(WHAT_STARTS, stoppedPlan, orgName)}.`
+      : null,
   };
 }

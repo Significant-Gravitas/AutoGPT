@@ -248,7 +248,9 @@ vi.mock("../components/ComposerPlusMenu", () => ({
   ),
 }));
 vi.mock("../components/FileChips", () => ({
-  FileChips: () => null,
+  FileChips: ({ attachments }: { attachments: { file?: File }[] }) => (
+    <>{attachments.map(({ file }) => file?.name)}</>
+  ),
 }));
 vi.mock("../components/RecordingButton", () => ({
   RecordingButton: () => null,
@@ -590,6 +592,24 @@ describe("ChatInput Codex route", () => {
     );
 
     expect(onDroppedFilesConsumed).not.toHaveBeenCalled();
+  });
+
+  it("takes a dropped file away again when nothing can be uploaded", async () => {
+    const onDroppedFilesConsumed = vi.fn();
+    render(
+      <ChatInput
+        onSend={mockOnSend}
+        droppedFiles={[new File(["x"], "prices.pdf")]}
+        onDroppedFilesConsumed={onDroppedFilesConsumed}
+        uploadOffReason="Files can be added when Acme has a plan"
+      />,
+    );
+
+    await waitFor(() => expect(onDroppedFilesConsumed).toHaveBeenCalled());
+    expect(screen.queryByText("prices.pdf")).toBeNull();
+    expect(toast).toHaveBeenCalledWith({
+      title: "Files can be added when Acme has a plan",
+    });
   });
 
   it("hides the route selector when only one subsidized transport is connected", () => {
