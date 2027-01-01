@@ -1,3 +1,4 @@
+import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { delay, http, HttpResponse } from "msw";
 import { fn, userEvent, within } from "storybook/test";
@@ -13,9 +14,11 @@ const meta = {
   args: { name: "Nova", category: "finance", onPick: fn() },
   decorators: [
     (Story) => (
-      <div className="w-full max-w-lg">
-        <Story />
-      </div>
+      <TooltipProvider>
+        <div className="w-full max-w-lg">
+          <Story />
+        </div>
+      </TooltipProvider>
     ),
   ],
   parameters: {
