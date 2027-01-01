@@ -533,6 +533,10 @@ def to_meta_response(cred: Credentials) -> CredentialsMetaResponse:
         stored_scheme = (cred.metadata or {}).get("mcp_auth_scheme")
         if stored_scheme in get_args(MCPAuthScheme):
             mcp_auth_scheme = stored_scheme
+        elif is_manual_mcp_credential(cred):
+            # Pasted before its scheme was recorded: always sent as Bearer
+            # (`mcp_authorization_header`).
+            mcp_auth_scheme = "bearer"
 
     identity = service_for_credential(cred)
     return CredentialsMetaResponse(
