@@ -102,8 +102,8 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     setCredentials(preset.credentials || {});
   }
 
-  const { applySaved, rememberFailedSave, seededPreset } = useSeedPresetForm({
-    presetId: triggerId,
+  const applySaved = useSeedPresetForm({
+    presetID: triggerId,
     preset: query.data,
     seed: seedForm,
     organizationId,
@@ -138,8 +138,7 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
           });
         }
       },
-      onError: (error: any, { presetId, data }) => {
-        rememberFailedSave(presetId, data);
+      onError: (error: any) => {
         toast({
           title: "Failed to update trigger",
           description: error.message || "An unexpected error occurred.",
@@ -187,15 +186,12 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
       return;
     }
 
-    // Compare with the values that filled the form so a refetch cannot
-    // turn another tab's edits into changes to send back.
-    const base = seededPreset() ?? query.data;
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (base.name || "")) {
+    if (name !== (query.data.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (base.description || "")) {
+    if (description !== (query.data.description || "")) {
       updateData.description = description;
     }
 
@@ -209,12 +205,13 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     });
 
     const inputsChanged =
-      JSON.stringify(mergedInputs) !== JSON.stringify(base.inputs || {});
+      JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
 
     const credentialsChanged = query.data.webhook_id
-      ? JSON.stringify(credentials) !== JSON.stringify(base.credentials || {})
+      ? JSON.stringify(credentials) !==
+        JSON.stringify(query.data.credentials || {})
       : hasPickedLogins({
-          stored: base.credentials ?? {},
+          stored: query.data.credentials ?? {},
           form: credentials,
           allProviders,
         });

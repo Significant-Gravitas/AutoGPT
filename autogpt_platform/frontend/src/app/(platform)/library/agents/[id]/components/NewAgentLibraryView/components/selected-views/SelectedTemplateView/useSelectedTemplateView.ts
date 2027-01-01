@@ -90,8 +90,8 @@ export function useSelectedTemplateView({
     setCredentials(preset.credentials || {});
   }
 
-  const { applySaved, rememberFailedSave, seededPreset } = useSeedPresetForm({
-    presetId: templateId,
+  const applySaved = useSeedPresetForm({
+    presetID: templateId,
     preset: query.data,
     seed: seedForm,
     organizationId,
@@ -126,8 +126,7 @@ export function useSelectedTemplateView({
           });
         }
       },
-      onError: (error: any, { presetId, data }) => {
-        rememberFailedSave(presetId, data);
+      onError: (error: any) => {
         toast({
           title: "Failed to update template",
           description: error.message || "An unexpected error occurred.",
@@ -197,23 +196,21 @@ export function useSelectedTemplateView({
     const storedInputs = readInputs();
     if (!storedInputs) return;
 
-    // Compare with the values that filled the form so a refetch cannot
-    // turn another tab's edits into changes to send back.
-    const base = seededPreset() ?? query.data;
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (base.name || "")) {
+    if (name !== (query.data.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (base.description || "")) {
+    if (description !== (query.data.description || "")) {
       updateData.description = description;
     }
 
     const inputsChanged =
-      JSON.stringify(storedInputs) !== JSON.stringify(base.inputs || {});
+      JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
 
     const credentialsChanged =
-      JSON.stringify(credentials) !== JSON.stringify(base.credentials || {});
+      JSON.stringify(credentials) !==
+      JSON.stringify(query.data.credentials || {});
 
     if (inputsChanged || credentialsChanged) {
       updateData.inputs = storedInputs;

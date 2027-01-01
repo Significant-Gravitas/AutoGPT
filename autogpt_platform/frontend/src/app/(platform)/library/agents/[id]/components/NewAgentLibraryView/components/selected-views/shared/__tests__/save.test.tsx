@@ -45,7 +45,7 @@ function saveFinished() {
   );
 }
 
-describe.each(VIEWS)("the $name view", ({ useView }) => {
+describe.each(VIEWS)("the $name view", ({ name, useView }) => {
   test("takes what was stored after a save, then keeps later edits", async () => {
     const { stored } = storeSavedNames();
     const { reads } = respondWithPresets({ stored });
@@ -134,9 +134,11 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
       ...stored,
       description: "Changed elsewhere",
       inputs: { topic: "news" },
-      credentials: {
-        github: { id: "cred-2", provider: "github", type: "api_key" },
-      },
+      // Templates require an explicit reload when credentials change.
+      credentials:
+        name === "trigger"
+          ? { github: { id: "cred-2", provider: "github", type: "api_key" } }
+          : {},
     };
     await act(() => client.refetchQueries());
     await waitFor(() =>
@@ -183,10 +185,17 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
 
       // Another tab renamed the preset. Only our submitted fields should
       // become the new baseline, leaving that rename alone.
-      stored = { ...stored, name: "Remote rename" };
+      const saved = stored;
+      // A stale read includes the rename but predates the save.
+      stored = { webhook_id: "hook-1", name: "Remote rename" };
       await act(() => client.refetchQueries());
       await waitFor(() =>
         expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:02.000Z"),
+      );
+      stored = { ...saved, name: "Remote rename" };
+      await act(() => client.refetchQueries());
+      await waitFor(() =>
+        expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:03.000Z"),
       );
       act(() => result.current.setDescription(""));
       act(() => result.current.handleSaveChanges());
