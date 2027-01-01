@@ -996,7 +996,7 @@
     "mcp_server": {
       "server_url": "https://mcp-server.egnyte.com/mcp",
       "documentation_url": "https://helpdesk.egnyte.com/hc/en-us/articles/43305899030797-Egnyte-MCP-Server-Overview",
-      "setup_instructions": "You need the Essential, Elite or Ultimate plan, or Platform Enterprise or Enterprise Lite with the AI add-on. An Egnyte admin must first open Settings → AI → MCP Server, allow external LLM clients, and add AutoGPT as an allowed app with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback. Then enter your company's Egnyte domain on Egnyte's sign-in page and sign in. Otto sees only the files you can open in Egnyte. A share link can let people outside your company open a file.",
+      "setup_instructions": "You need the Essential, Elite or Ultimate plan, or Platform Enterprise or Enterprise Lite with the AI add-on. An Egnyte admin must first open Settings → AI → MCP Server, allow external LLM clients, and add AutoGPT as an allowed app with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback (on a self-hosted AutoGPT, your own web address followed by /auth/integrations/mcp_callback). Then enter your company's Egnyte domain on Egnyte's sign-in page and sign in. Otto sees only the files you can open in Egnyte. A share link can let people outside your company open a file.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -1233,7 +1233,7 @@
     "mcp_server": {
       "server_url": "https://mcp.greenhouse.io/mcp",
       "documentation_url": "https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools",
-      "setup_instructions": "You need the Greenhouse Recruiting Core, Plus or Pro plan. A Greenhouse Site Admin must first open Dev Center → MCP Access, add AutoGPT on the Clients tab with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback, and choose what Otto can use. Without that choice, access is read-only. Then sign in with your Greenhouse email. If the admin changes what's allowed later, disconnect and connect again. Changes update real candidates' records. Greenhouse has this in beta, so ask your account team about access and pricing.",
+      "setup_instructions": "You need the Greenhouse Recruiting Core, Plus or Pro plan. A Greenhouse Site Admin must first open Dev Center → MCP Access, add AutoGPT on the Clients tab with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback (on a self-hosted AutoGPT, your own web address followed by /auth/integrations/mcp_callback), and choose what Otto can use. Without that choice, access is read-only. Then sign in with your Greenhouse email. If the admin changes what's allowed later, disconnect and connect again. Changes update real candidates' records. Greenhouse has this in beta, so ask your account team about access and pricing.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
