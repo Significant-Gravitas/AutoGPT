@@ -424,6 +424,12 @@ DATABASE = {"query": "SELECT 1", "database_type": "postgres", "host": "db.exampl
             {"url": "https://a.example/v1"},
             {"url": "https://b.example/v1"},
         ),
+        (
+            SendAuthenticatedWebRequestBlock,
+            HostScopedCredentials(provider="http", host="a.example"),
+            {"url": "https://a.example/v1"},
+            {"method": "POST"},
+        ),
     ],
 )
 async def test_a_login_for_any_server_stays_in_an_untouched_step(
