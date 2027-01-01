@@ -1189,6 +1189,16 @@ def exclude_onboarding_interview_sql(column: str = "metadata") -> str:
 _EXCLUDE_ONBOARDING_INTERVIEW_SQL = exclude_onboarding_interview_sql()
 
 
+# A run of a team expert's routine (``is_routine_run``) is work for the team, under
+# the expert's runs, and takes nobody's message, so it is no chat of whoever is
+# responsible for the routine. It stays fetchable by id.
+def exclude_routine_runs_sql(column: str = "metadata") -> str:
+    return f"({column}->>'team_routine_id' IS NULL)"
+
+
+_EXCLUDE_ROUTINE_RUNS_SQL = exclude_routine_runs_sql()
+
+
 async def get_user_chat_sessions(
     user_id: str,
     limit: int = 50,
@@ -1210,7 +1220,8 @@ async def get_user_chat_sessions(
     Dream-pass sessions (``metadata.kind == "dream"``) are hidden from
     this LIST path — they are pipeline artifacts, not user chats, until
     the UI grows a dedicated surface for them (P6). So is the onboarding
-    interview (``ONBOARDING_INTERVIEW_KIND``), which belongs to sign-up.
+    interview (``ONBOARDING_INTERVIEW_KIND``), which belongs to sign-up, and a
+    run of a team expert's routine, which belongs to the expert's runs.
     Fetch-by-id paths
     (:func:`get_chat_session_metadata`, :func:`get_chat_messages_paginated`)
     intentionally still return them.
@@ -1306,9 +1317,9 @@ async def get_user_session_count(
 ) -> int:
     """Get the total number of chat sessions for a user.
 
-    Applies the same dream-session and onboarding-interview exclusions, org
-    scoping, and expert filter as :func:`get_user_chat_sessions` so
-    pagination totals always match the visible list.
+    Applies the same exclusions, org scoping, and expert filter as
+    :func:`get_user_chat_sessions` so pagination totals always match the
+    visible list.
     """
     where, params = _visible_sessions_where(
         user_id,
@@ -1416,6 +1427,7 @@ def _visible_sessions_where(
         _OWN_OR_JOINED_SQL,
         _EXCLUDE_DREAM_SESSIONS_SQL,
         _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
+        _EXCLUDE_ROUTINE_RUNS_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
     if without_team_experts:
@@ -1558,6 +1570,8 @@ async def user_has_any_session(
     rows = await db.query_raw_with_schema(
         'SELECT 1 FROM {schema_prefix}"ChatSession" WHERE "userId" = $1 AND '
         + _EXCLUDE_DREAM_SESSIONS_SQL
+        + " AND "
+        + _EXCLUDE_ROUTINE_RUNS_SQL
         + kind_filters
         + " AND "
         + EXCLUDE_ARCHIVED_SESSIONS_SQL
