@@ -31,12 +31,44 @@ function nameSome(names: string[]) {
     : joinNames(names);
 }
 
-/** The workflows that go with the last person in the team. `names`: null when
- *  they couldn't be read, and there may be some. */
-export function describeOwnWorkflows(names: string[] | null, teamName: string) {
-  if (!names) return `Workflows in ${teamName} that are yours, not the team's`;
-  if (!names.length) return null;
-  return `${nameSome(names)}, which ${names.length === 1 ? "is" : "are"} yours, not the team's`;
+interface OwnWorkflows {
+  // Null when they couldn't be read, and there may be some.
+  names: string[] | null;
+  teamName: string;
+  // Who gets those that others still use: the organization's owner. Null when
+  // it is the owner who leaves: the server then lets none of those go.
+  taker: string | null;
+}
+
+/** The workflows that go with the last person in the team, or null. Whether
+ *  one is listed on the Marketplace the list of them doesn't say. */
+export function describeOwnWorkflows({
+  names,
+  teamName,
+  taker,
+}: OwnWorkflows): CountedFate | null {
+  if (names && !names.length) return null;
+  const isOne = names?.length === 1;
+  const sentences = isOne
+    ? [
+        "Nobody else is in the team to keep it.",
+        "It is deleted with its Marketplace listing.",
+        taker &&
+          `If other people still use it, it goes to ${taker}, with its listing.`,
+      ]
+    : [
+        "Nobody else is in the team to keep them.",
+        "They are deleted with their Marketplace listings.",
+        taker &&
+          `Any that other people still use go to ${taker}, with their listings.`,
+      ];
+  return {
+    text: names
+      ? `${nameSome(names)}, which ${isOne ? "is" : "are"} yours, not the team's`
+      : `Workflows in ${teamName} that are yours, not the team's`,
+    mark: "Deleted",
+    detail: sentences.filter(Boolean).join(" "),
+  };
 }
 
 /** "Alex, Quinn and Casey, your own experts here", or two of them and how many

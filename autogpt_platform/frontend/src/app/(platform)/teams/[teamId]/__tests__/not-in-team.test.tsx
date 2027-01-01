@@ -1,6 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   getGetV2GetWorkspaceDetailsMockHandler,
@@ -10,13 +18,19 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import { OPS, SECRET } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
 import { MARIA, QUINN, READS, serveTeamExperts } from "./experts";
 import {
   ELENA,
+  EVERYONE,
   GRACE,
   LEE,
   NADIA,
@@ -120,6 +134,52 @@ describe("An open team, before joining", () => {
     expect(screen.queryByText("You're not in Ops")).toBeNull();
   });
 
+  it("can read the team again for someone added meanwhile, when that fails", async () => {
+    let reads = 0;
+    let isDown = true;
+    const shown = { ...OPS, id: "team-design" };
+    serveTeam({ members: [...MEMBERS, teamMember(GRACE)] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([shown]),
+      http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () => {
+        if (reads++ === 0) return HttpResponse.json(shown);
+        // Hidden answers aren't asked for again; any other three times more.
+        return isDown
+          ? HttpResponse.json({ detail: "busy" }, { status: 503 })
+          : HttpResponse.json({ ...shown, is_member: true });
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    render(<TeamPlacePage />);
+
+    await waitFor(() => expect(reads).toBe(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    const again = await screen.findByRole("button", { name: "Try again" });
+    isDown = false;
+    await userEvent.click(again);
+
+    expect(await screen.findByRole("tab", { name: "Chats" })).toBeDefined();
+  });
+
+  it("stands again when the team, read again, still doesn't have the person", async () => {
+    let reads = 0;
+    const shown = { ...OPS, id: "team-design" };
+    serveTeam({ members: [...MEMBERS, teamMember(GRACE)] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([shown]),
+      getGetV2GetWorkspaceDetailsMockHandler(() => {
+        reads++;
+        return shown;
+      }),
+    );
+    render(<TeamPlacePage />);
+
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await screen.findByText("You're not in Ops")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Join Ops" })).toBeDefined();
+  });
+
   it("lets an admin look after it too", async () => {
     signInAs(ELENA);
     openTeam(OPS);
@@ -175,6 +235,24 @@ describe("A private team, looked into", () => {
     await userEvent.click(box.getByRole("button", { name: "Add people" }));
     expect(
       await screen.findByRole("dialog", { name: "Add people to Secret" }),
+    ).toBeDefined();
+  });
+
+  it("doesn't count the reader among those who are in it already", async () => {
+    signInAs(ELENA);
+    openTeam(
+      SECRET,
+      EVERYONE.filter((person) => person !== ELENA).map((person) =>
+        teamMember(person),
+      ),
+    );
+
+    const box = await teamBox("Secret");
+    await userEvent.click(
+      await box.findByRole("button", { name: "Add people" }),
+    );
+    expect(
+      await screen.findByText("Everyone else at Acme is already in Secret."),
     ).toBeDefined();
   });
 

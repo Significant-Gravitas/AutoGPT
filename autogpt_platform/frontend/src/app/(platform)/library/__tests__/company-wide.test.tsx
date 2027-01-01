@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
@@ -20,6 +21,7 @@ import {
   workflow,
 } from "@/app/(platform)/teams/[teamId]/__tests__/place";
 import { ORG_ID, openCompany } from "@/app/(platform)/teams/__tests__/fixtures";
+import { settled } from "@/app/(platform)/teams/__tests__/settled";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 
@@ -62,15 +64,23 @@ function serve(shelf: LibraryAgent[]) {
 }
 
 function openPage(searchParams = "") {
-  render(
+  const at = (address: string) => (
     <NuqsTestingAdapter
-      searchParams={searchParams}
+      searchParams={address}
       hasMemory
       onUrlUpdate={onUrlUpdate}
     >
       <LibraryPage />
-    </NuqsTestingAdapter>,
+    </NuqsTestingAdapter>
   );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const { rerender } = render(at(searchParams), { queryClient });
+  return {
+    goTo: (address: string) => rerender(at(address)),
+    settled: () => settled(queryClient),
+  };
 }
 
 beforeEach(() => {
@@ -116,6 +126,50 @@ describe("The Company-wide tab", () => {
     ).toBeDefined();
     expect(await screen.findByText("New starter checklist")).toBeDefined();
     expect(screen.queryByText("Banner resizer")).toBeNull();
+  });
+
+  test("follows the address when a link leaves it", async () => {
+    serve([CHECKLIST]);
+    const { goTo } = openPage("?tab=company-wide");
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+
+    goTo("");
+    expect(
+      await screen.findByRole("tab", { name: /^All/, selected: true }),
+    ).toBeDefined();
+    expect(await screen.findByText("Banner resizer")).toBeDefined();
+
+    goTo("?tab=company-wide");
+    expect(
+      await screen.findByRole("tab", { name: "Company-wide", selected: true }),
+    ).toBeDefined();
+  });
+
+  test("leaves Favorites as it was picked, whatever the address loses", async () => {
+    serve([CHECKLIST]);
+    // Without one, its tab is off.
+    server.use(
+      getGetV2ListFavoriteLibraryAgentsMockHandler({
+        agents: [BANNERS],
+        pagination: { ...PAGE, total_items: 1 },
+      }),
+    );
+    openPage("?tab=company-wide");
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+
+    const favorites = screen.getByRole<HTMLButtonElement>("tab", {
+      name: /^Favorites/,
+    });
+    await waitFor(() => expect(favorites.disabled).toBe(false));
+    await userEvent.click(favorites);
+    await waitFor(() =>
+      expect(onUrlUpdate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ queryString: "" }),
+      ),
+    );
+    expect(
+      screen.getByRole("tab", { name: /^Favorites/, selected: true }),
+    ).toBeDefined();
   });
 
   test("a link brings its list on screen, a press on the tab moves nothing", async () => {
@@ -183,14 +237,16 @@ describe("The Company-wide tab", () => {
     server.use(
       http.get("/api/proxy/api/library/agents", ({ request }) => {
         const params = new URL(request.url).searchParams;
-        const agents = params.has("search_term") ? [] : [CHECKLIST];
+        asked.push(params);
+        const agents =
+          params.get("search_term") === "invoices" ? [] : [CHECKLIST];
         return HttpResponse.json({
           agents,
           pagination: { ...PAGE, total_items: agents.length },
         });
       }),
     );
-    openPage("?tab=company-wide");
+    const page = openPage("?tab=company-wide");
     expect(await screen.findByText("New starter checklist")).toBeDefined();
 
     await userEvent.type(
@@ -199,8 +255,12 @@ describe("The Company-wide tab", () => {
     );
 
     await waitFor(() =>
-      expect(screen.queryByText("New starter checklist")).toBeNull(),
+      expect(
+        asked.some((params) => params.get("search_term") === "invoices"),
+      ).toBe(true),
     );
+    await page.settled();
+    expect(screen.queryByText("New starter checklist")).toBeNull();
     expect(screen.queryByText(/Nothing company-wide yet/)).toBeNull();
   });
 

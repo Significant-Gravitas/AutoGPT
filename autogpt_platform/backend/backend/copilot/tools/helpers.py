@@ -18,6 +18,7 @@ from backend.blocks._person import refusal_for_a_teams_expert
 from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
+from backend.copilot.config import runs_only_on_baseline
 from backend.copilot.constants import (
     COPILOT_NODE_PREFIX,
     COPILOT_SESSION_PREFIX,
@@ -2192,8 +2193,10 @@ def require_guide_read(session: ChatSession, tool_name: str):
     if session_read_building_guide(session):
         return None
     if session.has_tool_been_called(_ENTER_BUILDING_MODE_TOOL_NAME):
-        if not chat_config.transport.supports_sdk:
-            # SDK-less deployment: the enter tool served the guide inline.
+        if not chat_config.transport.supports_sdk or runs_only_on_baseline(
+            session.metadata.llm_auth_provider
+        ):
+            # No SDK engine for this chat: the enter tool served the guide inline.
             return None
         return ErrorResponse(
             message=(

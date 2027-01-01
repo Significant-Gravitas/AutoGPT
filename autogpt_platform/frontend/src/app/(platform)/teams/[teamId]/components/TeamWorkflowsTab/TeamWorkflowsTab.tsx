@@ -28,6 +28,7 @@ import { CountedHeading } from "./components/CountedHeading";
 import { SharedWithTeam } from "./components/SharedWithTeam";
 import { useBriefWait } from "./useBriefWait";
 import { useLiveRuns } from "./useLiveRuns";
+import { useRunsAfterReconnect } from "./useRunsAfterReconnect";
 
 interface Props {
   orgID: string;
@@ -54,6 +55,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   const statusMap = useAgentStatusMap(workflows, { orgID, teamID });
   const name = teamInSentence(teamName);
   useLiveRuns({ orgID, teamID, workflows });
+  useRunsAfterReconnect({ orgID, teamID });
 
   return (
     <div className="flex flex-col gap-8">

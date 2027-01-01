@@ -72,6 +72,8 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     // Once it has been read, a failed read in the background takes nothing
     // away, least of all what somebody is typing in its settings.
     isError: teamQuery.isError && !isUnavailable && !team,
+    readAt: teamQuery.dataUpdatedAt,
+    isStale: teamQuery.isError,
     refetch: teamQuery.refetch,
     canChange: team !== null && canChange(team),
     dialog,

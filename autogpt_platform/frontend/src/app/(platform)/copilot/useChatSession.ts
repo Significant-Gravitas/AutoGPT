@@ -117,7 +117,11 @@ function createSessionData(
   // in Settings stopped taking effect: the server skips its own default
   // whenever the client names one. `copilotLlmAuth` is null until the
   // user actually picks, and null means "use whatever the server says".
-  if (copilotLlmAuth !== null) {
+  // A pick of Grok can't follow a chat to the user's computer, where the
+  // picker locks it: the server chooses the connection instead.
+  const cannotFollow =
+    executionTarget?.kind === "local" && resolvedLLMAuth.authProvider === "xai";
+  if (copilotLlmAuth !== null && !cannotFollow) {
     sessionData.llm_auth_provider = resolvedLLMAuth.authProvider;
     if (resolvedLLMAuth.authProvider !== "platform") {
       sessionData.llm_credential_id = resolvedLLMAuth.credentialId;
@@ -554,6 +558,19 @@ export function useChatSession({
         toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
       }
+      if (
+        error instanceof ApiError &&
+        error.response?.detail === "xai_local_pc_unsupported"
+      ) {
+        const message =
+          "Grok can't run on your computer. Pick another connection, or start a Cloud chat.";
+        toast({
+          variant: "destructive",
+          title: "Grok can't run this chat",
+          description: message,
+        });
+        throw new ReportedSendError(message);
+      }
       const refusal = organizationRefusal(error);
       if (refusal) {
         // What couldn't be checked says nothing against the choice, so it
@@ -632,9 +649,11 @@ export function useChatSession({
     | "platform"
     | "codex"
     | "microsoft_365_copilot"
+    | "xai"
     | null = sessionId
     ? storedLlmAuthProvider === "codex" ||
-      storedLlmAuthProvider === "microsoft_365_copilot"
+      storedLlmAuthProvider === "microsoft_365_copilot" ||
+      storedLlmAuthProvider === "xai"
       ? storedLlmAuthProvider
       : "platform"
     : null;
@@ -646,8 +665,12 @@ export function useChatSession({
   // new chat the one it will start on (null until that is known).
   const chatLlmAuthProvider = sessionId
     ? sessionLlmAuthProvider
-    : (resolveCopilotLLMAuthSelection(chatTransports, copilotLlmAuth)
-        ?.authProvider ?? null);
+    : (resolveCopilotLLMAuthSelection(
+        executionTarget?.kind === "local"
+          ? chatTransports?.filter((t) => t.auth_provider !== "xai")
+          : chatTransports,
+        copilotLlmAuth,
+      )?.authProvider ?? null);
 
   // The expert this session actually belongs to, straight off the session
   // response rather than the URL — the ?expertId= param only describes what

@@ -346,15 +346,17 @@ describe("A member's team place", () => {
     );
     expect(screen.queryByText("Running")).toBeNull();
 
+    // The second event waits until the first one's window is over.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
     runs = [run("RUNNING")];
     act(() => onEvent(runs[0]));
     expect(await screen.findByText("Running")).toBeDefined();
 
     runs = [run("COMPLETED")];
     act(() => onEvent(runs[0]));
-    await waitFor(() => expect(screen.queryByText("Running")).toBeNull(), {
-      timeout: 2 * EXECUTION_REFETCH_THROTTLE_MS,
-    });
+    await act(() => vi.advanceTimersByTimeAsync(EXECUTION_REFETCH_THROTTLE_MS));
+    await waitFor(() => expect(screen.queryByText("Running")).toBeNull());
   });
 
   it("offers to copy one of its workflows into the team first", async () => {

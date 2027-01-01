@@ -97,7 +97,9 @@ export function AddPeopleDialog({ orgID, orgName, team, onClose }: Props) {
             </>
           ) : (
             <Text variant="body" tone="secondary">
-              Everyone at {orgName} is already in {teamName}.
+              {/* Who looks after a team from outside isn't in it. */}
+              {team.is_member ? "Everyone" : "Everyone else"} at {orgName} is
+              already in {teamName}.
             </Text>
           )}
           <div className="flex flex-col-reverse gap-2 pt-3 lg:flex-row lg:justify-end">

@@ -7,7 +7,6 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import {
   EXECUTION_REFETCH_THROTTLE_MS,
-  refetchAfterReconnect,
   useExecutionEvents,
 } from "@/hooks/useExecutionEvents";
 
@@ -18,8 +17,7 @@ interface Args {
 }
 
 /** Reads the team's runs again whenever one of its workflows starts, moves on
- *  or finishes, and once a lost connection is back, so that no card stays
- *  "Running". */
+ *  or finishes. */
 export function useLiveRuns({ orgID, teamID, workflows }: Args) {
   const queryClient = useQueryClient();
   const runsKey = getTeamScopedQueryKey(
@@ -41,6 +39,5 @@ export function useLiveRuns({ orgID, teamID, workflows }: Args) {
     throttleMs: EXECUTION_REFETCH_THROTTLE_MS,
     onExecutionUpdate: () =>
       void queryClient.invalidateQueries({ queryKey: runsKey }),
-    onReconnect: () => refetchAfterReconnect(queryClient, runsKey),
   });
 }
