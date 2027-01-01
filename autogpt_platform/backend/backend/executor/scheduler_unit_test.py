@@ -39,6 +39,7 @@ from backend.copilot.permissions import (
     CopilotPermissions,
 )
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from backend.copilot.scheduled_chats.notices import PlanOrganization
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.schedule_followup import (
     ScheduleCreatedResponse,
@@ -178,10 +179,14 @@ def stored_chat(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 @pytest.fixture(autouse=True)
 def post_notice(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """The note a skipped run posts into its chat. Patched for every test so
-    none reaches the DatabaseManager, whose client retries for minutes."""
+    """The note a skipped run posts into its chat, and the organization it names.
+    Patched for every test so none reaches the DatabaseManager, whose client
+    retries for minutes."""
     post = AsyncMock(return_value=True)
     monkeypatch.setattr(f"{_SCHEDULER_PATH}.post_notice", post)
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.plan_organization", AsyncMock(return_value=None)
+    )
     return post
 
 
@@ -4088,6 +4093,23 @@ async def test_a_skipped_run_tells_its_chat_why(
     # A fresh-chat schedule has no chat yet; the note goes to its fallback.
     assert kwargs["session_id"] == session_id
     assert kwargs["expert_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_skipped_in_an_organization_names_it(
+    owner_gate, post_notice, monkeypatch
+):
+    _paywalled(owner_gate)
+    of = AsyncMock(return_value=PlanOrganization(name="Acme"))
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.plan_organization", of)
+
+    await _fire(_args(organization_id="org-1", team_id="team-1"))
+
+    assert of.await_args.args[1] == "org-1"
+    assert post_notice.call_args.args[0].body == (
+        "“check CI” didn't run. Scheduled chats need a plan. Ask for it again once "
+        "Acme has one."
+    )
 
 
 @pytest.mark.asyncio

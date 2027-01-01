@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Select } from "@/components/atoms/Select/Select";
@@ -29,10 +31,12 @@ export function PublishSkillButton({ skillName }: Props) {
     providerItems,
     submit,
   } = usePublishSkillButton({ skillName });
+  const { offReason } = useOrgWork();
 
   return (
     <>
-      <Button
+      <WorkButton
+        offReason={offReason}
         variant="icon"
         size="icon"
         onClick={open}
@@ -40,7 +44,7 @@ export function PublishSkillButton({ skillName }: Props) {
         aria-label="Publish skill to marketplace"
       >
         <Icon icon={Store01Icon} className="h-4 w-4" />
-      </Button>
+      </WorkButton>
 
       <Dialog
         controlled={{ isOpen, set: setIsOpen }}
