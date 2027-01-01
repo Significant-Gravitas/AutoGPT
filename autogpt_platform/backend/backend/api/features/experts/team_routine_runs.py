@@ -182,8 +182,9 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         # Its only run hasn't started until `start_team_routine_once` says so.
         data["nextRunAt"] = now + TRY_AGAIN
     else:
-        if await give_up_team_routine(row.id, row.runAt):
-            await _log_never_ran(row)
+        # Why comes first: once it's given up, nothing would try to write it again.
+        await _log_never_ran(row)
+        await give_up_team_routine(row.id, row.runAt)
         return False
     moved = await prisma.models.ExpertRoutine.prisma().update_many(
         where={
@@ -225,13 +226,13 @@ async def start_team_routine_once(routine_id: str, run_at: datetime | None) -> b
     return done > 0
 
 
-async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> bool:
+async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> None:
     """The run for *run_at* is left out for good: one that runs a single time is
     switched off without having run, with nobody responsible for it any more, unless it
-    got another time meanwhile. Whether this call did that."""
+    got another time meanwhile."""
     if run_at is None:
-        return False
-    given_up = await execute_raw_with_schema(
+        return
+    await execute_raw_with_schema(
         """
         UPDATE {schema_prefix}"ExpertRoutine"
         SET "enabledAt" = NULL, "nextRunAt" = NULL, "responsibleUserId" = NULL
@@ -240,12 +241,12 @@ async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> bool
         routine_id,
         run_at.astimezone(UTC).replace(tzinfo=None).isoformat(),
     )
-    return given_up > 0
 
 
 async def _log_never_ran(row: prisma.models.ExpertRoutine) -> None:
     """Keep why one that was to run a single time never did, if approvals are what it
-    lacked: for the team to read, and for the routine to say (`stopped_by`)."""
+    lacked: for the team to read, and for the routine to say (`stopped_by`). Once for
+    each time it had, however often this is asked."""
     if row.responsibleUserId is None:
         return
     if await approvals_of(row.responsibleUserId) != "off":

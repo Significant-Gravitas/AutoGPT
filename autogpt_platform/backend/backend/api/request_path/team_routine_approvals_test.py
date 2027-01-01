@@ -3,10 +3,12 @@ responsible for it, so nobody becomes that without them, and it says why it does
 
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from backend.api.features.experts import team_routine_runs
 from backend.api.features.experts.team_routine_runs import (
     LATEST,
     claim_due_team_routines,
@@ -307,6 +309,37 @@ async def test_one_that_was_to_run_once_says_why_it_never_did(
     later = await _change(api, scene, expert_id, routine.id, {"run_at": at})
     assert later.status_code == 200, later.text
     assert await seen() == (False, None)
+
+
+async def test_why_it_never_ran_is_written_before_it_is_given_up(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    approvals: Approvals,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When either can't be written, the next check does both, and says it once."""
+    routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
+    expert_id, lead = str(routine.expertId), scene.lead.user_id
+    approvals.of = {lead: "off"}
+    passed = datetime.now(UTC) - LATEST - timedelta(minutes=1)
+    await db.expertroutine.update(where={"id": routine.id}, data={"runAt": passed})
+    path = scene.experts(f"/{expert_id}/runs")
+
+    for broken in ("create_activity_event", "give_up_team_routine", None):
+        await _due(routine.id, minutes=1)
+        with monkeypatch.context() as patched:
+            if broken:
+                down = AsyncMock(side_effect=ConnectionError("the database is away"))
+                patched.setattr(team_routine_runs, broken, down)
+            assert routine.id not in await claim_due_team_routines(ALL)
+        row = await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+        assert (row.enabledAt is None, row.responsibleUserId) == (
+            (False, lead) if broken else (True, None)
+        )
+        runs = (await api.get(path, headers=scene.headers(scene.lead))).json()["runs"]
+        assert len(runs) == (0 if broken == "create_activity_event" else 1)
+        [one] = (await _list(api, scene, expert_id))["routines"]
+        assert one["stopped_by"] == "approvals_off"
 
 
 async def _expert(
