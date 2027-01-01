@@ -3,17 +3,17 @@ import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
-import type { RunPlace, whoseIs } from "./helpers";
+import type { RunPlace, Whose } from "./helpers";
 
 interface Props {
-  whose: ReturnType<typeof whoseIs>;
+  whose: Whose;
   place: RunPlace;
 }
 
 /** The face or tile of whoever a connection belongs to. */
 export function OwnerMark({ whose, place }: Props) {
   const { user } = useAuth();
-  if (whose === "team" && place.team)
+  if (whose === "team" && place.team?.name)
     return (
       <TeamTile
         teamId={place.team.id}
@@ -23,7 +23,8 @@ export function OwnerMark({ whose, place }: Props) {
     );
   if (whose === "organization")
     return <OrgTile name={place.orgName} avatarUrl={place.orgAvatarUrl} />;
-  if (whose === "platform") return null;
+  // Nobody's face for the platform, or for a team that isn't known yet.
+  if (whose !== "yours") return null;
   return (
     <Avatar className="size-6">
       <AvatarFallback size={24}>{user?.email ?? "You"}</AvatarFallback>

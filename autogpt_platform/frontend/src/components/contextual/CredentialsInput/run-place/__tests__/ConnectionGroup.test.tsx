@@ -16,6 +16,7 @@ const FINANCE = {
   team: { id: "team-finance", name: "Finance" },
   isUnread: false,
   ownOnly: null,
+  readSharedAgain: () => Promise.resolve([]),
 };
 
 it.each([

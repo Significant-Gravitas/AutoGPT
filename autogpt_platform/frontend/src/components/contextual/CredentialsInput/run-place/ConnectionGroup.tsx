@@ -2,7 +2,6 @@
 
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 
-import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { firstName } from "@/app/(platform)/teams/people";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -18,6 +17,7 @@ import { OwnerMark } from "./OwnerMark";
 import {
   NEEDS_YOUR_OWN,
   couldNotLoad,
+  teamOf,
   whoseLabel,
   type RunPlace,
   type Whose,
@@ -61,7 +61,7 @@ export function ConnectionGroup({
   const label = whoseLabel(whose, place);
   const everyone =
     whose === "team"
-      ? `in ${teamInSentence(place.team?.name ?? "", "the team")}`
+      ? `in ${teamOf(place, "the team")}`
       : `at ${place.orgName}`;
 
   return (
@@ -122,7 +122,7 @@ interface NothingToChooseProps {
 
 function NothingToChoose({ whose, place, why }: NothingToChooseProps) {
   const people = useWhoConnects(place);
-  const team = teamInSentence(place.team?.name ?? "", "The team");
+  const team = teamOf(place, "The team");
   const who = !people
     ? null
     : people.length > 0 && people.length < 3

@@ -136,12 +136,13 @@ export function CredentialsFlatView({
   const used = [...credentials, ...allProviderCredentials].find(
     ({ id }) => id === selectedCredential?.id,
   );
+  const isDeleted = !used && !(place && isUnreadFor(provider, place));
   const shownCredentials: Credential[] =
     readOnly && selectedCredential
       ? [
           used ?? {
             ...selectedCredential,
-            title: `${getCredentialDisplayName(selectedCredential, displayName)}${place && isUnreadFor(provider, place) ? "" : " (deleted)"}`,
+            title: `${getCredentialDisplayName(selectedCredential, displayName)}${isDeleted ? " (deleted)" : ""}`,
           },
         ]
       : credentials;

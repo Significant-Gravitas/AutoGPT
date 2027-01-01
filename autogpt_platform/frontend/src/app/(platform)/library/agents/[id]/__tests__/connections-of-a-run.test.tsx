@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -15,6 +16,7 @@ import {
   getGetV2GetLibraryAgentMockHandler,
   getGetV2GetLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getGetV2GetWorkspaceDetailsMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import {
   getPostV2ExecuteAPresetMockHandler,
   getGetV2GetASpecificPresetMockHandler,
@@ -43,7 +45,9 @@ import {
 } from "@/app/(platform)/teams/[teamId]/__tests__/place";
 import { server } from "@/mocks/mock-server";
 import CredentialsProvider from "@/providers/agent-credentials/credentials-provider";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -116,11 +120,18 @@ function fieldOf(providers: string[], type: string, scopes?: string[]) {
   };
 }
 
+type SharedAnswer = Response | Promise<Response>;
+
 interface Workflow {
   needs: Record<string, ReturnType<typeof field>>;
   mine?: unknown[];
-  // Null: it can't be read.
-  shared?: SharedCredentialMeta[] | null;
+  // Null: it can't be read. A function answers each time it is asked.
+  shared?: SharedCredentialMeta[] | null | (() => SharedAnswer);
+  // Services the platform has a key for.
+  platform?: string[];
+  // Null for one's own.
+  organizationID?: string | null;
+  queryClient?: QueryClient;
   isTrigger?: boolean;
   // The form opened from elsewhere, as an expert's page does.
   isOnItsOwn?: boolean;
@@ -133,6 +144,8 @@ function heldOf({ id, provider, title }: SharedCredentialMeta) {
   return { id, provider, type: "api_key" as const, title };
 }
 
+const down = () => HttpResponse.json({ detail: "Down" }, { status: 400 });
+
 /** One of Design's workflows. */
 function openWorkflow({
   needs,
@@ -142,6 +155,9 @@ function openWorkflow({
   isOnItsOwn = false,
   ran,
   template,
+  platform = [],
+  organizationID = ORG_ID,
+  queryClient,
 }: Workflow) {
   serveTeam();
   const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
@@ -190,8 +206,8 @@ function openWorkflow({
     id: "library-agent",
     graph_id: "graph-1",
     graph_version: 1,
-    organization_id: ORG_ID,
-    team_id: DESIGN.id,
+    organization_id: organizationID,
+    team_id: organizationID && DESIGN.id,
     can_access_graph: true,
     input_schema: { type: "object", properties: {} },
     credentials_input_schema: {
@@ -229,14 +245,13 @@ function openWorkflow({
       ),
     ),
     http.get("*/api/integrations/providers/system", () =>
-      HttpResponse.json([]),
+      HttpResponse.json(platform),
     ),
     http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
-    http.get("*/api/integrations/shared-credentials", () =>
-      shared
-        ? HttpResponse.json(shared)
-        : HttpResponse.json({ detail: "Down" }, { status: 400 }),
-    ),
+    http.get("*/api/integrations/shared-credentials", () => {
+      if (typeof shared === "function") return shared();
+      return shared ? HttpResponse.json(shared) : down();
+    }),
     getGetV1ListGraphExecutionsMockHandler({
       executions: runs,
       pagination: { ...NO_PAGE, total_items: runs.length },
@@ -290,6 +305,7 @@ function openWorkflow({
         )}
       </NuqsTestingAdapter>
     </CredentialsProvider>,
+    { queryClient },
   );
   return { started, setUp, fromTemplate };
 }
@@ -669,5 +685,179 @@ describe("Whose connection a run uses", () => {
       missing.getByRole("button", { name: "Connect my own Webflow" }),
     );
     expect(await screen.findByRole("button", { name: "Cancel" })).toBeDefined();
+  });
+
+  it("leaves a workflow of one's own as it was", async () => {
+    const asked = vi.fn();
+    openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      mine: [MY_STRIPE],
+      shared: () => {
+        asked();
+        return HttpResponse.json([STRIPE]);
+      },
+      organizationID: null,
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Setup your task" }),
+    );
+    expect(await screen.findByText("Task Credentials")).toBeDefined();
+    expect(await screen.findByText(/My payments/)).toBeDefined();
+    expect(screen.queryByText("It runs with these connections.")).toBeNull();
+    expect(screen.queryByText(/Acme payments/)).toBeNull();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("calls nothing missing or deleted while the team's are on their way", async () => {
+    const answer = Promise.withResolvers<Response>();
+    openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      shared: () => answer.promise,
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    try {
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Your input" }),
+      );
+      await screen.findAllByText(/Your input/);
+      expect(screen.queryByText(/deleted/)).toBeNull();
+      expect(screen.queryByText("Missing")).toBeNull();
+    } finally {
+      answer.resolve(HttpResponse.json([STRIPE]));
+    }
+    expect(await screen.findByText("Design's · Acme payments")).toBeDefined();
+    expect(screen.queryByText(/deleted/)).toBeNull();
+  });
+
+  it("offers the person's own after the first failure, and the team's once they can be read", async () => {
+    const second = Promise.withResolvers<Response>();
+    const answers = [down, () => second.promise];
+    await openRunForm({
+      needs: {
+        google: field("google", "oauth2"),
+        stripe: field("stripe", "api_key"),
+      },
+      mine: [MY_GOOGLE],
+      shared: () => answers.shift()!(),
+      queryClient: new QueryClient({
+        defaultOptions: { queries: { retry: 3, retryDelay: 10 } },
+      }),
+    });
+    try {
+      expect(
+        await screen.findByRole("button", {
+          name: `Google: Yours, ${GRACE.email}`,
+        }),
+      ).toBeDefined();
+      expect(
+        await screen.findByText("Couldn't load Design's connections."),
+      ).toBeDefined();
+      await waitFor(() => expect(answers).toHaveLength(0));
+      // It is being asked again, and the form stays.
+      expect(
+        screen.getByRole("button", { name: `Google: Yours, ${GRACE.email}` }),
+      ).toBeDefined();
+    } finally {
+      second.resolve(HttpResponse.json([STRIPE]));
+    }
+    expect(
+      await screen.findByRole("button", {
+        name: "Stripe: Design's, Acme payments",
+      }),
+    ).toBeDefined();
+  });
+
+  it("keeps what was typed when the organization is known later", async () => {
+    const { orgs } = useOrgTeamStore.getState();
+    useOrgTeamStore.setState({ orgs: [] });
+    openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      mine: [MY_STRIPE],
+      isTrigger: true,
+      isOnItsOwn: true,
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Setup your task" }),
+    );
+    const typed = await screen.findByRole("textbox", { name: "Trigger Name" });
+    await userEvent.type(typed, "New payment");
+    act(() => useOrgTeamStore.setState({ orgs }));
+    expect(
+      await screen.findByText("It runs with these connections."),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("textbox", { name: "Trigger Name" }),
+    ).toHaveProperty("value", "New payment");
+  });
+
+  it('says "the team" while its name isn\'t known', async () => {
+    const details = vi.fn();
+    const opened = openRunForm({
+      needs: { google: field("google", "oauth2") },
+      shared: [GOOGLE],
+    });
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId", () => {
+        details();
+        return down();
+      }),
+    );
+    await opened;
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Google: The team's, design@acme.test",
+      }),
+    );
+    expect(details).toHaveBeenCalled();
+    expect(
+      await screen.findByText("Everyone in the team acts as this account"),
+    ).toBeDefined();
+  });
+
+  it("shows what is missing outside of the closed section", async () => {
+    await openRunForm({
+      needs: { google: field("google", "oauth2") },
+      platform: ["google"],
+    });
+    const missing = within(
+      await screen.findByRole("region", { name: "Google" }),
+    );
+    expect(
+      await missing.findByText("Design hasn't connected it. Nadia Rahman can."),
+    ).toBeDefined();
+    expect(screen.queryByText(/System credentials/)).toBeNull();
+  });
+
+  it("asks the team again before a rerun calls its connection deleted", async () => {
+    // Connected after the page was opened.
+    const answers = [[], [STRIPE]];
+    const { started } = openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      shared: () =>
+        HttpResponse.json(answers.length > 1 ? answers.shift() : answers[0]),
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Your input" }),
+    );
+    await screen.findByText("Acme payments (deleted)");
+    await clickWhenOn("Rerun task");
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
+    // The page knows it by then too.
+    expect(await screen.findByText("Design's · Acme payments")).toBeDefined();
+  });
+
+  it("names the organization's owner for a workflow of General", async () => {
+    const opened = openRunForm({
+      needs: { webflow: field("webflow", "api_key") },
+    });
+    server.use(
+      getGetV2GetWorkspaceDetailsMockHandler({ ...DESIGN, is_default: true }),
+    );
+    await opened;
+    expect(
+      await screen.findByText("Acme hasn't connected it. Nicholas can."),
+    ).toBeDefined();
   });
 });

@@ -2,7 +2,6 @@
 
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
-import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { joinNames, personName } from "@/app/(platform)/teams/people";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -13,6 +12,7 @@ import {
   NEEDS_YOUR_OWN,
   couldNotLoad,
   isUnreadFor,
+  teamOf,
   type RunPlace,
 } from "./helpers";
 import { useWhoConnects } from "./useWhoConnects";
@@ -41,9 +41,7 @@ export function MissingConnection({
   onAdd,
 }: Props) {
   const people = useWhoConnects(place);
-  const owner = place.team
-    ? teamInSentence(place.team.name, "The team")
-    : place.orgName;
+  const owner = place.team ? teamOf(place, "The team") : place.orgName;
   const who =
     people && people.length > 0 && people.length < 3
       ? joinNames(people.map(personName), "or")

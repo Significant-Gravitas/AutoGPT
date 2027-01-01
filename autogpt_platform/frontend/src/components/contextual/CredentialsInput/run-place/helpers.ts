@@ -12,13 +12,22 @@ export interface RunPlace {
   orgID: string;
   orgName: string;
   orgAvatarUrl: string | null | undefined;
-  /** Null in General, which has no connections of its own. */
-  team: { id: string; name: string } | null;
+  /** Null in General, which has no connections of its own. Its name is null
+   *  where it couldn't be read. */
+  team: { id: string; name: string | null } | null;
   /** What the team and the organization have couldn't be read. */
   isUnread: boolean;
   /** The service a trigger is registered at: the server does that with the
    *  person's own connection only. */
   ownOnly: string | null;
+  /** What the team and the organization have as the server knows it now. Null
+   *  where it can't be read. */
+  readSharedAgain: () => Promise<SharedCredentialMeta[] | null>;
+}
+
+/** The team as a sentence says it, or `instead`. */
+export function teamOf({ team }: RunPlace, instead: string) {
+  return team?.name ? teamInSentence(team.name, instead) : instead;
 }
 
 /** Where a trigger is registered with it. */
@@ -30,8 +39,8 @@ export function isUnreadFor(provider: string, place: RunPlace) {
 }
 
 /** In place of "Finance has none." where that isn't known. */
-export function couldNotLoad({ team, orgName }: RunPlace) {
-  return `Couldn't load ${team ? teamInSentence(team.name, "the team") : orgName}'s connections.`;
+export function couldNotLoad(place: RunPlace) {
+  return `Couldn't load ${place.team ? teamOf(place, "the team") : place.orgName}'s connections.`;
 }
 
 export type Whose = "yours" | "team" | "organization" | "platform";
@@ -51,7 +60,7 @@ export function whoseIs(credential: Owned): Whose {
 export function whoseLabel(whose: Whose, place: RunPlace) {
   switch (whose) {
     case "team":
-      return `${teamInSentence(place.team?.name ?? "", "The team")}'s`;
+      return `${teamOf(place, "The team")}'s`;
     case "organization":
       return `${place.orgName}'s`;
     case "platform":

@@ -7,6 +7,7 @@ import {
   CredentialsProvidersContext,
   CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
+import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   areSystemCredentialProvidersLoading,
@@ -19,6 +20,7 @@ import {
   awaitsUserChoice,
   CredentialFieldSchema,
   findOwnCredentialProvider,
+  getFittingCredentials,
   getNodeCredentialsKey,
   getStartingCredential,
   isOwnCredential,
@@ -60,6 +62,7 @@ export function useCredentialsGroupedView({
   fieldsToPick,
 }: Args) {
   const allProviders = useContext(CredentialsProvidersContext);
+  const place = useRunPlace();
 
   const { userCredentialFields, systemCredentialFields } = useMemo(
     () => splitCredentialFieldsBySystem(credentialFields, allProviders),
@@ -88,6 +91,14 @@ export function useCredentialsGroupedView({
     if (isOwnCredential(inputCredentials?.[key], allProviders)) return true;
     if (inputCredentials?.[key]) return false;
     const isRequired = requiredCredentials.has(key);
+    // What the run waits for, and who can connect it, isn't hidden away.
+    if (
+      place &&
+      isRequired &&
+      getFittingCredentials(schema, allProviders).length === 0
+    ) {
+      return true;
+    }
     // After reopening, a different provider's key cannot fill this choice.
     if (
       isRequired &&
