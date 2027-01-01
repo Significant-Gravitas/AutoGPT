@@ -273,8 +273,8 @@ export const ChatInput = memo(function ChatInput({
   const returnedAttachments = useCopilotUIStore((s) => s.returnedAttachments);
   const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
   useEffect(() => {
-    if (returnedAttachments.length === 0) return;
-    returnAttachments([]);
+    if (!returnedAttachments) return;
+    returnAttachments(null);
     addAttachments(returnedAttachments);
   }, [returnedAttachments, returnAttachments]);
 

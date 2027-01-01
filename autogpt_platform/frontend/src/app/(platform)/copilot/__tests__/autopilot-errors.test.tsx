@@ -256,6 +256,7 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
         useCopilotStreamStore.getState().getCoord(TEST_SESSION_ID),
       ).toEqual({
         lastSubmittedMessageText: null,
+        lastSubmittedAttachments: [],
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });

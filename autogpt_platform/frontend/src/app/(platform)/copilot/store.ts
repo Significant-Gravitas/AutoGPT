@@ -247,8 +247,8 @@ interface CopilotUIState {
   clearRecoveredDraft: () => void;
 
   /** Files of a message the server refused; the composer adds them to its own. */
-  returnedAttachments: WorkspaceAttachment[];
-  returnAttachments: (attachments: WorkspaceAttachment[]) => void;
+  returnedAttachments: WorkspaceAttachment[] | null;
+  returnAttachments: (attachments: WorkspaceAttachment[] | null) => void;
 
   /**
    * Bumped every time the composer actually sends a message. Chain action
@@ -422,7 +422,7 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     })),
   clearRecoveredDraft: () => set({ recoveredDraft: null }),
 
-  returnedAttachments: [],
+  returnedAttachments: null,
   returnAttachments: (attachments) => set({ returnedAttachments: attachments }),
 
   sentMessageCount: 0,
