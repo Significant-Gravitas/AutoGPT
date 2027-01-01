@@ -231,6 +231,37 @@ test("after an inline decision focus skips a setup row to the next held call", a
   );
 });
 
+test("focus moves on to a call that arrived while the answer was on its way", async () => {
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  server.use(
+    http.post("*/api/review/action", async () => {
+      await answered;
+      return HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      });
+    }),
+  );
+  const first = homeHeldItem(folder("f1", "Q3 reports"));
+  const next = homeHeldItem(folder("f2", "Invoices"));
+  const { refetch } = renderTile([first]);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: `Approve: ${first.title}` }),
+  );
+  refetch([first, next]);
+  await screen.findByRole("button", { name: `Approve: ${next.title}` });
+  answer();
+
+  await waitFor(() =>
+    expect(document.activeElement?.textContent).toBe(
+      "Create library folder Invoices",
+    ),
+  );
+});
+
 test("a held read's receipt names the Expert who reads it", async () => {
   serveAnswers();
   const review = heldRead("n1", "docs.northwind.io/billing");

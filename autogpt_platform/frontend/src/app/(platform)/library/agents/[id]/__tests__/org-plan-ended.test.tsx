@@ -111,6 +111,17 @@ function isDisabled(name: string) {
   return (screen.getByRole("button", { name }) as HTMLButtonElement).disabled;
 }
 
+// What the frame around an action says of it once the frame has the focus.
+async function reasonOn(name: string) {
+  const frame = screen.getByRole("button", { name }).parentElement!;
+  act(() => frame.focus());
+  return waitFor(() => {
+    const id = frame.getAttribute("aria-describedby");
+    expect(id).toBeTruthy();
+    return document.getElementById(id!)?.textContent;
+  });
+}
+
 describe("running a workflow once its organization's plan ended", () => {
   test("Run, Simulate and Schedule are off and say why", async () => {
     workInAcme(planStatus({ state: "ended" }));
@@ -121,9 +132,7 @@ describe("running a workflow once its organization's plan ended", () => {
     expect(isDisabled("Simulate")).toBe(true);
     expect(isDisabled("Schedule Task")).toBe(true);
     for (const name of ["Start Task", "Simulate", "Schedule Task"])
-      expect(
-        screen.getByRole("button", { name }).parentElement?.dataset.testid,
-      ).toBe("read-only-reason");
+      expect(await reasonOn(name)).toBe(OFF_REASON);
   });
 
   test("before the end date they stay on", async () => {

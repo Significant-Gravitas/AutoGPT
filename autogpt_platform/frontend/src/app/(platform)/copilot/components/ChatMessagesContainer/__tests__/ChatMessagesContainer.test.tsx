@@ -2038,6 +2038,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     ...chatScope,
     pollWhileEmpty,
     refetchKey,
+    alsoWaiting: 0,
     expertName: null,
     expert: null,
   });
@@ -2088,7 +2089,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     );
 
     expect(mounted()).toEqual([
-      { runs: [{ graphExecId: "exec-9" }], ...chatScope },
+      { runs: [{ graphExecId: "exec-9" }], hasPlanLine: false, ...chatScope },
       chatList(false, 1),
     ]);
   });
@@ -2129,7 +2130,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     // One held call and two block runs on screen: fetched, but polled only
     // if a card comes back.
     expect(mounted()).toEqual([
-      { runs: [{ graphExecId: "exec-9" }], ...chatScope },
+      { runs: [{ graphExecId: "exec-9" }], hasPlanLine: false, ...chatScope },
       chatList(false, 3),
     ]);
   });

@@ -8,6 +8,7 @@ import {
 import {
   getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler,
   getGetV2GetPendingReviewsForChatSessionMockHandler,
+  getGetV2GetPendingReviewsForExecutionMockHandler,
 } from "@/app/api/__generated__/endpoints/executions/executions.msw";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
@@ -27,6 +28,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { CHAT_SESSION, folder } from "../../ApprovalQueue/__tests__/fixtures";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { ChatReviews } from "../ChatReviews";
 import { CopilotPendingReviews } from "../CopilotPendingReviews";
 
 // What waits for an answer in a chat, or on a workflow's run, while Acme's plan
@@ -217,6 +219,64 @@ describe("a chat's cards while the plan has stopped", () => {
     expect(isOff("Approve")).toBe(false);
     expect(isOff("Reject")).toBe(false);
     expect(screen.queryByTestId("read-only-reason")).toBeNull();
+  });
+});
+
+describe("a chat with cards of its own and a run's review", () => {
+  function open(waiting: PendingHumanReviewModel[], hasPlanLine = false) {
+    servePlan("canceled");
+    server.use(
+      getGetV2GetPendingReviewsForExecutionMockHandler([step()]),
+      getGetV2GetPendingReviewsForChatSessionMockHandler(waiting),
+      getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler([]),
+    );
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+        <ChatReviews
+          organizationId={ACME.id}
+          teamId={null}
+          runs={[{ graphExecId: "run-1" }]}
+          chatSessionId={CHAT_SESSION}
+          hasPlanLine={hasPlanLine}
+        />
+      </CopilotChatActionsProvider>,
+    );
+  }
+
+  const notes = () => screen.queryAllByText(/^(This waits|These wait) /);
+
+  test("says once, under the last of them, what both wait for", async () => {
+    open([card("a", "Alpha")]);
+    const last = await screen.findByRole("heading", { name: /Alpha/ });
+    await screen.findByText("Send Email");
+    await waitFor(() =>
+      expect(notes().map((note) => note.textContent)).toEqual([
+        "These wait until Acme has a plan again.",
+      ]),
+    );
+    expect(
+      last.compareDocumentPosition(notes()[0]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("says it under the run's review when no card waits", async () => {
+    open([]);
+    expect(await screen.findByText(NOTES.canceled!)).toBeDefined();
+    expect(notes()).toHaveLength(1);
+  });
+
+  test("says nothing where the message box says it", async () => {
+    open([card("a", "Alpha")], true);
+    await screen.findByText("Send Email");
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("button", { name: "Approve" })
+          .map((button) => button.hasAttribute("disabled")),
+      ).toEqual([true, true]),
+    );
+    expect(notes()).toEqual([]);
   });
 });
 

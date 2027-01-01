@@ -260,6 +260,35 @@ test("closing returns focus to the Review button that opened it", async () => {
   await waitFor(() => expect(document.activeElement).toBe(review));
 });
 
+test("a call that arrives while the last answer is on its way comes up next", async () => {
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  server.use(
+    http.post("*/api/review/action", async () => {
+      await answered;
+      return HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      });
+    }),
+  );
+  const [a0, l0] = queue();
+  const { refetch } = renderTile([a0]);
+  const dialog = await openAt(a0);
+
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Approve" }),
+  );
+  refetch([a0, l0]);
+  expect(await within(dialog).findByText("1 of 2")).toBeDefined();
+  answer();
+
+  await waitFor(() =>
+    expect(paneHeading(dialog)).toBe("Create library folder Leads"),
+  );
+});
+
 test("the narrow layout's list button opens the sidebar as a sheet that jumps and closes", async () => {
   const user = userEvent.setup();
   const [a0, l0, a1] = queue();
