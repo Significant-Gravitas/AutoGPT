@@ -86,11 +86,14 @@ async def test_its_terms_are_told_to_the_person_it_is_for_and_nothing_of_staffs(
     answer = await shop.send(buyer, "GET", "/api/orgs/default")
 
     terms = answer.json()["team_plan_terms"]
+    assert terms.pop("version")
     assert datetime.fromisoformat(terms.pop("ends_at")) == last_day
     assert terms == {"tier": "BUSINESS", "seats": 3, "credits": 5000}
     assert "founder" not in answer.text
     assert f"INV-{buyer}" not in answer.text
-    assert (await _default(shop, runs_on))["team_plan_terms"] == {
+    others = (await _default(shop, runs_on))["team_plan_terms"]
+    assert others.pop("version")
+    assert others == {
         "tier": "BUSINESS",
         "seats": 3,
         "ends_at": None,

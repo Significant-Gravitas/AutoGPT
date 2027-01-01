@@ -1,11 +1,13 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 import {
@@ -646,6 +648,19 @@ it("doesn't wait for the organization's members to offer teams", async () => {
   expect(
     await screen.findByText("Platform's workflow, made by Lee Chen"),
   ).toBeDefined();
+});
+
+it("names no maker from an older list once the members can't be read again", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  openBox(WORKFLOW, queryClient);
+  await screen.findByText("Platform's workflow, made by Lee Chen");
+
+  acme.members = { failsWith: 500 };
+  await act(() => queryClient.invalidateQueries());
+
+  expect(await screen.findByText("Platform's workflow")).toBeDefined();
 });
 
 describe("with organizations off", () => {
