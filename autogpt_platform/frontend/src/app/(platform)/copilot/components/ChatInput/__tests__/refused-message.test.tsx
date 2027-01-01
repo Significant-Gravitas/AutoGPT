@@ -79,3 +79,19 @@ it("keeps one for its own chat while another is open", async () => {
   expect(box().value).toBe("Use these prices");
   expect(await screen.findByText("prices.pdf")).toBeDefined();
 });
+
+it("isn't mixed with a file attached in the meantime", async () => {
+  open("chat-1");
+  const notes = new File(["x"], "notes.pdf", { type: "application/pdf" });
+  fireEvent.paste(box(), {
+    clipboardData: { files: [notes], items: [], getData: () => "" },
+  });
+  await screen.findByText("notes.pdf");
+  refuse("chat-1", "Use these prices");
+  expect(box().value).toBe("");
+  expect(screen.queryByText("prices.pdf")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove notes.pdf" }));
+  expect(await screen.findByText("prices.pdf")).toBeDefined();
+  expect(box().value).toBe("Use these prices");
+});

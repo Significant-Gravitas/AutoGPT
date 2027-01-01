@@ -114,7 +114,7 @@ afterEach(() => {
 });
 
 function box() {
-  return screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
+  return screen.getByLabelText<HTMLTextAreaElement>("Chat message input");
 }
 
 function form() {
@@ -126,7 +126,7 @@ function inChat(name: string) {
 }
 
 function submit() {
-  return form().getByRole("button", { name: /submit/i });
+  return form().getByRole("button", { name: "Submit" });
 }
 
 async function attachAndSend(text: string) {
@@ -160,9 +160,10 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       if (answer[0] === 429)
         fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
 
-      // With no words in the box, only a file turns the button on. Looking for
-      // its name isn't enough: on its way out, a file can be seen for a moment.
+      // With no words in the box, only a file turns the button on. Its chip
+      // alone isn't enough: on its way out, it can be seen for a moment.
       await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+      expect(await form().findByText("prices.pdf")).toBeDefined();
       expect(box().value).toBe("");
     },
     WHOLE_CHAT_MS,

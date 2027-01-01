@@ -53,7 +53,11 @@ export function forgetHeldFollowUp(sessionId: string, text: string) {
     return;
   }
   const otherSaved = without(readSaved(key), text);
-  if (otherSaved) save(key, otherSaved);
+  if (!otherSaved || save(key, otherSaved)) return;
+  // A full storage still drops the older list, which would bring `text` back
+  // after a reload.
+  if (save(key, []))
+    unsaved.set(key, [...otherSaved, ...(unsaved.get(key) ?? [])]);
 }
 
 /** Returns and clears what was left behind for this chat. */

@@ -378,12 +378,14 @@ export function useCopilotStream({
       if (!keepSendMemory) {
         useCopilotStreamStore.getState().updateCoord(sessionId, {
           lastSubmittedMessageText: null,
+          lastSubmittedAttachments: [],
         });
       }
       if (kickoffExpertId) {
         releaseKickoffPending();
         useCopilotStreamStore.getState().updateCoord(sessionId, {
           lastSubmittedMessageText: null,
+          lastSubmittedAttachments: [],
           lastSubmittedKickoffExpertId: null,
           lastSubmittedKickoffAttemptToken: null,
         });
@@ -688,6 +690,7 @@ export function useCopilotStream({
     }
     useCopilotStreamStore.getState().updateCoord(sessionId, {
       lastSubmittedMessageText: null,
+      lastSubmittedAttachments: [],
       lastSubmittedKickoffExpertId: null,
       lastSubmittedKickoffAttemptToken: null,
     });
@@ -709,6 +712,7 @@ export function useCopilotStream({
       if (sessionId) {
         useCopilotStreamStore.getState().updateCoord(sessionId, {
           lastSubmittedMessageText: null,
+          lastSubmittedAttachments: [],
         });
       }
       stopSdkStream();

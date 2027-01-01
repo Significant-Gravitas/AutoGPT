@@ -337,7 +337,7 @@ export const ChatInput = memo(function ChatInput({
     isFree: !value && !hasAttachments,
     putBack(refused) {
       setValue(refused.text);
-      addAttachments(refused.attachments);
+      if (refused.attachments.length > 0) addAttachments(refused.attachments);
       if (!isTouchDevice()) focusComposer(inputId);
     },
   });
