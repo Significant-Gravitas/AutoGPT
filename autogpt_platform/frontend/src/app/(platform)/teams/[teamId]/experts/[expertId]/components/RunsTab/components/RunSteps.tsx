@@ -29,7 +29,7 @@ export function RunSteps({ view, expertName }: Props) {
           isRetrying={view.isLoadingEarlier}
           onRetry={view.showEarlier}
         >
-          Couldn&apos;t load the earlier steps.
+          Couldn&apos;t load earlier steps.
         </LoadFailure>
       ) : hasEarlier ? (
         <Button

@@ -310,7 +310,7 @@ describe("The Runs tab of a team's expert", () => {
     server.use(http.get(`${EXPERT_URL}/runs/:session/messages`, fail));
     await userEvent.click(earlier);
     const alert = await within(open).findByRole("alert");
-    expect(alert.textContent).toContain("Couldn't load the earlier steps.");
+    expect(alert.textContent).toContain("Couldn't load earlier steps.");
     expect(within(open).getByText(/acme posts/)).toBeDefined();
     expect(
       within(open).queryByRole("button", { name: "Show earlier steps" }),
