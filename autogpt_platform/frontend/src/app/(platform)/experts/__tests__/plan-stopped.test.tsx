@@ -89,6 +89,7 @@ beforeEach(() => {
       {
         id: "member-nicholas",
         user_id: "user-nicholas",
+        is_you: false,
         email: "nicholas@example.com",
         name: "Nicholas",
         is_owner: true,
