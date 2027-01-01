@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
-import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import {
@@ -54,6 +55,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  focusManager.setFocused(undefined);
   closeOrgBilling();
   toasted.mockClear();
 });
@@ -576,6 +578,40 @@ describe("Asking the owner about the plan", () => {
     const tom = await screen.findByRole("radio", { name: "Tom, admin" });
     await waitFor(() => expect(document.activeElement).toBe(tom));
     expect(screen.queryByRole("button", { name: /^and / })).toBeNull();
+  });
+
+  it("still shows who is chosen once others come before them in the list", async () => {
+    const user = await askAmong([...PEOPLE, ...MORE_ADMINS]);
+    await user.click(screen.getByRole("radio", { name: "Elena, admin" }));
+
+    // Back in the window the list is read again: Tom manages billing now.
+    const people = [...PEOPLE, ...MORE_ADMINS].map((member) =>
+      member.name === "Tom Ashby"
+        ? { ...member, is_admin: false, is_billing_manager: true }
+        : member,
+    );
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(asReadBy(SAM, people)),
+    );
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+
+    await screen.findByRole("radio", { name: "Tom, billing manager" });
+    expect(pills()).toEqual([
+      "Nicholas, owner",
+      "Priya, billing manager",
+      "Jonas, billing manager",
+      "Tom, billing manager",
+      "Nadia, admin",
+      "Elena, admin",
+    ]);
+    expect(screen.getByRole("radio", { name: "Elena, admin" })).toHaveProperty(
+      "checked",
+      true,
+    );
+    expect(sentEmail().to).toBe("elena@acme.com");
   });
 
   it("leaves the choice as it was when the menu closes without one", async () => {

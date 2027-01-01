@@ -38,12 +38,15 @@ export function AskOwnerDialog({
     recipients[0];
   const message = writeToOwner({ plan, orgName, recipient, sender });
 
-  // One chosen among the others gets a pill, which stays for the way back.
+  // One chosen among the others gets a pill, which stays for the way back. So
+  // does one who was among the first when they were chosen and no longer is.
   const [addedID, setAddedID] = useState<string | null>(null);
-  const added = recipients
-    .slice(PILLS)
-    .filter((member) => member.user_id === addedID);
-  const shown = [...recipients.slice(0, PILLS), ...added];
+  const first = recipients.slice(0, PILLS);
+  const extraID = first.includes(recipient) ? addedID : recipient.user_id;
+  const shown = [
+    ...first,
+    ...recipients.slice(PILLS).filter((member) => member.user_id === extraID),
+  ];
   const others = recipients.filter((member) => !shown.includes(member));
 
   const pills = useRef<HTMLDivElement>(null);
