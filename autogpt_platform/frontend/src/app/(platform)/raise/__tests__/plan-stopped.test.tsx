@@ -8,11 +8,15 @@ import {
   STOPPED,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
+import { EMPTY_DRAFT } from "../helpers";
 import RaisePage from "../page";
+import { useRaiseSubmission } from "../useRaiseSubmission";
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ isLoggedIn: true, user: { id: "user-1" } }),
@@ -52,4 +56,41 @@ it.each(RUNNING)("starts while the plan is %s", async (state) => {
   const start = await screen.findByRole("button", { name: /Create Expert/ });
   expect(start).toHaveProperty("disabled", false);
   expect(screen.queryByText(/^Acme('s plan| has no plan)/)).toBeNull();
+});
+
+function Create() {
+  const { finish } = useRaiseSubmission("user-1");
+  const draft = { ...EMPTY_DRAFT, name: "Maria" };
+  const kit = { weeklyBudget: null, attachments: [] };
+  return (
+    <>
+      <button onClick={() => finish(draft, kit)}>Create Maria</button>
+      <Toaster />
+    </>
+  );
+}
+
+it("says what the organization it was sent in answered, with another place open by then", async () => {
+  const ACME_REFUSES = "Acme's plan was canceled. Its owner can start one.";
+  const sentIn = vi.fn();
+  const [acme] = useOrgTeamStore.getState().orgs;
+  const home = { ...acme, id: "org-me", name: "Sam", isPersonal: true };
+  useOrgTeamStore.setState({ orgs: [acme, home], personalOrgID: home.id });
+  server.use(
+    http.post("*/api/experts/raise", ({ request }) => {
+      sentIn(request.headers.get("X-Org-Id"));
+      useOrgTeamStore.setState({ activeOrgID: home.id });
+      return HttpResponse.json({ detail: ACME_REFUSES }, { status: 402 });
+    }),
+  );
+  render(<Create />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Create Maria" }));
+
+  expect(
+    await screen.findByText("Couldn't create Maria. Your answers are kept."),
+  ).toBeDefined();
+  expect(screen.getByText(ACME_REFUSES)).toBeDefined();
+  expect(sentIn).toHaveBeenCalledWith("org-acme");
+  expect(screen.queryByText(/Choose one to continue|whoever runs/)).toBeNull();
 });

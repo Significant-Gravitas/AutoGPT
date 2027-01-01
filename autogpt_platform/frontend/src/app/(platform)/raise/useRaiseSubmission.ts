@@ -10,6 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { roleFor } from "./components/CategoryStep/helpers";
 import {
   type ExpertsLabels,
@@ -29,8 +30,14 @@ import {
 export function useRaiseSubmission(userId: string) {
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { mutateAsync: createRaisedExpert, isPending } =
-    useCreateRaisedExpert();
+  // Where the expert is created, also if another place is open by the time the
+  // answer comes.
+  const scope = usePrivateResourceScope();
+  const { mutateAsync: createRaisedExpert, isPending } = useCreateRaisedExpert(
+    undefined,
+    undefined,
+    scope,
+  );
   // The latch survives re-renders so a double click cannot fire two POSTs
   // before `isPending` has flipped; it is released again on failure so the
   // user can retry.
@@ -93,7 +100,8 @@ export function useRaiseSubmission(userId: string) {
     } catch (error) {
       submitLatch.current = false;
       setIsLocked(false);
-      if (!accountChanged) reportFailure(error, draft.name, labels);
+      if (!accountChanged)
+        reportFailure(error, draft.name, labels, scope.organizationId);
     } finally {
       stopWatchingAccount();
       if (accountChanged) {
@@ -106,7 +114,12 @@ export function useRaiseSubmission(userId: string) {
   return { finish, isSubmitting: isPending || isLocked };
 }
 
-function reportFailure(error: unknown, name: string, labels: ExpertsLabels) {
+function reportFailure(
+  error: unknown,
+  name: string,
+  labels: ExpertsLabels,
+  organizationId: string | null,
+) {
   if (error instanceof ApiError && error.status === 409) {
     if (getExpertLimitCode(error.response) === "raised_expert_lifetime_limit") {
       toast({
@@ -126,7 +139,14 @@ function reportFailure(error: unknown, name: string, labels: ExpertsLabels) {
   }
   const title = `Couldn't create ${name || "your expert"}`;
   // The plan stopped while they answered.
-  if (toastIfPlanRequired(error, `${title}. Your answers are kept.`)) return;
+  if (
+    toastIfPlanRequired(
+      error,
+      `${title}. Your answers are kept.`,
+      organizationId,
+    )
+  )
+    return;
   toast({
     title,
     description:
