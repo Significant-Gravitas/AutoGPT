@@ -236,7 +236,12 @@ function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
         <TabsLineTrigger value="repeats">Repeats</TabsLineTrigger>
         <TabsLineTrigger value="once">Once</TabsLineTrigger>
       </TabsLineList>
-      <TabsLineContent value="repeats">
+      {/* It keeps what was picked in it. */}
+      <TabsLineContent
+        value="repeats"
+        forceMount
+        className="data-[state=inactive]:hidden"
+      >
         <CronScheduler
           initialCronExpression={form.oldCron ?? undefined}
           onCronExpressionChange={form.setCron}

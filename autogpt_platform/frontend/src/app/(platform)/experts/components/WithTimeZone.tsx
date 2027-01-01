@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
@@ -11,8 +11,18 @@ interface Props {
 }
 
 /** Controls that set a time, once it is known in which time zone: 9:00 typed
- *  before that would become another hour. */
+ *  before that would become another hour. Somebody who has set none gets the
+ *  browser's first. */
 export function WithTimeZone({ zone, children }: Props) {
+  const { isUnset, settle } = zone;
+  const settleRef = useRef(settle);
+  useEffect(() => {
+    settleRef.current = settle;
+  });
+  useEffect(() => {
+    if (isUnset) settleRef.current();
+  }, [isUnset]);
+
   if (zone.known !== null) return children;
   if (!zone.isError) return <Skeleton className="h-11 w-full" />;
   return (

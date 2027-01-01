@@ -442,6 +442,55 @@ test("no new time is set before the reader's time zone is known", async () => {
   ).toBe(true);
 });
 
+test("the browser's zone is saved first for somebody who has set none", async () => {
+  let stored = "not-set";
+  const resolved = Intl.DateTimeFormat().resolvedOptions();
+  const browser = vi
+    .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+    .mockReturnValue({ ...resolved, timeZone: "America/New_York" });
+  onTestFinished(() => browser.mockRestore());
+  server.use(
+    http.get("*/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: stored }),
+    ),
+    http.post("*/api/auth/user/timezone", async ({ request }) => {
+      ({ timezone: stored } = (await request.json()) as { timezone: string });
+      return HttpResponse.json({ timezone: stored });
+    }),
+    http.get(`${EXPERT}/routines`, () =>
+      HttpResponse.json({
+        routines: [
+          {
+            id: "digest",
+            expert_id: "maria",
+            title: "Digest",
+            prompt: PROMPT,
+            crons: [],
+            run_at: "2026-06-30T05:00:00Z",
+            asks: [],
+            enabled: true,
+            version: "first",
+            notice: NOTICE,
+          },
+        ],
+        permissions: {},
+      }),
+    ),
+  );
+  show(need("take_over", "“Digest” needs someone responsible"));
+  await userEvent.click(screen.getByRole("button", { name: /^Take it over/ }));
+  const dialog = await screen.findByRole("dialog");
+  const field = await within(dialog).findByLabelText("New time");
+  expect(stored).toBe("America/New_York");
+  // 5:00 in UTC is 1:00 there in summer.
+  expect(field.textContent).toMatch(/1:00\sAM/);
+  expect(
+    within(dialog)
+      .getByRole("button", { name: "Take it over" })
+      .hasAttribute("disabled"),
+  ).toBe(false);
+});
+
 test("one that was moved to a time to come, after Home was read, keeps it", async () => {
   server.use(
     http.get(`${EXPERT}/routines`, () =>
