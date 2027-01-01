@@ -7,7 +7,7 @@ layout:
 
 # Connect Zoom
 
-Connect Zoom, and Otto and your Experts can work with your meetings for you. They can schedule, change or cancel a meeting, find a past meeting and read its summary, transcript, recordings and notes, search your Zoom workspace, and read or create Zoom Docs and Hub files.
+Connect Zoom, and Otto and your Experts can work with your meetings for you. They can schedule, change or cancel a meeting, find a past meeting and read its summary, transcript, recordings and notes, search your Zoom workspace, read or create Zoom Docs and Hub files, and share a doc with the people you name.
 
 ## What you need
 
@@ -25,7 +25,15 @@ Otto shows a sign-in card. Click its connect button, sign in to Zoom and click *
 
 **From Settings:** open **Settings → Integrations** ([platform.agpt.co/settings/integrations](https://platform.agpt.co/settings/integrations)) and click **Connect Service**. Choose **Zoom** and click **Connect**. Then sign in to Zoom and click **Allow**.
 
-Zoom's page lists what AutoGPT asks to do: manage your meetings, read your recordings and notes, search your Zoom workspace, and read and create Docs and Hub files. The connection acts as you, so it only sees what your Zoom user can see.
+Zoom's page lists what AutoGPT asks to do:
+
+- manage your meetings, and start or stop recording in a meeting that is under way
+- read your recordings and notes
+- search your Zoom workspace
+- read and create Docs and Hub files, and change who a doc is shared with
+- read your Zoom Workflows and add new ones
+
+The connection acts as you, so it can only see and change what your Zoom user can.
 
 ## Use Zoom with Otto
 
