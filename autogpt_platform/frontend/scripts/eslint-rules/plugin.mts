@@ -321,7 +321,7 @@ const noIsVisibleTimeout: Rule.RuleModule = {
   },
 };
 
-const DOES_SOMETHING = new Set([
+const EFFECTS = new Set([
   "AssignmentExpression",
   "AwaitExpression",
   "CallExpression",
@@ -329,81 +329,68 @@ const DOES_SOMETHING = new Set([
   "ImportExpression",
   "NewExpression",
   "ReturnStatement",
+  "TSEnumDeclaration",
   "TaggedTemplateExpression",
   "ThrowStatement",
   "UpdateExpression",
   "YieldExpression",
 ]);
 
-/** Whether `node` has any effect, or leaves the case for good: `break`, an empty
- *  block or a function that is only declared don't. */
-function doesSomething(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(doesSomething);
-  if (typeof node !== "object" || node === null || !("type" in node))
-    return false;
-  if (FUNCTION_TYPES.has(String(node.type))) return false;
-  if (DOES_SOMETHING.has(String(node.type))) return true;
-  return Object.entries(node).some(
-    ([key, child]) => key !== "parent" && doesSomething(child),
-  );
-}
-
-/** The `const` or `let` that `statement` ends with, if it does. */
-function finalDeclaration(statement: Node): Node | null {
-  switch (statement.type) {
-    case "VariableDeclaration":
-      return statement.kind === "var" ? null : statement;
-    case "BlockStatement":
-      return finalDeclarationOf(statement.body as Node[]);
-    case "LabeledStatement":
-      return finalDeclaration(statement.body as Node);
-    case "IfStatement":
-      return (
-        finalDeclaration(statement.consequent as Node) ??
-        (statement.alternate
-          ? finalDeclaration(statement.alternate as Node)
-          : null)
-      );
-    default:
-      return null;
+/** The first part of `tree` that has an effect, or leaves the case for good.
+ *  `break`, types and functions that are only declared don't. What a `const` or
+ *  `let` does is looked at only with `inDeclarations`. */
+function findEffect(tree: unknown, inDeclarations: boolean): Node | null {
+  if (Array.isArray(tree)) {
+    for (const part of tree) {
+      const effect = findEffect(part, inDeclarations);
+      if (effect) return effect;
+    }
+    return null;
   }
-}
-
-/** What follows it and does nothing is passed over, as the minifier does. */
-function finalDeclarationOf(statements: Node[]): Node | null {
-  for (const statement of [...statements].reverse()) {
-    const declaration = finalDeclaration(statement);
-    if (declaration) return declaration;
-    if (doesSomething(statement)) return null;
-  }
-  return null;
+  if (typeof tree !== "object" || tree === null || !("type" in tree))
+    return null;
+  const node = tree as Node;
+  if (FUNCTION_TYPES.has(node.type)) return null;
+  if (EFFECTS.has(node.type)) return node;
+  if (node.type === "UnaryExpression" && node.operator === "delete")
+    return node;
+  if (
+    !inDeclarations &&
+    node.type === "VariableDeclaration" &&
+    node.kind !== "var"
+  )
+    return null;
+  const { parent: _parent, ...parts } = node;
+  return findEffect(Object.values(parts), inDeclarations);
 }
 
 /**
- * The minifier of Next 15.5.28 (SWC) can drop a switch case that ends with a
- * declaration, with all it does: when nothing but empty cases follow and one of
- * the case's variables is used in a declaration there, its own included, as in
- * `const message = toast({ onClick: () => message.dismiss() })`. Tests run the
- * code unminified and pass. What exactly is dropped is the minifier's affair,
- * so every such ending is named. Drop this rule once it keeps them.
+ * The minifier of Next 15.5.28 (SWC) can drop a switch case that does nothing
+ * outside its `const` and `let` declarations, and with it what those do: when
+ * only empty cases follow and one of its variables is used in a declaration, its
+ * own included, as in `const message = toast({ onClick: () => message.dismiss()
+ * })`. Tests run the code unminified and pass. What exactly is dropped is the
+ * minifier's affair, so every such case is named. Drop this rule once it keeps
+ * them.
  */
-const noCaseEndingInDeclaration: Rule.RuleModule = {
+const noDeclarationOnlyCase: Rule.RuleModule = {
   meta: {
     type: "problem",
     docs: {
-      description: "Disallow a switch case that ends with a declaration",
+      description: "Disallow a switch case that acts only in its declarations",
     },
     schema: [],
   },
   create(context) {
     return {
       SwitchCase(node) {
-        const declaration = finalDeclarationOf(node.consequent as Node[]);
-        if (!declaration) return;
+        if (findEffect(node.consequent, false)) return;
+        const effect = findEffect(node.consequent, true);
+        if (!effect) return;
         context.report({
-          node: declaration,
+          node: effect,
           message:
-            "A switch case that ends with a declaration can be gone from the production build, without a word. End it with `return`, or call without keeping the value (close a toast by its `replaceKey`). `break` doesn't help.",
+            "All that this switch case does is inside a `const` or `let`, and the production build can drop such a case without a word. End it with `return`, `throw` or `continue`, or use the value in a statement after it. `break` doesn't help.",
         });
       },
     };
@@ -413,7 +400,7 @@ const noCaseEndingInDeclaration: Rule.RuleModule = {
 const plugin = {
   meta: { name: "autogpt" },
   rules: {
-    "no-case-ending-in-declaration": noCaseEndingInDeclaration,
+    "no-declaration-only-case": noDeclarationOnlyCase,
     "no-hookless-use-function": noHooklessUseFunction,
     "no-is-visible-timeout": noIsVisibleTimeout,
     "no-manual-memo": noManualMemo,
