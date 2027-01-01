@@ -27,7 +27,9 @@ import {
 } from "@/tests/integrations/test-utils";
 import { folder } from "../../copilot/components/ApprovalQueue/__tests__/fixtures";
 import { ExpertNeedsYouSection } from "../../experts/[expertId]/components/ExpertNeedsYouSection/ExpertNeedsYouSection";
+import { AgentRow } from "../components/AgentTeam/components/AgentRow";
 import { NeedsYou } from "../components/NeedsYou/NeedsYou";
+import { UpcomingRow } from "../components/NowNext/components/UpcomingRow";
 import { ada, homeHeldItem, makeDashboard } from "./heldItems";
 
 // "Needs you" while Acme's plan has stopped. The server refuses every answer
@@ -374,5 +376,40 @@ describe("Needs you while the plan has stopped", () => {
     expect(screen.getByRole("link", { name: "Answer" })).toBeDefined();
     expect(isOff(/^Approve: .*Alpha/)).toBe(true);
     expect(isOff("Decline: Step one")).toBe(true);
+  });
+});
+
+describe("what comes next", () => {
+  const NEXT = new Date(Date.now() + 3 * 3_600_000);
+
+  test.each([
+    ["ended", "Paused until the plan is renewed"],
+    ["canceled", "Paused until Acme has a plan"],
+    ["none", "Paused until Acme has a plan"],
+  ] as const)("promises no run while the plan is %s", async (state, paused) => {
+    servePlan(state);
+    render(
+      <>
+        <UpcomingRow
+          item={{
+            id: "next-1",
+            title: "Weekly follow-ups",
+            kind: "agent",
+            next_run_time: NEXT,
+          }}
+        />
+        <AgentRow
+          agent={{
+            expert: ada,
+            status: "ready",
+            detail: "Ready.",
+            next_run_time: NEXT,
+          }}
+        />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getAllByText(paused)).toHaveLength(2));
+    expect(screen.queryByText(/in 3 hours|^Next run/)).toBeNull();
   });
 });

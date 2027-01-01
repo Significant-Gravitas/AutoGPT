@@ -1,7 +1,12 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { act, render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { GraphScheduleListItem } from "./GraphScheduleListItem";
 
 const schedule: GraphExecutionJobInfo = {
@@ -16,6 +21,48 @@ const schedule: GraphExecutionJobInfo = {
 };
 
 describe("GraphScheduleListItem", () => {
+  afterEach(leaveCompany);
+
+  it.each(STOPPED)(
+    "promises no run while the plan is %s, in the row and in the dialog",
+    async (state) => {
+      openCompany();
+      servePlan(state);
+      render(
+        <GraphScheduleListItem
+          schedule={{
+            ...schedule,
+            organization_id: "org-acme",
+            next_run_time: new Date(Date.now() + 3_600_000).toISOString(),
+          }}
+        />,
+      );
+
+      const paused =
+        state === "ended"
+          ? "Paused until the plan is renewed"
+          : "Paused until Acme has a plan";
+      expect((await screen.findByText(paused)).title).toBe("");
+      await userEvent.setup().click(screen.getByLabelText("View schedule"));
+      await screen.findByText("Next run");
+      expect(screen.getAllByText(paused)).toHaveLength(2);
+      expect(screen.queryByText(/in about 1 hour/)).toBeNull();
+    },
+  );
+
+  it("leaves one paused by itself as it is: a plan wouldn't start it", async () => {
+    openCompany();
+    const asked = servePlan("ended");
+    render(
+      <GraphScheduleListItem
+        schedule={{ ...schedule, organization_id: "org-acme" }}
+      />,
+    );
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.getByText("Paused")).toBeDefined();
+  });
+
   it("shows a paused schedule with its name and actions", () => {
     render(<GraphScheduleListItem schedule={schedule} />);
     expect(screen.getByText("Expert schedule")).toBeDefined();

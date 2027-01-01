@@ -1,3 +1,4 @@
+import { usePausedUntil } from "@/app/(platform)/components/PlanLine/usePausedUntil";
 import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { useRelativeTime } from "@/components/atoms/RelativeTime/useRelativeTime";
@@ -24,24 +25,30 @@ export function useGraphScheduleListItem({ schedule }: Args) {
       request: getTenantRequestInit(schedule.organization_id, schedule.team_id),
     });
 
+  const planPause = usePausedUntil(schedule.organization_id);
+  // One paused by itself stays "Paused": a plan wouldn't start it again.
+  const pausedByPlan = schedule.next_run_time ? planPause : null;
   const nextRunDate = schedule.next_run_time
     ? new Date(schedule.next_run_time)
     : null;
   const nextRunRelative = useRelativeTime(nextRunDate);
   // One source of truth: the row prefixes it, the View dialog shows it bare.
-  const nextRunValue = nextRunRelative
-    ? nextRunRelative
-    : schedule.next_run_time
-      ? "Pending"
-      : "Paused";
-  const nextRunLabel = nextRunRelative
-    ? `Next ${nextRunRelative}`
-    : nextRunValue;
-  const nextRunTitle = nextRunDate
-    ? nextRunDate.toString()
-    : schedule.cron
-      ? "Ask Otto to resume this schedule in chat."
-      : undefined;
+  const nextRunValue =
+    pausedByPlan ??
+    (nextRunRelative
+      ? nextRunRelative
+      : schedule.next_run_time
+        ? "Pending"
+        : "Paused");
+  const nextRunLabel =
+    nextRunRelative && !pausedByPlan ? `Next ${nextRunRelative}` : nextRunValue;
+  const nextRunTitle = pausedByPlan
+    ? undefined
+    : nextRunDate
+      ? nextRunDate.toString()
+      : schedule.cron
+        ? "Ask Otto to resume this schedule in chat."
+        : undefined;
 
   const recurrenceLabel = schedule.cron
     ? safeHumanizeCronExpression(schedule.cron)

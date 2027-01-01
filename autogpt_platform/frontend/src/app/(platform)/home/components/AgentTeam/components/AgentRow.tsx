@@ -1,3 +1,4 @@
+import { usePausedUntil } from "@/app/(platform)/components/PlanLine/usePausedUntil";
 import type { HomeAgentStatus } from "@/app/api/__generated__/models/homeAgentStatus";
 import { Button } from "@/components/atoms/Button/Button";
 import { BubbleChatIcon, Settings01Icon } from "@hugeicons/core-free-icons";
@@ -16,8 +17,9 @@ interface Props {
  *  anything that needs doing is already spelled out under Needs you. */
 export function AgentRow({ agent }: Props) {
   const spend = formatWeeklySpend(agent.spend_cents);
+  const pausedByPlan = usePausedUntil();
   const nextRun = agent.next_run_time
-    ? `Next run ${formatUntil(agent.next_run_time)}`
+    ? (pausedByPlan ?? `Next run ${formatUntil(agent.next_run_time)}`)
     : null;
   const secondLine = [spend, nextRun].filter(Boolean).join(" · ");
 

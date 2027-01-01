@@ -1,4 +1,5 @@
 import { Calendar03Icon } from "@hugeicons/core-free-icons";
+import { usePausedUntil } from "@/app/(platform)/components/PlanLine/usePausedUntil";
 import type { HomeUpcomingTask } from "@/app/api/__generated__/models/homeUpcomingTask";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,6 +12,9 @@ interface Props {
 }
 
 export function UpcomingRow({ item }: Props) {
+  const pausedByPlan = usePausedUntil(undefined, {
+    isChat: item.kind === "followup",
+  });
   return (
     <div
       // oxlint-disable-next-line design-system/no-arbitrary-values -- the 60px indent lines the row up with the timeline column; the spacing scale has 14 (56px) and 16 (64px)
@@ -40,7 +44,7 @@ export function UpcomingRow({ item }: Props) {
             (item.kind === "followup" ? "Follow-up" : "Scheduled task")}
           <span aria-hidden="true"> · </span>
           <span className="tabular-nums">
-            {formatUntil(item.next_run_time)}
+            {pausedByPlan ?? formatUntil(item.next_run_time)}
           </span>
         </Text>
       </div>
