@@ -2,13 +2,13 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { forgetKeptSouls } from "@/services/experts/kept-souls";
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
