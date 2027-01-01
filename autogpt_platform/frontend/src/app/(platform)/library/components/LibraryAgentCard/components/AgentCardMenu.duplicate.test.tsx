@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { getPostV2ForkLibraryAgentMockHandler } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import {
@@ -18,6 +19,8 @@ import {
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { ShareServer } from "../../ShareAgentDialog/__tests__/share-place";
 import { AgentCardMenu } from "./AgentCardMenu";
 
 const WORKFLOW = {
@@ -44,6 +47,7 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   window.localStorage.clear();
   openOrganization();
+  servePlan("active");
 });
 
 afterEach(() => {
@@ -242,4 +246,57 @@ it("names no team for a copy in the person's own organization", async () => {
   fireEvent.click(await openMenu({ ...WORKFLOW, team_id: null }));
 
   await waitFor(() => expect(sent).toEqual([null]));
+});
+
+it("duplicates from the share box on a team's page as the menu does: from that team, and gives focus back to the dots", async () => {
+  const user = userEvent.setup();
+  setLastUsedTeam("org-1", "team-design");
+  const place = new ShareServer();
+  place.listing = { failsWith: 404 };
+  place.versions = { failsWith: 404 };
+  place.listen();
+  render(
+    <AgentCardMenu
+      agent={{
+        ...WORKFLOW,
+        can_access_graph: false,
+        store_listing_version_id: "listing-version-1",
+      }}
+      pageTeamId="team-finance"
+    />,
+  );
+  const dots = screen.getByRole("button", { name: "More actions" });
+
+  async function openForm() {
+    await user.click(dots);
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Share with a team" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Duplicate workflow" }),
+    );
+    const form = await screen.findByRole("dialog", {
+      name: "Duplicate workflow",
+    });
+    // Its button has gone, and focus stays in the dialog.
+    await waitFor(() =>
+      expect(form.contains(document.activeElement)).toBe(true),
+    );
+  }
+
+  await openForm();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(dots));
+
+  // Opened again, it begins with the box, and a copy that was made closes it.
+  const sent = noteCopies();
+  await openForm();
+  await user.click(
+    await screen.findByRole("button", { name: "Duplicate to Finance" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(dots));
+  expect(sent).toEqual(["team-finance"]);
+  expect(getLastUsedTeam("org-1")).toBe("team-finance");
 });

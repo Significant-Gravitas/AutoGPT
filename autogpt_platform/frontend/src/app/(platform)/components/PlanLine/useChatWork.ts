@@ -22,7 +22,7 @@ export function useChatWork(
     enabled && stoppedPlan !== null && stoppedPlan.state !== "ended";
   const scope = useOrgConnectionScope("connections", organizationID);
   const picked = useCopilotUIStore((state) => state.copilotLlmAuth);
-  const { data, isLoading } = useGetV2ListChatConnections({
+  const { data, isFetched, failureCount } = useGetV2ListChatConnections({
     request: scope.request,
     query: {
       queryKey: scope.queryKey,
@@ -40,6 +40,7 @@ export function useChatWork(
 
   return {
     offReason: isOff ? offReason : null,
-    isLoading: isMissing && (!scope.ready || isLoading),
+    // Not through one failed try after another: by then nothing is known.
+    isLoading: isMissing && !isFetched && failureCount === 0,
   };
 }
