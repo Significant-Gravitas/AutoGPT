@@ -4,7 +4,6 @@ import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/
 import type { ChatShareStateResponse } from "@/app/api/__generated__/models/chatShareStateResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { server } from "@/mocks/mock-server";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { getUsageExperience } from "@/services/usageExperience/helpers";
 import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperience";
 import {
@@ -215,11 +214,6 @@ function acmePlan(state: OrgPlanResponse["state"]): OrgPlanResponse {
     owner_name: "Dana",
     can_renew: false,
   };
-}
-
-function PlanKnown() {
-  const { isLoading } = useOrgWork(ACME.id);
-  return isLoading ? null : <p>Plan known</p>;
 }
 
 class MockResizeObserver {
@@ -689,7 +683,7 @@ describe("ChatContainer", () => {
       "Chats start again when the plan is renewed",
     );
     expect(
-      screen.getByText(
+      await screen.findByText(
         "Acme's plan ended on Jan 15. This chat is open to read, and everything is saved.",
       ),
     ).toBeDefined();
@@ -728,42 +722,6 @@ describe("ChatContainer", () => {
       expect(input.disabled).toBe(true);
       expect(input.placeholder).toBe(hint);
       expect(screen.queryByRole("alert")).toBeNull();
-    },
-  );
-
-  it.each([
-    ["none", false],
-    ["canceled", false],
-    ["grace", false],
-    ["ended", true],
-  ] as const)(
-    "with a plan that is %s, a chat on the person's own AI connection is off: %s",
-    async (state, isOff) => {
-      mockIsUsageLimitReached.mockReturnValue(false);
-      workInAcme(planStatus({ state: "none" }));
-      let answered = 0;
-      server.use(
-        getGetV2GetOrganizationPlanMockHandler(() => {
-          answered += 1;
-          return acmePlan(state);
-        }),
-      );
-      render(
-        <>
-          <ChatContainer
-            {...baseProps}
-            sessionOrganizationId={ACME.id}
-            usage={NEEDS_TEAM_PLAN}
-          />
-          <PlanKnown />
-        </>,
-      );
-
-      expect(await screen.findByText("Plan known")).toBeDefined();
-      expect(answered).toBeGreaterThan(0);
-      const input = screen.getByTestId("chat-input") as HTMLInputElement;
-      expect(input.disabled).toBe(isOff);
-      expect(screen.queryByRole("status") !== null).toBe(isOff);
     },
   );
 

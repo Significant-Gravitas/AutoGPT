@@ -7,6 +7,8 @@ import { LocalPCComputerUseConsent } from "./components/LocalPCComputerUseConsen
 import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLimitDialog";
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
+import { canTakeMessages } from "./components/ChatContainer/helpers";
+import { stopsEveryChat } from "./useChatPlan";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
 import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
@@ -166,12 +168,12 @@ function ChatHostView({
   const hasMessageBox =
     !!sessionId &&
     !isSessionNotFound &&
-    !isRoutineRun &&
-    !expertIdentity?.isArchived;
+    canTakeMessages({ isRoutineRun, expertIdentity });
   const { stoppedPlan, isLoading: isPlanLoading } = useOrgWork(
     hasMessageBox ? sessionOrganizationId : null,
   );
-  const isToldInBox = hasMessageBox && (isPlanLoading || stoppedPlan !== null);
+  const isToldInBox =
+    hasMessageBox && (isPlanLoading || stopsEveryChat(stoppedPlan));
 
   return (
     <ChatUsageOrganizationContext value={chatOrganizationId}>

@@ -70,3 +70,15 @@ export function getLatestTurnOverwrites(
     next,
   })).filter(({ next }) => classifyArtifactRef(next).openable);
 }
+
+// Whether an open chat has a message box. A routine's run and the chat of an
+// expert who was let go have a notice in its place.
+export function canTakeMessages({
+  isRoutineRun,
+  expertIdentity,
+}: {
+  isRoutineRun?: boolean;
+  expertIdentity?: { isArchived: boolean } | null;
+}) {
+  return !isRoutineRun && !expertIdentity?.isArchived;
+}

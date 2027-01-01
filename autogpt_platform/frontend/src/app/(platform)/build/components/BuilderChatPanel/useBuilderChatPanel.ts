@@ -107,7 +107,7 @@ export function useBuilderChatPanel({
   // needs the plan. Without it the server refuses to open one as well.
   const chatPlan = useChatPlan({
     organizationID: tenantScope.organizationId,
-    needsPlan: true,
+    isBlockedWithoutPlan: true,
   });
   const isPlanStopped = chatPlan.isOff;
 
