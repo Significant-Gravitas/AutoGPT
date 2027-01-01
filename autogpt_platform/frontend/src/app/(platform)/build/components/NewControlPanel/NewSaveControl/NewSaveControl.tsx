@@ -13,7 +13,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
+import { Text } from "@/components/atoms/Text/Text";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { ControlPanelButton } from "../ControlPanelButton";
 import { useNewSaveControl } from "./useNewSaveControl";
@@ -21,8 +22,15 @@ import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 export const NewSaveControl = () => {
-  const { form, isSaving, graphVersion, handleSave, teamSelection, isReady } =
-    useNewSaveControl();
+  const {
+    form,
+    isSaving,
+    graphVersion,
+    handleSave,
+    teamSelection,
+    isReady,
+    savedLine,
+  } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
 
@@ -54,9 +62,10 @@ export const NewSaveControl = () => {
       <PopoverContent
         side="right"
         sideOffset={15}
+        collisionPadding={8}
         align="start"
         data-id="save-control-popover-content"
-        className="w-96 max-w-[400px] rounded-xlarge border-border-base text-foreground-base"
+        className="w-96 max-w-(--radix-popover-content-available-width) rounded-xlarge border-border-base text-foreground-base"
       >
         <Card variant="outlined" className="border-none">
           <FormProvider {...form}>
@@ -99,14 +108,6 @@ export const NewSaveControl = () => {
                     )}
                   />
 
-                  {teamSelection && (
-                    <TeamPicker
-                      selection={teamSelection}
-                      organizationOption="company-wide"
-                      wrapperClassName="!mb-0"
-                    />
-                  )}
-
                   {graphVersion && (
                     <Input
                       id="version"
@@ -124,18 +125,39 @@ export const NewSaveControl = () => {
               </CardContent>
               {/* TODO: Add a cron schedule button */}
               <CardFooter className="mt-3 flex flex-col items-stretch gap-2 p-0">
-                <Button
-                  variant="primary"
-                  type="submit"
-                  size="small"
-                  className="w-full"
-                  data-id="save-control-save-agent"
-                  data-testid="save-control-save-agent-button"
-                  disabled={isSaving || !isReady}
-                  loading={isSaving}
-                >
-                  Save Workflow
-                </Button>
+                {teamSelection ? (
+                  <TeamActionButton
+                    action="save"
+                    selection={teamSelection}
+                    isBusy={isSaving}
+                    isDisabled={false}
+                    size="small"
+                    data-id="save-control-save-agent"
+                    data-testid="save-control-save-agent-button"
+                  />
+                ) : (
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    size="small"
+                    className="w-full"
+                    data-id="save-control-save-agent"
+                    data-testid="save-control-save-agent-button"
+                    disabled={isSaving || !isReady}
+                    loading={isSaving}
+                  >
+                    Save workflow
+                  </Button>
+                )}
+                {savedLine && (
+                  <Text
+                    variant="small"
+                    tone="secondary"
+                    className="text-center break-words"
+                  >
+                    {savedLine}
+                  </Text>
+                )}
               </CardFooter>
             </form>
           </FormProvider>

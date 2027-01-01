@@ -93,7 +93,9 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
           item={item}
           isProcessing={isProcessing}
           confirmDecline={confirmDecline}
-          onApprove={() => onDecision(item, true)}
+          onApprove={
+            reason?.needsCard ? undefined : () => onDecision(item, true)
+          }
           onDecline={handleDecline}
           onDeclineBlur={() => setConfirmDecline(false)}
         />

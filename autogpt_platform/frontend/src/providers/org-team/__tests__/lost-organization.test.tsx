@@ -9,6 +9,7 @@ import {
 } from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
 import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
@@ -33,6 +34,7 @@ import {
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
+import { toast as sonner } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -310,7 +312,9 @@ function openTheApp({ withAccountMenu = false, also }: OpenOptions = {}) {
 // Signing back in opens it afresh, on whatever answer it has cached.
 function AccountMenuWhileSignedIn() {
   const user = useAuthStore((state) => state.user);
-  return user ? <SwitchToList person={{}} onSwitch={() => {}} /> : null;
+  return user ? (
+    <SwitchToList person={{}} onSwitch={() => {}} onStart={() => {}} />
+  ) : null;
 }
 
 async function passTime(ms: number) {
@@ -532,6 +536,13 @@ describe("an organization the server stops letting the member use", () => {
       expect(router.replace).toHaveBeenCalledTimes(1);
     });
 
+    it("ends with the session, whose login page stays", async () => {
+      act(() => useAuthStore.setState({ user: null }));
+      await openPage("/login");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
+    });
+
     it("is told from one pressed since, which is followed", async () => {
       fireEvent.click(document.body);
       await openPage("/library");
@@ -715,6 +726,29 @@ describe("an organization the server stops letting the member use", () => {
 
     await waitFor(() => expect(scope.result.current).toBe("personal"));
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("is asked for again when a page that misses it retries", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    let isDown = true;
+    answerPersonalLookup = async () =>
+      isDown
+        ? HttpResponse.json({ detail: "unavailable" }, { status: 503 })
+        : HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    act(() => useOrgTeamStore.getState().missPersonalOrg());
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgFailed).toBe(true),
+    );
+
+    isDown = false;
+    act(() => useOrgTeamStore.getState().retryLookup());
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().personalOrgFailed).toBe(false);
   });
 
   it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {
@@ -906,4 +940,48 @@ describe("a refusal about another organization's work", () => {
       ).toEqual([]);
     },
   );
+});
+
+describe("the message that somebody is no longer in an organization", () => {
+  const LOST = "You're no longer in Acme";
+  const A_LONG_WHILE_MS = 10 * 60_000;
+
+  async function readTheMessage() {
+    openTheApp({ also: <Toaster /> });
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await loseTheTeamOrg();
+    expect(await screen.findByText(LOST)).toBeDefined();
+  }
+
+  afterEach(() => void sonner.dismiss());
+
+  it("stays however long nobody looks, until it is closed", async () => {
+    await readTheMessage();
+    await passTime(A_LONG_WHILE_MS);
+    expect(screen.getByText(LOST)).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close toast" }));
+    await waitFor(() => expect(screen.queryByText(LOST)).toBeNull());
+  });
+
+  it("gives way to the next message of where the person is, which goes by itself", async () => {
+    await readTheMessage();
+    act(
+      () => void toast({ title: "You're in Globex now", replaceKey: "place" }),
+    );
+
+    expect(await screen.findByText("You're in Globex now")).toBeDefined();
+    expect(screen.queryByText(LOST)).toBeNull();
+    await passTime(A_LONG_WHILE_MS);
+    await waitFor(() =>
+      expect(screen.queryByText("You're in Globex now")).toBeNull(),
+    );
+  });
+
+  it("isn't left for whoever signs in next", async () => {
+    await readTheMessage();
+    act(() => useAuthStore.setState({ user: null }));
+
+    await waitFor(() => expect(screen.queryByText(LOST)).toBeNull());
+  });
 });

@@ -10,7 +10,7 @@ const ENTRIES = [
   {
     label: "Boundaries",
     value:
-      "Otto asks before taking external actions on your behalf and never edits an expert's Soul for you.",
+      "Otto checks with you before sending, paying for, posting or deleting anything you didn't clearly ask for, and never edits an expert's Soul for you.",
   },
 ] as const;
 

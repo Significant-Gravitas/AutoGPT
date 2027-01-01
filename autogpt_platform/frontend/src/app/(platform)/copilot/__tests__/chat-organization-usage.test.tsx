@@ -5,7 +5,11 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { copilotStreamErrorHandler } from "@/tests/integrations/copilot-sse";
-import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import {
+  ACME,
+  PERSONAL,
+  planStatus,
+} from "@/tests/integrations/org-plan-status";
 import { setTrialUser } from "@/tests/integrations/trial-fixtures";
 import {
   act,
@@ -27,6 +31,7 @@ import {
 } from "vitest";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useCopilotStreamStore } from "../copilotStreamStore";
+import { HomeNotices } from "../components/HomeNotices/HomeNotices";
 import { getOrganizationUsageQueryKey } from "../components/UsageLimits/useCopilotUsage";
 import { ShareChatDialog } from "../sharing/ShareChatDialog";
 import { useCopilotUIStore } from "../store";
@@ -81,7 +86,10 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
   >()),
   useGetFlag: (flag: string) =>
     organizations.on && flag === "SHOW_ORG_SETTINGS",
-  useFlagStatus: () => ({ enabled: false, ready: true }),
+  useFlagStatus: (flag: string) => ({
+    enabled: organizations.on && flag === "SHOW_ORG_SETTINGS",
+    ready: true,
+  }),
 }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
@@ -573,6 +581,133 @@ describe("a new chat in an organization with no plan", () => {
       true,
     );
     expect(created).not.toHaveBeenCalled();
+  });
+});
+
+describe("a new chat of somebody who can ask for the organization's plan", () => {
+  function answerPlan(state: string) {
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
+        HttpResponse.json(
+          planStatus({ state: "none", can_renew: true, ends_at: null }),
+        ),
+      ),
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+      ),
+    );
+  }
+
+  it("says that there is no plan yet, in place of the usage notice", async () => {
+    serve({ team: { ...usage("NO_TIER", 100), state: "exhausted" } });
+    answerPlan("none");
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    expect(
+      await screen.findByRole("region", { name: "Acme has no plan yet" }),
+    ).toBeDefined();
+    expect(queryNotice()).toBeNull();
+  });
+
+  it("asks for the usage again when the plan is there and the usage says otherwise", async () => {
+    let reads = 0;
+    const { asked } = serve({
+      team: () => {
+        reads += 1;
+        return reads > 1
+          ? usage("BUSINESS", 0)
+          : { ...usage("NO_TIER", 100), state: "exhausted" };
+      },
+    });
+    answerPlan("active");
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    await waitFor(() => expect(asked).toEqual([ACME.id, ACME.id]));
+    await typeAndSend("Plan the offsite");
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(/chat message input/i) as HTMLTextAreaElement)
+          .value,
+      ).toBe(""),
+    );
+  });
+
+  it("goes back to the usage notice when the usage stays without a plan", async () => {
+    const { asked } = serve({
+      team: { ...usage("NO_TIER", 100), state: "exhausted" },
+    });
+    answerPlan("active");
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    await waitFor(() => expect(asked).toEqual([ACME.id, ACME.id]));
+    await waitFor(() => expect(queryNotice()).not.toBeNull());
+  });
+});
+
+describe("Home's bar, in an organization without a plan", () => {
+  const BAR = /^You're invited to join Globex/;
+  const DAY = 24 * 60 * 60_000;
+
+  function openHome(team: ReturnType<typeof usage>) {
+    organizations.on = true;
+    onTestFinished(() => {
+      organizations.on = false;
+    });
+    serve({ team });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
+        HttpResponse.json(planStatus({ state: "none", ends_at: null })),
+      ),
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state: "none", can_renew: false }),
+      ),
+      http.get("*/api/invitations/pending", () =>
+        HttpResponse.json([
+          {
+            id: "inv-1",
+            org_id: "org-globex",
+            org_name: "Globex",
+            org_slug: "globex",
+            is_admin: false,
+            is_billing_manager: false,
+            invited_by: "Dana",
+            expires_at: new Date(Date.now() + 7 * DAY).toISOString(),
+            created_at: new Date().toISOString(),
+          },
+        ]),
+      ),
+      http.get("*/api/orgs/default", () =>
+        HttpResponse.json({ id: PERSONAL.id, team_plan_ready: false }),
+      ),
+    );
+    workIn(ACME);
+    return openChat(TEAM_CHAT, {
+      link: {},
+      around: ({ children }) => (
+        <>
+          <HomeNotices />
+          {children}
+        </>
+      ),
+    });
+  }
+
+  it("shows when the person's chats need no plan", async () => {
+    openHome(usage("PRO", 10));
+
+    expect(await screen.findByText(BAR)).toBeDefined();
+    expect(screen.queryByText("Acme has no plan yet")).toBeNull();
+  });
+
+  it("gives way to the card when they do", async () => {
+    const client = openHome({ ...usage("NO_TIER", 100), state: "exhausted" });
+
+    expect(await screen.findByText("Acme has no plan yet")).toBeDefined();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText(BAR)).toBeNull();
   });
 });
 

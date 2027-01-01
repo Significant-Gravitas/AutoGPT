@@ -1,9 +1,10 @@
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
 import { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import type { User } from "@/lib/auth/types";
 import { getPlanName, pluralize } from "../../../users/helpers";
-import { formatDollars } from "../TeamPlans/helpers";
+import { formatDollars } from "../../dollars";
 import { getLastDay } from "../../dates";
 
 // What the buyer has to do next, which is what the message tells them.
@@ -38,6 +39,31 @@ export function getBuyerMessage(
       credits: setup.credits,
       organizationName: setup.organization_name,
       isNewOrganization: setup.organization_id === null,
+    },
+    staff,
+  );
+}
+
+/** The message for a buyer whose organization has its plan already. */
+export function getGivenMessage(
+  given: {
+    email: string;
+    organization: OrgPlanSummary;
+    isNewOrganization: boolean;
+    credits: number | null;
+  },
+  staff: User | null,
+) {
+  const { organization, ...rest } = given;
+  if (!organization.plan) return null;
+  return writeMessage(
+    "sign-in",
+    {
+      ...rest,
+      tier: organization.plan.tier,
+      seats: organization.plan.seats,
+      endsAt: organization.plan.ends_at,
+      organizationName: organization.name,
     },
     staff,
   );
@@ -136,8 +162,14 @@ function formatBuyerDay(endsAt: Date | string, now = new Date()) {
 }
 
 function signOff(staff: User | null) {
+  const name = getStaffName(staff);
+  return name ? `${name}, AutoGPT` : "AutoGPT";
+}
+
+/** What the member of staff goes by: "Dana". */
+export function getStaffName(staff: User | null) {
   const { preferred_name: preferred, name } = staff?.user_metadata ?? {};
   const first = preferred?.trim() || name?.trim().split(/\s+/)[0];
   // Some accounts have their email address for a name.
-  return first && !first.includes("@") ? `${first}, AutoGPT` : "AutoGPT";
+  return first && !first.includes("@") ? first : null;
 }

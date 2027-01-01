@@ -1,6 +1,6 @@
 "use client";
 
-import type { ConnectableProvider } from "../helpers";
+import { hasPresetServerURL, type ConnectableProvider } from "../helpers";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Badge } from "@/components/atoms/Badge/Badge";
@@ -22,12 +22,11 @@ export function ProviderRow({ provider, onSelect }: Props) {
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body leading-5.5 font-medium text-foreground-emphasis">
           <span>{provider.name}</span>
-          {provider.mcpServer &&
-            provider.mcpServer.connection_mode !== "hosted" && (
-              <Badge variant="warning" size="small">
-                Setup required
-              </Badge>
-            )}
+          {provider.mcpServer && !hasPresetServerURL(provider.mcpServer) && (
+            <Badge variant="warning" size="small">
+              Setup required
+            </Badge>
+          )}
         </span>
         <span className="truncate text-caption leading-5 text-foreground-tertiary">
           {provider.description ?? provider.id}

@@ -256,21 +256,6 @@
   "src/app/(platform)/raise/components/NameStep/NameStep.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/settings/organization/components/DangerZoneSection/DangerZoneSection.tsx": {
-    "no-restyle": 3
-  },
-  "src/app/(platform)/settings/organization/components/InvitationsSection/InvitationsSection.tsx": {
-    "no-restyle": 4
-  },
-  "src/app/(platform)/settings/organization/components/OrgProfileSection/OrgProfileSection.tsx": {
-    "no-restyle": 1
-  },
-  "src/app/(platform)/settings/organization/components/OrgProfileSection/components/OrgAvatarControl/OrgAvatarControl.tsx": {
-    "no-restyle": 2
-  },
-  "src/app/(platform)/settings/organization/components/OrgRoleSelect/OrgRoleSelect.tsx": {
-    "require-static-classes": 1
-  },
   "src/app/(platform)/settings/organization/components/TeamsSection/TeamsSection.tsx": {
     "no-restyle": 8
   },
@@ -459,7 +444,7 @@
   "src/components/renderers/InputRenderer/custom/MultiSelectField/MultiSelectField.tsx": {
     "no-restyle": 8
   },
-  "src/services/experts/useHireFlow.tsx": {
+  "src/services/experts/SeeExpertsButton.tsx": {
     "no-restyle": 5
   }
 }

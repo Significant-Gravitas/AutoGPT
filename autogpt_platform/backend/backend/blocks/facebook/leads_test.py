@@ -6,7 +6,9 @@ from typing import Any
 import pytest
 
 from backend.blocks.facebook._api import MAX_LIST_PAGES
+from backend.blocks.facebook._config import TEST_CREDENTIALS
 from backend.blocks.facebook._fake_facebook_test import (
+    BOTH_PAGES,
     CAFE,
     NOON,
     PAGE,
@@ -18,7 +20,7 @@ from backend.blocks.facebook._fake_facebook_test import (
     refusal,
     run,
 )
-from backend.blocks.facebook.leads import FacebookGetNewLeadsBlock
+from backend.blocks.facebook.leads import MAX_FORMS, FacebookGetNewLeadsBlock
 from backend.util import json
 from backend.util.exceptions import BlockExecutionError
 
@@ -58,8 +60,12 @@ def quote_leads():
         yield leads
 
 
-async def check(checkpoint: str = "", **inputs: Any) -> tuple[list[str], str, bool]:
-    found = await run(FacebookGetNewLeadsBlock(), checkpoint=checkpoint, **inputs)
+async def check(
+    checkpoint: str = "", credentials: Any = TEST_CREDENTIALS, **inputs: Any
+) -> tuple[list[str], str, bool]:
+    found = await run(
+        FacebookGetNewLeadsBlock(), credentials, checkpoint=checkpoint, **inputs
+    )
     ids = [record["id"] for record in found["leads"][0]]
     assert found.get("lead_id", []) == ids
     [after], [more] = found["checkpoint"], found["has_more"]
@@ -256,6 +262,42 @@ async def test_a_form_is_never_guessed(form: str, forms: list[Any]):
             await check(form=form)
 
 
+def _forms(first: int, count: int, status: str) -> list[dict[str, str]]:
+    return [
+        {"id": str(n), "name": f"Form {n}", "status": status}
+        for n in range(first, first + count)
+    ]
+
+
+async def test_a_form_that_was_just_archived_still_gives_its_leads():
+    with fake_facebook() as facebook:
+        facebook.serve_list(
+            FORMS, _forms(501, 1, "ARCHIVED") + _forms(502, 1, "ACTIVE")
+        )
+        serve_leads(facebook, "501", [lead(1, NOON - 90)])
+        serve_leads(facebook, "502", [lead(2, NOON - 60)])
+        assert (await check())[0] == ["1", "2"]
+
+
+async def test_archived_forms_do_not_crowd_out_the_ones_in_use():
+    forms = _forms(1000, MAX_FORMS, "ARCHIVED") + _forms(2000, MAX_FORMS, "ACTIVE")
+    with fake_facebook() as facebook:
+        facebook.serve_list(FORMS, forms)
+        for form in forms[MAX_FORMS:]:
+            serve_leads(facebook, form["id"], [])
+        serve_leads(facebook, "2099", [lead(1, NOON - 60)])
+        assert (await check())[0] == ["1"]
+
+
+async def test_more_forms_in_use_than_a_check_can_read_is_an_error():
+    with fake_facebook() as facebook:
+        facebook.serve_list(FORMS, _forms(2000, MAX_FORMS + 1, "ACTIVE"))
+        with pytest.raises(BlockExecutionError, match="more than 100 lead forms"):
+            await check()
+        serve_leads(facebook, "2100", [lead(1, NOON - 60)])
+        assert (await check(form="Form 2100"))[0] == ["1"]
+
+
 async def test_a_checkpoint_of_another_form_is_refused():
     with fake_facebook() as facebook:
         facebook.serve_list(FORMS, [QUOTE_FORM, WEDDING_FORM])
@@ -270,9 +312,9 @@ async def test_a_checkpoint_of_another_page_is_refused():
         facebook.serve(PAGES, lambda request: {"data": [PAGE, CAFE]})
         facebook.serve_list(FORMS, [])
         facebook.serve_list("GET /102/leadgen_forms", [])
-        _, checkpoint, _ = await check(page="Maple Florist")
+        _, checkpoint, _ = await check("", BOTH_PAGES, page="Maple Florist")
         with pytest.raises(BlockExecutionError, match="another list"):
-            await check(checkpoint, page="Maple Cafe")
+            await check(checkpoint, BOTH_PAGES, page="Maple Cafe")
 
 
 @pytest.mark.parametrize("checkpoint", ["yesterday", "{}", '{"about":"x","since":1}x'])

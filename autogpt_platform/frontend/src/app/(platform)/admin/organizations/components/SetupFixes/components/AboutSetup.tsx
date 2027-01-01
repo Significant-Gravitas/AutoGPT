@@ -1,6 +1,6 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Text } from "@/components/atoms/Text/Text";
-import { formatDollars } from "../../TeamPlans/helpers";
+import { formatDollars } from "../../../dollars";
 import { describeCredits, describeTerms } from "../../CustomerSetups/helpers";
 
 interface Props {
@@ -20,7 +20,7 @@ export function AboutSetup({ setup }: Props) {
           <>
             {" · "}
             <span className="inline-block max-w-full">
-              {describeCredits(setup)}
+              {describeCredits(setup.credits, setup.credit_reference)}
             </span>
           </>
         ) : null}

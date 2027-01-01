@@ -3,10 +3,19 @@ import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   disabled?: boolean;
+  /** Where something else than a save waits for the answer. */
+  nothingYet?: string;
   onConfirm: () => void;
+  /** Left out where the address is settled already. */
+  onChangeAddress?: () => void;
 }
 
-export function AccountQuestion({ disabled, onConfirm }: Props) {
+export function AccountQuestion({
+  disabled,
+  nothingYet = "Nothing is saved yet.",
+  onConfirm,
+  onChangeAddress,
+}: Props) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
@@ -14,12 +23,10 @@ export function AccountQuestion({ disabled, onConfirm }: Props) {
           {"Is this the buyer's account?"}
         </Text>
         <Text variant="body" tone="secondary">
-          {
-            "If it isn't, their plan and credits go to someone else. Nothing is saved yet."
-          }
+          {`If it isn't, their plan and credits go to someone else. ${nothingYet}`}
         </Text>
       </div>
-      <div>
+      <div className="flex flex-wrap gap-2">
         <Button
           type="button"
           variant="secondary"
@@ -29,6 +36,16 @@ export function AccountQuestion({ disabled, onConfirm }: Props) {
         >
           {"Yes, it's theirs"}
         </Button>
+        {onChangeAddress ? (
+          <Button
+            type="button"
+            size="small"
+            disabled={disabled}
+            onClick={onChangeAddress}
+          >
+            Change the address
+          </Button>
+        ) : null}
       </div>
     </div>
   );

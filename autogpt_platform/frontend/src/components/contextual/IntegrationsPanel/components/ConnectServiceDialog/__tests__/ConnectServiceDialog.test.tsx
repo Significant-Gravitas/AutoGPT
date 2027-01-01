@@ -192,4 +192,57 @@ describe("ConnectServiceDialog", () => {
       screen.getByRole("heading", { name: "Google", level: 2 }),
     ).toBeDefined();
   });
+
+  test("finds services by common search aliases and punctuation-free names", async () => {
+    server.use(
+      getGetV1ListProvidersMockHandler([
+        provider("microsoft", {
+          description:
+            "Outlook mail, calendar, files, Teams chats, Microsoft 365 Copilot and Work IQ",
+        }),
+        provider("mcp_highlevel", {
+          display_name: "HighLevel",
+          description: "CRM records and messaging",
+          supported_auth_types: [],
+          service: "highlevel",
+          service_name: "HighLevel",
+          mcp_server: {
+            documentation_url: "https://help.gohighlevel.com/",
+            setup_instructions: "Sign in.",
+            connection_mode: "hosted",
+            auth_methods: ["oauth"],
+          },
+        }),
+        provider("quickbooks", {
+          description: "Invoices, bills, customers and payments",
+        }),
+        provider("sam_gov", {
+          description: "Federal contract notices",
+          supported_auth_types: ["api_key"],
+        }),
+      ]),
+    );
+    render(<ConnectServiceDialog open onOpenChange={() => {}} />);
+
+    const search = await screen.findByLabelText("Search services");
+    const cases: [string, string][] = [
+      ["outlook", "Microsoft"],
+      ["gohighlevel", "HighLevel"],
+      ["go high level", "HighLevel"],
+      ["leadconnector", "HighLevel"],
+      ["qbo", "QuickBooks"],
+      ["intuit", "QuickBooks"],
+      ["quickbooks online", "QuickBooks"],
+      ["samgov", "SAM.gov"],
+    ];
+
+    for (const [query, expectedName] of cases) {
+      await userEvent.clear(search);
+      await userEvent.type(search, query);
+      await waitFor(() => {
+        const list = within(screen.getByRole("dialog")).getByRole("list");
+        expect(buttonsIn(list)).toEqual(startingWith(expectedName));
+      });
+    }
+  });
 });

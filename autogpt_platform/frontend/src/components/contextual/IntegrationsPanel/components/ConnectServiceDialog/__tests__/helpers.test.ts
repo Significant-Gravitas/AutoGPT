@@ -338,6 +338,77 @@ describe("filterConnectableProviders", () => {
     expect(filterConnectableProviders(openai, "chatgpt")).toEqual(openai);
     expect(filterConnectableProviders(openai, "codex")).toEqual(openai);
   });
+
+  test("matches common search aliases and punctuation-free names for live integrations", () => {
+    const liveProviders = toConnectableProviders([
+      makeMeta({
+        name: "microsoft",
+        service: "microsoft",
+        description: "Mail, calendar, files, Teams chats",
+        supported_auth_types: ["oauth2", "device_code"],
+      }),
+      makeMeta({
+        name: "mcp_highlevel",
+        display_name: "HighLevel",
+        description: "Look up contacts and update CRM records",
+        supported_auth_types: [],
+        service: "highlevel",
+        service_name: "HighLevel",
+        service_icon: "highlevel",
+        mcp_server: {
+          server_url: "https://services.leadconnectorhq.com/mcp",
+          documentation_url: "https://help.gohighlevel.com/",
+          setup_instructions: "Sign in to HighLevel.",
+          connection_mode: "hosted",
+          auth_methods: ["oauth"],
+        },
+      }),
+      makeMeta({
+        name: "quickbooks",
+        service: "quickbooks",
+        description: "Invoices, bills, customers and payments",
+        supported_auth_types: ["oauth2"],
+      }),
+      makeMeta({
+        name: "sam_gov",
+        service: "sam_gov",
+        description:
+          "Find federal contract notices and check public SAM.gov registrations",
+        supported_auth_types: ["api_key"],
+      }),
+    ]);
+
+    expect(
+      filterConnectableProviders(liveProviders, "outlook").map(
+        (p) => p.serviceId,
+      ),
+    ).toEqual(["microsoft"]);
+
+    for (const query of ["gohighlevel", "go high level", "leadconnector"]) {
+      expect(
+        filterConnectableProviders(liveProviders, query).map(
+          (p) => p.serviceId,
+        ),
+      ).toEqual(["highlevel"]);
+    }
+
+    for (const query of ["qbo", "intuit", "quickbooks online"]) {
+      expect(
+        filterConnectableProviders(liveProviders, query).map(
+          (p) => p.serviceId,
+        ),
+      ).toEqual(["quickbooks"]);
+    }
+
+    expect(
+      filterConnectableProviders(liveProviders, "samgov").map(
+        (p) => p.serviceId,
+      ),
+    ).toEqual(["sam_gov"]);
+    expect(
+      filterConnectableProviders(liveProviders, ".").map((p) => p.serviceId),
+    ).toEqual(["sam_gov"]);
+  });
 });
 
 function makeProvider(
@@ -454,8 +525,25 @@ describe("popularProviders", () => {
           auth_methods: ["oauth"],
         },
       }),
+      makeProvider("paypal", {
+        supportedAuthTypes: [],
+        mcpServer: {
+          documentation_url: "https://developer.paypal.com/mcp",
+          setup_instructions: "Choose Sandbox or Production.",
+          connection_mode: "custom",
+          auth_methods: ["oauth"],
+          server_url_options: [
+            { label: "Production", url: "https://mcp.paypal.com/mcp" },
+            { label: "Sandbox", url: "https://mcp.sandbox.paypal.com/mcp" },
+          ],
+        },
+      }),
     ]);
-    expect(popular.map((p) => p.serviceId)).toEqual(["google", "atlassian"]);
+    expect(popular.map((p) => p.serviceId)).toEqual([
+      "google",
+      "atlassian",
+      "paypal",
+    ]);
   });
 
   test("shows at most eight", () => {

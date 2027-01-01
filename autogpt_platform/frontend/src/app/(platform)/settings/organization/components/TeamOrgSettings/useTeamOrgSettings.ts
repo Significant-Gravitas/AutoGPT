@@ -1,34 +1,28 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
-import { getAllowedTabs, resolveTab } from "./helpers";
+import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 
-interface Args {
-  isAdmin: boolean;
-}
+import { useAddressParam } from "../../useAddressParam";
+import { resolveTab, SPEND_TAB } from "./helpers";
 
-// The open tab is the one the address names, so a link to another tab works
-// while the page is open. A clicked tab opens at once and goes into the
-// address, or a link to the tab the address still named would do nothing.
-export function useTeamOrgSettings({ isAdmin }: Args) {
-  const searchParams = useSearchParams();
-  const address = searchParams.get("tab");
-  const [requested, setRequested] = useState({ address, tab: address });
-  if (requested.address !== address) setRequested({ address, tab: address });
-  const allowedTabs = getAllowedTabs({ isAdmin });
+export function useTeamOrgSettings() {
+  const [tab, setTab] = useAddressParam("tab");
+  const { isBillingEnabled, isResolved } = useBillingStatus();
 
-  function handleTabChange(tab: string) {
-    setRequested({ address, tab });
-    const next = new URLSearchParams(searchParams);
-    next.set("tab", tab);
-    window.history.replaceState(null, "", `?${next}`);
-  }
+  // Spend is part of Billing, or a page of its own on an installation without
+  // Billing.
+  const router = useRouter();
+  const isSpendAsked = isResolved && tab === SPEND_TAB;
+  const spendPage = isBillingEnabled ? "/settings/billing" : "/settings/spend";
+  useEffect(
+    function openSpendWhereItIs() {
+      if (isSpendAsked) router.replace(spendPage);
+    },
+    [isSpendAsked, spendPage, router],
+  );
 
-  return {
-    activeTab: resolveTab(requested.tab, allowedTabs),
-    canSeeInvitations: allowedTabs.includes("invitations"),
-    handleTabChange,
-  };
+  return { activeTab: resolveTab(tab), setTab };
 }

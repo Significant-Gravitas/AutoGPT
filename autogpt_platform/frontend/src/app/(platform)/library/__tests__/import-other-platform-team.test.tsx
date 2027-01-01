@@ -98,7 +98,7 @@ test("waits when the teams can't be loaded", async () => {
   useOrgTeamStore.setState({ teams: [] });
   const button = await chooseFile();
 
-  expect(screen.getByText("We couldn't load your teams.")).toBeDefined();
+  expect(screen.getByText("Couldn't load your teams.")).toBeDefined();
   expect(button).toHaveProperty("disabled", true);
   expect(uploadFileDirect).not.toHaveBeenCalled();
 });

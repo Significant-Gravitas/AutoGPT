@@ -99,6 +99,7 @@ async def test_same_owner_crud_and_explicit_id_acquisition(owner, client):
             json=cred.model_dump(mode="json"),
         )
         assert response.status_code == 201, response.text
+        cred.id = response.json()["id"]
     for org, expected in [(personal, a.id), (business, b.id)]:
         response = await client.get("/github/credentials", headers={"X-Org-Id": org})
         assert response.status_code == 200, response.text

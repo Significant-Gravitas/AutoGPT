@@ -3,9 +3,9 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { plural, roughSpan } from "../../../../org-dates";
-import type { CreditsPace } from "../../../../useCreditsPace";
-import { DELETED_TEAM } from "../../../../org-places";
-import { displayName } from "../../../PlanContact/owner-message";
+import { COMPANY_WIDE, teamName } from "../../../../org-places";
+import type { CreditsPace } from "@/services/org-team/useCreditsPace";
+import { displayName } from "@/components/contextual/PlanContact/owner-message";
 
 const DAY_MS = 24 * 60 * 60_000;
 const TOO_EARLY_DAYS = 7;
@@ -43,13 +43,16 @@ export function balanceLine({ balanceCents, pace, plan, now }: BalanceArgs) {
   return `About ${roughSpan(Math.round(daysLeft))} at this pace`;
 }
 
-// Null where the most went on the organization's own work, which has no
-// team's name to say it with.
+// Null where refunds took back all that was used.
 export function mostUsedLine({ teams, total_spent: total }: OrgSpend) {
-  if (total <= 0 || teams.length === 0) return "Nothing yet";
+  if (teams.length === 0) return "Nothing yet";
+  if (total <= 0) return null;
   const [top] = teams;
-  if (!top.team_id) return null;
-  const name = top.team_name ?? DELETED_TEAM;
+  if (!top.team_id)
+    return teams.length === 1
+      ? `All ${COMPANY_WIDE.toLowerCase()}`
+      : `${COMPANY_WIDE} used the most`;
+  const name = teamName(top);
   return teams.length === 1 ? `All in ${name}` : `${name} used the most`;
 }
 

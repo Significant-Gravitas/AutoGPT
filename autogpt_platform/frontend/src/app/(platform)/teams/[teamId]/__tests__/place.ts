@@ -3,6 +3,7 @@ import {
   getListExpertsMockHandler,
   getListExpertsResponseMock,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV1ListUserApiKeysMockHandler200 } from "@/app/api/__generated__/endpoints/api-keys/api-keys.msw";
 import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
@@ -15,8 +16,11 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
   getPostV2RecordWorkspaceUseMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getListWorkspaceFilesMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
+import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import type { ExpertIdentity } from "@/app/api/__generated__/models/expertIdentity";
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
@@ -81,6 +85,7 @@ export function orgMember(person: Person): OrgMemberResponse {
     is_owner: false,
     is_admin: false,
     is_billing_manager: false,
+    is_you: false,
     joined_at: new Date("2026-01-01T00:00:00Z"),
     ...person.role,
   };
@@ -146,6 +151,20 @@ export function file(name: string): WorkspaceFileItem {
   };
 }
 
+export function apiKey(fields: Partial<APIKeyInfo>): APIKeyInfo {
+  return {
+    id: "key-1",
+    user_id: GRACE.id,
+    name: "Site",
+    head: "agpt",
+    tail: "x1",
+    scopes: [],
+    status: "ACTIVE",
+    created_at: new Date("2026-06-01T00:00:00Z"),
+    ...fields,
+  };
+}
+
 export function expert(name: string): ExpertIdentity {
   return {
     id: `expert-${name.toLowerCase()}`,
@@ -177,6 +196,8 @@ interface Place {
   hasMoreFiles?: boolean;
   workflows?: LibraryAgent[];
   workflowTotal?: number;
+  invitations?: InvitationResponse[];
+  keys?: APIKeyInfo[];
   experts?: ExpertIdentity[];
   // The team the experts work in: this one unless a test says.
   expertsTeamID?: string | null;
@@ -192,6 +213,8 @@ export function serveTeam({
   hasMoreFiles = false,
   workflows = [],
   workflowTotal = workflows.length,
+  invitations = [],
+  keys = [],
   experts = [],
   expertsTeamID = team.id,
 }: Place = {}) {
@@ -202,6 +225,8 @@ export function serveTeam({
     getPostV2RecordWorkspaceUseMockHandler(),
     getGetV2ListSessionsMockHandler({ sessions: chats, total: chatTotal }),
     getListWorkspaceFilesMockHandler({ files, has_more: hasMoreFiles }),
+    getGetV2ListPendingInvitationsMockHandler(invitations),
+    getGetV1ListUserApiKeysMockHandler200(keys),
     getListExpertIdentitiesMockHandler(experts),
     getListExpertsMockHandler(
       experts.map((each) => ({

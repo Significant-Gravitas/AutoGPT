@@ -19,7 +19,7 @@ interface Props {
   /** Experts left after the page's search and filter. */
   visibleExperts: Expert[];
   isNarrowed: boolean;
-  /** A team's experts stand under these. */
+  /** A team's experts stand under these, or are on their way. */
   isTeamShown: boolean;
   /** Over the list, once it is known what is in it. */
   heading: ReactNode;

@@ -3,15 +3,16 @@ import { StyleSheet, Text, View } from "react-native";
 import { createStyles, radius, spacing, type } from "@/lib/theme";
 
 import { dollars, fieldCount, fieldRows, isHeldRead, type ApprovalItem } from "../../helpers";
+import { FieldRows } from "./FieldRows";
 
 interface Props {
   item: ApprovalItem;
 }
 
-/** What the call would send, spend or change, in full. */
+/** What the call would send, spend or change, in full, but for what is folded away. */
 export function RequestDetails({ item }: Props) {
   const styles = useStyles();
-  const rows = fieldRows(item, { full: true });
+  const rows = fieldRows(item, { full: true, without: item.folded.fields });
   const tables = item.preview?.tables.filter((table) => table.name || table.fields.length) ?? [];
 
   return (
@@ -59,18 +60,7 @@ export function RequestDetails({ item }: Props) {
           ))}
         </View>
       ))}
-      {rows.length > 0 ? (
-        <View style={styles.box}>
-          {rows.map((row, index) => (
-            <View key={row.key} style={[styles.field, index > 0 && styles.divided]}>
-              <Text style={styles.caption}>{row.label}</Text>
-              <Text selectable style={styles.fieldValue}>
-                {row.value}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
+      <FieldRows rows={rows} />
     </>
   );
 }
@@ -100,8 +90,6 @@ const useStyles = createStyles((colors) => ({
   line: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: spacing.md },
   value: { ...type.label, color: colors.text, flexShrink: 1 },
   fieldName: { flex: 1, minWidth: 0 },
-  field: { gap: 2 },
-  fieldValue: { ...type.body, fontSize: 15, lineHeight: 21, color: colors.text },
   divided: {
     paddingTop: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth,

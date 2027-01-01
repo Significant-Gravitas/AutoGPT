@@ -1,19 +1,15 @@
-import { server } from "@/mocks/mock-server";
-import { QueryClient } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
-  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import type { ReactNode } from "react";
-import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 import {
+  addATeam,
   day,
   DESIGN,
   FINANCE,
@@ -24,37 +20,16 @@ import {
   PLATFORM,
   SALES,
   seedPerson,
+  sharedWith,
   ShareServer,
   team,
   version,
   WORKFLOW,
 } from "./share-place";
 
-// happy-dom can't render Radix Dialog portals: an open dialog's body renders
-// inline, a closed one shows nothing.
-function MockDialog({
-  children,
-  controlled,
-  title,
-}: {
-  children: ReactNode;
-  controlled?: { isOpen: boolean };
-  title?: ReactNode;
-}) {
-  if (controlled && !controlled.isOpen) return null;
-  return (
-    <div role="dialog">
-      <h2>{title}</h2>
-      {children}
-    </div>
-  );
-}
-function MockDialogPart({ children }: { children: ReactNode }) {
-  return <>{children}</>;
-}
-MockDialog.Content = MockDialogPart;
-MockDialog.Footer = MockDialogPart;
-vi.mock("@/components/molecules/Dialog/Dialog", () => ({ Dialog: MockDialog }));
+vi.mock("@/components/molecules/Dialog/Dialog", async () => ({
+  Dialog: (await import("./mock-dialog")).MockDialog,
+}));
 
 const CONNECTIONS =
   "They run it with their own connections, their team's or Acme's. Never yours.";
@@ -75,8 +50,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const sharedWith = () => screen.findByRole("region", { name: "Shared with" });
-const addATeam = () => screen.findByRole("region", { name: "Add a team" });
 const regionsInBox = () =>
   within(screen.getByRole("dialog")).queryAllByRole("region");
 const rows = async () =>
@@ -262,7 +235,7 @@ describe("the share box, first", () => {
     expect(hidden.querySelector('[data-slot="team-tile"]')).toBeNull();
     expect(
       within(hidden).getByRole("button", {
-        name: "Stop sharing with a private team",
+        name: "Can view. What this team gets",
       }),
     ).toBeDefined();
   });
@@ -535,7 +508,7 @@ describe("sharing with a team", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
 
-    await waitFor(() => expect(acme.stops).toEqual(["grant-design"]));
+    await waitFor(() => expect(acme.stops).toEqual(["grant-design-1"]));
     await waitFor(async () =>
       expect(await pillNames()).toContain("Add Design, 5 members"),
     );
@@ -563,7 +536,7 @@ describe("sharing with a team", () => {
       ).toBeDefined();
       expect(
         screen
-          .getByRole("button", { name: "Stop sharing with Sales" })
+          .getByRole("button", { name: "Can view. What Sales gets" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(screen.queryByText(/Nobody has been told/)).toBeNull();
@@ -661,192 +634,18 @@ describe("when sharing fails", () => {
   });
 });
 
-async function openPillsShare() {
-  const card = await pick(/^Add Design/);
-  return within(card).getByRole("button", { name: "Share with Design" });
-}
+it("doesn't wait for the organization's members to offer teams", async () => {
+  let answer = () => {};
+  acme.holdMembers = new Promise((resolve) => (answer = resolve));
+  openBox();
 
-describe("stopping", () => {
-  it("stops one team's access and offers the team again", async () => {
-    acme.grants = [grant("sales"), grant("design")];
-    openBox();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
-    );
+  expect(await pillNames()).toContain("Add Design, 5 members");
+  expect(screen.getByText("Platform's workflow")).toBeDefined();
 
-    await waitFor(async () => expect(await rows()).toHaveLength(2));
-    expect(acme.stops).toEqual(["grant-sales"]);
-    expect(await pillNames()).toContain("Add Sales, 4 members");
-  });
-
-  it("says on the team's row when it couldn't, and keeps the row", async () => {
-    acme.grants = [grant("sales")];
-    acme.stop = { failsWith: 500 };
-    openBox();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
-    );
-
-    expect(
-      await screen.findByText("We couldn't stop sharing. Try again."),
-    ).toBeDefined();
-    expect(await rows()).toHaveLength(2);
-
-    fireEvent.click(await openPillsShare());
-    expect(await screen.findByText(/Nobody has been told/)).toBeDefined();
-    expect(screen.queryByText(/couldn't stop sharing/)).toBeNull();
-  });
-
-  it("shows it stopped when only the answer got lost", async () => {
-    acme.grants = [grant("sales")];
-    acme.stop = "lost";
-    openBox();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
-    );
-
-    await waitFor(async () => expect(await rows()).toHaveLength(1));
-    expect(screen.queryByText(/couldn't stop sharing/)).toBeNull();
-  });
-});
-
-describe("who may not share", () => {
-  it.each([
-    ["TEAM", /Only an admin of the team this workflow belongs to/],
-    ["ORG", /Only an organization owner or admin can share/],
-    ["USER", /Only this workflow's owner/],
-  ])(
-    "offers a person the server refuses nothing to press: %s",
-    async (owner, words) => {
-      acme.listing = { failsWith: 403 };
-      openBox({ ...WORKFLOW, owner_type: owner } as typeof WORKFLOW);
-
-      expect(await screen.findByText(words)).toBeDefined();
-      expect(regionsInBox()).toHaveLength(0);
-      expect(
-        within(screen.getByRole("dialog")).queryAllByRole("button"),
-      ).toHaveLength(0);
-    },
-  );
-
-  it.each([
-    ["while the box stays open", false],
-    ["on opening the box again", true],
-  ])(
-    "doesn't show who has it when a refresh after the refusal only fails, %s",
-    async (_when, opensAgain) => {
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      });
-      acme.grants = [grant("sales")];
-      const view = openBox(WORKFLOW, queryClient);
-      await rows();
-
-      acme.listing = { failsWith: 403 };
-      await act(() => queryClient.invalidateQueries());
-      await screen.findByText(/Only an admin of the team/);
-
-      acme.listing = { failsWith: 500 };
-      if (opensAgain) {
-        view.unmount();
-        openBox(WORKFLOW, queryClient);
-      } else {
-        await act(() => queryClient.invalidateQueries());
-      }
-      expect(
-        await screen.findByText("We couldn't load who has this."),
-      ).toBeDefined();
-      expect(regionsInBox()).toHaveLength(0);
-    },
-  );
-
-  it("lets an owner or admin outside the team stop a share, not make one", async () => {
-    acme.versions = { failsWith: 404 };
-    acme.grants = [grant("sales")];
-    acme.standing = {
-      may_share: false,
-      cannot_share_reason: "join_team",
-      team_to_join: { id: "platform", name: "Platform", can_join: true },
-    };
-    openBox();
-
-    expect(
-      await screen.findByRole("button", { name: "Join Platform" }),
-    ).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
-    expect((await rows())[0]).toContain("Platform's workflow");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Stop sharing with Sales" }),
-    );
-    await waitFor(() => expect(acme.stops).toEqual(["grant-sales"]));
-  });
-
-  it("joins the team from the box, and then offers teams", async () => {
-    let answer = 400;
-    server.use(
-      http.post("*/workspaces/platform/join", () => {
-        if (answer === 200) acme.standing = {};
-        return HttpResponse.json(PLATFORM, { status: answer });
-      }),
-    );
-    acme.teams = [GENERAL, { ...PLATFORM, is_member: false }, DESIGN];
-    acme.standing = {
-      may_share: false,
-      cannot_share_reason: "join_team",
-      team_to_join: { id: "platform", name: "Platform", can_join: true },
-    };
-    openBox();
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Join Platform" }),
-    );
-    expect(await screen.findByText("Couldn't join team")).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
-
-    answer = 200;
-    acme.teams = [GENERAL, PLATFORM, DESIGN];
-    fireEvent.click(screen.getByRole("button", { name: "Join Platform" }));
-    expect(await pillNames()).toContain("Add Design, 5 members");
-    expect(screen.queryByRole("button", { name: "Join Platform" })).toBeNull();
-    await waitFor(() =>
-      expect(useOrgTeamStore.getState().teams.map(({ id }) => id)).toContain(
-        "platform",
-      ),
-    );
-  });
-
-  it("says a private team's admin needs to add them, with no way to join", async () => {
-    acme.standing = {
-      may_share: false,
-      cannot_share_reason: "join_team",
-      team_to_join: { id: "platform", name: "Platform", can_join: false },
-    };
-    openBox();
-
-    expect(
-      await screen.findByText(
-        /^Platform is private, so one of its team admins needs to add you\./,
-      ),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /^Join/ })).toBeNull();
-  });
-
-  it("offers no team when the workflow's team was deleted", async () => {
-    acme.versions = { failsWith: 404 };
-    acme.grants = [grant("sales")];
-    acme.standing = { may_share: false, cannot_share_reason: "team_deleted" };
-    openBox();
-
-    expect(
-      await screen.findByText(
-        "This workflow's team was deleted, so it can't be shared. You can still stop sharing with the teams above.",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Stop sharing with Sales" }),
-    ).toBeDefined();
-  });
+  answer();
+  expect(
+    await screen.findByText("Platform's workflow, made by Lee Chen"),
+  ).toBeDefined();
 });
 
 describe("with organizations off", () => {

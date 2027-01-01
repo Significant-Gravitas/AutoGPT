@@ -1,47 +1,61 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { useReceiptSelection } from "../../../AutomationCreditsTab/TransactionHistoryCard/useReceiptSelection";
 import { useTransactionHistoryCard } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
 
+import type { SpendDays } from "../../../../spend-days";
+import type { ManagedTeam } from "../../helpers";
+import { historyPart, isListed, type ChargesScope } from "./charges-scope";
+
 const FIRST_SHOWN = 5;
 
 interface Args {
+  scope: ChargesScope | null;
+  days: SpendDays | null;
+  teams?: ManagedTeam[];
   scrollsIntoView: boolean;
+  hasScrolledRef: RefObject<boolean>;
 }
 
-export function useChargesCard({ scrollsIntoView }: Args) {
-  const history = useTransactionHistoryCard();
-  const [isExpanded, setIsExpanded] = useState(false);
-  const shown = isExpanded
-    ? history.transactions
-    : history.transactions.slice(0, FIRST_SHOWN);
-  const { selectRelated, ...receipts } = useReceiptSelection(
-    history.transactions,
+export function useChargesCard({
+  scope,
+  days,
+  teams,
+  scrollsIntoView,
+  hasScrolledRef,
+}: Args) {
+  const history = useTransactionHistoryCard(historyPart(scope, days));
+  const charges = history.transactions.filter((charge) =>
+    isListed(charge, { scope, teams }),
   );
+  const [isExpanded, setIsExpanded] = useState(false);
+  const shown = isExpanded ? charges : charges.slice(0, FIRST_SHOWN);
+  const { selectRelated, ...receipts } = useReceiptSelection(charges);
 
   const cardRef = useRef<HTMLElement>(null);
-  const hasScrolledRef = useRef(false);
   useEffect(
     function scrollToCharges() {
       const card = cardRef.current;
-      if (!scrollsIntoView || !card || hasScrolledRef.current) return;
+      if (!scrollsIntoView || !card || history.isLoading) return;
+      if (hasScrolledRef.current) return;
       hasScrolledRef.current = true;
       card.scrollIntoView({ block: "start" });
     },
-    [scrollsIntoView, history.isLoading],
+    [scrollsIntoView, hasScrolledRef, history.isLoading],
   );
 
   // The retry button leaves with the error, and would take the focus along.
   const isRetryingRef = useRef(false);
-  const hasFailed = history.isError || history.isRefreshError;
+  const isAnswered =
+    !history.isLoading && !history.isError && !history.isRefreshError;
   useEffect(
     function focusChargesAfterRetry() {
       const card = cardRef.current;
-      if (!isRetryingRef.current || !card || hasFailed) return;
+      if (!isRetryingRef.current || !card || !isAnswered) return;
       isRetryingRef.current = false;
       card.focus({ preventScroll: true });
     },
-    [history.isLoading, hasFailed],
+    [isAnswered],
   );
 
   async function retry() {
@@ -51,8 +65,7 @@ export function useChargesCard({ scrollsIntoView }: Args) {
   }
 
   function showMore() {
-    if (!isExpanded && history.transactions.length > FIRST_SHOWN)
-      setIsExpanded(true);
+    if (!isExpanded && charges.length > FIRST_SHOWN) setIsExpanded(true);
     else {
       setIsExpanded(true);
       void history.loadMore();
@@ -68,13 +81,13 @@ export function useChargesCard({ scrollsIntoView }: Args) {
   return {
     cardRef,
     charges: shown,
-    loadedCharges: history.transactions,
+    loadedCharges: charges,
     view: history.view,
     isLoading: history.isLoading,
     isError: history.isError,
     isRefreshError: history.isRefreshError,
     retry: () => void retry(),
-    canShowMore: history.hasMore || shown.length < history.transactions.length,
+    canShowMore: history.hasMore || shown.length < charges.length,
     isLoadingMore: history.isLoadingMore,
     isLoadMoreError: history.isLoadMoreError,
     showMore,

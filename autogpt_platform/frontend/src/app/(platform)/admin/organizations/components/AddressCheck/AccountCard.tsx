@@ -1,7 +1,12 @@
 import type { ExistingAccount } from "@/app/api/__generated__/models/existingAccount";
-import { Avatar, AvatarFallback } from "@/components/atoms/Avatar/Avatar";
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+} from "@/components/atoms/Avatar/Avatar";
 import { Text } from "@/components/atoms/Text/Text";
 import { formatDay } from "../../dates";
+import { type CheckedAccount, getOwned } from "./checkAddress";
 
 interface Fact {
   label: string;
@@ -10,22 +15,29 @@ interface Fact {
 
 interface Props {
   email: string;
+  name?: string;
+  image?: string | null;
+  /** Why nothing is given to it. */
+  blocked?: string | null;
   facts: Fact[];
 }
 
-export function AccountCard({ email, facts }: Props) {
+export function AccountCard({ email, name, image, blocked, facts }: Props) {
   return (
     <div className="rounded-xl border border-border-base">
       <div className="flex items-center gap-3 px-4 py-3">
         <Avatar className="size-10 shrink-0">
+          {image ? <AvatarImage src={image} alt="" /> : null}
           <AvatarFallback>{email}</AvatarFallback>
         </Avatar>
         <div className="flex min-w-0 flex-col">
           <Text variant="body" weight="medium" className="break-all">
             {email}
           </Text>
-          <Text variant="small" tone="muted">
-            Has an account
+          <Text variant="small" tone="muted" className="break-words">
+            {name?.trim()
+              ? `${name.trim()} · Has an account`
+              : "Has an account"}
           </Text>
         </div>
       </div>
@@ -46,8 +58,31 @@ export function AccountCard({ email, facts }: Props) {
           </div>
         ))}
       </dl>
+      {blocked ? (
+        <div className="border-t border-separator px-4 py-3">
+          <Text variant="body" tone="secondary">
+            {blocked}
+          </Text>
+        </div>
+      ) : null}
     </div>
   );
+}
+
+export function getCheckedFacts(account: CheckedAccount): Fact[] {
+  return [
+    { label: "Made", value: formatDay(account.user.createdAt) },
+    { label: "Organizations", value: describeOrganizations(account) },
+  ];
+}
+
+function describeOrganizations(account: CheckedAccount) {
+  const owned = getOwned(account);
+  if (owned.length > 0) {
+    return `Owns ${owned.map((org) => org.name).join(", ")}`;
+  }
+  const { length } = account.organizations;
+  return length > 0 ? `In ${length}, owns none` : "None";
 }
 
 const SIGN_IN_METHODS: Record<string, string> = {

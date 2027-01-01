@@ -3,13 +3,23 @@ import {
   usePostV1StopGraphExecution,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
+import {
+  parseAsBoolean,
+  parseAsInteger,
+  parseAsString,
+  useQueryStates,
+} from "nuqs";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState } from "react";
+import {
+  getLoadedGraph,
+  isSaveCancelled,
+  showsSavedGraph,
+  waitForLoadedGraph,
+} from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useSaveGraph } from "@/app/(platform)/build/hooks/useSaveGraph";
-import { getLoadedGraph } from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
 import { ApiError } from "@/lib/autogpt-server-api/helpers"; // Check if this exists
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
@@ -18,7 +28,9 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 
 export const useRunGraph = ({
   isShared = false,
-}: { isShared?: boolean } = {}) => {
+  isSettled = true,
+  isBlocked = false,
+}: { isShared?: boolean; isSettled?: boolean; isBlocked?: boolean } = {}) => {
   const tenantScope = useBuilderTenantScope();
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: false,
@@ -31,6 +43,7 @@ export const useRunGraph = ({
   const setIsGraphRunning = useGraphStore(
     useShallow((state) => state.setIsGraphRunning),
   );
+  const [waitingForGraph, setWaitingForGraph] = useState(false);
   const [openRunInputDialog, setOpenRunInputDialog] = useState(false);
   const [runTarget, setRunTarget] = useState<{
     graphID: string;
@@ -73,12 +86,35 @@ export const useRunGraph = ({
     }
   };
 
-  const [{ flowID, flowVersion, flowExecutionID }, setQueryStates] =
+  const [{ flowID, flowVersion, flowExecutionID, run }, setQueryStates] =
     useQueryStates({
       flowID: parseAsString,
       flowVersion: parseAsInteger,
       flowExecutionID: parseAsString,
+      run: parseAsBoolean,
     });
+  const loadedGraph = useGraphStore((state) => state.loadedGraph);
+
+  // A link made with `opensRunDialog`: opens the dialog once the workflow
+  // shows, and never runs it, which is the person's own press. The link counts
+  // once: a workflow that can't run then doesn't open the dialog later.
+  useEffect(() => {
+    if (!run || !flowID || !isSettled) return;
+    const graph = getLoadedGraph(flowID, flowVersion);
+    if (!graph) return;
+    void setQueryStates({ run: null });
+    if (isBlocked) return;
+    setRunTarget({ graphID: flowID, graphVersion: graph.version ?? null });
+    setOpenRunInputDialog(true);
+  }, [
+    run,
+    flowID,
+    flowVersion,
+    loadedGraph,
+    isSettled,
+    isBlocked,
+    setQueryStates,
+  ]);
 
   const { mutateAsync: executeGraph, isPending: isExecutingGraph } =
     usePostV1ExecuteGraphAgent({
@@ -169,6 +205,30 @@ export const useRunGraph = ({
     if (!savedGraph) return;
 
     if (!dryRun && (hasInputs() || hasCredentials())) {
+      // Sub-workflow keys come from the loaded graph. The URL update
+      // after saving can still be loading those steps when Run is clicked.
+      if (
+        savedGraph.id &&
+        savedGraph.version != null &&
+        !showsSavedGraph(savedGraph)
+      ) {
+        setWaitingForGraph(true);
+        try {
+          await waitForLoadedGraph(savedGraph.id, savedGraph.version);
+        } catch (error) {
+          if (!isSaveCancelled(error)) {
+            toast({
+              title: "Could not load the saved workflow",
+              description:
+                error instanceof Error ? error.message : "Try again.",
+              variant: "destructive",
+            });
+          }
+          return;
+        } finally {
+          setWaitingForGraph(false);
+        }
+      }
       // Hand the freshly-saved version to the dialog so it runs THIS version,
       // not the stale one still in the URL (setQueryStates updates it async).
       setRunTarget({
@@ -208,7 +268,7 @@ export const useRunGraph = ({
   return {
     handleRunGraph,
     handleStopGraph,
-    isSaving,
+    isSaving: isSaving || waitingForGraph,
     isExecutingGraph,
     isTerminatingGraph,
     openRunInputDialog,

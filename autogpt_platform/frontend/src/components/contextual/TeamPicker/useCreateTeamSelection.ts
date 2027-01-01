@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 
@@ -10,6 +11,7 @@ import {
   setLastUsedTeam,
   type TeamMemory,
 } from "./helpers";
+import { getTeamNoteKey, noteTeamLeft, noteTeamName } from "./leftTeam";
 import { useOtherOrgGeneral } from "./useOtherOrgGeneral";
 import { useTeamsFailed } from "./useTeamsFailed";
 
@@ -33,17 +35,23 @@ interface Selection {
 // holds the open organization's teams only, so in another one a surface
 // offers no teams and puts the work in its General.
 //
+// `startTeamId` is where this surface starts, whatever was picked last, such as
+// the team whose page it is on. Nothing remembers it before it is used.
+//
 // Not ready means that nothing may be made: the teams are still loading, or,
 // with `teamsFailed`, could not be. Then the picked team can't be told from
 // one the person has left.
 export function useCreateTeamSelection(
   destinationOrgId?: string | null,
   memory: TeamMemory = "new-work",
+  startTeamId: string | null = null,
 ) {
   const enabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const teams = useOrgTeamStore((s) => s.teams);
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const viewerId = useAuthStore((s) => s.user?.id);
+  const noteKey = getTeamNoteKey(viewerId, activeOrgID);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
   const retryOpenOrg = useOrgTeamStore((s) => s.retryTeams);
   const orgId = destinationOrgId === undefined ? activeOrgID : destinationOrgId;
@@ -56,7 +64,9 @@ export function useCreateTeamSelection(
   const other = useOtherOrgGeneral(isOtherTeamOrg ? orgId : null);
   const [selection, setSelection] = useState<Selection>(() => ({
     orgId: activeOrgID,
-    teamId: activeOrgID ? getLastUsedTeam(activeOrgID, memory) : null,
+    teamId:
+      startTeamId ??
+      (activeOrgID ? getLastUsedTeam(activeOrgID, memory) : null),
   }));
   // The organization whose own place this surface was told to use.
   const [companyWideIn, setCompanyWideIn] = useState<string | null>(null);
@@ -74,6 +84,8 @@ export function useCreateTeamSelection(
   // teams loading there is none, so the previous organization's never shows.
   const chosenTeamId =
     selection.orgId === activeOrgID ? selection.teamId : null;
+  const chosenTeamName =
+    orgTeams.find((team) => team.id === chosenTeamId)?.name ?? null;
   // A team the person left, or that went away.
   const isStale =
     isLoaded &&
@@ -100,14 +112,23 @@ export function useCreateTeamSelection(
     [memory, activeOrgID],
   );
 
+  useEffect(() => {
+    if (memory !== "new-work" || !picksTeam || !activeOrgID || !noteKey) return;
+    if (chosenTeamId === null || chosenTeamName === null) return;
+    // Another tab has picked a team since, and noted its name.
+    if (getLastUsedTeam(activeOrgID) !== chosenTeamId) return;
+    noteTeamName(noteKey, chosenTeamId, chosenTeamName);
+  }, [memory, picksTeam, activeOrgID, noteKey, chosenTeamId, chosenTeamName]);
+
   // A stale remembered team is cleared from storage, so a remount doesn't
   // restore it: by the first of the page's forms, and not once another tab
   // has picked a team since.
   useEffect(() => {
-    if (!picksTeam || !isStale || !activeOrgID) return;
+    if (!picksTeam || !isStale || !activeOrgID || !chosenTeamId) return;
     if (getLastUsedTeam(activeOrgID, memory) !== chosenTeamId) return;
+    if (memory === "new-work" && noteKey) noteTeamLeft(noteKey, chosenTeamId);
     setLastUsedTeam(activeOrgID, null, memory);
-  }, [picksTeam, isStale, activeOrgID, chosenTeamId, memory]);
+  }, [picksTeam, isStale, activeOrgID, noteKey, chosenTeamId, memory]);
 
   // After an organization switch, settle on the new organization's
   // remembered team once its teams have loaded, so storage isn't read again
@@ -133,6 +154,8 @@ export function useCreateTeamSelection(
     // For a surface that stays on the page after it has made something.
     forgetCompanyWide: () => setCompanyWideIn(null),
     hasTeams: picksTeam && orgTeams.length > 0,
+    // The open organization's teams are on their way.
+    isLoadingTeams: enabled && isTeamOrg && !isLoaded,
     teamsFailed,
     retryTeams: isOtherTeamOrg ? other.retry : retryOpenOrg,
     isReady,

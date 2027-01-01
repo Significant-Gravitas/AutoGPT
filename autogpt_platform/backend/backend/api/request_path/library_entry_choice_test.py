@@ -883,7 +883,7 @@ async def test_a_run_is_named_and_linked_by_the_nearest_entry(
     teams = await _add(scene, "team")
     place = (scene.org_id, scene.team_id)
 
-    async def named() -> tuple[str, str | None, list[str]]:
+    async def named() -> tuple[str, str | None, list[str | None]]:
         person = scene.ben.user_id
         refs = await library_db.get_library_agent_refs_by_graph_ids(
             person, [scene.graph_id], *place

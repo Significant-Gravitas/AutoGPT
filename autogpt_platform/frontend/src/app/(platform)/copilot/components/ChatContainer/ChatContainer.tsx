@@ -779,6 +779,12 @@ export const ChatContainer = ({
                     isTurnLocked || !!isAdoptingExpertSession
                   }
                   isSendPaused={isLimitReached && !composer.atReset}
+                  needsTeamPlan={
+                    isLimitReached && usage?.experience.needsTeamPlan === true
+                  }
+                  isUsageLoading={
+                    isUsageOrganizationPending || usage?.isLoading
+                  }
                   atReset={composer.atReset}
                   usageNotice={
                     isLimitReached ? (

@@ -15,11 +15,14 @@ import { cn } from "@/lib/utils";
 
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 import { UpcomingProviderBoxes } from "./UpcomingProviderBoxes";
+import { GrokProviderBox } from "./GrokProviderBox";
 import { ProviderBox } from "./ProviderBox";
 import { MicrosoftCopilotProviderBox } from "./MicrosoftCopilotProviderBox";
 import { ManageConnectionDialog } from "./ManageConnectionDialog";
 import { isSelectable, tierSummary } from "./helpers";
 import { useAIConnectionsSection } from "./useAIConnectionsSection";
+
+const MANAGEABLE_PROVIDERS = new Set(["codex", "microsoft_365_copilot", "xai"]);
 
 export function AIConnectionsSection() {
   const {
@@ -27,6 +30,7 @@ export function AIConnectionsSection() {
     isConnectingChatGPT,
     isChatGPTLinked,
     isMicrosoftLinked,
+    isGrokLinked,
     connections,
     accountFor,
     credentialFor,
@@ -94,8 +98,7 @@ export function AIConnectionsSection() {
               onSelect={() => chooseDefault(connection)}
               onManage={
                 connection.credential_id &&
-                (connection.auth_provider === "codex" ||
-                  connection.auth_provider === "microsoft_365_copilot")
+                MANAGEABLE_PROVIDERS.has(connection.auth_provider)
                   ? () => setManaging(connection)
                   : undefined
               }
@@ -122,6 +125,7 @@ export function AIConnectionsSection() {
           {!isMicrosoftLinked && (
             <MicrosoftCopilotProviderBox isLinked={false} onSuccess={refetch} />
           )}
+          {!isGrokLinked && <GrokProviderBox onConnected={refetch} />}
           <UpcomingProviderBoxes />
         </div>
       )}
@@ -174,13 +178,12 @@ function ConnectionRow({
         </span>
       )}
 
-      {(connection.auth_provider === "codex" ||
-        connection.auth_provider === "microsoft_365_copilot") && (
+      {connection.auth_provider !== "platform" && (
         <IntegrationLogo
           provider={
             connection.auth_provider === "codex"
               ? "openai"
-              : "microsoft_365_copilot"
+              : connection.auth_provider
           }
           alt=""
           size={32}
