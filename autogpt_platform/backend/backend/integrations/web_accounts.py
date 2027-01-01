@@ -17,6 +17,7 @@ WAYS_TO_THE_WEB = frozenset(
     {
         # Search, pages, browsers and requests.
         "anysearch",
+        "contextdev",
         "dataforseo",
         "exa",
         "firecrawl",

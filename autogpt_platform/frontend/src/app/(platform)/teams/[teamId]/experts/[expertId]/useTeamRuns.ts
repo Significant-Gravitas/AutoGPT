@@ -4,6 +4,7 @@ import {
   listTeamExpertRuns,
   readTeamExpertRun,
   useCountTeamExpertRuns,
+  useGetTeamExpertRun,
   useListTeamExpertRuns,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -11,7 +12,9 @@ import type { TeamExpertRun } from "@/app/api/__generated__/models/teamExpertRun
 import type { TeamExpertRunCount } from "@/app/api/__generated__/models/teamExpertRunCount";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { retryUnless } from "@/lib/react-query/retry-unless";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 
 // Whatever draws what these read stands inside `RoutineRunMedia`.
 
@@ -60,6 +63,31 @@ export function useRuns(expert: Expert, routineID: string | null) {
     isLoadingOlder: query.isFetchingNextPage,
     isOlderError: query.isFetchNextPageError,
     showOlder: () => void query.fetchNextPage(),
+  };
+}
+
+// The server says no more than that it has none such.
+function isGone(error: unknown) {
+  return error instanceof ApiError && error.status === 404;
+}
+
+/** One run, by the id that an address names. */
+export function useRun(expert: Expert, runID: string, enabled: boolean) {
+  // It becomes a part of the request's own address, so nothing else may.
+  const isID = /^[\w-]+$/.test(runID);
+  const query = useGetTeamExpertRun(...placeOf(expert), runID, {
+    query: {
+      enabled: enabled && isID,
+      select: okData,
+      retry: retryUnless(useQueryClient(), isGone),
+    },
+    request: getTenantRequestInit(expert.organization_id, null),
+  });
+  return {
+    run: query.data ?? null,
+    isGone: !isID || isGone(query.error),
+    isError: query.isError,
+    retry: () => void query.refetch(),
   };
 }
 

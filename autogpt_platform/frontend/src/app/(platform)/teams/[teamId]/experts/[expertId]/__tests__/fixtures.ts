@@ -6,6 +6,7 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
 
@@ -102,4 +103,28 @@ export function serveTeam() {
       created_at: new Date("2025-10-01T00:00:00Z"),
     }),
   );
+}
+
+export function routine(
+  title: string,
+  over: Partial<TeamExpertRoutine> = {},
+): TeamExpertRoutine {
+  return {
+    id: title,
+    expert_id: "maria",
+    created_at: new Date("2026-12-01T00:00:00Z"),
+    title,
+    prompt: `Do the ${title.toLowerCase()}.`,
+    crons: ["0 9 * * 1-5"],
+    timezone: "Europe/London",
+    run_at: null,
+    asks: [],
+    from_roster: false,
+    enabled: true,
+    responsible_user_id: "user-lee",
+    connection_ids: [],
+    stopped_by: null,
+    version: "v1",
+    ...over,
+  };
 }
