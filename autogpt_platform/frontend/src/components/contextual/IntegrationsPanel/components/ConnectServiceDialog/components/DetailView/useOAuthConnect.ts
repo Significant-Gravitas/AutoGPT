@@ -14,6 +14,8 @@ import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnect
 import { openOAuthPopup, preOpenOAuthPopup } from "@/lib/oauth-popup";
 import {
   clearSignInFailure,
+  isAnswerLost,
+  signInUnknown,
   SIGN_IN_OPENED_IN_TAB,
   toastSignInFailure,
 } from "@/lib/sign-in-failure";
@@ -131,6 +133,7 @@ export function useOAuthConnect({
     // then blocks every window.open(), including the new-tab fallback, so
     // nothing would open at all.
     const preOpenedWindow = preOpenOAuthPopup();
+    let isHandedOver = false;
     preOpenedWindowRef.current = preOpenedWindow;
     try {
       let wanted = connectRequest?.scopes ?? scopes;
@@ -196,6 +199,7 @@ export function useOAuthConnect({
 
       await readyToMake();
       if (isUnmountedRef.current) return;
+      isHandedOver = true;
       const exchanged = await postV1ExchangeOauthCodeForTokens(
         provider,
         {
@@ -204,6 +208,7 @@ export function useOAuthConnect({
         },
         flowRequest,
       );
+      isHandedOver = false;
       clearSignInFailure();
 
       if (!isForOthers)
@@ -239,6 +244,12 @@ export function useOAuthConnect({
       if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(flowRequest)))
         return;
       if (saidNotBegun(error)) return;
+      if (isHandedOver && isAnswerLost(error)) {
+        void invalidateConnectionQueries(queryClient);
+        credentialsActions?.reload();
+        toast(signInUnknown(signInNameOf(provider)));
+        return;
+      }
       if (onError) {
         onError(error);
         return;

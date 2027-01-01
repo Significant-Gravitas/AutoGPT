@@ -134,4 +134,51 @@ describe("A sign-in from the connect dialog that came to nothing", () => {
     ).toBeDefined();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
+
+  const SIGNED_IN = () => Promise.resolve({ code: "a-code", state: "a-state" });
+  const UNKNOWN = "We don't know whether Google is connected now";
+
+  it.each([
+    ["the network dropped", () => HttpResponse.error(), UNKNOWN],
+    [
+      "nothing behind the gateway answered",
+      () => HttpResponse.json({ detail: "Gateway" }, { status: 504 }),
+      UNKNOWN,
+    ],
+    [
+      "our server refused it",
+      () => HttpResponse.json({ detail: "Not this one." }, { status: 400 }),
+      "The Google sign-in didn't work",
+    ],
+  ])(
+    "says what it knows once it was handed over: %s",
+    async (_, answer, title) => {
+      popup.outcomes = [SIGNED_IN];
+      server.use(http.post("*/api/integrations/:provider/callback", answer));
+      render(
+        <>
+          <SignIn />
+          <Toaster />
+        </>,
+      );
+      await press();
+      expect(await screen.findByText(title)).toBeDefined();
+      if (title === UNKNOWN)
+        expect(screen.queryByText(/Nothing changed/)).toBeNull();
+    },
+  );
+
+  it("says so in the panel of an MCP server", async () => {
+    popup.outcomes = [SIGNED_IN];
+    server.use(
+      http.post("*/api/mcp/oauth/callback", () => HttpResponse.error()),
+    );
+    openPanel("Linear");
+    await press();
+    expect(
+      await screen.findByText(
+        "We don't know whether Linear is connected now. The answer got lost. Look for it in your connections before you try again.",
+      ),
+    ).toBeDefined();
+  });
 });

@@ -2,6 +2,7 @@ import { toast as sonnerToast } from "sonner";
 
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { readErrorDetail } from "@/lib/error-detail";
+import { getErrorStatus } from "@/lib/mcp-errors";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
   OAUTH_ERROR_FLOW_CANCELED,
@@ -116,6 +117,21 @@ export function inOneLine({
   description,
 }: Pick<SignInFailure, "title" | "description">) {
   return `${title}. ${description}`;
+}
+
+/** Whether our server may have made the connection although its answer never
+ *  came: the network dropped, or what stands before the server gave up. */
+export function isAnswerLost(error: unknown) {
+  const status = getErrorStatus(error);
+  return status === null || [502, 503, 504].includes(status);
+}
+
+/** For that: nobody can say that nothing changed. */
+export function signInUnknown(service: string): SignInFailure {
+  return wentWrong(
+    `We don't know whether ${service} is connected now`,
+    "The answer got lost. Look for it in your connections before you try again.",
+  );
 }
 
 /** Says so as a message. */

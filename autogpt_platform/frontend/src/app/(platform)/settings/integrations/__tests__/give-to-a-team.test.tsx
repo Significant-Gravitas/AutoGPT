@@ -646,7 +646,7 @@ describe("Giving one's own connection to a team", () => {
     [
       "a sign-in to an MCP server",
       tools({}),
-      "Tools · signs in as you",
+      "Tools · a sign-in",
       "Grace and Lee will act as you at Tools",
       "Design can only remove it.",
     ],

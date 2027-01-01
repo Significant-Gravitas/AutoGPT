@@ -8,6 +8,9 @@ import { getErrorMessage } from "@/lib/mcp-errors";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
 import {
   clearSignInFailure,
+  inOneLine,
+  isAnswerLost,
+  signInUnknown,
   serverNameOf,
   showSignInFailure,
 } from "@/lib/sign-in-failure";
@@ -73,6 +76,7 @@ export function useMCPConnectPanel({
     setIsSubmitting(true);
     const release = hold();
     const signal = startRequest();
+    let isHandedOver = false;
     try {
       const credential = await connectMCPOAuth({
         serverURL: trimmedURL,
@@ -86,8 +90,12 @@ export function useMCPConnectPanel({
                 ]),
               ],
         signal,
-        beforeExchange: readyToMake,
+        beforeExchange: async () => {
+          await readyToMake();
+          isHandedOver = true;
+        },
       });
+      isHandedOver = false;
       signal.throwIfAborted();
       if (!credential || "reason" in credential) {
         const reason =
@@ -113,11 +121,11 @@ export function useMCPConnectPanel({
       onSuccess(credential);
     } catch (error) {
       if (signal.aborted) return;
-      showSignInFailure(
-        error,
-        serviceName ?? serverNameOf(trimmedURL),
-        setError,
-      );
+      const service = serviceName ?? serverNameOf(trimmedURL);
+      if (isHandedOver && isAnswerLost(error)) {
+        void invalidateConnectionQueries(queryClient);
+        setError(inOneLine(signInUnknown(service)));
+      } else showSignInFailure(error, service, setError);
     } finally {
       release();
       if (activeRequest.current?.signal === signal) {
