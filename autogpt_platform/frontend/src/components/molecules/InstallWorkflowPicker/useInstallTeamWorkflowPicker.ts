@@ -9,15 +9,22 @@ import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { isOn, readListingVersion, type WorkflowInstallData } from "./helpers";
+import { useStillSameOpening } from "./useStillSameOpening";
 
 interface Args {
   expert: TeamExpert;
+  isOpen: boolean;
   onClose: () => void;
 }
 
-export function useInstallTeamWorkflowPicker({ expert, onClose }: Args) {
+export function useInstallTeamWorkflowPicker({
+  expert,
+  isOpen,
+  onClose,
+}: Args) {
   const queryClient = useQueryClient();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const startAsking = useStillSameOpening(isOpen);
   const { mutateAsync: addWorkflow } = useAddTeamExpertWorkflow({
     request: getTenantRequestInit(expert.organization_id, null),
   });
@@ -27,6 +34,7 @@ export function useInstallTeamWorkflowPicker({ expert, onClose }: Args) {
     graphID: string,
     readData: () => Promise<WorkflowInstallData>,
   ) {
+    const isStillOpen = startAsking();
     setPendingKey(key);
     try {
       const isInstalled = isOn(expert.workflows, graphID);
@@ -44,7 +52,7 @@ export function useInstallTeamWorkflowPicker({ expert, onClose }: Args) {
           : `Installed on ${expert.name}`,
         variant: "success",
       });
-      onClose();
+      if (isStillOpen()) onClose();
     } catch (error: unknown) {
       toast({
         title: `Couldn't install on ${expert.name}`,

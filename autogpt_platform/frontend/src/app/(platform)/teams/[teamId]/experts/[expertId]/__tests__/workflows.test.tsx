@@ -368,6 +368,31 @@ describe("Adding a workflow to a team's expert", () => {
     expect(await within(picker).findByText("SEO report")).toBeDefined();
   });
 
+  it("leaves a picker alone that was opened after the one it was asked from", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.post(`${EXPERT_URL}/workflows`, async () => {
+        await held;
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    await openTab();
+    const first = await openPicker();
+    await userEvent.click(
+      await within(first).findByRole("button", { name: "Install SEO report" }),
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await openPicker();
+    answer();
+    expect(await screen.findByText("Installed on Maria")).toBeDefined();
+    expect(
+      screen.getByRole("dialog", { name: "Install a workflow on Maria" }),
+    ).toBeDefined();
+  });
+
   it("goes on from the page that failed", async () => {
     // The first page has nothing the expert can get, so the next is read.
     library = [
@@ -558,6 +583,40 @@ describe("Removing a workflow from a team's expert", () => {
     // It is gone, as asked, though not by this press.
     expect(screen.queryByText(/Couldn't remove/)).toBeNull();
     expect(screen.queryByText(/was removed/)).toBeNull();
+  });
+
+  it.each([
+    ["it is removed", 204],
+    ["somebody else was faster", 404],
+  ])("closes no question but its own: %s", async (_what, status) => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.delete(`${EXPERT_URL}/workflows/w-audit`, async () => {
+        await held;
+        expert = { ...expert, workflows: [BRIEF] };
+        return status === 204
+          ? new HttpResponse(null, { status })
+          : HttpResponse.json({ detail: "Gone" }, { status });
+      }),
+    );
+    const tab = await openTab();
+    const first = await askToRemove("Search audit");
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Remove" }),
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await askToRemove("Content brief");
+    answer();
+    // The list is read again after the answer, so it has come by then.
+    await waitFor(() => expect(tab.textContent).not.toContain("Search audit"));
+    expect(
+      screen.getByRole("dialog", {
+        name: "Remove “Content brief” from Maria?",
+      }),
+    ).toBeDefined();
   });
 });
 

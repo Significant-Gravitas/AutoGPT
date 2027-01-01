@@ -21,7 +21,7 @@ export function InstallTeamWorkflowPicker({
   onClose,
 }: Props) {
   const { pendingKey, installTeams, installFromListing } =
-    useInstallTeamWorkflowPicker({ expert, onClose });
+    useInstallTeamWorkflowPicker({ expert, isOpen, onClose });
 
   return (
     <Dialog

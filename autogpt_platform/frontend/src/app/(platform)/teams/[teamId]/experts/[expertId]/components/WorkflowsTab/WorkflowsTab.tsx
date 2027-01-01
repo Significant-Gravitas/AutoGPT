@@ -98,8 +98,12 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
         <RemoveWorkflowDialog
           expert={expert}
           teamName={teamName}
+          key={removing.id}
           workflow={removing}
-          onClose={() => setRemovingID(null)}
+          // An answer that comes late closes its own question only.
+          onClose={() =>
+            setRemovingID((id) => (id === removing.id ? null : id))
+          }
         />
       ) : null}
     </section>

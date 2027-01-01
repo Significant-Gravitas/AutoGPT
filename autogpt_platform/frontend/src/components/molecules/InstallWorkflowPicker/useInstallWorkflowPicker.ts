@@ -11,6 +11,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { isOn, readListingVersion, type WorkflowInstallData } from "./helpers";
+import { useStillSameOpening } from "./useStillSameOpening";
 
 interface Args {
   mode: "pick-expert" | "pick-workflow";
@@ -29,6 +30,8 @@ export function useInstallWorkflowPicker({
 }: Args) {
   const queryClient = useQueryClient();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+
+  const startAsking = useStillSameOpening(open);
 
   const expertsQuery = useListExperts({
     query: { select: (x) => x.data as Expert[], enabled: open },
@@ -89,6 +92,7 @@ export function useInstallWorkflowPicker({
       sayAlreadyInstalled(expert);
       return;
     }
+    const isStillOpen = startAsking();
     try {
       await installWorkflow({ expertId: expert.id, data });
       // Both: the picker is opened from the team list and from one expert's
@@ -100,7 +104,7 @@ export function useInstallWorkflowPicker({
         }),
       ]);
       toast({ title: `Installed on ${expert.name}`, variant: "success" });
-      onClose();
+      if (isStillOpen()) onClose();
     } catch {
       toast({
         title: `Couldn't install on ${expert.name}`,
