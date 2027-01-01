@@ -6,10 +6,10 @@ import type { SharedCredentialMeta } from "@/app/api/__generated__/models/shared
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
-import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { gapsIn } from "@/components/contextual/SharedConnections/google-parts";
 import {
   accountLine,
+  whatIsKept,
   whoUsesIt,
 } from "@/components/contextual/SharedConnections/helpers";
 import type { ConnectionOwner } from "@/components/contextual/SharedConnections/RemoveConnectionDialog";
@@ -18,10 +18,6 @@ import { useTeamConnections } from "@/components/contextual/SharedConnections/us
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { useTeamRights } from "../../../useTeamRights";
-import { NAMES } from "./helpers";
-
-// More than these are counted, not named.
-const NAMED = 3;
 
 interface Args {
   orgID: string;
@@ -91,18 +87,13 @@ export function useConnectionsColumn({
       : { kind: "organization", name: orgName, memberCount: orgSize };
   }
 
-  // "Stripe, and Acme's Slack".
   function keptWithout(connection: SharedCredentialMeta) {
-    const rest = ofTeam.filter(({ id }) => id !== connection.id);
-    const orgs = ofOrg.filter(({ id }) => id !== connection.id);
-    const count = rest.length + orgs.length;
-    if (count === 0) return null;
-    if (count > NAMED) return `The other ${count} connections`;
-    const own = NAMES.format(rest.map(serviceName));
-    const shared = orgs.length
-      ? `${orgName}'s ${NAMES.format(orgs.map(serviceName))}`
-      : "";
-    return [own, shared].filter(Boolean).join(", and ");
+    const others = ({ id }: SharedCredentialMeta) => id !== connection.id;
+    return whatIsKept({
+      own: ofTeam.filter(others),
+      shared: ofOrg.filter(others),
+      orgName,
+    });
   }
 
   return {

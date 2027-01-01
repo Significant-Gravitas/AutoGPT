@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
@@ -194,11 +195,16 @@ export function serveTeamExperts({
 
 /** The team's page, open on its experts. */
 export function renderExpertsTab(search = "?tab=experts") {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <NuqsTestingAdapter searchParams={search} hasMemory>
       <TeamPlacePage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
+  return queryClient;
 }
 
 /** Acme's plan stopped: nothing new can be connected. */

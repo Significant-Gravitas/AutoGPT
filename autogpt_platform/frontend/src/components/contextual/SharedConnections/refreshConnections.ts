@@ -3,9 +3,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { getGetV1ListSharedCredentialsQueryKey } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 
-// A team's experts, and what each of them and its routines may use.
+// A team's experts, each of them, and what it and its routines may use.
 const TEAM_EXPERTS =
-  /\/workspaces\/[^/]+\/experts(\/[^/]+\/(connections|routines))?$/;
+  /\/workspaces\/[^/]+\/experts(\/[^/]+(\/(connections|routines))?)?$/;
 
 /** Reads again whatever shows a team's or the organization's connections:
  *  their lists, the experts that use them, and the person's own list. */
