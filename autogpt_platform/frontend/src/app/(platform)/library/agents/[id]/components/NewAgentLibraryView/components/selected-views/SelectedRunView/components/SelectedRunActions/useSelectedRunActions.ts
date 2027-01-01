@@ -23,6 +23,7 @@ import {
   CredentialsActionsContext,
   CredentialsProvidersContext,
 } from "@/providers/agent-credentials/credentials-provider";
+import { useRunPlace } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { useContext, useEffect, useRef, useState } from "react";
 import { formatValidationError } from "../../../../modals/RunAgentModal/errorHelpers";
 import {
@@ -57,6 +58,7 @@ export function useSelectedRunActions({
   const { toast } = useToast();
   const allProviders = useContext(CredentialsProvidersContext);
   const credentialsActions = useContext(CredentialsActionsContext);
+  const place = useRunPlace();
   // The saved keys as they are now: a refusal can come back after they loaded,
   // to a Rerun pressed while they were still loading
   const latestProviders = useRef(allProviders);
@@ -223,6 +225,7 @@ export function useSelectedRunActions({
           source.organization_id ?? null,
           source.team_id ?? null,
         ),
+        place,
       );
     } finally {
       setIsConfirmingDeletedKeys(false);

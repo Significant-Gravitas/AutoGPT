@@ -12,6 +12,7 @@ import {
 import { useContext, useEffect, useRef, useState } from "react";
 import { getDeletedKeys, getSavedKeys } from "../../../shared/deleted-keys";
 import { useVersionAgent } from "../../../shared/useVersionAgent";
+import { useRunPlace } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { findDeletedKeys } from "./find-deleted-keys";
 import {
   checkKeysAgain,
@@ -76,8 +77,11 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
   // The check reads the schedule from here, so a refetch that leaves its keys
   // as they were doesn't start it again
   const latestSchedule = useRef(schedule);
+  const place = useRunPlace();
+  const latestPlace = useRef(place);
   useEffect(() => {
     latestSchedule.current = schedule;
+    latestPlace.current = place;
   });
   const keysFingerprint = getKeysFingerprint(schedule);
 
@@ -89,7 +93,7 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
     if (!keysAgent || !isOpen || isChecked || !allProviders) return;
     const checked = latestSchedule.current;
     let isLatest = true;
-    void findDeletedKeys(checked, allProviders).then(
+    void findDeletedKeys(checked, allProviders, latestPlace.current).then(
       ({ deletedKeys, unlistedKeys, keysUnread }) => {
         if (!isLatest) return;
         for (const key of unlistedKeys) {
