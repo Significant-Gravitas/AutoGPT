@@ -60,7 +60,10 @@ export function AgentSettingsModal({
             <span className="contents text-foreground-secondary">
               <Icon icon={Settings01Icon} size={18} />
             </span>
-            <Text variant="small">Workflow Settings</Text>
+            {/* A phone has no room for the words beside the breadcrumb. */}
+            <span className="max-md:hidden">
+              <Text variant="small">Workflow Settings</Text>
+            </span>
           </Button>
         </Dialog.Trigger>
       )}
