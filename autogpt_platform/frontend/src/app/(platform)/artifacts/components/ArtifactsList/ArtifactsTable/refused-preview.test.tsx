@@ -43,6 +43,7 @@ it("shows the plain icon on the card, and no error", async () => {
     }),
   );
   render(<FilePreviewCard file={PICTURE} />);
+  expect(screen.getByTestId("artifacts-preview-loading")).toBeDefined();
 
   await waitFor(() => expect(refused).toHaveBeenCalled());
   await waitFor(() =>

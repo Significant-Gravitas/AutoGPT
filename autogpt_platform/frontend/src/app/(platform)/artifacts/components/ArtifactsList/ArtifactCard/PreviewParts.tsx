@@ -83,7 +83,7 @@ export function Fallback({ file }: { file: WorkspaceFileItem }) {
 
 export function LoadingPlaceholder({ file }: { file: WorkspaceFileItem }) {
   return (
-    <div className="absolute inset-0">
+    <div className="absolute inset-0" data-testid="artifacts-preview-loading">
       <Fallback file={file} />
       <ProgressBar />
     </div>
