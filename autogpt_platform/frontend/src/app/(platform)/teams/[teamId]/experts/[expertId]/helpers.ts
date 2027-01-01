@@ -12,7 +12,7 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD, creditsToUsdLabel } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
-import { formatDay } from "./dates";
+import { formatDay } from "@/services/experts/reader-dates";
 
 interface ArrivalArgs {
   expert: Pick<
@@ -186,7 +186,7 @@ export function describeSpentTile(
   const { weekly } = budgets;
   const isReached = isLimitReached(spent, weekly);
   return {
-    // As the cover writes them.
+    // Like the cover above the tile, without ".00". The limits keep their cents.
     value: creditsToUsdLabel(spent),
     // It pauses the expert.
     isWarning: isReached,

@@ -4,23 +4,12 @@ import {
   toChainRow,
   type ChainRow,
 } from "@/app/(platform)/copilot/components/ToolChain/helpers";
+import { storedRowOf } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
 import { stripMarkdownForSpeech } from "@/app/(platform)/copilot/voice/stripMarkdownForSpeech";
 import type { ExpertsLabels } from "@/services/experts/experts-label";
 
 import type { Named } from "../../useReader";
 import type { Run, RunCount } from "../../useTeamRuns";
-
-/** One that never started. No field says so. This relies on how the server logs
- *  it: with a single entry, the end, whose time then stands for the start too
- *  (`runs_from_events` in the backend's `run_log.py`). Any other run ends later
- *  than it starts, also one whose chat was deleted since. */
-export function didNotRun({ status, started_at, ended_at }: Run) {
-  return (
-    status === "failed" &&
-    ended_at !== null &&
-    new Date(ended_at).getTime() === new Date(started_at).getTime()
-  );
-}
 
 /** Nothing to open and no reason: it may have run, with its chat deleted since. */
 function hasNoRecord(run: Run) {
@@ -28,7 +17,7 @@ function hasNoRecord(run: Run) {
     run.status === "failed" &&
     run.session_id === null &&
     !run.reason &&
-    !didNotRun(run)
+    run.started
   );
 }
 
@@ -41,7 +30,7 @@ export function describeRun(run: Run) {
   if (run.status === "succeeded") {
     return run.result ? toPlainText(run.result) : "Done.";
   }
-  if (didNotRun(run))
+  if (!run.started)
     return ["Didn't run.", run.reason].filter(Boolean).join(" ");
   if (hasNoRecord(run)) return "No record of this run.";
   return ["Failed.", run.reason].filter(Boolean).join(" ");
@@ -50,14 +39,14 @@ export function describeRun(run: Run) {
 /** On the Overview, where there is no second line. */
 export function nameRun(run: Run) {
   if (run.status !== "failed") return run.title;
-  if (didNotRun(run)) return `${run.title} · didn't run`;
+  if (!run.started) return `${run.title} · didn't run`;
   return `${run.title} · ${hasNoRecord(run) ? "no record" : "failed"}`;
 }
 
 /** Of a routine's latest run, `when` it was: "Last ran today at 9:00 AM". */
 export function sayLastRun(run: Run, when: string) {
   if (run.status === "running") return "Running now";
-  if (didNotRun(run)) return `Didn't run ${when}`;
+  if (!run.started) return `Didn't run ${when}`;
   return hasNoRecord(run) ? `No record of its run ${when}` : `Last ran ${when}`;
 }
 
@@ -87,18 +76,12 @@ export function sayUsage(who: Named | null) {
   return who === "you" ? "Ran on your usage." : `Ran on ${who.name}'s usage.`;
 }
 
-// As many characters of a result as its run has in the list.
-const RESULT_LENGTH = 2_000;
-
-function isResult(text: string, recorded: string) {
-  return [...recorded].length < RESULT_LENGTH
-    ? text === recorded
-    : text.startsWith(recorded);
-}
-
 interface ReadArgs {
   run: Run;
   messages: UIMessage[];
+  /** The sequence of the message that is the result. Null without one, and while
+   *  it isn't loaded. */
+  resultRow: number | null;
   /** The first messages are loaded too. */
   isFromStart: boolean;
   labels: ExpertsLabels;
@@ -107,18 +90,25 @@ interface ReadArgs {
 /** A run's messages as the page shows them: what it was told, what it did one
  *  line each, and its result: the message that the server recorded as such. A
  *  note from a workflow it ran may come after that. */
-export function readRun({ run, messages, isFromStart, labels }: ReadArgs) {
+export function readRun({
+  run,
+  messages,
+  resultRow,
+  isFromStart,
+  labels,
+}: ReadArgs) {
   const told = messages.find(({ role }) => role === "user");
   const parts = messages
     .filter(({ role }) => role === "assistant")
     .flatMap((message) => message.parts);
+  // In the list it may be cut off.
   const recorded = run.status === "succeeded" ? run.result : null;
-  const found = parts.findLastIndex(
-    (part) =>
-      recorded !== null &&
-      part.type === "text" &&
-      isResult(part.text, recorded),
-  );
+  const found =
+    recorded === null || resultRow === null
+      ? -1
+      : parts.findIndex(
+          (part) => part.type === "text" && storedRowOf(part) === resultRow,
+        );
   const whole = parts[found];
   return {
     instructions: isFromStart && told ? textOf(told) : null,
@@ -134,8 +124,23 @@ export function readRun({ run, messages, isFromStart, labels }: ReadArgs) {
   };
 }
 
+// A line that opens or closes a block of code.
+const FENCE = /^[ \t]*(?:`{3,}[^`\n]*|~{3,}.*)$/m;
+
+/** On one line, with code as it was written. What is nothing but marks stays as
+ *  it is. */
 function toPlainText(markdown: string) {
-  return stripMarkdownForSpeech(markdown).replace(/\s+/g, " ").trim();
+  const line = markdown
+    .split(FENCE)
+    .map((text, index) =>
+      index % 2 === 0 ? stripMarkdownForSpeech(text) : text,
+    )
+    .join(" ");
+  return toOneLine(line) || toOneLine(markdown);
+}
+
+function toOneLine(text: string) {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function sayText(text: string, index: number): ChainRow[] {

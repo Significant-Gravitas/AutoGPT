@@ -80,6 +80,7 @@ export const DateTimeInput = ({
   };
   const [timeValue, setTimeValue] = React.useState("");
   const timeInputId = React.useId();
+  const errorId = React.useId();
 
   // Update time value when selected date changes
   React.useEffect(() => {
@@ -201,7 +202,11 @@ export const DateTimeInput = ({
             id={id}
             aria-label={ariaLabel ?? (hideLabel && label ? label : undefined)}
             aria-labelledby={ariaLabelledBy}
-            aria-describedby={ariaDescribedBy}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={
+              [ariaDescribedBy, error && errorId].filter(Boolean).join(" ") ||
+              undefined
+            }
           >
             <Icon
               aria-hidden
@@ -262,6 +267,7 @@ export const DateTimeInput = ({
       </Popover>
       {error && (
         <span
+          id={errorId}
           className={cn(
             "absolute top-full left-0 mt-1 transition-opacity duration-200",
             error ? "opacity-100" : "opacity-0",

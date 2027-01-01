@@ -1,4 +1,7 @@
 "use client";
+
+import { useState } from "react";
+
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -8,6 +11,7 @@ import { OAuthServerField } from "@/components/contextual/OAuthServerField/OAuth
 
 import { useConnectLabel, useConnectOwner } from "../../owner/ConnectOwner";
 import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
+import { FailureLine } from "./FailureLine";
 import { useOAuthConnect } from "./useOAuthConnect";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -31,9 +35,11 @@ export function OAuthConnectButton({
   termsNotice,
   onSuccess,
 }: Props) {
+  const [failure, setFailure] = useState<string | null>(null);
   const { connect, isPending, server } = useOAuthConnect({
     provider,
     onSuccess,
+    sayInPage: setFailure,
   });
   const label = useConnectLabel(
     "Sign in",
@@ -54,6 +60,7 @@ export function OAuthConnectButton({
         finish connecting.
       </Text>
       <OAuthServerField server={server} />
+      <FailureLine line={failure} />
       <ConnectOwnerField isSignIn provider={provider} />
       <Button
         type="button"
