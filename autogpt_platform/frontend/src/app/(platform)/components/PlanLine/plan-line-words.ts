@@ -6,6 +6,8 @@ import {
 // Where the line stands, which decides what it says of an ended plan.
 export type PlanLinePlace =
   | "page"
+  // Files, where adding is all that is off.
+  | "files"
   | "run"
   | "schedule"
   | "chat"
@@ -19,12 +21,12 @@ export type PlanLinePlace =
 // Connect and under the switches it says nothing of chats, and in a chat that is
 // off it is known.
 export function dependsOnConnection(place: PlanLinePlace) {
-  return !["connect", "get", "switches", "chat"].includes(place);
+  return !["connect", "get", "switches", "chat", "files"].includes(place);
 }
 
 // The page's own line, and not one under a control.
 export function speaksForThePage(place: PlanLinePlace) {
-  return place === "page" || place === "chat";
+  return ["page", "files", "chat"].includes(place);
 }
 
 interface Args {
@@ -45,6 +47,11 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
   if (place === "switches")
     return `${stopped}, so nothing new can be turned on until ${WHEN_BACK[plan.state]}. Turning one off still works.`;
 
+  if (place === "files" && plan.state === "none")
+    return `${stopped}. Files can be added when it has one.`;
+  if (place === "files" && plan.state === "canceled")
+    return `${stopped}. Files can be added again with a new plan.`;
+
   const what = areChatsOff ? "Chats and workflows" : "Workflows";
   if (plan.state === "none")
     return `${stopped}. ${what} start when it has one.`;
@@ -53,6 +60,7 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
 
   switch (place) {
     case "page":
+    case "files":
       return `${stopped}. It's read-only for now, and everything is saved.`;
     case "run":
       return `${stopped}. Runs start again when it's renewed.`;

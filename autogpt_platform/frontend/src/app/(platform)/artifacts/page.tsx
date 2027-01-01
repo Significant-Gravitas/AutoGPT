@@ -134,7 +134,7 @@ export default function ArtifactsPage() {
           />
         </motion.div>
       </div>
-      <PlanLine />
+      <PlanLine place="files" />
       {team ? (
         <div className="flex flex-wrap items-center gap-3">
           <Text variant="body" weight="medium">
