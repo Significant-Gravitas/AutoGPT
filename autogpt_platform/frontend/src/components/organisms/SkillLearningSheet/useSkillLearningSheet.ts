@@ -10,6 +10,7 @@ import {
 import { useGetSkillLearningDetail } from "@/services/skill-learning/scoped-queries";
 import { getListCopilotSkillsQueryKey } from "@/app/api/__generated__/endpoints/skills/skills";
 import { DecisionRequestAction } from "@/app/api/__generated__/models/decisionRequestAction";
+import type { EditSkillRequest } from "@/app/api/__generated__/models/editSkillRequest";
 import { LearningActionResult } from "@/app/api/__generated__/models/learningActionResult";
 import { OutcomeReportRequestOutcome } from "@/app/api/__generated__/models/outcomeReportRequestOutcome";
 import { SkillPolicyRequest } from "@/app/api/__generated__/models/skillPolicyRequest";
@@ -31,6 +32,17 @@ interface Args {
   state: SkillReviewState;
   update: UpdateSkillReview;
   onChanged: () => void;
+}
+
+/** Whether the draft is still what was sent. The drawer can be closed and opened
+ *  again while it is being saved, and typed in. */
+function isSame(draft: SkillEditDraft, sent: EditSkillRequest) {
+  return (
+    draft.body === sent.body &&
+    draft.description === sent.description &&
+    draft.keepAutoImprove === sent.keep_auto_improve &&
+    JSON.stringify(draft.triggers) === JSON.stringify(sent.triggers)
+  );
 }
 
 const SETTLED_STATUSES = new Set(["applied", "recorded"]);
@@ -132,9 +144,12 @@ export function useSkillLearningSheet({
       onSuccess: (res, variables) => {
         const data = okData(res);
         if (data && report(data, "Decision recorded")) {
-          update((previous) => ({
-            decisions: { ...previous.decisions, [variables.versionId]: "" },
-          }));
+          const { edited_body: sent } = variables.data;
+          update(({ decisions }) =>
+            sent && decisions[variables.versionId] !== sent
+              ? {}
+              : { decisions: { ...decisions, [variables.versionId]: "" } },
+          );
         }
       },
       onError: fail("Could not record the decision"),
@@ -151,10 +166,14 @@ export function useSkillLearningSheet({
   });
   const edit = useEditLearnedSkill({
     mutation: {
-      onSuccess: (res) => {
+      onSuccess: (res, variables) => {
         const data = okData(res);
         if (data && report(data, "Edit applied")) {
-          update({ editor: null, selectedVersionId: null });
+          update(({ editor }) =>
+            editor && !isSame(editor, variables.data)
+              ? {}
+              : { editor: null, selectedVersionId: null },
+          );
         }
       },
       onError: fail("Edit blocked"),

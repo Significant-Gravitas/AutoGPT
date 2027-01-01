@@ -6,6 +6,7 @@ export const TEAM_EXPERT_TABS = [
   "routines",
   "runs",
   "workflows",
+  "connections",
   "limits",
 ] as const;
 export type TeamExpertTab = (typeof TEAM_EXPERT_TABS)[number];

@@ -68,15 +68,22 @@ export const useOAuthApps = () => {
     if (isFileTooLarge({ file, maxSizeMB: OAUTH_LOGO_MAX_SIZE_MB, toast }))
       return;
 
+    const scope = getActiveTenantScope();
     try {
       setUploadingAppId(appId);
-      await uploadOAuthAppLogoDirect(appId, file, getActiveTenantScope());
+      await uploadOAuthAppLogoDirect(appId, file, scope);
       toast({
         title: "Success",
         description: "Logo uploaded successfully",
       });
     } catch (error) {
-      if (toastIfPlanRequired(error, "Uploading a logo needs an active plan"))
+      if (
+        toastIfPlanRequired(
+          error,
+          "Uploading a logo needs an active plan",
+          scope.organizationId,
+        )
+      )
         return;
       console.error("Failed to upload logo:", error);
       const errorMessage =

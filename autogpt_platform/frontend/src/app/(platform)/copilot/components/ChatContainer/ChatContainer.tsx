@@ -63,6 +63,8 @@ import type { AutopilotMode } from "../../autopilotModeStore";
 import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSelector/AutopilotModeSelector";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatExtras } from "../../useChatExtras";
+import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
 import { useChatPlan } from "../../useChatPlan";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
@@ -377,6 +379,7 @@ export const ChatContainer = ({
     isReconnecting,
     isFinishProbing,
     sessionId,
+    organizationId: sessionOrganizationId,
     silenceTimeoutMs,
     onSend: guardedOnSend,
   });
@@ -400,14 +403,21 @@ export const ChatContainer = ({
   const downloadVoiceUtterance = useStableCallback(
     voice.downloadFailedUtterance,
   );
+  const { uploadOffReason, voiceOffReason } = useChatExtras(
+    sessionOrganizationId ?? null,
+  );
   const isVoiceModeDisabled =
     isInputDisabled || isSendLocked || voice.isStarting;
   const voiceMode = useMemo(
     () =>
       isVoiceModeEnabled
-        ? { onStart: toggleVoice, disabled: isVoiceModeDisabled }
+        ? {
+            onStart: toggleVoice,
+            disabled: isVoiceModeDisabled,
+            offReason: voiceOffReason,
+          }
         : undefined,
-    [isVoiceModeEnabled, toggleVoice, isVoiceModeDisabled],
+    [isVoiceModeEnabled, toggleVoice, isVoiceModeDisabled, voiceOffReason],
   );
   const voiceBar = useMemo(
     () =>
@@ -613,34 +623,36 @@ export const ChatContainer = ({
                       hideComputer={isLocalSession}
                     />
                   </div>
-                  <ChatMessagesContainer
-                    messages={messages}
-                    status={status}
-                    error={error}
-                    isLoading={isLoadingSession}
-                    isRestoringActiveSession={isRestoringActiveSession}
-                    isTurnSettling={!!isReconnecting || !!isFinishProbing}
-                    restoreStatusMessage={restoreStatusMessage}
-                    activeStreamStartedAt={activeStreamStartedAt}
-                    sessionID={sessionId}
-                    organizationId={sessionOrganizationId}
-                    teamId={sessionTeamId}
-                    hasPlanLine={hasPlanLine}
-                    sessionChatStatus={sessionChatStatus}
-                    sessionSentFrom={sessionSentFrom}
-                    hasMoreMessages={hasMoreMessages}
-                    isLoadingMore={isLoadingMore}
-                    onLoadMore={onLoadMore}
-                    onRetry={handleRetry}
-                    onResend={canResend ? onResendUnconfirmed : undefined}
-                    turnStats={turnStats}
-                    queuedMessages={queuedMessages}
-                    pendingSend={pendingSend}
-                    bottomContentPadding={usageCardHeight + composerTabInset}
-                    expertIdentity={expertIdentity}
-                    isResolvingExpertIdentity={isResolvingExpertIdentity}
-                    floatingControls={floatingControls}
-                  />
+                  <VoiceOffReasonContext value={voiceOffReason}>
+                    <ChatMessagesContainer
+                      messages={messages}
+                      status={status}
+                      error={error}
+                      isLoading={isLoadingSession}
+                      isRestoringActiveSession={isRestoringActiveSession}
+                      isTurnSettling={!!isReconnecting || !!isFinishProbing}
+                      restoreStatusMessage={restoreStatusMessage}
+                      activeStreamStartedAt={activeStreamStartedAt}
+                      sessionID={sessionId}
+                      organizationId={sessionOrganizationId}
+                      teamId={sessionTeamId}
+                      hasPlanLine={hasPlanLine}
+                      sessionChatStatus={sessionChatStatus}
+                      sessionSentFrom={sessionSentFrom}
+                      hasMoreMessages={hasMoreMessages}
+                      isLoadingMore={isLoadingMore}
+                      onLoadMore={onLoadMore}
+                      onRetry={handleRetry}
+                      onResend={canResend ? onResendUnconfirmed : undefined}
+                      turnStats={turnStats}
+                      queuedMessages={queuedMessages}
+                      pendingSend={pendingSend}
+                      bottomContentPadding={usageCardHeight + composerTabInset}
+                      expertIdentity={expertIdentity}
+                      isResolvingExpertIdentity={isResolvingExpertIdentity}
+                      floatingControls={floatingControls}
+                    />
+                  </VoiceOffReasonContext>
                   {isRoutineRun || archivedExpertIdentity ? (
                     <>
                       {hasComposerTab && (
@@ -760,6 +772,7 @@ export const ChatContainer = ({
                               modeSelector={modeSelector}
                               expertName={expertIdentity?.name ?? null}
                               assistantName={expertIdentity?.name ?? null}
+                              uploadOffReason={uploadOffReason}
                               voiceMode={voiceMode}
                               voiceBar={voiceBar}
                             />

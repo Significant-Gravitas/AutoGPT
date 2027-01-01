@@ -51,11 +51,13 @@ function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
     routine_id: "posts",
     title: "Posts check",
     status: "succeeded",
+    started: true,
     reason: null,
     started_at: started,
     ended_at: new Date(started.getTime() + 3 * 60_000),
     responsible_user_id: "nadia",
     result: RESULT,
+    result_message_id: `result-${id}`,
     session_id: `chat-${id}`,
     ...over,
   };
@@ -66,8 +68,10 @@ const MISSED = run("missed", {
   started_at: NOW,
   ended_at: NOW,
   status: "failed",
+  started: false,
   session_id: null,
   result: null,
+  result_message_id: null,
   reason: "The daily limit was used up.",
 });
 

@@ -11,18 +11,28 @@ import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getExpertSchedules, msUntilLimitReset } from "../helpers";
 import {
   useIsSoulWaiting,
   useReadSouls,
 } from "../components/SoulDrawer/useKeptSoul";
+import type { OpenSkill } from "./components/useExpertLearning";
 
 interface Args {
   expertId: string;
+  initialTab: string;
+  /** The skill, and its version, that the address names. */
+  requestedSkill: string | null;
+  requestedVersion: string | null;
 }
 
-export function useExpertDetailPage({ expertId }: Args) {
+export function useExpertDetailPage({
+  expertId,
+  initialTab,
+  requestedSkill,
+  requestedVersion,
+}: Args) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isPickerOpen, setIsPickerOpen] = useState(false);
@@ -54,6 +64,18 @@ export function useExpertDetailPage({ expertId }: Args) {
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
+  const [openSkill, setOpenSkill] = useState<OpenSkill | null>(null);
+  const [tab, setTab] = useState(initialTab);
+  // A deliberate navigation (chat chip, history link) names a new record;
+  // follow it instead of keeping the previously opened one. Its drawer is part of
+  // the Skills tab.
+  useEffect(() => {
+    if (!requestedSkill) return;
+    setIsSoulOpen(false);
+    setIsChatOpen(false);
+    setOpenSkill({ name: requestedSkill, versionId: requestedVersion });
+    setTab("skills");
+  }, [requestedSkill, requestedVersion]);
 
   const { mutate: resumeSchedules, isPending: isResuming } =
     useResumeExpertSchedules({
@@ -90,9 +112,11 @@ export function useExpertDetailPage({ expertId }: Args) {
     setIsFireOpen(false);
   }
 
+  // One drawer at a time: Soul, chat or a skill. An open Soul stays as it is.
   function openSoul() {
     if (isSoulOpen) return;
     setIsChatOpen(false);
+    setOpenSkill(null);
     setIsSoulOpen(true);
     setSoulDrawerKey((current) => current + 1);
   }
@@ -107,6 +131,7 @@ export function useExpertDetailPage({ expertId }: Args) {
       return;
     }
     setIsSoulOpen(false);
+    setOpenSkill(null);
     setIsChatOpen(true);
     setChatSeed(null);
     setChatDrawerKey((current) => current + 1);
@@ -114,6 +139,7 @@ export function useExpertDetailPage({ expertId }: Args) {
 
   function openChatWithPrompt(prompt: string) {
     setIsSoulOpen(false);
+    setOpenSkill(null);
     setIsChatOpen(true);
     setChatSeed(prompt);
     setChatDrawerKey((current) => current + 1);
@@ -121,6 +147,12 @@ export function useExpertDetailPage({ expertId }: Args) {
 
   function closeChat() {
     setIsChatOpen(false);
+  }
+
+  function openSkillDrawer(skill: OpenSkill) {
+    setIsSoulOpen(false);
+    setIsChatOpen(false);
+    setOpenSkill(skill);
   }
 
   return {
@@ -157,5 +189,10 @@ export function useExpertDetailPage({ expertId }: Args) {
     toggleChat,
     openChatWithPrompt,
     closeChat,
+    tab,
+    setTab,
+    openSkill,
+    openSkillDrawer,
+    closeSkill: () => setOpenSkill(null),
   };
 }

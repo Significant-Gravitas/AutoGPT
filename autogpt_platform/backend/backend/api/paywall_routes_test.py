@@ -25,8 +25,8 @@ from backend.data.entitlement import (
 
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
-# ChatGPT connection needs Max via enforce_codex_access_http), or a search
-# with a query to embed.
+# ChatGPT connection needs Max via enforce_codex_access_http), a search with a
+# query to embed, or a skill's proposed change that is applied, not declined.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
@@ -36,6 +36,7 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+    "POST /api/skill-learning/skills/{name}/decisions/{version_id}",
 }
 
 # These act on a chat, expert, scheduled chat or webhook they find by id, and
@@ -163,6 +164,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{run_id}",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
@@ -525,12 +527,17 @@ CLOSED_SAMPLES = [
     "POST /api/review/action",
     "GET /api/search/global?q=weekly report",
     "POST /api/skill-learning/run",
+    "POST /api/skill-learning/skills/digest/decisions/v-1",
     "POST /api/skills",
     "POST /api/store/skills/submissions",
     "POST /api/store/submissions/media",
     "POST /api/workspace/files/upload",
     "GET /api/workspace/files/f-1/preview",
 ]
+# What one is sent when its handler checks, which reads the body first.
+SAMPLE_BODIES = {
+    "POST /api/skill-learning/skills/digest/decisions/v-1": {"action": "apply"},
+}
 
 
 def test_every_route_checks_the_paywall_or_is_listed_open():
@@ -609,7 +616,9 @@ def test_an_account_without_a_plan_gets_402_from_a_closed_route(
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     try:
         method, path = call.split(" ", 1)
-        response = fastapi.testclient.TestClient(app).request(method, path)
+        response = fastapi.testclient.TestClient(app).request(
+            method, path, json=SAMPLE_BODIES.get(call)
+        )
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous)

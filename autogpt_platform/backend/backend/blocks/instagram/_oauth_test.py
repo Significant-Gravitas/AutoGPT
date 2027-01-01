@@ -15,6 +15,7 @@ from backend.blocks.instagram._fake_instagram_test import (
     refusal,
 )
 from backend.blocks.instagram._oauth import SCOPES, InstagramOAuthHandler
+from backend.integrations.oauth.base import SignInAdvice
 from backend.integrations.oauth.refresh_failure import (
     OAuthTokenRequestError,
     describe_refresh_failure,
@@ -133,7 +134,7 @@ async def test_the_same_accounts_are_one_connection_in_any_order(
 async def test_sharing_no_account_says_what_to_do(handler: InstagramOAuthHandler):
     with fake_instagram() as instagram:
         _signs_in(instagram, accounts=[])
-        with pytest.raises(InstagramError, match="No Instagram account was shared"):
+        with pytest.raises(SignInAdvice, match="No Instagram account was shared"):
             await handler.exchange_code_for_tokens("code", [], None)
 
 

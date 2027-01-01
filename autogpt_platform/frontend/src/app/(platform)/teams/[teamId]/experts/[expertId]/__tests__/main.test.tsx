@@ -273,6 +273,7 @@ describe("A team's expert's page", () => {
       "Routines",
       "Runs",
       "Workflows",
+      "Connections",
       "Limits",
     ]);
   });

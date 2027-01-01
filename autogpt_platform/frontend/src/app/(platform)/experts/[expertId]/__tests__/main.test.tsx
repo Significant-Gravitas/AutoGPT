@@ -1341,6 +1341,7 @@ describe("ExpertDetailPage", () => {
           graph_id: "graph-private",
           name: "My Private Agent",
           description: null,
+          already_there: null,
         };
       }),
     );
@@ -1478,7 +1479,7 @@ describe("ExpertDetailPage", () => {
       ),
       getInstallExpertWorkflowMockHandler(() => {
         hasAsked = true;
-        return held;
+        return { ...held, already_there: "this_version" as const };
       }),
     );
     render(

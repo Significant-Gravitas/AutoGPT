@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 import jwt
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from backend.integrations.oauth.base import parse_granted_scopes
+from backend.integrations.oauth.base import SignInAdvice, parse_granted_scopes
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, SecretStr
 from backend.util.request import HTTPServerError, Response
 
@@ -242,22 +242,19 @@ async def _connected_organisation(access_token: str) -> XeroConnection:
     if len(organisations) == 1:
         return organisations[0]
     if this_sign_in:
-        raise XeroError(
+        raise SignInAdvice(
             "Xero connected several organisations at once. Connect Xero again and "
-            "pick one organisation; each organisation is its own connection here.",
-            400,
+            "pick one organisation; each organisation is its own connection here."
         )
     if organisations:
-        raise XeroError(
+        raise SignInAdvice(
             "Xero did not say which of your connected organisations this sign-in "
             "was for. In Xero, disconnect this app from that organisation "
-            "(Settings, Connected apps), then connect it again here.",
-            400,
+            "(Settings, Connected apps), then connect it again here."
         )
-    raise XeroError(
+    raise SignInAdvice(
         "Xero did not say which organisation was connected. Connect Xero again "
-        "and pick one organisation.",
-        400,
+        "and pick one organisation."
     )
 
 

@@ -11,6 +11,7 @@ import {
   getGetHomeDashboardResponseMock200,
 } from "@/app/api/__generated__/endpoints/home/home.msw";
 import {
+  getDecideSkillLearningProposalMockHandler200,
   getEditLearnedSkillMockHandler200,
   getUpdateSkillLearningPolicyMockHandler200,
   getGetSkillLearningDetailMockHandler200,
@@ -23,6 +24,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { SkillLearningDetail } from "@/app/api/__generated__/models/skillLearningDetail";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import {
   render,
   screen,
@@ -49,7 +51,7 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   };
 });
 
-const searchParams = new URLSearchParams();
+let searchParams = new URLSearchParams();
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: vi.fn(),
@@ -173,6 +175,7 @@ const detail: SkillLearningDetail = {
 };
 
 beforeEach(() => {
+  forgetKeptSouls();
   searchParams.delete("tab");
   searchParams.delete("skill");
   searchParams.delete("version");
@@ -324,6 +327,241 @@ describe("Expert skills — learning", () => {
     expect(within(panel).getAllByText("Ready to use").length).toBeGreaterThan(
       0,
     );
+  });
+
+  test("a link to a skill in the expert's own chat shows the skill from any tab", async () => {
+    searchParams.set("tab", "workflows");
+    const { rerender } = render(<ExpertDetailPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Chat" }));
+    await screen.findByRole("complementary", { name: "Chat with Alex" });
+
+    // The page stays; only its address changes.
+    searchParams = new URLSearchParams("tab=skills&skill=csv-import-checks");
+    rerender(<ExpertDetailPage />);
+
+    await screen.findByRole("complementary", { name: "csv-import-checks" });
+    expect(
+      screen.getByRole("tab", { name: "Skills" }).getAttribute("data-state"),
+    ).toBe("active");
+    await waitFor(() =>
+      expect(screen.getAllByRole("complementary")).toHaveLength(1),
+    );
+  });
+
+  test.each([
+    ["Edit Soul", "Alex's Soul", "ver-2"],
+    ["Chat", "Chat with Alex", "ver-2"],
+    ["Edit Soul", "Alex's Soul", null],
+  ])(
+    "%s closes a skill, whose draft is still there on coming back, and the other way round (%s, opened at %s)",
+    async (button, drawer, versionId) => {
+      searchParams.set("tab", "skills");
+      searchParams.set("skill", "csv-import-checks");
+      if (versionId) searchParams.set("version", versionId);
+      render(<ExpertDetailPage />);
+      const findSkill = async () =>
+        within(
+          await screen.findByRole("complementary", {
+            name: "csv-import-checks",
+          }),
+        );
+      const skill = await findSkill();
+      await userEvent.click(
+        await skill.findByRole("button", { name: "Edit skill" }),
+      );
+      const body = skill.getByLabelText("Procedure (Markdown)");
+      await userEvent.clear(body);
+      await userEvent.type(body, "My draft");
+
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      await screen.findByRole("complementary", { name: drawer });
+      await waitFor(() =>
+        expect(screen.getAllByRole("complementary")).toHaveLength(1),
+      );
+
+      await userEvent.click(
+        screen.getByRole("button", {
+          name: "Learning details for csv-import-checks",
+        }),
+      );
+      expect(
+        (await findSkill()).getByLabelText("Procedure (Markdown)"),
+      ).toHaveProperty("value", "My draft");
+      await waitFor(() =>
+        expect(screen.getAllByRole("complementary")).toHaveLength(1),
+      );
+    },
+  );
+
+  test.each([
+    ["clears what was saved", "", null],
+    ["keeps what was typed since", " and more", "My edit and more"],
+  ])(
+    "a save that ends after the drawer was closed and opened again %s",
+    async (_, typedSince, left) => {
+      let finishSaving = () => {};
+      const saving = new Promise<void>((resolve) => (finishSaving = resolve));
+      server.use(
+        getEditLearnedSkillMockHandler200(async () => {
+          await saving;
+          return {
+            status: "applied",
+            status_label: "Applied",
+            reason: "",
+            version: null,
+            pattern_class: null,
+            blocked_step: null,
+          };
+        }),
+      );
+      searchParams.set("tab", "skills");
+      searchParams.set("skill", "csv-import-checks");
+      render(
+        <>
+          <ExpertDetailPage />
+          <Toaster />
+        </>,
+      );
+      const findSkill = async () =>
+        within(
+          await screen.findByRole("complementary", {
+            name: "csv-import-checks",
+          }),
+        );
+      const skill = await findSkill();
+      await userEvent.click(
+        await skill.findByRole("button", { name: "Edit skill" }),
+      );
+      const body = skill.getByLabelText("Procedure (Markdown)");
+      await userEvent.clear(body);
+      await userEvent.type(body, "My edit");
+      await userEvent.click(skill.getByRole("button", { name: "Save edit" }));
+
+      await userEvent.click(screen.getByRole("button", { name: "Edit Soul" }));
+      await screen.findByRole("complementary", { name: "Alex's Soul" });
+      await userEvent.click(
+        screen.getByRole("button", {
+          name: "Learning details for csv-import-checks",
+        }),
+      );
+      const again = await findSkill();
+      const draft = await again.findByLabelText("Procedure (Markdown)");
+      expect(draft).toHaveProperty("value", "My edit");
+      if (typedSince) await userEvent.type(draft, typedSince);
+
+      finishSaving();
+      await screen.findByText("Edit applied");
+      if (left === null) {
+        await waitFor(() =>
+          expect(again.queryByLabelText("Procedure (Markdown)")).toBeNull(),
+        );
+      } else {
+        expect(again.getByLabelText("Procedure (Markdown)")).toHaveProperty(
+          "value",
+          left,
+        );
+      }
+    },
+  );
+
+  test("a decision that ends after the drawer was opened again keeps what was typed since", async () => {
+    let finish = () => {};
+    const deciding = new Promise<void>((resolve) => (finish = resolve));
+    const open = version({
+      id: "ver-9",
+      version: 9,
+      state: "needs_decision",
+      state_label: "Needs your decision",
+    });
+    server.use(
+      getGetSkillLearningDetailMockHandler200({
+        ...detail,
+        open_decision: open,
+        versions: [open, v2, v1],
+      }),
+      getDecideSkillLearningProposalMockHandler200(async () => {
+        await deciding;
+        return {
+          status: "applied",
+          status_label: "Applied",
+          reason: "",
+          version: null,
+          pattern_class: null,
+          blocked_step: null,
+        };
+      }),
+    );
+    searchParams.set("tab", "skills");
+    searchParams.set("skill", "csv-import-checks");
+    render(
+      <>
+        <ExpertDetailPage />
+        <Toaster />
+      </>,
+    );
+    const findSkill = async () =>
+      within(
+        await screen.findByRole("complementary", { name: "csv-import-checks" }),
+      );
+    const skill = await findSkill();
+    await userEvent.type(
+      await skill.findByLabelText(/^Edited alternative/),
+      "Mine",
+    );
+    await userEvent.click(
+      skill.getByRole("button", { name: "Apply edited alternative" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Edit Soul" }));
+    await screen.findByRole("complementary", { name: "Alex's Soul" });
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Learning details for csv-import-checks",
+      }),
+    );
+    const again = await findSkill();
+    await userEvent.type(
+      await again.findByLabelText(/^Edited alternative/),
+      " and more",
+    );
+
+    finish();
+    await screen.findByText("Decision recorded");
+    expect(again.getByLabelText(/^Edited alternative/)).toHaveProperty(
+      "value",
+      "Mine and more",
+    );
+  });
+
+  test("the Soul's unsaved text waits when a skill takes its place", async () => {
+    searchParams.set("tab", "skills");
+    render(<ExpertDetailPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    const findIdentity = () =>
+      screen.findByRole("textbox", { name: "Identity and personality" });
+    await userEvent.clear(await findIdentity());
+    await userEvent.type(await findIdentity(), "Crisp.");
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Learning details for csv-import-checks",
+      }),
+    );
+    await screen.findByRole("complementary", { name: "csv-import-checks" });
+    await waitFor(() =>
+      expect(screen.getAllByRole("complementary")).toHaveLength(1),
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Edit Soul. Your changes aren't saved yet.",
+      }),
+    );
+    expect(await findIdentity()).toHaveProperty("value", "Crisp.");
+    expect(
+      screen.getByText("Your changes are still here. They aren't saved yet."),
+    ).toBeDefined();
   });
 
   test("keeps the edit draft when the server answers 200 with a domain rejection", async () => {

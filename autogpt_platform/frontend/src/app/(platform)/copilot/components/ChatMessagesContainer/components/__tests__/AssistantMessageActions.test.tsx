@@ -109,7 +109,11 @@ describe("AssistantMessageActions feedback", () => {
       }),
     );
     render(
-      <AssistantMessageActions message={reply()} sessionID={SESSION_ID} />,
+      <AssistantMessageActions
+        message={reply()}
+        sessionID={SESSION_ID}
+        organizationID={null}
+      />,
     );
 
     fireEvent.click(upvoteButton());
@@ -133,7 +137,11 @@ describe("AssistantMessageActions feedback", () => {
   test("shows an error and resets the buttons when the rating is not saved", async () => {
     failRequests();
     render(
-      <AssistantMessageActions message={reply()} sessionID={SESSION_ID} />,
+      <AssistantMessageActions
+        message={reply()}
+        sessionID={SESSION_ID}
+        organizationID={null}
+      />,
     );
 
     fireEvent.click(upvoteButton());
@@ -160,7 +168,11 @@ describe("AssistantMessageActions feedback", () => {
   test("sends the thumbs-down comment and thanks the user once saved", async () => {
     const bodies = captureRequests();
     render(
-      <AssistantMessageActions message={reply()} sessionID={SESSION_ID} />,
+      <AssistantMessageActions
+        message={reply()}
+        sessionID={SESSION_ID}
+        organizationID={null}
+      />,
     );
 
     fireEvent.click(downvoteButton());
@@ -191,6 +203,7 @@ describe("AssistantMessageActions feedback", () => {
       <AssistantMessageActions
         message={reply("b7e3c1d2-streamed-reply")}
         sessionID={SESSION_ID}
+        organizationID={null}
       />,
     );
 
@@ -224,6 +237,7 @@ describe("AssistantMessageActions feedback", () => {
       <AssistantMessageActions
         message={reply(`${SESSION_ID}-seq-5`)}
         sessionID={SESSION_ID}
+        organizationID={null}
         savedMessageId={null}
       />,
     );
@@ -241,6 +255,7 @@ describe("AssistantMessageActions feedback", () => {
       <AssistantMessageActions
         message={reply("turn:turn-1")}
         sessionID={SESSION_ID}
+        organizationID={null}
         savedMessageId={`${SESSION_ID}-seq-12`}
       />,
     );
@@ -266,6 +281,7 @@ describe("AssistantMessageActions feedback", () => {
       <AssistantMessageActions
         message={reply()}
         sessionID={SESSION_ID}
+        organizationID={null}
         savedMessageId={`${SESSION_ID}-seq-9`}
       />,
     );
@@ -279,7 +295,11 @@ describe("AssistantMessageActions feedback", () => {
   test("copying a saved reply records a copy without thanking the user", async () => {
     const bodies = captureRequests();
     render(
-      <AssistantMessageActions message={reply()} sessionID={SESSION_ID} />,
+      <AssistantMessageActions
+        message={reply()}
+        sessionID={SESSION_ID}
+        organizationID={null}
+      />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
