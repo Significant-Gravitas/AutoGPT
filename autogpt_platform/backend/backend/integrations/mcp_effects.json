@@ -6387,8 +6387,7 @@
       "vehicle_realtime_api"
     ],
     "external": [
-      "create_job",
-      "login"
+      "create_job"
     ]
   },
   "mcp_msg91": {

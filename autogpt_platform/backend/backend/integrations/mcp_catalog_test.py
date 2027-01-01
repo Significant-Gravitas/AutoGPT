@@ -1354,6 +1354,33 @@ set_number_properties start_typing stop_call stop_typing update_message update_p
 update_webhook wait_for_event
 """.split()
 
+# From https://www.cashfree.com/docs/tools-ai/mcp-server, the hosted server's list,
+# on 2027-01-01. Its write tools create live orders, payment links and offers.
+CASHFREE_PUBLISHED_TOOLS = """
+cancel_payment_link create_offer create_order create_payment_link download_report
+fetch_payment_link_details generate_recon_report generate_summary_report
+get_business_performance_trends get_customer_insights get_eligible_payment_methods
+get_instant_settlement_rates get_merchant_free_trial_credits get_merchant_pg_config
+get_next_settlement_date get_on_demand_charges get_on_demand_daily_limit
+get_on_demand_eligible_funds get_on_demand_settlement_activation_status get_order
+get_order_extended get_orders_for_a_payment_link get_payment_by_id get_payment_modes
+get_payment_performance get_payments_for_an_order get_refund get_report_status
+get_settlement_recon_routes get_settlement_summary get_standard_settlement_details
+get_transaction_details get_unsettled_amount get_vendor_settlement_details
+list_reports report_feedback search_disputes search_offers
+search_on_demand_settlements search_orders search_payment_links search_product_docs
+search_refunds search_standard_settlements search_transactions
+search_vendor_settlements
+""".split()
+
+# From https://apidocs.shiprocket.in/guides/mcp/, the hosted connector's list, on
+# 2027-01-01. Assigning a courier charges the seller's wallet.
+SHIPROCKET_PUBLISHED_TOOLS = """
+cancel_order create_order generate_shipment_label list_pickup_addresses order_detail
+order_exchange order_list order_track return_order schedule_pickup ship_order
+shipping_rate_calculator
+""".split()
+
 
 @pytest.mark.parametrize(
     "name, published",
@@ -1369,6 +1396,8 @@ update_webhook wait_for_event
         ("mcp_ignition", IGNITION_PUBLISHED_TOOLS),
         ("mcp_activecampaign", ACTIVECAMPAIGN_PUBLISHED_TOOLS),
         ("mcp_albi", ALBI_PUBLISHED_TOOLS),
+        ("mcp_cashfree", CASHFREE_PUBLISHED_TOOLS),
+        ("mcp_shiprocket", SHIPROCKET_PUBLISHED_TOOLS),
     ],
 )
 def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, published):
