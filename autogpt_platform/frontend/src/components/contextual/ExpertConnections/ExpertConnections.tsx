@@ -78,6 +78,8 @@ export function ExpertConnections({
   });
   const { ofTeam, ofOrg, missing, canConnect } = choice;
   const { offReason, stoppedPlan } = useOrgWork(orgID);
+  // In line with the headings of the page's other tabs.
+  const inset = isOnPage ? "px-1.5" : undefined;
   // The groups that are shown whole, by name.
   const [whole, setWhole] = useState<string[]>([]);
   // The ones whose switch was pressed: they stay where they are.
@@ -102,7 +104,11 @@ export function ExpertConnections({
 
   return (
     <div className="flex flex-col gap-5">
-      <Text variant="body" tone="secondary">
+      <Text
+        variant={isOnPage ? "small" : "body"}
+        tone={isOnPage ? "muted" : "secondary"}
+        className={inset}
+      >
         {expert.name} works with {inSentence}&apos;s and {orgName}&apos;s
         connections, never with {canChoose ? "anyone's own" : "yours"}.
       </Text>
@@ -175,7 +181,13 @@ export function ExpertConnections({
           ) : null}
           {groups.map(({ name, connections }) => (
             <section key={name} aria-label={name}>
-              <Text as="h3" variant="small" weight="medium" tone="secondary">
+              <Text
+                as="h3"
+                variant="small"
+                weight="medium"
+                tone="secondary"
+                className={inset}
+              >
                 {name}
               </Text>
               <ul
@@ -242,7 +254,7 @@ export function ExpertConnections({
                   variant="link-quiet"
                   size="inline"
                   tone="secondary"
-                  className="mt-2"
+                  className={cn("mt-2", inset)}
                   onClick={() => setWhole((names) => [...names, name])}
                 >
                   Show all {connections.length}
@@ -251,7 +263,7 @@ export function ExpertConnections({
             </section>
           ))}
           {canChoose && groups.length > 0 ? (
-            <Text variant="small" tone="muted">
+            <Text variant="small" tone="muted" className={inset}>
               Turning one off changes {expert.name} only
               {choice.mayHaveRoutines ? ", routines included" : ""}.{" "}
               {ofTeam.length > 0 ? startOfSentence : orgName} keeps the

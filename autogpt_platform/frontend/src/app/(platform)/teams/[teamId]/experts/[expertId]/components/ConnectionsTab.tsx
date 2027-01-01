@@ -15,7 +15,13 @@ export function ConnectionsTab({ expert, team, orgName, canManage }: Props) {
   const title = `What ${expert.name} can use`;
   return (
     <section aria-label={title} className="flex max-w-[46rem] flex-col gap-1">
-      <Text as="h2" variant="body-md" weight="medium" tone="primary">
+      <Text
+        as="h2"
+        variant="body-md"
+        weight="medium"
+        tone="primary"
+        className="px-1.5"
+      >
         {title}
       </Text>
       <ExpertConnections
