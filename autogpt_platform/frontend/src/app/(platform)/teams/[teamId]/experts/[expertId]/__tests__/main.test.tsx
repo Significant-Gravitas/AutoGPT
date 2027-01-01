@@ -750,9 +750,9 @@ describe("A team's expert's page", () => {
   });
 
   it.each([
-    ["some of it", 640, 2000, "$6.40Of a weekly budget of $20.00"],
-    ["nothing yet", 0, 2000, "$0.00Of a weekly budget of $20.00"],
-    ["all of it", 2000, 2000, "$20.00The whole weekly budget"],
+    ["some of it", 640, 2000, "$6.40Of a weekly budget of $20"],
+    ["nothing yet", 0, 2000, "$0Of a weekly budget of $20"],
+    ["all of it", 2000, 2000, "$20The whole weekly budget"],
     ["more than it", 2130, 2000, "$21.30The whole weekly budget"],
     ["some, without a budget", 640, null, "$6.40No weekly budget"],
     ["what can't be read", null, 2000, "—Couldn't load"],
