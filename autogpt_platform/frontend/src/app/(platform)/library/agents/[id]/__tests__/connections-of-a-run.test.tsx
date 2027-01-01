@@ -93,7 +93,8 @@ function field(provider: string, type: string, scopes?: string[]) {
 interface Workflow {
   needs: Record<string, ReturnType<typeof field>>;
   mine?: unknown[];
-  shared?: SharedCredentialMeta[];
+  // Null: it can't be read.
+  shared?: SharedCredentialMeta[] | null;
   isTrigger?: boolean;
 }
 
@@ -157,7 +158,9 @@ async function openRunForm({
     ),
     http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
     http.get("*/api/integrations/shared-credentials", () =>
-      HttpResponse.json(shared),
+      shared
+        ? HttpResponse.json(shared)
+        : HttpResponse.json({ detail: "Down" }, { status: 400 }),
     ),
     getGetV1ListGraphExecutionsMockHandler({
       executions: [],
@@ -352,6 +355,28 @@ describe("Whose connection a run uses", () => {
       await within(await screen.findByRole("menu")).findByText(
         "Design's Google is connected without Gmail.",
       ),
+    ).toBeDefined();
+  });
+
+  it("doesn't call it missing where the team's couldn't be read", async () => {
+    await openRunForm({
+      needs: {
+        webflow: field("webflow", "api_key"),
+        google: field("google", "oauth2"),
+      },
+      mine: [MY_GOOGLE],
+      shared: null,
+    });
+    const unread = "Couldn't load Design's connections.";
+    const webflow = within(
+      await screen.findByRole("region", { name: "Webflow" }),
+    );
+    expect(await webflow.findByText(unread)).toBeDefined();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Google: Yours/ }),
+    );
+    expect(
+      await within(await screen.findByRole("menu")).findByText(unread),
     ).toBeDefined();
   });
 

@@ -8,7 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { MissingService } from "@/components/contextual/ExpertConnections/MissingService";
 
-import type { RunPlace } from "./helpers";
+import { couldNotLoad, type RunPlace } from "./helpers";
 import { useWhoConnects } from "./useWhoConnects";
 
 interface Props {
@@ -45,17 +45,18 @@ export function MissingConnection({
     ? `can connect another ${serviceName} account that allows everything.`
     : "can.";
 
+  const sentence = place.isUnread
+    ? couldNotLoad(place)
+    : [short ?? `${owner} hasn't connected it.`, who && `${who} ${can}`]
+        .filter(Boolean)
+        .join(" ");
+
   return (
     <MissingService
       provider={provider}
       mark={isOptional ? "Optional" : "Missing"}
       isNeeded={!isOptional}
-      sentence={[
-        short ?? `${owner} hasn't connected it.`,
-        who && `${who} ${can}`,
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      sentence={sentence}
     >
       <div className="flex flex-col items-start gap-1.5">
         <Button

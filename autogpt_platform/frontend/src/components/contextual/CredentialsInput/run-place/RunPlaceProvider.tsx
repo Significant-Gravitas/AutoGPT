@@ -38,13 +38,14 @@ function CompanyRunPlace({ teamID, children }: Props) {
   const company = useCompany();
   const own = useContext(CredentialsProvidersContext);
   const orgID = company?.id ?? "";
-  const { data: shared, isLoading } = useGetV1ListSharedCredentials(
-    teamID ? { team_id: teamID } : undefined,
-    {
-      request: getTenantRequestInit(orgID, null),
-      query: { select: okData, enabled: company !== null },
-    },
-  );
+  const {
+    data: shared,
+    isLoading,
+    isError,
+  } = useGetV1ListSharedCredentials(teamID ? { team_id: teamID } : undefined, {
+    request: getTenantRequestInit(orgID, null),
+    query: { select: okData, enabled: company !== null },
+  });
   const { data: team } = useGetV2GetWorkspaceDetails(orgID, teamID ?? "", {
     query: { select: okData, enabled: company !== null && !!teamID },
   });
@@ -66,6 +67,7 @@ function CompanyRunPlace({ teamID, children }: Props) {
         orgAvatarUrl: company.avatarUrl,
         team:
           team && !team.is_default ? { id: team.id, name: team.name } : null,
+        isUnread: isError && !shared,
       }}
     >
       <CredentialsProvidersContext.Provider value={providers}>

@@ -1,31 +1,21 @@
 "use client";
 
-import {
-  PlusSignIcon,
-  Tick02Icon,
-  UnfoldMoreIcon,
-} from "@hugeicons/core-free-icons";
+import { PlusSignIcon, UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 
-import { teamInSentence } from "@/app/(platform)/teams/helpers";
-import { firstName } from "@/app/(platform)/teams/people";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
-import type {
-  CredentialsMetaInput,
-  CredentialsMetaResponse,
-} from "@/lib/autogpt-server-api/types";
+import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 
 import { getCredentialDisplayName } from "../helpers";
+import { ConnectionGroup, type PickedConnection } from "./ConnectionGroup";
 import { MissingConnection } from "./MissingConnection";
 import { OwnerMark } from "./OwnerMark";
 import {
@@ -35,15 +25,6 @@ import {
   type Offered,
   type RunPlace,
 } from "./helpers";
-import { useWhoConnects } from "./useWhoConnects";
-
-interface PickedConnection
-  extends Pick<
-    CredentialsMetaResponse,
-    "id" | "title" | "username" | "is_system" | "owner_type"
-  > {
-  type: string;
-}
 
 interface Props {
   place: RunPlace;
@@ -102,7 +83,6 @@ export function ConnectionPicker({
   const name = (connection: PickedConnection) =>
     getCredentialDisplayName(connection, serviceName);
   const hasOwn = connections.some((each) => whoseIs(each) === "yours");
-  const hasTeams = connections.some((each) => whoseIs(each) === "team");
 
   return (
     <div className="flex flex-col gap-2">
@@ -153,58 +133,20 @@ export function ConnectionPicker({
           align="start"
           className="max-h-96 w-(--radix-dropdown-menu-trigger-width) overflow-y-auto"
         >
-          {GROUPS.map((whose) => {
-            const own = connections.filter((each) => whoseIs(each) === whose);
-            const label = whoseLabel(whose, place);
-            if (own.length === 0)
-              return whose === "team" && place.team && !hasTeams ? (
-                <DropdownMenuGroup key={whose} aria-label={label}>
-                  <DropdownMenuLabel>{label}</DropdownMenuLabel>
-                  <TeamHasNone
-                    place={place}
-                    short={short?.whose === "team" ? short.sentence : null}
-                  />
-                </DropdownMenuGroup>
-              ) : null;
-            return (
-              <DropdownMenuGroup key={whose} aria-label={label}>
-                <DropdownMenuLabel>{label}</DropdownMenuLabel>
-                {own.map((connection) => (
-                  <DropdownMenuItem
-                    key={connection.id}
-                    onSelect={() => onSelect(connection.id)}
-                  >
-                    <span className="flex w-full items-center gap-2">
-                      <OwnerMark whose={whose} place={place} />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <Text as="span" variant="body" className="break-words">
-                          {name(connection)}
-                        </Text>
-                        {isActedAs(connection) ? (
-                          <Text as="span" variant="small" tone="secondary">
-                            Everyone{" "}
-                            {whose === "team"
-                              ? `in ${teamInSentence(place.team?.name ?? "", "the team")}`
-                              : `at ${place.orgName}`}{" "}
-                            acts as this account
-                          </Text>
-                        ) : null}
-                      </span>
-                      {connection.id === chosen?.id ? (
-                        <Icon
-                          icon={Tick02Icon}
-                          size={16}
-                          role="img"
-                          aria-label="Chosen"
-                          className="shrink-0"
-                        />
-                      ) : null}
-                    </span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-            );
-          })}
+          {GROUPS.map((whose) => (
+            <ConnectionGroup
+              key={whose}
+              whose={whose}
+              place={place}
+              serviceName={serviceName}
+              connections={connections.filter(
+                (each) => whoseIs(each) === whose,
+              )}
+              chosenID={chosen?.id}
+              short={short?.whose === whose ? short.sentence : null}
+              onSelect={onSelect}
+            />
+          ))}
           <DropdownMenuSeparator />
           {isOptional ? (
             <DropdownMenuItem onSelect={onClear}>None</DropdownMenuItem>
@@ -219,34 +161,6 @@ export function ConnectionPicker({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
-  );
-}
-
-function isActedAs({ type, owner_type }: PickedConnection) {
-  return type === "oauth2" && Boolean(owner_type);
-}
-
-interface TeamHasNoneProps {
-  place: RunPlace;
-  /** What its own one lacks, where it has one. */
-  short: string | null;
-}
-
-function TeamHasNone({ place, short }: TeamHasNoneProps) {
-  const people = useWhoConnects(place);
-  const who = !people
-    ? null
-    : people.length > 0 && people.length < 3
-      ? people.map(firstName).join(" or ")
-      : "A team admin";
-  return (
-    <div className="flex items-center gap-2 px-2 py-1.5 opacity-60">
-      <OwnerMark whose="team" place={place} />
-      <Text variant="small" tone="secondary">
-        {short ??
-          `${teamInSentence(place.team?.name ?? "", "The team")} has none.${who ? ` ${who} can connect it.` : ""}`}
-      </Text>
     </div>
   );
 }

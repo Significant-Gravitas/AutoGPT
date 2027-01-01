@@ -14,9 +14,16 @@ export interface RunPlace {
   orgAvatarUrl: string | null | undefined;
   /** Null in General, which has no connections of its own. */
   team: { id: string; name: string } | null;
+  /** What the team and the organization have couldn't be read. */
+  isUnread: boolean;
 }
 
-type Whose = "yours" | "team" | "organization" | "platform";
+/** In place of "Finance has none." where that isn't known. */
+export function couldNotLoad({ team, orgName }: RunPlace) {
+  return `Couldn't load ${team ? teamInSentence(team.name, "the team") : orgName}'s connections.`;
+}
+
+export type Whose = "yours" | "team" | "organization" | "platform";
 
 type Owned = Pick<
   CredentialsMetaResponse,
