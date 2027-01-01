@@ -79,8 +79,9 @@ export function useRoutineManaging({ expert, isTabOpen, openRoutine }: Args) {
     );
   }
 
-  function toggle(routine: TeamExpertRoutine) {
-    if (routine.enabled) void requests.switchOff(routine);
+  /** `isOpened`: where the routine is opened, and not in its row. */
+  function toggle(routine: TeamExpertRoutine, isOpened: boolean) {
+    if (routine.enabled) void requests.switchOff(routine, isOpened);
     else switchOn(routine);
   }
 

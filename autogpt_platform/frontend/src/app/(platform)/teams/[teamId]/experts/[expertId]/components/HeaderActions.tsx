@@ -1,6 +1,4 @@
-import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons";
-
-import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { PauseIcon } from "@hugeicons/core-free-icons";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
@@ -9,8 +7,7 @@ import { EditSoulButton } from "@/app/(platform)/experts/components/SoulDrawer/E
 import { FireTeamExpertDialog } from "@/app/(platform)/experts/components/TeamSection/FireTeamExpertDialog";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
+import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 interface Props {
   expert: TeamExpert;
@@ -18,7 +15,7 @@ interface Props {
   permissions: TeamExpertPermissions;
   isSoulWaiting: boolean;
   onEditSoul: () => void;
-  onFired: () => void;
+  actions: TeamExpertActions;
 }
 
 /** What this person may do with the expert, by the server's word. */
@@ -28,11 +25,10 @@ export function HeaderActions({
   permissions,
   isSoulWaiting,
   onEditSoul,
-  onFired,
+  actions,
 }: Props) {
   const { can_manage: canManage, can_stop: canStop } = permissions;
-  const actions = useTeamExpertActions(expert, { onFired });
-  const { offReason } = useOrgWork(expert.organization_id);
+  // Its card over the tabs has "Resume".
   const isPaused = expert.paused_at !== null;
   const isChatOff = permissions.access !== "view" && !permissions.can_chat;
 
@@ -54,20 +50,6 @@ export function HeaderActions({
             >
               Pause
             </Button>
-          ) : null}
-          {canManage && isPaused ? (
-            <ReadOnlyReasonTooltip reason={offReason}>
-              <Button
-                variant="secondary"
-                size="small"
-                leadingIcon={PlayIcon}
-                loading={actions.isChanging}
-                disabled={offReason !== null || actions.isFiring}
-                onClick={actions.resume}
-              >
-                Resume
-              </Button>
-            </ReadOnlyReasonTooltip>
           ) : null}
           {canStop ? (
             <Button

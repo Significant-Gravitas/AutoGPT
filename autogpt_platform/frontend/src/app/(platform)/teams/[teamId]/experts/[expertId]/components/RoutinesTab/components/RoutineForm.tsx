@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { CronScheduler } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/ScheduleAgentModal/components/CronScheduler/CronScheduler";
@@ -21,18 +21,23 @@ import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotic
 import { NEW_ROUTINE, type RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useRoutineForm } from "../useRoutineForm";
+import { AsItIsNow, ChangeLine } from "./ChangeLine";
 import { Instructions } from "./Instructions";
 import { Part } from "./Part";
 
 interface Props {
   /** The routine to change; none to add one. */
   shown: ShownRoutine | null;
+  /** It has been removed since, and `shown` is how it was. */
+  isGone: boolean;
   expertName: string;
   zone: ReaderTimeZone;
   /** Why none can be added now: the plan has stopped, maybe since this opened. */
   offReason: string | null;
   requests: RoutineRequests;
   onClose: () => void;
+  /** It is gone, and nothing typed in here would be lost. */
+  onGone: () => void;
   /** The new routine is off until it is switched on. */
   onAdded: (routine: TeamExpertRoutine) => void;
   /** Changed, and theirs from now on. */
@@ -41,19 +46,23 @@ interface Props {
 
 export function RoutineForm({
   shown,
+  isGone,
   expertName,
   zone,
   offReason,
   requests,
   onClose,
+  onGone,
   onAdded,
   onNewNotice,
 }: Props) {
   const form = useRoutineForm({
     shown,
+    isGone,
     timeZone: zone.known,
     requests,
     onClose,
+    onGone,
     onAdded,
     onNewNotice,
   });
@@ -76,6 +85,9 @@ export function RoutineForm({
         <form onSubmit={form.save} className="flex flex-col gap-4">
           {form.change?.line ? (
             <ChangeLine line={form.change.line} stops={form.change.stops} />
+          ) : null}
+          {shown && form.change?.isStandingOther ? (
+            <AsItIsNow shown={shown} />
           ) : null}
           <div className="flex flex-col gap-1.5">
             <Input
@@ -108,7 +120,7 @@ export function RoutineForm({
             </Text>
           </div>
           <Part title="When" size="field">
-            {form.isTimeOpen ? (
+            {form.isTimeOpen && !isGone ? (
               <>
                 {shown ? (
                   <div className="flex flex-wrap items-center gap-x-3">
@@ -134,18 +146,20 @@ export function RoutineForm({
                 </WithTimeZone>
               </>
             ) : (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-3">
                 <Text as="span" variant="body" tone="secondary">
                   {shown?.words.times}
                 </Text>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="inline-xs"
-                  onClick={form.openTime}
-                >
-                  Change the time
-                </Button>
+                {isGone ? null : (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="inline-xs"
+                    onClick={form.openTime}
+                  >
+                    Change the time
+                  </Button>
+                )}
               </div>
             )}
           </Part>
@@ -172,50 +186,24 @@ export function RoutineForm({
               size="small"
               onClick={onClose}
             >
-              Cancel
+              {isGone ? "Close" : "Cancel"}
             </Button>
-            <ReadOnlyReasonTooltip reason={addingOff}>
-              <Button
-                type="submit"
-                size="small"
-                loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
-                disabled={!form.canSave || addingOff !== null}
-              >
-                {shown ? "Save changes" : "Add routine"}
-              </Button>
-            </ReadOnlyReasonTooltip>
+            {isGone ? null : (
+              <ReadOnlyReasonTooltip reason={addingOff}>
+                <Button
+                  type="submit"
+                  size="small"
+                  loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
+                  disabled={!form.canSave || addingOff !== null}
+                >
+                  {shown ? "Save changes" : "Add routine"}
+                </Button>
+              </ReadOnlyReasonTooltip>
+            )}
           </Dialog.Footer>
         </form>
       </Dialog.Content>
     </Dialog>
-  );
-}
-
-interface ChangeLineProps {
-  line: string;
-  stops: number;
-}
-
-function ChangeLine({ line, stops }: ChangeLineProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (stops === 0) return;
-    ref.current?.scrollIntoView?.({ block: "nearest" });
-    // It may be in sight already, so the press has to show something else.
-    ref.current?.focus({ preventScroll: true });
-  }, [stops]);
-  return (
-    <div
-      ref={ref}
-      role="status"
-      tabIndex={-1}
-      // The dialog cuts off what stands outside.
-      className="m-0.5 scroll-m-1 rounded-lg py-1 outline-none focus:px-2 focus:ring-2 focus:ring-focus"
-    >
-      <Text variant="small" tone="warning">
-        {line}
-      </Text>
-    </div>
   );
 }
 
