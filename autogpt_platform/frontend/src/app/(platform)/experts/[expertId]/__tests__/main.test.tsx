@@ -1410,6 +1410,65 @@ describe("ExpertDetailPage", () => {
     ).toBeNull();
   });
 
+  test("starts anew each time it opens, and adds no second version of a workflow", async () => {
+    const user = userEvent.setup();
+    const held = maria.workflows[0];
+    let hasAsked = false;
+    server.use(
+      getListExpertsMockHandler([maria]),
+      getGetV2ListLibraryAgentsMockHandler200(
+        libraryResponse([ownLibraryAgent]),
+      ),
+      http.get("*/api/store/agents", () =>
+        HttpResponse.json({
+          agents: [
+            {
+              slug: "held",
+              agent_name: "Held already",
+              agent_image: "",
+              creator: "someone",
+              creator_avatar: "",
+              sub_heading: "",
+              description: "",
+              runs: 1,
+              rating: 1,
+              // The same one, whose latest version isn't the one she has.
+              agent_graph_id: held.graph_id,
+            },
+          ],
+          pagination: libraryResponse([]).pagination,
+        }),
+      ),
+      getInstallExpertWorkflowMockHandler(() => {
+        hasAsked = true;
+        return held;
+      }),
+    );
+    render(<ExpertDetailPage />);
+    await screen.findByRole("heading", { name: "Maria" });
+    await openTab("Workflows");
+    const open = screen.getByRole("button", { name: "Install workflow" });
+    await user.click(open);
+    let dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Marketplace" }),
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Install Held already",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(hasAsked).toBe(false);
+
+    await user.click(open);
+    dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByPlaceholderText("Search your workflows"),
+    ).toBeDefined();
+    expect(await within(dialog).findByText("My Private Agent")).toBeDefined();
+  });
+
   test("shows the workflow description rather than an unknown creator", async () => {
     const user = userEvent.setup();
     server.use(

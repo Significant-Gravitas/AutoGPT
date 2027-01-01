@@ -2,12 +2,7 @@
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import {
-  nameInSentence,
-  startSentence,
-} from "@/components/molecules/TeamRow/helpers";
-import { fitsOnButton } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
-import { PickWorkflow } from "./components/PickWorkflow";
+import { PickTeamWorkflow } from "./components/PickTeamWorkflow";
 import { useInstallTeamWorkflowPicker } from "./useInstallTeamWorkflowPicker";
 
 interface Props {
@@ -25,21 +20,8 @@ export function InstallTeamWorkflowPicker({
   isOpen,
   onClose,
 }: Props) {
-  const { search, options, hasTeamsOwn, pendingKey } =
-    useInstallTeamWorkflowPicker({
-      expert,
-      teamName,
-      isOpen,
-      onClose,
-    });
-  const team = nameInSentence(teamName);
-  const isTeams = search.source === "library";
-  const emptyLine =
-    !isTeams || search.isNarrowed
-      ? "No workflows found."
-      : hasTeamsOwn
-        ? `${expert.name} has all of ${team}'s own workflows already.`
-        : `${startSentence(team)} has no workflows of its own yet.`;
+  const { pendingKey, installTeams, installFromListing } =
+    useInstallTeamWorkflowPicker({ expert, onClose });
 
   return (
     <Dialog
@@ -54,26 +36,12 @@ export function InstallTeamWorkflowPicker({
       }}
     >
       <Dialog.Content>
-        <PickWorkflow
-          search={search}
-          sources={[
-            {
-              id: "library",
-              label: `${fitsOnButton(teamName) ? teamName : "The team"}'s workflows`,
-            },
-            { id: "marketplace", label: "Marketplace" },
-          ]}
-          placeholder={
-            isTeams ? `Search ${team}'s workflows` : "Search the marketplace"
-          }
-          options={options}
-          emptyLine={emptyLine}
-          note={
-            isTeams
-              ? `Your own workflows can't be added. They would leave ${team} with you.`
-              : undefined
-          }
+        <PickTeamWorkflow
+          expert={expert}
+          teamName={teamName}
           pendingKey={pendingKey}
+          onInstallTeams={installTeams}
+          onInstallListing={installFromListing}
         />
       </Dialog.Content>
     </Dialog>

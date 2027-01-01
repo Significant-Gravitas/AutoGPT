@@ -153,7 +153,7 @@ export function TeamExpertItem({
             <Button
               variant="secondary"
               size="small"
-              className="flex-1"
+              className="w-full"
               leadingIcon={PlusSignIcon}
               disabled={offReason !== null}
               onClick={() => setIsInstalling(true)}
