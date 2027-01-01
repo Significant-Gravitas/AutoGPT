@@ -1,3 +1,9 @@
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
+import {
+  OAUTH_ERROR_FLOW_TIMED_OUT,
+  OAUTH_ERROR_WINDOW_CLOSED,
+} from "@/lib/oauth-popup";
 import {
   act,
   fireEvent,
@@ -21,7 +27,8 @@ vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2StoreABearerTokenForAnMcpServer: vi.fn(),
 }));
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   // Defaults to null — the browser-blocked case — so every cell that does not
   // care about the sign-in window behaves as it did before the window was
@@ -220,6 +227,118 @@ describe("MCPToolDialog credential binding", () => {
     expect(await screen.findByText(/issuer does not match/i)).toBeDefined();
     expect(screen.queryByLabelText("API token")).toBeNull();
     expect(screen.queryByText(/does not support OAuth/)).toBeNull();
+  });
+
+  async function discoverAndSignIn(outcome: Promise<never> | Promise<object>) {
+    const {
+      postV2DiscoverAvailableToolsOnAnMcpServer,
+      postV2InitiateOauthLoginForAnMcpServer,
+    } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
+    const { openOAuthPopup } = await import("@/lib/oauth-popup");
+    vi.mocked(postV2DiscoverAvailableToolsOnAnMcpServer).mockResolvedValueOnce(
+      apiResponse(401, { detail: "Sign in" }),
+    );
+    vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockResolvedValueOnce(
+      apiResponse(200, {
+        login_url: "https://auth.example.com/authorize",
+        state_token: "st",
+      }),
+    );
+    vi.mocked(openOAuthPopup).mockReturnValueOnce({
+      promise: outcome as never,
+      cleanup: { abort: vi.fn(), signal: new AbortController().signal },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    });
+    render(
+      <>
+        <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+        <Toaster />
+      </>,
+    );
+    fireEvent.change(screen.getByLabelText("Server URL"), {
+      target: { value: PRIVATE_SERVER_URL },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Discover Tools" }));
+  }
+
+  it("says in the dialog that the server refused the sign-in", async () => {
+    await discoverAndSignIn(
+      Promise.reject(new OAuthCallbackError("refused", undefined)),
+    );
+    const line = await screen.findByText(
+      /^private\.example\.com refused the sign-in\. Nothing changed\./,
+    );
+    expect(line.closest("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("says in a message that the window was closed", async () => {
+    await discoverAndSignIn(
+      Promise.reject(new Error(OAUTH_ERROR_WINDOW_CLOSED)),
+    );
+    const title = await screen.findByText(
+      "The private.example.com sign-in wasn't finished",
+    );
+    const message = title.closest("[data-sonner-toast]");
+    expect(message).not.toBeNull();
+    expect(message?.getAttribute("data-type")).not.toBe("error");
+  });
+
+  it("takes the message away once another try connects", async () => {
+    await discoverAndSignIn(
+      Promise.reject(new Error(OAUTH_ERROR_FLOW_TIMED_OUT)),
+    );
+    const late = /sign-in wasn't finished in time$/;
+    await screen.findByText(late);
+
+    const {
+      postV2DiscoverAvailableToolsOnAnMcpServer,
+      postV2InitiateOauthLoginForAnMcpServer,
+      postV2ExchangeOauthCodeForMcpTokens,
+    } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
+    const { openOAuthPopup } = await import("@/lib/oauth-popup");
+    vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockResolvedValueOnce(
+      apiResponse(200, {
+        login_url: "https://auth.example.com/authorize",
+        state_token: "st",
+      }),
+    );
+    vi.mocked(openOAuthPopup).mockReturnValueOnce({
+      promise: Promise.resolve({ code: "code", state: "st" }),
+      cleanup: { abort: vi.fn(), signal: new AbortController().signal },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    });
+    vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockResolvedValueOnce(
+      apiResponse(200, CREDENTIAL),
+    );
+    vi.mocked(postV2DiscoverAvailableToolsOnAnMcpServer).mockResolvedValueOnce(
+      apiResponse(200, { tools: [PRIVATE_TOOL], server_name: null }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    await screen.findByRole("button", { name: /private-tool/i });
+    await waitFor(() => expect(screen.queryByText(late)).toBeNull());
+  });
+
+  it("doesn't blame the sign-in for a refusal that comes after it", async () => {
+    const {
+      postV2DiscoverAvailableToolsOnAnMcpServer,
+      postV2ExchangeOauthCodeForMcpTokens,
+    } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
+    vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockImplementationOnce(
+      async () => {
+        vi.mocked(
+          postV2DiscoverAvailableToolsOnAnMcpServer,
+        ).mockResolvedValueOnce(apiResponse(403, { detail: "Wrong audience" }));
+        return apiResponse(200, CREDENTIAL);
+      },
+    );
+    await discoverAndSignIn(Promise.resolve({ code: "code", state: "st" }));
+    expect(
+      await screen.findByText(/the server still rejected the request/),
+    ).toBeDefined();
+    expect(screen.queryByText(/sign-in (didn't|wasn't)/)).toBeNull();
   });
 
   // #14532: the sign-in window has to be opened before the initiate request is

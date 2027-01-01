@@ -313,7 +313,7 @@ export function CredentialsInput({
 
           {oAuthError && (
             <Text variant="body" tone="error" className="mt-2">
-              Error: {oAuthError}
+              {oAuthError}
             </Text>
           )}
 

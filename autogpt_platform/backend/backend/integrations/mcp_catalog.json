@@ -3465,6 +3465,22 @@
     }
   },
   {
+    "name": "mcp_xero",
+    "display_name": "Xero",
+    "description": "Read and record invoices, quotes, contacts, bank transactions, payments and journals, and run accounting reports.",
+    "mcp_server": {
+      "server_url": "https://api.xero.com/mcp/v1",
+      "documentation_url": "https://developer.xero.com/documentation/guides/remote-mcp/overview/",
+      "setup_instructions": "Sign in to Xero, choose the organisations to share and approve access. Each request acts on one organisation, and your Xero user role still limits what can be read or changed. Approving or voiding an invoice follows Xero's usual status rules.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "xero",
+      "provider": "xero"
+    }
+  },
+  {
     "name": "mcp_zapier",
     "display_name": "Zapier",
     "description": "Trigger and run actions across 10,000+ apps Zapier connects to, using natural language through Zapier's official MCP server.",
