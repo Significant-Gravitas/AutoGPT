@@ -106,6 +106,7 @@ describe("Install on Expert from marketplace detail", () => {
           graph_id: null,
           name: "Deterministic Agent",
           description: null,
+          already_there: null,
         };
       }),
     );
@@ -153,6 +154,7 @@ describe("Install on Expert from marketplace detail", () => {
           graph_id: null,
           name: "Deterministic Agent",
           description: null,
+          already_there: null,
         };
       }),
     );

@@ -1,0 +1,455 @@
+"""A workflow stands once on an expert, whichever version is installed, for a team's expert
+and for a person's own. Through the real routes and Postgres."""
+
+import asyncio
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import prisma.models
+import pytest
+from prisma.enums import SubmissionStatus
+from pydantic import BaseModel
+from pytest_mock import MockerFixture
+
+from backend.api.features.experts import scheduling, workflow_once
+from backend.api.features.library import db as library_db
+from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.team_experts_test import (
+    Scene,
+    _hire,
+    organizations_on,
+    scene,
+)
+from backend.copilot.dream import scope_jobs
+from backend.copilot.executor import utils as turn_utils
+from backend.data.db import prisma as db
+from backend.util.background import _background_tasks
+
+__all__ = ["organizations_on", "scene"]
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+class Owner(BaseModel):
+    """Whose expert it is, and how they install on it."""
+
+    person: Account
+    path: str
+    headers: dict[str, str]
+    expert_id: str
+    # Of the library entries it may add.
+    entries: dict[str, Any]
+
+    async def installs(self, api: httpx.AsyncClient, **source: str) -> dict[str, Any]:
+        answer = await api.post(
+            f"{self.path}/workflows", json=source, headers=self.headers
+        )
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    async def has(self) -> list[tuple[str, int]]:
+        """Each workflow on the expert, and its version."""
+        rows = await db.expertworkflow.find_many(
+            where={"expertId": self.expert_id}, include={"LibraryAgent": True}
+        )
+        return [
+            (row.LibraryAgent.agentGraphId, row.LibraryAgent.agentGraphVersion)
+            for row in rows
+            if row.LibraryAgent
+        ]
+
+    async def library(self) -> int:
+        return await db.libraryagent.count(where={**self.entries, "isDeleted": False})
+
+
+@pytest.fixture(params=["a team's", "a person's own"])
+def kind(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+async def test_another_version_installs_nothing_and_says_so(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    owner = await _owner(scene, kind)
+    first = await owner.installs(api, store_listing_version_id=scene.listing_id)
+    assert first["already_there"] is None
+    [(graph_id, version)] = await owner.has()
+    kept = await owner.library()
+    newer = await _next_version(scene.listing_id)
+
+    again = await owner.installs(api, store_listing_version_id=newer)
+    same = await owner.installs(api, store_listing_version_id=scene.listing_id)
+
+    assert again["already_there"] == "another_version"
+    assert same["already_there"] == "this_version"
+    assert _id(again) == _id(same) == _id(first)
+    assert await owner.has() == [(graph_id, version)]
+    assert await owner.library() == kept
+
+
+@pytest.mark.parametrize("way", ["library first", "listed anew", "updated since"])
+async def test_one_version_comes_once_whichever_way(
+    api: httpx.AsyncClient, scene: Scene, kind: str, way: str
+) -> None:
+    """The listing's version on the expert's row isn't the one that is asked for, and
+    the workflow's version is."""
+    owner = await _owner(scene, kind)
+    asked = scene.listing_id
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}
+    )
+    assert row.libraryAgentId is not None
+    if way == "library first":
+        await db.expertworkflow.delete(where={"id": row.id})
+        await owner.installs(api, library_agent_id=row.libraryAgentId)
+    elif way == "listed anew":
+        asked = await _next_version(scene.listing_id, of_the_workflow=False)
+    else:
+        asked = await _next_version(scene.listing_id)
+        await db.libraryagent.update(
+            where={"id": row.libraryAgentId},
+            data={
+                "AgentGraph": {
+                    "connect": {
+                        "graphVersionId": {
+                            "id": (await owner.has())[0][0],
+                            "version": 2,
+                        }
+                    }
+                }
+            },
+        )
+
+    again = await owner.installs(api, store_listing_version_id=asked)
+
+    assert len(await owner.has()) == 1
+    assert again["already_there"] == "this_version"
+
+
+async def test_an_install_on_an_expert_is_no_listing_added_by_the_person(
+    api: httpx.AsyncClient, scene: Scene, kind: str, mocker: MockerFixture
+) -> None:
+    added = mocker.patch.object(library_db, "track_listing_added_to_library")
+    owner = await _owner(scene, kind)
+
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+
+    added.assert_not_called()
+
+
+async def test_another_workflow_is_one_more(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    owner = await _owner(scene, kind)
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+
+    other = await owner.installs(api, store_listing_version_id=scene.other_listing_id)
+
+    assert other["already_there"] is None
+    assert len(await owner.has()) == 2
+
+
+async def test_one_from_the_library_is_the_same_workflow(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    """An older install left an entry for each version."""
+    owner = await _owner(scene, kind)
+    newer = await _next_version(scene.listing_id)
+    await owner.installs(api, store_listing_version_id=newer)
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}, include={"LibraryAgent": True}
+    )
+    assert row.LibraryAgent is not None
+    older = await _entry_like(row.LibraryAgent, version=1)
+
+    again = await owner.installs(api, library_agent_id=older)
+
+    assert (again["already_there"], _id(again)) == ("another_version", row.id)
+    assert len(await owner.has()) == 1
+
+
+async def test_two_versions_at_once_make_one(
+    api: httpx.AsyncClient, scene: Scene, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each looks, and would find nothing, before the other installs."""
+    owner = await _owner(scene, kind)
+    newer = await _next_version(scene.listing_id)
+    kept = await owner.library()
+    find, both = workflow_once.find_workflow, asyncio.Barrier(2)
+
+    async def together(*asked: Any) -> Any:
+        found = await find(*asked)
+        try:
+            await asyncio.wait_for(both.wait(), 2)
+        except (TimeoutError, asyncio.BrokenBarrierError):
+            pass
+        return found
+
+    monkeypatch.setattr(workflow_once, "find_workflow", together)
+    monkeypatch.setattr(
+        "backend.api.features.experts.team_expert_workflows.find_workflow", together
+    )
+
+    answers = await asyncio.gather(
+        *(
+            owner.installs(api, store_listing_version_id=version)
+            for version in (scene.listing_id, newer)
+        )
+    )
+
+    there = [answer["already_there"] for answer in answers]
+    assert sorted(there, key=str) == [None, "another_version"]
+    assert len({_id(answer) for answer in answers}) == 1
+    assert len(await owner.has()) == 1
+    assert await owner.library() == kept + 1
+
+
+async def test_once_removed_the_newer_version_can_be_installed(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    owner = await _owner(scene, kind)
+    first = await owner.installs(api, store_listing_version_id=scene.listing_id)
+    gone = await api.delete(
+        f"{owner.path}/workflows/{_id(first)}", headers=owner.headers
+    )
+    assert gone.status_code == 204, gone.text
+    newer = await _next_version(scene.listing_id)
+
+    anew = await owner.installs(api, store_listing_version_id=newer)
+
+    assert anew["already_there"] is None
+    assert [version for _, version in await owner.has()] == [2]
+
+
+async def test_a_team_hiring_again_gets_no_second_version_of_what_it_has(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """The roster moved on to a newer version meanwhile."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    gone = await api.delete(
+        scene.experts(f"/{expert_id}"), headers=scene.headers(scene.lead)
+    )
+    assert gone.status_code == 204, gone.text
+    newer = await _next_version(scene.listing_id)
+    await db.expertworkflow.update_many(
+        where={"expertId": scene.template_id}, data={"storeListingVersionId": newer}
+    )
+
+    back = (await _hire(api, scene)).json()["expert"]
+
+    assert (back["id"], back["setup_status"]) == (expert_id, "ready")
+    assert len(back["workflows"]) == 1
+
+
+async def test_a_person_hiring_again_gets_no_second_version_either(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = scene.lead
+    monkeypatch.setattr(turn_utils, "enqueue_copilot_turn", AsyncMock())
+    scheduler = AsyncMock()
+    scheduler.get_execution_schedules.return_value = []
+    for where in (scheduling, scope_jobs):
+        monkeypatch.setattr(where, "get_scheduler_client", lambda: scheduler)
+
+    async def hires() -> dict[str, Any]:
+        hired = await api.post(
+            "/api/experts",
+            json={"template_id": scene.template_id},
+            headers=person.headers(),
+        )
+        assert hired.status_code == 200, hired.text
+        expert = hired.json()["expert"]
+        # Its workflows are installed behind the answer.
+        await asyncio.gather(
+            *(task for task in _background_tasks if expert["id"] in task.get_name())
+        )
+        return expert
+
+    first = await hires()
+    [installed] = await db.expertworkflow.find_many(where={"expertId": first["id"]})
+    gone = await api.delete(f"/api/experts/{first['id']}", headers=person.headers())
+    assert gone.is_success, gone.text
+    newer = await _next_version(scene.listing_id)
+    await db.expertworkflow.update_many(
+        where={"expertId": scene.template_id}, data={"storeListingVersionId": newer}
+    )
+
+    back = await hires()
+
+    assert back["id"] == first["id"]
+    [kept] = await db.expertworkflow.find_many(where={"expertId": first["id"]})
+    assert kept.id == installed.id
+
+
+async def test_one_raised_with_two_versions_has_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    person, newer = scene.lead, await _next_version(scene.listing_id)
+
+    raised = await api.post(
+        "/api/experts/raise",
+        json={
+            "name": "Ada",
+            "attachments": [
+                {"kind": "workflow", "source": "marketplace", "id": version}
+                for version in (scene.listing_id, newer)
+            ],
+        },
+        headers=person.headers(),
+    )
+
+    assert raised.status_code == 200, raised.text
+    assert raised.json()["failed_attachments"] == []
+    expert_id = raised.json()["expert"]["id"]
+    assert await db.expertworkflow.count(where={"expertId": expert_id}) == 1
+
+
+@pytest.mark.parametrize("who", ["a member", "another team's manager", "a stranger"])
+async def test_nobody_else_installs_on_it_or_updates_it(
+    api: httpx.AsyncClient, scene: Scene, accounts: Accounts, who: str
+) -> None:
+    owner = await _owner(scene, "a team's")
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+    newer = await _next_version(scene.listing_id)
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}
+    )
+    if who == "a member":
+        person, teams = scene.member, [scene.squad, scene.general]
+    elif who == "a stranger":
+        person, teams = scene.stranger, []
+    else:
+        person = scene.outsider
+        theirs = await accounts.team(scene.org_id, person)
+        await db.teammember.update_many(
+            where={"teamId": theirs, "userId": person.user_id}, data={"isAdmin": True}
+        )
+        teams = [theirs, scene.general]
+    contexts = [person.headers(), *(person.headers(scene.org_id, t) for t in teams)]
+
+    answers = []
+    for headers in contexts:
+        for version in (scene.listing_id, newer):
+            answers.append(
+                await api.post(
+                    f"{owner.path}/workflows",
+                    json={"store_listing_version_id": version},
+                    headers=headers,
+                )
+            )
+        answers.append(
+            await api.patch(
+                f"/api/library/agents/{row.libraryAgentId}",
+                json={"graph_version": 2},
+                headers=headers,
+            )
+        )
+
+    assert {answer.status_code for answer in answers} <= {403, 404}
+    assert [version for _, version in await owner.has()] == [1]
+
+
+def _id(answer: dict[str, Any]) -> str:
+    return answer.get("workflow_id") or answer["id"]
+
+
+async def _owner(scene: Scene, kind: str) -> Owner:
+    """An expert without workflows."""
+    if kind == "a team's":
+        made = await db.expert.create(
+            data={
+                "name": "Theirs",
+                "role": "",
+                "identity": "",
+                "ownerType": "TEAM",
+                "visibility": "TEAM",
+                "organizationId": scene.org_id,
+                "teamId": scene.squad,
+            }
+        )
+        return Owner(
+            person=scene.lead,
+            path=scene.experts(f"/{made.id}"),
+            headers=scene.lead.headers(scene.org_id, scene.squad),
+            expert_id=made.id,
+            entries={"teamId": scene.squad, "userId": None},
+        )
+    person = scene.lead
+    made = await db.expert.create(
+        data={
+            "name": "Mine",
+            "role": "",
+            "identity": "",
+            "ownerUserId": person.user_id,
+            "organizationId": person.org_id,
+            "teamId": person.team_id,
+        }
+    )
+    return Owner(
+        person=person,
+        path=f"/api/experts/{made.id}",
+        headers=person.headers(),
+        expert_id=made.id,
+        entries={"userId": person.user_id},
+    )
+
+
+async def _next_version(
+    listing_version_id: str, *, of_the_workflow: bool = True
+) -> str:
+    """The listing's next version, approved: of the workflow's next version, or of the
+    same one, with other words."""
+    listed = await db.storelistingversion.find_unique_or_raise(
+        where={"id": listing_version_id}, include={"AgentGraph": True}
+    )
+    graph = listed.AgentGraph
+    assert graph is not None
+    if of_the_workflow:
+        await db.agentgraph.create(
+            data={
+                "id": graph.id,
+                "version": graph.version + 1,
+                "name": graph.name,
+                "userId": graph.userId,
+                "organizationId": graph.organizationId,
+                "teamId": graph.teamId,
+                "isActive": True,
+            }
+        )
+    newer = await db.storelistingversion.create(
+        data={
+            "storeListingId": listed.storeListingId,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version + of_the_workflow,
+            "version": listed.version + 1,
+            "name": listed.name,
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "submissionStatus": SubmissionStatus.APPROVED,
+            "organizationId": listed.organizationId,
+            "teamId": listed.teamId,
+        }
+    )
+    return newer.id
+
+
+async def _entry_like(entry: prisma.models.LibraryAgent, *, version: int) -> str:
+    made = await db.libraryagent.create(
+        data={
+            "AgentGraph": {
+                "connect": {
+                    "graphVersionId": {"id": entry.agentGraphId, "version": version}
+                }
+            },
+            **({"User": {"connect": {"id": entry.userId}}} if entry.userId else {}),
+            **({"Team": {"connect": {"id": entry.teamId}}} if entry.teamId else {}),
+            "ownerType": entry.ownerType,
+            "scopeKey": entry.scopeKey,
+            "organizationId": entry.organizationId,
+        }
+    )
+    return made.id

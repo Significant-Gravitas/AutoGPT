@@ -9,7 +9,11 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
+from backend.api.features.experts.models import (
+    ExpertCredentialRef,
+    ExpertWorkflowRef,
+    InstalledExpertWorkflow,
+)
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.limit_report import cut_to_limit, report_limit_hit
 from backend.copilot.model import ChatSession, PendingQuestion
@@ -131,7 +135,7 @@ class InstallExpertWorkflowTool(BaseTool):
                         session_id=session_id,
                     )
             await settle_expert_grants(user_id, session, target)
-            ref: ExpertWorkflowRef = await experts_db().install_workflow(
+            ref: InstalledExpertWorkflow = await experts_db().install_workflow(
                 user_id,
                 target,
                 library_agent_id=library_agent_id.strip() or None,
@@ -145,6 +149,17 @@ class InstallExpertWorkflowTool(BaseTool):
             )
         except (NotFoundError, ValueError) as exc:
             return ErrorResponse(message=str(exc), session_id=session_id)
+        name = ref.name or "workflow"
+        if ref.already_there is None:
+            done = f"Installed '{name}' on expert {target}."
+        elif ref.already_there == "this_version":
+            done = f"Expert {target} had '{name}' already, so nothing was installed."
+        else:
+            done = (
+                f"Expert {target} has '{name}' already, in another version, so nothing "
+                "was installed. Updating the workflow in the library moves the expert "
+                "to the newer version."
+            )
         return ExpertWorkflowResponse(
             expert_id=target,
             workflow_id=ref.id,
@@ -152,8 +167,7 @@ class InstallExpertWorkflowTool(BaseTool):
             graph_id=ref.graph_id,
             name=ref.name,
             message=(
-                f"Installed '{ref.name or 'workflow'}' on expert {target}. "
-                f"Run it with run_agent using library_agent_id='{ref.library_agent_id}'."
+                f"{done} Run it with run_agent using library_agent_id='{ref.library_agent_id}'."
             ),
             session_id=session_id,
         )

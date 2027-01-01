@@ -3205,15 +3205,11 @@ async def add_store_agent_to_library(
     user_id: str,
     organization_id: str | None = None,
     team_id: str | None = None,
-    *,
-    track_listing_added: bool = True,
 ) -> library_model.LibraryAgent:
-    """Adds a marketplace agent to the user's library.
-
-    ``track_listing_added`` sends ``listing_added_to_library`` on a first-time
-    add. Pass ``False`` when the system installs the agent on the user's
-    behalf (an expert's preloads or workflows), which is not the user adding
-    a listing.
+    """Adds a marketplace agent to the user's library, and sends
+    ``listing_added_to_library`` on a first-time add. What the system installs on the
+    user's behalf (an expert's preloads or workflows) isn't the user adding a listing:
+    ``add_store_agent_to_library_in_transaction`` sends nothing.
 
     With ``organization_id`` the entry is added to (or restored in) exactly
     that organization and ``team_id``; without it, the user's default team.
@@ -3229,7 +3225,7 @@ async def add_store_agent_to_library(
         tx=None,
         organization_id=organization_id,
         team_id=team_id,
-        track_listing_added=track_listing_added,
+        track_listing_added=True,
     )
 
 

@@ -39,9 +39,9 @@ from backend.api.features.experts.models import (
     ExpertSkillsUpdate,
     ExpertSoulUpdate,
     ExpertTemplate,
-    ExpertWorkflowRef,
     HireResult,
     HireSurface,
+    InstalledExpertWorkflow,
     RaiseAttachment,
     RaisedExpertProfile,
     RaiseResult,
@@ -739,7 +739,9 @@ async def install_expert_workflow(
     request: InstallWorkflowRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
+    """Put a workflow on the expert. One that it has already, in whichever version,
+    stays as it is (`already_there`)."""
     await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await experts_db.install_workflow(

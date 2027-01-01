@@ -946,7 +946,9 @@ async def test_hire_setup_installs_everything_once_and_reruns_as_a_no_op(
 
     # Kills: dropping any of the three "already installed" filters.
     with patch.object(
-        experts_db.library_db, "add_store_agent_to_library", new_callable=AsyncMock
+        experts_db.library_db,
+        "add_store_agent_to_library_in_transaction",
+        new_callable=AsyncMock,
     ) as add_agent:
         await experts_db._run_hire_setup(test_user.id, hired.expert.id, template.id)
     install.assert_not_awaited()
@@ -2428,7 +2430,7 @@ async def test_hire_reports_failed_preload_without_sinking_hire(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library",
+        "add_store_agent_to_library_in_transaction",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -3502,65 +3504,6 @@ async def test_install_workflow_duplicate_returns_existing(
     assert a.id == b.id
     assert a.library_agent_id is not None
     assert a.store_listing_version_id == slv_id
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_returns_concurrent_winner(
-    server: SpinTestServer, test_user
-):
-    slv_id = await _seed_store_listing(server)
-    template = await _seed_template(name="Maria", preload_listings=[])
-    hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    library_agent = await experts_db.library_db.add_store_agent_to_library(
-        slv_id, test_user.id
-    )
-    winner = await prisma.models.ExpertWorkflow.prisma().create(
-        data={
-            "expertId": hired.expert.id,
-            "storeListingVersionId": slv_id,
-            "libraryAgentId": library_agent.id,
-        },
-        include={"LibraryAgent": True, "StoreListingVersion": True},
-    )
-    workflow_client = SimpleNamespace(
-        find_first=AsyncMock(side_effect=[None, winner]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
-
-    with patch.object(
-        prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-    ):
-        installed = await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
-
-    assert installed.id == winner.id
-    assert workflow_client.find_first.await_count == 2
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_reraises_race_without_winner(
-    server: SpinTestServer, test_user
-):
-    slv_id = await _seed_store_listing(server)
-    template = await _seed_template(name="Maria", preload_listings=[])
-    hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    workflow_client = SimpleNamespace(
-        find_first=AsyncMock(side_effect=[None, None]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
-
-    with (
-        patch.object(
-            prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-        ),
-        pytest.raises(prisma.errors.UniqueViolationError),
-    ):
-        await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
-
-    assert workflow_client.find_first.await_count == 2
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -7351,7 +7294,7 @@ async def test_expert_hired_reports_failed_preloads_count(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library",
+        "add_store_agent_to_library_in_transaction",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7407,7 +7350,7 @@ async def test_a_setup_that_only_raised_reports_the_preloads_it_lacks(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library",
+        "add_store_agent_to_library_in_transaction",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7468,7 +7411,7 @@ async def test_reviving_a_failed_setup_counts_the_hire_once_setup_settles(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library",
+        "add_store_agent_to_library_in_transaction",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7598,46 +7541,26 @@ async def test_install_workflow_emits_for_the_library_source_too(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_race_returns_winner_without_emitting(
+async def test_two_installs_at_once_make_one_row_and_one_event(
     server: SpinTestServer, test_user
 ):
     slv_id = await _seed_store_listing(server)
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    winner = await experts_db.install_workflow(
-        test_user.id, hired.expert.id, store_listing_version_id=slv_id
-    )
-    winner_row = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"id": winner.id}, include=experts_db._WORKFLOW_ROW_INCLUDE
-    )
-    assert winner_row is not None
-    workflow_client = MagicMock(
-        find_first=AsyncMock(side_effect=[None, winner_row]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
 
-    with (
-        patch.object(
-            prisma.models.ExpertWorkflow,
-            "prisma",
-            return_value=workflow_client,
-        ),
-        patch.object(
-            experts_db.library_db,
-            "add_store_agent_to_library",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(
-                id=winner.library_agent_id, graph_id=winner.graph_id
-            ),
-        ),
-        patch.object(experts_db, "emit_funnel_event") as emit,
-    ):
-        raced = await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
+    with patch.object(experts_db, "emit_funnel_event") as emit:
+        one, other = await asyncio.gather(
+            *(
+                experts_db.install_workflow(
+                    test_user.id, hired.expert.id, store_listing_version_id=slv_id
+                )
+                for _ in range(2)
+            )
         )
 
-    assert raced.id == winner.id
-    emit.assert_not_called()
+    assert one.id == other.id
+    assert {one.already_there, other.already_there} == {None, "this_version"}
+    emit.assert_called_once()
 
 
 @pytest.mark.asyncio(loop_scope="session")
