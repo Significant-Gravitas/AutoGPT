@@ -71,7 +71,8 @@ async def test_a_note_lands_in_the_named_chat_once(server: SpinTestServer):
 
         rows = await ChatMessage.prisma().find_many(where={"sessionId": session_id})
         assert [(r.id, r.role, r.metadata) for r in rows] == [
-            (message_id, "assistant", metadata)
+            # Marked so that it does not pass for somebody using the chat.
+            (message_id, "assistant", {**metadata, "server_post": True})
         ]
         # The chat page reads the session back with the note in it, not a
         # cached copy from before it was written.
