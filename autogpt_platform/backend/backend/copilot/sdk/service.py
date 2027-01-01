@@ -7200,12 +7200,15 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session, is_user_message, query_message
         )
         # Folder changes since the first message — same query-only contract.
+        # A follow-up without --resume rebuilds its history from the stored
+        # messages, which hold no earlier notice, so it is told the list again.
         query_message, folders_named = _with_folder_update(
             session,
             is_user_message,
             e2b_sandbox,
             query_message,
             named_already=env_context_sent,
+            force=has_history and not use_resume,
         )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
