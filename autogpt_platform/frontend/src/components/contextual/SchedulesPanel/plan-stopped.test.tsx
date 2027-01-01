@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -6,6 +7,7 @@ import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generate
 import {
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { server } from "@/mocks/mock-server";
@@ -36,24 +38,37 @@ beforeEach(() => {
 
 afterEach(leaveCompany);
 
+async function open(
+  state: Parameters<typeof servePlan>[0],
+  { withHeading = true } = {},
+) {
+  const queryClient = new QueryClient();
+  const asked = servePlan(state);
+  render(
+    <SchedulesPanel onGuidedPrompt={vi.fn()} withHeading={withHeading} />,
+    { queryClient },
+  );
+  await screen.findByText("Briefing");
+  await untilPlanDrawn(asked, queryClient);
+}
+
 it.each(STOPPED)(
   "starts nothing again, and still deletes (%s)",
   async (state) => {
-    servePlan(state);
-    render(<SchedulesPanel onGuidedPrompt={vi.fn()} />);
-
-    await screen.findByText(/^Acme('s plan| has no plan)/);
-    await screen.findByText("Briefing");
+    await open(state);
+    expect(screen.getByText(/^Acme('s plan| has no plan)/)).toBeDefined();
     expect(whatIsOff()).toEqual(["New scheduled task", "Resume Briefing"]);
   },
 );
 
 it("leaves the line out of a dialog", async () => {
-  servePlan("ended");
-  render(<SchedulesPanel onGuidedPrompt={vi.fn()} withHeading={false} />);
+  await open("ended", { withHeading: false });
+  expect(whatIsOff()).toEqual(["New scheduled task", "Resume Briefing"]);
+  expect(screen.queryByText(/^Acme/)).toBeNull();
+});
 
-  await vi.waitFor(() =>
-    expect(whatIsOff()).toEqual(["New scheduled task", "Resume Briefing"]),
-  );
-  expect(screen.queryByText(/^Acme's plan/)).toBeNull();
+it("switches nothing off while the plan runs", async () => {
+  await open("active");
+  expect(whatIsOff()).toEqual([]);
+  expect(screen.queryByText(/^Acme/)).toBeNull();
 });

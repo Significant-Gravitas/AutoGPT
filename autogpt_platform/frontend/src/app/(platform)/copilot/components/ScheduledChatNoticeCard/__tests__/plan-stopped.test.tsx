@@ -1,9 +1,13 @@
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
+  servePlan,
+  untilPlanDrawn,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { render, screen } from "@/tests/integrations/test-utils";
 
 import { ChatUsageOrganizationContext } from "../../../ChatUsageOrganizationContext";
 import type { ScheduledChatNotice } from "../helpers";
@@ -21,42 +25,39 @@ const PAUSED: ScheduledChatNotice = {
   ],
 };
 
-function open() {
+async function open(...plan: Parameters<typeof servePlan>) {
+  const queryClient = new QueryClient();
+  const asked = servePlan(...plan);
   render(
     <ChatUsageOrganizationContext.Provider value="org-acme">
       <ScheduledChatNoticeCard notice={PAUSED} />
     </ChatUsageOrganizationContext.Provider>,
+    { queryClient },
   );
+  await untilPlanDrawn(asked, queryClient);
 }
 
 beforeEach(openCompany);
 afterEach(leaveCompany);
 
 it("leaves the saying to the chat's box where that is off", async () => {
-  servePlan("ended");
-  open();
-  await waitFor(() =>
-    expect(whatIsOff()).toEqual([
-      "Reconnect Twitter",
-      "Resume",
-      "Run less often",
-    ]),
-  );
+  await open("ended");
+  expect(whatIsOff()).toEqual([
+    "Reconnect Twitter",
+    "Resume",
+    "Run less often",
+  ]);
   expect(screen.queryByText(/^This waits until/)).toBeNull();
 });
 
 it("says what it waits for where the chat still takes messages", async () => {
-  servePlan("none", { hasOwnConnection: true });
-  open();
-  expect(
-    await screen.findByText("This waits until Acme has a plan."),
-  ).toBeDefined();
+  await open("none", { hasOwnConnection: true });
+  expect(screen.getByText("This waits until Acme has a plan.")).toBeDefined();
   expect(whatIsOff()).toHaveLength(3);
 });
 
 it("switches nothing off while the plan runs", async () => {
-  servePlan("active");
-  open();
-  await screen.findByRole("button", { name: "Resume" });
+  await open("active");
+  expect(screen.getByRole("button", { name: "Resume" })).toBeDefined();
   expect(whatIsOff()).toEqual([]);
 });

@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,7 +9,7 @@ import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 
-import { servePlan } from "../../PlanLine/__tests__/serve-plan";
+import { servePlan, untilPlanDrawn } from "../../PlanLine/__tests__/serve-plan";
 import { GlobalSearchModal } from "../GlobalSearchModal";
 
 const RECENT: GlobalSearchResponse = {
@@ -42,9 +43,15 @@ beforeEach(() => {
 
 afterEach(leaveCompany);
 
-async function openSearch() {
-  render(<GlobalSearchModal isOpen onClose={vi.fn()} onSelectItem={vi.fn()} />);
+async function openSearch(state: OrgPlanResponse["state"]) {
+  const queryClient = new QueryClient();
+  const plan = servePlan(state);
+  render(
+    <GlobalSearchModal isOpen onClose={vi.fn()} onSelectItem={vi.fn()} />,
+    { queryClient },
+  );
   await screen.findByText("Charlie chat");
+  await untilPlanDrawn(plan, queryClient);
   return screen.getByRole("textbox", { name: "Global search" });
 }
 
@@ -55,8 +62,7 @@ it.each<[OrgPlanResponse["state"], string]>([
   ["canceled", `${WHAT} again when Acme has a plan.`],
   ["none", `${WHAT} when Acme has a plan.`],
 ])("doesn't ask for what the server refuses (%s)", async (state, sentence) => {
-  servePlan(state);
-  const field = await openSearch();
+  const field = await openSearch(state);
   await userEvent.type(field, "user");
 
   expect(await screen.findByText(sentence)).toBeDefined();
@@ -74,8 +80,7 @@ it.each<[OrgPlanResponse["state"], string]>([
 });
 
 it("searches while the plan runs", async () => {
-  servePlan("active");
-  const field = await openSearch();
+  const field = await openSearch("active");
   await userEvent.type(field, "user");
   await waitFor(() => expect(asked).toContain("user"));
   expect(screen.queryByText(new RegExp(WHAT))).toBeNull();
