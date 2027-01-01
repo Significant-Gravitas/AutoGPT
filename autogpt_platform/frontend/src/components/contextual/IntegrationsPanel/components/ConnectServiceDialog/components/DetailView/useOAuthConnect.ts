@@ -24,7 +24,8 @@ import {
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
-import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { pinnedOrgOf } from "@/services/org-team/headers";
 
 import { signInNameOf } from "@/components/contextual/IntegrationsPanel/helpers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
@@ -79,6 +80,7 @@ export function useOAuthConnect({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const pin = usePinToConnectionsOrg();
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
   const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
@@ -131,7 +133,7 @@ export function useOAuthConnect({
       server.markTouched();
       return;
     }
-    const flowRequest = pinToOpenOrg(request);
+    const flowRequest = pin(request);
     const release = hold();
     isPendingRef.current = true;
     setIsPending(true);

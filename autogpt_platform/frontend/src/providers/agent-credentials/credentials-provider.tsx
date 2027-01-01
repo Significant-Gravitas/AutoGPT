@@ -16,6 +16,7 @@ import {
   postV2StoreABearerTokenForAnMcpServer,
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
+import { ConnectionsOrgContext } from "@/providers/agent-credentials/connections-org";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
@@ -24,6 +25,7 @@ import isEqual from "lodash/isEqual";
 import {
   createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -183,15 +185,64 @@ export default function CredentialsProvider({
   );
 }
 
+interface OfOrganizationProps {
+  /** Null or undefined while it isn't known. */
+  organizationID: string | null | undefined;
+  children: React.ReactNode;
+}
+
+/** The person's connections in one organization, which needn't be the one that
+ *  is open. Where it is, there is nothing to add. What is inside stays as it
+ *  is when that changes. */
+export function CredentialsOfOrganization({
+  organizationID,
+  children,
+}: OfOrganizationProps) {
+  const openOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const outerOrgID = useContext(ConnectionsOrgContext);
+  const hereID = outerOrgID ?? openOrgID;
+  // A place the person isn't in can't be asked.
+  const isTheirs = useOrgTeamStore(({ orgs }) =>
+    orgs.some(({ id }) => id === organizationID),
+  );
+  const isElsewhere =
+    !!organizationID && !!hereID && organizationID !== hereID && isTheirs;
+  return (
+    <ConnectionsOrgContext.Provider
+      value={isElsewhere ? organizationID : outerOrgID}
+    >
+      <ScopedCredentialsProvider
+        organizationID={isElsewhere ? organizationID : null}
+        isIdle={!isElsewhere}
+      >
+        {children}
+      </ScopedCredentialsProvider>
+    </ConnectionsOrgContext.Provider>
+  );
+}
+
 function ScopedCredentialsProvider({
   children,
   organizationID,
+  isIdle = false,
 }: {
   children: React.ReactNode;
   organizationID: string | null;
+  /** Reads nothing, and passes on what is around it. */
+  isIdle?: boolean;
 }) {
+  const outer = {
+    actions: useContext(CredentialsActionsContext),
+    loadFailed: useContext(CredentialsLoadFailedContext),
+    providers: useContext(CredentialsProvidersContext),
+  };
   const [providers, setProviders] =
     useState<CredentialsProvidersContextType | null>(null);
+  const [shownOrgID, setShownOrgID] = useState(organizationID);
+  if (shownOrgID !== organizationID) {
+    setShownOrgID(organizationID);
+    setProviders(null);
+  }
   const [providerNames, setProviderNames] = useState<string[]>([]);
   const [systemProviders, setSystemProviders] = useState<Set<string>>(
     new Set(),
@@ -490,6 +541,7 @@ function ScopedCredentialsProvider({
   );
 
   const loadCredentials = useCallback(() => {
+    if (isIdle) return;
     if (!isLoggedIn) {
       // Left in place these would be merged into the *next* user's list,
       // exposing the previous account's credential metadata.
@@ -634,6 +686,7 @@ function ScopedCredentialsProvider({
       });
   }, [
     api,
+    isIdle,
     isLoggedIn,
     isUserLoading,
     isWorkspaceLoaded,
@@ -651,6 +704,7 @@ function ScopedCredentialsProvider({
 
   // Fetch provider names and system providers after authentication
   useEffect(() => {
+    if (isIdle) return;
     if (!isLoggedIn) {
       setProviderNames([]);
       setSystemProviders(new Set());
@@ -680,7 +734,14 @@ function ScopedCredentialsProvider({
     return () => {
       isCurrent = false;
     };
-  }, [api, isLoggedIn, isWorkspaceLoaded, onFailToast, providerNamesAttempt]);
+  }, [
+    api,
+    isIdle,
+    isLoggedIn,
+    isWorkspaceLoaded,
+    onFailToast,
+    providerNamesAttempt,
+  ]);
 
   useEffect(() => {
     loadCredentials();
@@ -718,9 +779,15 @@ function ScopedCredentialsProvider({
   );
 
   return (
-    <CredentialsActionsContext.Provider value={actions}>
-      <CredentialsLoadFailedContext.Provider value={loadFailed}>
-        <CredentialsProvidersContext.Provider value={providers}>
+    <CredentialsActionsContext.Provider
+      value={isIdle ? outer.actions : actions}
+    >
+      <CredentialsLoadFailedContext.Provider
+        value={isIdle ? outer.loadFailed : loadFailed}
+      >
+        <CredentialsProvidersContext.Provider
+          value={isIdle ? outer.providers : providers}
+        >
           {children}
         </CredentialsProvidersContext.Provider>
       </CredentialsLoadFailedContext.Provider>

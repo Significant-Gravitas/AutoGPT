@@ -34,6 +34,7 @@ import {
   serverNameOf,
   showSignInFailure,
 } from "@/lib/sign-in-failure";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { MCPAuthSchemeField } from "@/components/contextual/MCPAuthSchemeField/MCPAuthSchemeField";
 import {
@@ -129,6 +130,8 @@ export function MCPToolDialog({
     }
   }, [open]);
 
+  const pin = usePinToConnectionsOrg();
+
   const reset = useCallback(() => {
     oauthRequest.current?.abort();
     oauthRequest.current = null;
@@ -176,10 +179,10 @@ export function MCPToolDialog({
       setLoading(true);
       setError(null);
       try {
-        const response = await postV2DiscoverAvailableToolsOnAnMcpServer({
-          server_url: url,
-          auth_token: null,
-        });
+        const response = await postV2DiscoverAvailableToolsOnAnMcpServer(
+          { server_url: url, auth_token: null },
+          pin(),
+        );
         if (response.status !== 200) {
           throw getAPIResponseError(response.status, response.data);
         }
@@ -199,7 +202,7 @@ export function MCPToolDialog({
         setLoading(false);
       }
     },
-    [applyDiscoveredTools],
+    [applyDiscoveredTools, pin],
   );
 
   const connectWithManualCredential = useCallback(async () => {
@@ -219,10 +222,10 @@ export function MCPToolDialog({
       const authValue = prepareMCPAuthCredential(credential, manualAuthScheme);
 
       // Probe before storing so a rejected credential never replaces a working one.
-      const toolsResponse = await postV2DiscoverAvailableToolsOnAnMcpServer({
-        server_url: url,
-        auth_token: authValue,
-      });
+      const toolsResponse = await postV2DiscoverAvailableToolsOnAnMcpServer(
+        { server_url: url, auth_token: authValue },
+        pin(),
+      );
       if (toolsResponse.status !== 200) {
         throw getAPIResponseError(toolsResponse.status, toolsResponse.data);
       }
@@ -233,10 +236,10 @@ export function MCPToolDialog({
       if (mcpProvider) {
         storedCredential = await mcpProvider.mcpStoreToken(url, authValue);
       } else {
-        const credentialResponse = await postV2StoreABearerTokenForAnMcpServer({
-          server_url: url,
-          token: authValue,
-        });
+        const credentialResponse = await postV2StoreABearerTokenForAnMcpServer(
+          { server_url: url, token: authValue },
+          pin(),
+        );
         if (credentialResponse.status !== 200) {
           throw getAPIResponseError(
             credentialResponse.status,
@@ -267,6 +270,7 @@ export function MCPToolDialog({
     applyDiscoveredTools,
     manualAuthScheme,
     manualToken,
+    pin,
     serverUrl,
   ]);
 
@@ -293,6 +297,7 @@ export function MCPToolDialog({
       const credential = await connectMCPOAuth({
         serverURL: serverUrl.trim(),
         signal,
+        request: pin(),
         exchange: allProviders?.mcp?.mcpOAuthCallback,
       });
       signal.throwIfAborted();
@@ -315,7 +320,7 @@ export function MCPToolDialog({
       setAuthRequired(false);
       const response = await postV2DiscoverAvailableToolsOnAnMcpServer(
         { server_url: serverUrl.trim() },
-        { signal },
+        { ...pin(), signal },
       );
       signal.throwIfAborted();
       if (response.status !== 200) {
@@ -345,7 +350,7 @@ export function MCPToolDialog({
         }
       }
     }
-  }, [serverUrl, allProviders, applyDiscoveredTools]);
+  }, [serverUrl, allProviders, applyDiscoveredTools, pin]);
 
   // Auto-start OAuth sign-in when server returns 401/403
   useEffect(() => {
