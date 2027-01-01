@@ -34,6 +34,8 @@ import {
   expectListed,
   openLibrary,
   openLibraryInApp,
+  openLibraryList,
+  reloadLibraryList,
   uniqueStamp,
   workflowCard,
   type Workflow,
@@ -42,6 +44,7 @@ import {
   completedLists,
   isLibraryEntryRead,
   isWorkflowRead,
+  loadWithList,
   recordListReads,
   waitForLibraryList,
 } from "./library-reads";
@@ -288,7 +291,7 @@ test.describe("organizations journey: switching", () => {
       teamOrgs,
     );
     const both = [mine, teams];
-    await openLibrary(page);
+    await openLibraryList(page, personal);
     await expectListed(
       page,
       both,
@@ -301,7 +304,7 @@ test.describe("organizations journey: switching", () => {
     await expectMarkedActive(menu, [personal, team], personal);
     await switchOrganization(page, menu, team);
 
-    await openLibrary(page);
+    await openLibraryList(page, team);
     await expectListed(
       page,
       both,
@@ -309,7 +312,7 @@ test.describe("organizations journey: switching", () => {
       "the team organization's Library should list only its own workflow",
     );
 
-    await page.reload();
+    await reloadLibraryList(page, team);
     await expectListed(
       page,
       both,
@@ -319,7 +322,7 @@ test.describe("organizations journey: switching", () => {
     const again = await openOrgMenu(page);
     await expectMarkedActive(again, [personal, team], team);
     await switchOrganization(page, again, personal);
-    await openLibrary(page);
+    await openLibraryList(page, personal);
     await expectListed(
       page,
       both,
@@ -358,9 +361,12 @@ test.describe("organizations journey: switching", () => {
     journeyUser: _user,
     teamOrgs,
   }) => {
-    const { team, mine, teams } = await twoOrganizations(page, teamOrgs);
+    const { personal, team, mine, teams } = await twoOrganizations(
+      page,
+      teamOrgs,
+    );
     const both = [mine, teams];
-    await openLibrary(page);
+    await openLibraryList(page, personal);
     await expectListed(
       page,
       both,
@@ -417,7 +423,7 @@ test.describe("organizations journey: switching", () => {
     // A reload: the page reads the active organization afresh, and its
     // first paint may come from the server.
     const beforeReload = reads.count();
-    await page.reload();
+    await reloadLibraryList(page, team);
     await expectListed(
       page,
       both,
@@ -743,7 +749,7 @@ test.describe("organizations journey: switching on a phone", () => {
       teamOrgs,
     );
     const both = [mine, teams];
-    await openLibraryOnAPhone(page, "Personal");
+    await openLibraryOnAPhone(page, "Personal", personal);
     await expectListed(
       page,
       both,
@@ -758,7 +764,7 @@ test.describe("organizations journey: switching on a phone", () => {
       "the sheet should list the other places, not the open one",
     ).toHaveCount(0);
     await switchFromPlaceSheet(page, own, team, team.name);
-    await openLibraryOnAPhone(page, team.name);
+    await openLibraryOnAPhone(page, team.name, team);
     await expectListed(
       page,
       both,
@@ -770,7 +776,7 @@ test.describe("organizations journey: switching on a phone", () => {
     await expect(orgRow(theirs, personal)).toBeVisible();
     await expect(orgRow(theirs, team)).toHaveCount(0);
     await switchFromPlaceSheet(page, theirs, personal, "Personal");
-    await openLibraryOnAPhone(page, "Personal");
+    await openLibraryOnAPhone(page, "Personal", personal);
     await expectListed(
       page,
       both,
@@ -1261,8 +1267,8 @@ async function holdHome(page: Page) {
 
 /** The Library at a phone's width, where the sidebar and its profile button
  * are closed away: the page is ready once the chip says where the person is. */
-async function openLibraryOnAPhone(page: Page, place: string) {
-  await page.goto("/library");
+async function openLibraryOnAPhone(page: Page, place: string, org: Org) {
+  await loadWithList(page, () => page.goto("/library"), org);
   await expect(placeChip(page)).toContainText(place);
   await expect(page.getByText("Workflows in", { exact: true })).toBeVisible();
 }
