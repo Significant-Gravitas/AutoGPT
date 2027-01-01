@@ -5306,7 +5306,6 @@
   "mcp_greenhouse": {
     "source": "https://apppage.net/ai/claude/connector/greenhouse",
     "external": [
-      "activate_user",
       "add_candidate_note",
       "convert_prospect_to_candidate",
       "create_application",
@@ -5316,6 +5315,7 @@
       "create_blocked_spam_source"
     ],
     "irreversible": [
+      "activate_user",
       "anonymize_candidate",
       "bulk_activate_users",
       "bulk_create_blocked_spam_sources",
@@ -5566,10 +5566,10 @@
       "wheelhouse_rmGetPreferencesBatch"
     ],
     "external": [
-      "execute",
       "wheelhouse_rmPutTags"
     ],
     "irreversible": [
+      "execute",
       "wheelhouse_rmUpgradeSet"
     ]
   },

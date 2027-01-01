@@ -1846,3 +1846,18 @@ def test_a_tool_cannot_carry_two_effects():
 )
 def test_a_tool_takes_its_effect_from_its_servers_map(url, tool, effect):
     assert mcp_tool_effect(url, tool) == effect
+
+
+@pytest.mark.parametrize(
+    "name, tool",
+    [
+        # A catch-all is classed by the worst call it can make: this one can buy
+        # a paid plan and change live prices, so reads through it ask too.
+        ("mcp_wheelhouse", "execute"),
+        # Giving someone their sign-in back grants access, alone or in bulk.
+        ("mcp_greenhouse", "activate_user"),
+        ("mcp_greenhouse", "bulk_activate_users"),
+    ],
+)
+def test_tools_that_can_charge_money_or_grant_access_are_irreversible(name, tool):
+    assert get_mcp_effect_maps()[name].effect_of(tool) == "irreversible"
