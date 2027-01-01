@@ -20,7 +20,7 @@ export function SelectedViewLayout(props: Props) {
       >
         {props.banner}
         <div className="flex w-full items-start justify-between gap-2 md:items-center">
-          <div className="min-w-0 break-words">
+          <div className="min-w-0 [overflow-wrap:anywhere]">
             <Breadcrumbs
               items={[
                 { name: "My Library", link: "/library" },

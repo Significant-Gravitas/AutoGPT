@@ -242,7 +242,7 @@ export function NewAgentLibraryView() {
           <div className="mx-6 flex flex-col pt-4">
             {renderBanners()}
             <div className="flex items-start justify-between gap-2 md:items-center">
-              <div className="min-w-0 break-words">
+              <div className="min-w-0 [overflow-wrap:anywhere]">
                 <Breadcrumbs
                   items={[
                     { name: "My Library", link: "/library" },
