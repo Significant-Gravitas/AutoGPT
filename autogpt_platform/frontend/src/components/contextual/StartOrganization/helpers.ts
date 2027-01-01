@@ -88,28 +88,34 @@ export function planKey(plan: WaitingPlan | null) {
 type ReadTerm = (terms: WaitingPlanTerms) => string | null;
 
 /** What the plan gives, a row for each fact there is, with what it was in
- * `before` where that is something else. */
+ * `before`. One that changed always has its row, also when it is gone, or is
+ * the credits where they aren't named otherwise. */
 export function planFacts(
   terms: WaitingPlanTerms,
   hasCredits: boolean,
   before: WaitingPlanTerms | null = null,
 ) {
-  function fact(name: string, read: ReadTerm, ending = "") {
+  function fact(name: string, read: ReadTerm, { ending = "", none = "" } = {}) {
     const now = read(terms);
-    if (now === null) return [];
-    const was = before && read(before);
-    return [{ name, value: now + ending, was: was === now ? null : was }];
+    const was = before ? read(before) : now;
+    const value = now === null ? none : now + ending;
+    if (now !== was) return [{ name, value, was: was ?? none }];
+    return now === null ? [] : [{ name, value, was: null }];
   }
+  const credits = fact(
+    "Credits",
+    ({ credits }) => (credits > 0 ? formatCredits(credits) : null),
+    { ending: ", included", none: "none" },
+  );
   return [
     ...fact("Plan", ({ tier }) => `${PLAN_LABEL[tier] ?? "Team"} plan`),
-    ...fact("Seats", ({ seats }) => String(seats), ", one is yours"),
-    ...fact("Last day", ({ ends_at }) => ends_at && formatPlanDay(ends_at)),
-    ...fact(
-      "Credits",
-      ({ credits }) =>
-        hasCredits && credits > 0 ? formatCredits(credits) : null,
-      ", included",
-    ),
+    ...fact("Seats", ({ seats }) => String(seats), {
+      ending: ", one is yours",
+    }),
+    ...fact("Last day", ({ ends_at }) => ends_at && formatPlanDay(ends_at), {
+      none: "no end date",
+    }),
+    ...credits.filter(({ was }) => hasCredits || was !== null),
   ];
 }
 

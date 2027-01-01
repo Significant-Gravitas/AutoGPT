@@ -95,6 +95,8 @@ const TERMS = {
   version: "as-shown",
 } as const;
 
+const LATER = new Date("2028-01-01T00:00:00Z");
+
 const PLAN_CHANGED =
   "Your team plan changed while this page was open, so nothing was created. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
 
@@ -601,6 +603,52 @@ describe("starting an organization with the plan that waits", () => {
       { ...typed, for_team_plan: true, team_plan_version: "changed" },
     ]);
   });
+
+  it.each([
+    [
+      "changed",
+      TERMS,
+      { tier: "ENTERPRISE", ends_at: LATER, credits: 100_000 },
+      "PlanEnterprise plan · was Team planSeats15, one is yoursLast dayDec 31, 2027 · was Jun 30, 2027Credits$1,000.00, included · was $2,500.00Owner",
+    ],
+    [
+      "taken away",
+      TERMS,
+      { ends_at: null, credits: 0 },
+      "PlanTeam planSeats15, one is yoursLast dayno end date · was Jun 30, 2027Creditsnone · was $2,500.00Owner",
+    ],
+    [
+      "added",
+      { ...TERMS, ends_at: null, credits: 0 },
+      { ends_at: LATER, credits: 100_000 },
+      "PlanTeam planSeats15, one is yoursLast dayDec 31, 2027 · was no end dateCredits$1,000.00, included · was noneOwner",
+    ],
+    [
+      "never there",
+      { ...TERMS, ends_at: null, credits: 0 },
+      { seats: 20 },
+      "PlanTeam planSeats20, one is yours · was 15Owner",
+    ],
+  ] as const)(
+    "has a row for each term that was %s, with what it was",
+    async (_, before, change, rows) => {
+      context = { ...READY, team_plan_terms: before };
+      mockCreating(() => {
+        context = {
+          ...READY,
+          team_plan_terms: { ...before, ...change, version: "changed" },
+        };
+        return refusal(409, "Changed.");
+      });
+      const dialog = await openDialog("Your team plan is ready");
+      expect(normalizeWhitespace(dialog)).not.toMatch(/Credits|no end date/);
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
+
+      await within(dialog).findByText(PLAN_CHANGED);
+      expect(normalizeWhitespace(dialog)).toContain(rows);
+    },
+  );
 
   it("takes the name the plan has by now, and keeps the text about the company", async () => {
     mockCreating(({ name }) => {

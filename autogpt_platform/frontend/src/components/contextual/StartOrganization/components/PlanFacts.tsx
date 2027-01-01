@@ -13,7 +13,8 @@ interface Props {
   before?: WaitingPlanTerms | null;
   isLoading: boolean;
   /** The page and the paywall also say what credits come with it. The dialog
-   * names no dollar amount: above its button that would read as a price. */
+   * does so only when they changed: above its button an amount would read as a
+   * price. */
   hasCredits?: boolean;
 }
 
