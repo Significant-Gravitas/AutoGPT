@@ -31,7 +31,8 @@ export function useSaveSecretDialog({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
-  // The expert is granted the connection in the chat's organization.
+  // It is saved, and the expert granted it, in the chat's organization, whose
+  // plan the server then asks for. The open one can be another.
   const tenantScope = useCopilotTenantScope();
   const credentialsScope = useOrgConnectionScope(
     "credentials",
@@ -52,7 +53,8 @@ export function useSaveSecretDialog({
       expertId,
       expertName,
       queryClient,
-      grantRequest: credentialsScope.request,
+      organizationId: tenantScope.organizationId,
+      request: credentialsScope.request,
       reload: () => credentialsActions?.reload(),
     });
     setIsSaving(false);
@@ -68,7 +70,8 @@ interface SaveArgs {
   expertId?: string | null;
   expertName?: string | null;
   queryClient: QueryClient;
-  grantRequest: RequestInit;
+  organizationId: string | null;
+  request: RequestInit;
   reload: () => void;
 }
 
@@ -81,21 +84,32 @@ async function saveConnection({
   expertId,
   expertName,
   queryClient,
-  grantRequest,
+  organizationId,
+  request,
   reload,
 }: SaveArgs): Promise<CredentialsMetaResponse | null> {
   let credential: CredentialsMetaResponse;
   try {
-    const created = await postV1CreateCredentials(secret.provider, {
-      provider: secret.provider,
-      type: "api_key",
-      title,
-      api_key: secret.value,
-    });
+    const created = await postV1CreateCredentials(
+      secret.provider,
+      {
+        provider: secret.provider,
+        type: "api_key",
+        title,
+        api_key: secret.value,
+      },
+      request,
+    );
     if (!("id" in created.data)) throw new Error("Unexpected response");
     credential = created.data;
   } catch (error) {
-    if (!toastIfPlanRequired(error, "Saving a connection needs an active plan"))
+    if (
+      !toastIfPlanRequired(
+        error,
+        "Saving a connection needs an active plan",
+        organizationId,
+      )
+    )
       toast({
         title: "Couldn't save the connection",
         description:
@@ -119,7 +133,7 @@ async function saveConnection({
     queryClient,
     expertId,
     credential.id,
-    grantRequest,
+    request,
     { awaitRefresh: false },
   );
   if (isShared)

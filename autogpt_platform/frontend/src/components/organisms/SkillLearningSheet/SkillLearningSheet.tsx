@@ -61,35 +61,39 @@ export function SkillLearningSheet({
     initialVersionId,
   );
   return (
-    <ExpertSidePanel
-      identity={
-        skillName
-          ? {
-              name: scope.name,
-              avatarUrl: scope.avatarUrl,
-              color: scope.color,
-              isAutopilot: scope.expertId === null,
-            }
-          : null
-      }
-      title={skillName ?? ""}
-      panelId="skill-learning"
-      closeLabel="Close skill learning panel"
-      onClose={onClose}
-    >
-      {skillName ? (
-        <SheetBody
-          key={`${scope.expertId ?? "personal"}:${skillName}:${initialVersionId ?? ""}`}
-          expertId={scope.expertId}
-          skillName={skillName}
-          state={review.state}
-          update={review.update}
-          restoreScroll={review.restoreScroll}
-          rememberScroll={review.rememberScroll}
-          onChanged={onChanged}
-        />
-      ) : null}
-    </ExpertSidePanel>
+    // The pages open it from inside their own column, where the panel would stand
+    // below everything else. As wide as the window: the resize handle measures it.
+    <div className="pointer-events-none fixed inset-0 z-overlay flex justify-end *:pointer-events-auto">
+      <ExpertSidePanel
+        identity={
+          skillName
+            ? {
+                name: scope.name,
+                avatarUrl: scope.avatarUrl,
+                color: scope.color,
+                isAutopilot: scope.expertId === null,
+              }
+            : null
+        }
+        title={skillName ?? ""}
+        panelId="skill-learning"
+        closeLabel="Close skill learning panel"
+        onClose={onClose}
+      >
+        {skillName ? (
+          <SheetBody
+            key={`${scope.expertId ?? "personal"}:${skillName}:${initialVersionId ?? ""}`}
+            expertId={scope.expertId}
+            skillName={skillName}
+            state={review.state}
+            update={review.update}
+            restoreScroll={review.restoreScroll}
+            rememberScroll={review.rememberScroll}
+            onChanged={onChanged}
+          />
+        ) : null}
+      </ExpertSidePanel>
+    </div>
   );
 }
 

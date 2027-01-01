@@ -41,7 +41,7 @@ interface PlanRequiredProps {
   /** The backend's reason for the refusal, when it gave one. */
   detail?: string;
   /** The organization it refused; the open one when it isn't given. */
-  organizationId?: string;
+  organizationId?: string | null;
 }
 
 export function PlanRequiredDescription({

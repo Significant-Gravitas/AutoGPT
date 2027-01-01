@@ -1,0 +1,253 @@
+import { http, HttpResponse } from "msw";
+import type { ChangeEvent } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { useSaveSecretDialog } from "@/app/(platform)/copilot/components/ChatInput/components/SaveSecretDialog/useSaveSecretDialog";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
+import { useOAuthApps } from "@/app/(platform)/profile/(user)/oauth-apps/components/useOAuthApps";
+import { useProfilePage } from "@/app/(platform)/settings/profile/useProfilePage";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { useEditAgentForm } from "@/components/contextual/EditAgentModal/components/useEditAgentForm";
+import { useThumbnailImages } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/components/useThumbnailImages";
+import { useAgentInfoStep } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/useAgentInfoStep";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+
+// A request goes to one organization, and another one is open by the time it is
+// refused. The message speaks of the one that refused.
+
+vi.mock("@/lib/auth/actions", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/auth/actions")>()),
+  getWebSocketToken: async () => ({ token: "test-token", error: null }),
+}));
+
+const ACME = "org-acme";
+const HOME = "org-me";
+const ACME_REFUSES = "Acme's plan was canceled. Its owner can start one.";
+const PICTURE = new File(["x"], "a.png", { type: "image/png" });
+
+const PUBLISHED = {
+  agent_id: "graph-1",
+  title: "Invoice chaser",
+  subheader: "Chases what is late",
+  slug: "invoice-chaser",
+  thumbnailSrc: "https://cdn.test/a.png",
+  youtubeLink: "",
+  category: "productivity",
+  description: "Chases what is late.",
+};
+
+const EDITED = {
+  title: "Invoice chaser",
+  subheader: "Chases what is late",
+  youtubeLink: "",
+  category: "productivity",
+  description: "Chases what is late.",
+  changes_summary: "Shorter",
+  agentOutputDemo: "",
+};
+
+function usePublish(organizationId: string | null) {
+  const { handleSubmit } = useAgentInfoStep({
+    onBack: vi.fn(),
+    onSuccess: vi.fn(),
+    selectedAgentId: "graph-1",
+    selectedAgentVersion: 1,
+    selectedAgentOrganizationId: organizationId,
+    initialData: PUBLISHED as never,
+  });
+  return () => handleSubmit();
+}
+
+function useEdit(organizationId: string | null) {
+  const { handleFormSubmit } = useEditAgentForm({
+    submission: {
+      store_listing_version_id: "version-1",
+      graph_id: "graph-1",
+      organization_id: organizationId,
+      team_id: null,
+      image_urls: ["https://cdn.test/a.png"],
+    } as never,
+    onSuccess: vi.fn(),
+    onClose: vi.fn(),
+  });
+  return () => handleFormSubmit(EDITED);
+}
+
+const NO_IMAGES: string[] = [];
+const ignore = () => {};
+
+function useImages(organizationId: string | null) {
+  return useThumbnailImages({
+    agentId: "graph-1",
+    organizationId,
+    teamId: null,
+    onImagesChange: ignore,
+    initialImages: NO_IMAGES,
+  });
+}
+
+function useAddImage(organizationId: string | null) {
+  const { handleFileChange } = useImages(organizationId);
+  const event = { target: { files: [PICTURE] } };
+  return () =>
+    handleFileChange(event as unknown as ChangeEvent<HTMLInputElement>);
+}
+
+function useDrawImage(organizationId: string | null) {
+  return useImages(organizationId).handleGenerateImage;
+}
+
+function usePhoto() {
+  const { uploadAvatar } = useProfilePage();
+  return () => uploadAvatar(PICTURE);
+}
+
+function useLogo() {
+  const { handleUploadLogo } = useOAuthApps();
+  return () => handleUploadLogo("app-1", PICTURE);
+}
+
+function useSecret() {
+  return useSaveSecretDialog({
+    secret: {
+      provider: "openai",
+      service: "OpenAI",
+      noun: "key",
+      value: "made-up",
+    },
+    onSaved: vi.fn(),
+  }).save;
+}
+
+type UseAction = (organizationId: string | null) => () => unknown;
+
+const PLACES: [string, UseAction, string, string][] = [
+  ["publishing", usePublish, "/api/store/submissions", "Publishing needs"],
+  ["editing", useEdit, "/api/store/submissions/:id", "Publishing needs"],
+  [
+    "adding an image",
+    useAddImage,
+    "/api/store/submissions/media",
+    "Uploading images needs",
+  ],
+  [
+    "drawing an image",
+    useDrawImage,
+    "/api/store/submissions/generate_image",
+    "Generating an image needs",
+  ],
+  [
+    "a photo",
+    usePhoto,
+    "/api/store/submissions/media",
+    "Uploading a photo needs",
+  ],
+  [
+    "a logo",
+    useLogo,
+    "/api/oauth/apps/:id/logo/upload",
+    "Uploading a logo needs",
+  ],
+  [
+    "a secret",
+    useSecret,
+    "/api/integrations/:provider/credentials",
+    "Saving a connection needs",
+  ],
+];
+
+interface PressProps {
+  useAction: UseAction;
+  organizationId: string | null;
+}
+
+function Press({ useAction, organizationId }: PressProps) {
+  const action = useAction(organizationId);
+  return <button onClick={() => void action()}>Go</button>;
+}
+
+/** Refuses what is sent there, once the person has opened `next`. Returns what
+ *  is called with the organization it was sent to. */
+function refuseAfterOpening(next: string, path: string) {
+  const sentTo = vi.fn();
+  server.use(
+    http.all(`*${path}`, ({ request }) => {
+      if (request.method === "GET") return HttpResponse.json([]);
+      sentTo(request.headers.get("X-Org-Id"));
+      useOrgTeamStore.setState({ activeOrgID: next });
+      return HttpResponse.json({ detail: ACME_REFUSES }, { status: 402 });
+    }),
+  );
+  return sentTo;
+}
+
+beforeEach(() => {
+  openCompany();
+  const [acme] = useOrgTeamStore.getState().orgs;
+  const home = { ...acme, id: HOME, name: "Sam", isPersonal: true };
+  useOrgTeamStore.setState({ orgs: [acme, home], personalOrgID: HOME });
+  server.use(getGetPlatformConfigMockHandler({ payment_enabled: true }));
+});
+
+afterEach(leaveCompany);
+
+it.each(PLACES)(
+  "%s: speaks of the company it was refused in, with one's own place open",
+  async (_, useAction, path, title) => {
+    const sentTo = refuseAfterOpening(HOME, path);
+    render(
+      <>
+        <Press useAction={useAction} organizationId={ACME} />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+
+    expect(
+      await screen.findByText(new RegExp(`^${title} an active plan`)),
+    ).toBeDefined();
+    expect(sentTo.mock.calls).toEqual([[ACME]]);
+    expect(
+      screen.getByText(/^(Acme's plan|This organization needs)/),
+    ).toBeDefined();
+    expect(screen.queryByText("Choose one to continue.")).toBeNull();
+  },
+);
+
+it("offers a plan for one's own place, with a company open by then", async () => {
+  const sentTo = refuseAfterOpening(ACME, "/api/store/submissions/:id");
+  useOrgTeamStore.setState({ activeOrgID: HOME });
+  render(
+    <>
+      <Press useAction={useEdit} organizationId={null} />
+      <Toaster />
+    </>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+
+  expect(await screen.findByText("Choose one to continue.")).toBeDefined();
+  expect(sentTo.mock.calls).toEqual([[null]]);
+  expect(screen.queryByText(ACME_REFUSES)).toBeNull();
+});
+
+it("saves a secret in the chat's organization, not in the one that is open", async () => {
+  const sentTo = refuseAfterOpening(
+    HOME,
+    "/api/integrations/:provider/credentials",
+  );
+  useOrgTeamStore.setState({ activeOrgID: HOME });
+  render(
+    <CopilotTenantScopeProvider organizationId={ACME} teamId={null}>
+      <Press useAction={useSecret} organizationId={null} />
+      <Toaster />
+    </CopilotTenantScopeProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+
+  expect(await screen.findByText(ACME_REFUSES)).toBeDefined();
+  expect(sentTo.mock.calls).toEqual([[ACME]]);
+});
