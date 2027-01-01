@@ -1,7 +1,9 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { getRaisedExpertAccent } from "@/app/(platform)/marketplace/components/ExpertsSection/helpers";
-import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -72,6 +74,7 @@ export default function ExpertDetailPage() {
   const { expertId } = useParams<{ expertId: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { offReason } = useOrgWork();
   const requestedTab = searchParams.get("tab");
   const initialTab = TABS.some((tab) => tab.value === requestedTab)
     ? (requestedTab as (typeof TABS)[number]["value"])
@@ -147,20 +150,22 @@ export default function ExpertDetailPage() {
           onEditSoul={openSoul}
           onChat={toggleChat}
         />
+        <PlanLine />
 
         {isPaused ? (
           <div className="flex items-center justify-between gap-2 rounded-lg bg-warning-surface px-4 py-2.5 ring-1 ring-warning-border ring-inset">
             <Text variant="small" tone="warning">
               Schedules paused
             </Text>
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="secondary"
               size="small"
               loading={isResuming}
               onClick={resumeSchedules}
             >
               Resume schedules
-            </Button>
+            </WorkButton>
           </div>
         ) : null}
 

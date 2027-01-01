@@ -105,6 +105,8 @@ export function MemoryChatPanel({
                     error={error}
                     isLoading={false}
                     sessionID={sessionId}
+                    organizationId={organizationId}
+                    teamId={null}
                     queuedMessages={queuedMessages}
                     isTurnSettling={isTurnSettling}
                   />
