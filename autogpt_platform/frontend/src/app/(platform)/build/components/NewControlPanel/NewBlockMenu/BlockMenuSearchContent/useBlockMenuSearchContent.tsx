@@ -59,7 +59,7 @@ export const useBlockMenuSearchContent = () => {
     useAddAgentToBuilder();
   const queryClient = getQueryClient();
   const tenantScope = useBuilderTenantScope();
-  const { canAdd, addRequest } = useAddedWorkflowScope();
+  const { canAdd, addRequest, offReason } = useAddedWorkflowScope();
 
   const resetSearchSession = useCallback(() => {
     setSearchId(undefined);
@@ -259,6 +259,7 @@ export const useBlockMenuSearchContent = () => {
     searchLoading: searchLoading || !tenantScope.isReady,
     handleAddLibraryAgent,
     handleAddMarketplaceAgent,
+    offReason,
     addingLibraryAgentId,
     addingMarketplaceAgentSlug,
   };

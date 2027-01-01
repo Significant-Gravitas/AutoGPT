@@ -8,6 +8,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   run,
@@ -21,7 +22,6 @@ import {
   NICHOLAS,
   openOrgBilling,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   teamOf,

@@ -61,10 +61,8 @@ export function useAllTeamsView({ orgID, orgName }: Args) {
     about: organization?.description?.trim() || null,
     facts: [
       ...(org ? [countLabel(org.memberCount, "member")] : []),
-      // Somebody who isn't shown every team can't be told this is the only one.
-      ...(teams && (isOrgAdmin || !isOnlyGeneral)
-        ? [countLabel(teams.length, "team")]
-        : []),
+      // Nobody else is shown every team, so they aren't told how many there are.
+      ...(teams && isOrgAdmin ? [countLabel(teams.length, "team")] : []),
     ],
     ...groups,
     openCount: groups.open.filter((team) => !team.is_member).length,

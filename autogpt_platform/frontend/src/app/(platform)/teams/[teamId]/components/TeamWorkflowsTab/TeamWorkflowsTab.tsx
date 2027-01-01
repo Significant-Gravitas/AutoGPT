@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useId } from "react";
 
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { LibraryAgentCard } from "@/app/(platform)/library/components/LibraryAgentCard/LibraryAgentCard";
 import { FavoriteAnimationProvider } from "@/app/(platform)/library/context/FavoriteAnimationContext";
 import {
@@ -27,6 +27,7 @@ import { useTeamWorkflows } from "../../useTeamWorkflows";
 import { CountedHeading } from "./components/CountedHeading";
 import { SharedWithTeam } from "./components/SharedWithTeam";
 import { useBriefWait } from "./useBriefWait";
+import { useLiveRuns } from "./useLiveRuns";
 import { useRunsAfterReconnect } from "./useRunsAfterReconnect";
 
 interface Props {
@@ -53,6 +54,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   } = useTeamWorkflows({ orgID, teamID });
   const statusMap = useAgentStatusMap(workflows, { orgID, teamID });
   const name = teamInSentence(teamName);
+  useLiveRuns({ orgID, teamID, workflows });
   useRunsAfterReconnect({ orgID, teamID });
 
   return (

@@ -32,16 +32,27 @@ export function isPaywallError(error: unknown): error is ApiError {
 }
 
 /** Shows the plan toast and returns true when `error` is a 402, so a caller
- *  can skip its own failure toast. */
-export function toastIfPlanRequired(error: unknown, title: string) {
+ *  can skip its own failure toast. `refusedOrgID` is the organization that was
+ *  asked, for a request the person can switch away from; else the open one. */
+export function toastIfPlanRequired(
+  error: unknown,
+  title: string,
+  refusedOrgID?: string | null,
+) {
   if (!isPaywallError(error)) return false;
+  const organizationId = refusedOrgID ?? undefined;
   toast({
     title,
-    description: <PlanRequiredDescription detail={paywallDetail(error)} />,
+    description: (
+      <PlanRequiredDescription
+        detail={paywallDetail(error)}
+        organizationId={organizationId}
+      />
+    ),
     variant: "destructive",
     duration: PAYWALL_TOAST_DURATION_MS,
     replaceKey: PAYWALL_TOAST_KEY,
-    action: <PaywallToastAction />,
+    action: <PaywallToastAction organizationId={organizationId} />,
   });
   return true;
 }

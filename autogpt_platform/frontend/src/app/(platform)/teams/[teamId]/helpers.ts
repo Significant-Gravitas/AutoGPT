@@ -1,7 +1,7 @@
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
-import { generalPurpose } from "../helpers";
+import { formatWorkflows, generalPurpose } from "../helpers";
 
 export const TEAM_TABS = ["chats", "experts", "workflows", "members"] as const;
 export type TeamTab = (typeof TEAM_TABS)[number];
@@ -26,13 +26,20 @@ export function isTeamNotThere(error: unknown) {
 }
 
 /** Under the team's name: what it is for. Someone looking in at a private team
- *  isn't told that, and reads how many people are in it. */
+ *  isn't told that, and reads how much is in it, each part on one line. */
 export function describeTeamPlace(team: TeamResponse, orgName: string) {
   const purpose = team.description?.trim();
   if (purpose) return purpose;
   if (team.is_default) return generalPurpose(orgName);
   if (team.is_member || team.join_policy === "OPEN") return null;
-  return `Private team · ${countMembers(team.member_count)}`;
+  return [
+    "Private team",
+    countMembers(team.member_count),
+    formatWorkflows(team),
+  ]
+    .filter(Boolean)
+    .map((part) => part.replaceAll(" ", "\u00a0"))
+    .join(" · ");
 }
 
 export function countMembers(count: number) {

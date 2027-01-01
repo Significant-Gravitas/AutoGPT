@@ -1,5 +1,7 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import {
   deleteV2DeleteLibraryAgent,
   getGetV2ListLibraryAgentsQueryKey,
@@ -123,6 +125,7 @@ export function AddToLibraryButton({
   const teams = useOrgTeamStore((s) => s.teams);
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const { offReason } = useOrgWork();
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
   const {
@@ -322,21 +325,29 @@ export function AddToLibraryButton({
     (roleFailed && hasNowhere)
   ) {
     const addButton = (
-      <Button
-        variant={variant}
-        size={size}
-        loading={isPending}
-        disabled={!isLoaded || tryAgain !== null || isCheckingLibrary}
-        leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-        onClick={(event) => handleAdd(personalTeamId, event)}
-        onKeyDown={stopPropagation}
-        className={buttonClassName}
-        aria-label={`Add ${agentName} to library`}
-      >
-        {isPending ? "Adding..." : "Add"}
-      </Button>
+      <ReadOnlyReasonTooltip reason={offReason}>
+        <Button
+          variant={variant}
+          size={size}
+          loading={isPending}
+          disabled={
+            !isLoaded ||
+            tryAgain !== null ||
+            isCheckingLibrary ||
+            offReason !== null
+          }
+          leftIcon={<Icon icon={PlusSignIcon} size={14} />}
+          onClick={(event) => handleAdd(personalTeamId, event)}
+          onKeyDown={stopPropagation}
+          className={buttonClassName}
+          aria-label={`Add ${agentName} to library`}
+        >
+          {isPending ? "Adding..." : "Add"}
+        </Button>
+      </ReadOnlyReasonTooltip>
     );
-    if (!tryAgain) return addButton;
+    // One that is off lets a press through, to the card behind it.
+    if (!tryAgain && offReason === null) return addButton;
     return (
       <span
         onClick={stopPropagation}
@@ -367,29 +378,31 @@ export function AddToLibraryButton({
       onKeyDown={stopPropagation}
       className="z-raised inline-flex flex-col gap-2"
     >
-      <SplitButton
-        variant={variant}
-        size={size}
-        loading={isPending}
-        disabled={isCheckingLibrary}
-        leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-        primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
-        primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
-        menuAriaLabel="Change the team"
-        onPrimaryClick={(event) => handleAdd(primaryTeamId, event)}
-        buttonClassName={buttonClassName}
-        renderMenu={(caret) => (
-          <TeamMenu
-            title="Add to"
-            teams={currentTeams.filter(({ id }) => canAddTo(id))}
-            selectedId={primaryTeamId}
-            organizationName={orgName}
-            organizationDetail={canAddTo(null) ? "In no team." : undefined}
-            onSelect={setTeamId}
-            trigger={caret}
-          />
-        )}
-      />
+      <ReadOnlyReasonTooltip reason={offReason}>
+        <SplitButton
+          variant={variant}
+          size={size}
+          loading={isPending}
+          disabled={isCheckingLibrary || offReason !== null}
+          leftIcon={<Icon icon={PlusSignIcon} size={14} />}
+          primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
+          primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
+          menuAriaLabel="Change the team"
+          onPrimaryClick={(event) => handleAdd(primaryTeamId, event)}
+          buttonClassName={buttonClassName}
+          renderMenu={(caret) => (
+            <TeamMenu
+              title="Add to"
+              teams={currentTeams.filter(({ id }) => canAddTo(id))}
+              selectedId={primaryTeamId}
+              organizationName={orgName}
+              organizationDetail={canAddTo(null) ? "In no team." : undefined}
+              onSelect={setTeamId}
+              trigger={caret}
+            />
+          )}
+        />
+      </ReadOnlyReasonTooltip>
       {hasLine && primaryPlace && (
         <Text
           variant="small"

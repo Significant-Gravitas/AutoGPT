@@ -176,6 +176,8 @@ export interface ChatContainerProps {
   isLocalSession?: boolean;
   /** The chat is a run of a team expert's routine, which nobody writes in. */
   isRoutineRun?: boolean;
+  /** What `onPlanLineShownChange` last told: the cards then needn't say it. */
+  hasPlanLine?: boolean;
   /** Told whether the message box says that the organization's plan stopped. */
   onPlanLineShownChange?: (isShown: boolean) => void;
 }
@@ -240,6 +242,7 @@ export const ChatContainer = ({
   floatingControls,
   isLocalSession = false,
   isRoutineRun = false,
+  hasPlanLine,
   onPlanLineShownChange,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
@@ -632,6 +635,7 @@ export const ChatContainer = ({
                       sessionID={sessionId}
                       organizationId={sessionOrganizationId}
                       teamId={sessionTeamId}
+                      hasPlanLine={hasPlanLine}
                       sessionChatStatus={sessionChatStatus}
                       sessionSentFrom={sessionSentFrom}
                       hasMoreMessages={hasMoreMessages}

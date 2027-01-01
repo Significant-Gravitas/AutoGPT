@@ -1012,7 +1012,7 @@ describe("the banner over an open chat whose plan has ended", () => {
 
     answer();
     expect(await screen.findByText(LINE)).toBeDefined();
-    expect(screen.queryByText(BANNER)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(BANNER)).toBeNull());
   });
 
   it("stays when the plan can't be read, and the box with it", async () => {
