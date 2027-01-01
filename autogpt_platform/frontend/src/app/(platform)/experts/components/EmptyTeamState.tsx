@@ -31,7 +31,12 @@ export function EmptyTeamState({ companyName, offReason }: Props) {
       </Text>
       <div className="flex flex-wrap items-center justify-center gap-2">
         {/* It only leads somewhere to look around, which needs no plan. */}
-        <Button as="NextLink" href="/marketplace" variant="primary" size="small">
+        <Button
+          as="NextLink"
+          href="/marketplace"
+          variant="primary"
+          size="small"
+        >
           {companyName ? "Browse the Marketplace" : "Browse the marketplace"}
         </Button>
         <PlanLinkButton href="/raise" variant="secondary" offReason={offReason}>
