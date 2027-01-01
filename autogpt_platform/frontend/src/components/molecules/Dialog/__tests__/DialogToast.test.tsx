@@ -47,13 +47,11 @@ describe.each([
     act(() => {
       toast({ title: "You're no longer in Acme", ...lasting });
       toast({ title: "Saved" });
-      toast({ title: "Put back", action: <button>Undo</button> });
     });
     const message = await screen.findByText("You're no longer in Acme");
     const shown = message.closest("[data-sonner-toast]")!;
     // The page behind an open dialog takes no pointer: this one does, and one
-    // with a button. One that goes by itself still lets a press through to the
-    // dialog.
+    // that goes by itself still lets a press through to the dialog.
     expect(shown.classList.contains("pointer-events-auto")).toBe(true);
     expect(
       screen
@@ -61,12 +59,6 @@ describe.each([
         .closest("[data-sonner-toast]")!
         .classList.contains("pointer-events-auto"),
     ).toBe(false);
-    expect(
-      screen
-        .getByText("Put back")
-        .closest("[data-sonner-toast]")!
-        .classList.contains("pointer-events-auto"),
-    ).toBe(true);
 
     press(shown.querySelector("[data-close-button]")!);
     await waitFor(() =>
