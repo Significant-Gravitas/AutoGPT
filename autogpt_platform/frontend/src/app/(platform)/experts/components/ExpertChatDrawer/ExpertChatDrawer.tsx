@@ -3,6 +3,7 @@
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
@@ -11,7 +12,6 @@ import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTena
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { getCopilotHref } from "@/services/org-team/builder";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
 import { useState, type ReactNode } from "react";
@@ -85,18 +85,17 @@ export function ExpertChatDrawer({
       showIdentity={!!chat.sessionId}
       headerActions={
         <>
-          <ReadOnlyReasonTooltip reason={plan.newTaskOffReason}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              shape="sharp"
-              leadingIcon={NoteEditIcon}
-              aria-label="New task"
-              disabled={!chat.sessionId || plan.newTaskOffReason !== null}
-              onClick={chat.startNewThread}
-            />
-          </ReadOnlyReasonTooltip>
+          <WorkButton
+            offReason={plan.newTaskOffReason}
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            shape="sharp"
+            leadingIcon={NoteEditIcon}
+            aria-label="New task"
+            disabled={!chat.sessionId}
+            onClick={chat.startNewThread}
+          />
           <Button
             as="NextLink"
             href={copilotHref}
@@ -215,7 +214,8 @@ function ChatPanelBody({ target, identity, chat, plan }: BodyProps) {
               plan.isOff ? (
                 <PlanLine
                   organizationID={chat.chatScope.organizationId}
-                  place="chat"
+                  // A chat that hasn't begun has nothing to read.
+                  place={sessionId ? "chat" : "page"}
                   isJoined
                   isFrameless
                   onShownChange={setIsPlanLineShown}

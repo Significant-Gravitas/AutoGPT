@@ -135,6 +135,8 @@ it.each(STOPPED)("a new chat's box is off too (%s)", async (state) => {
 
   expect(await screen.findByText(LINE)).toBeDefined();
   expect(await box()).toHaveProperty("disabled", true);
+  // It hasn't begun, so there is nothing in it to read.
+  expect(screen.queryByText(/This chat is open to read/)).toBeNull();
 });
 
 it.each(["none", "canceled"] as const)(
