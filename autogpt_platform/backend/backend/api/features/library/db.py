@@ -100,6 +100,7 @@ from ._add_to_library import (
 )
 from ._schedule_info import _fetch_schedule_info
 from .embeddings import schedule_library_agent_embedding
+from .own_connections import keep_own_connections
 from .shared_entries import SHARED_ENTRY_IN_FOLDER
 
 logger = logging.getLogger(__name__)
@@ -2007,10 +2008,12 @@ async def update_graph_in_library(
     else:
         await refuse_without_access(user_id, organization_id, team_id, "create")
         graph_model = graph_db.make_graph_model(graph, user_id)
-        graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        stored_ids = graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
         graph_model = await _with_credentials_checked(
             graph_model, user_id, organization_id
         )
+        # Otto saves here, and reads no connection of a step.
+        await keep_own_connections(graph_model, stored_ids, user_id, organization_id)
 
     async def save(
         found: graph_db.GraphModel | None,

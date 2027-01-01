@@ -259,7 +259,7 @@ class Node(BaseDbModel):
                 ):
                     stripped_node.input_default.pop(field_name, None)
 
-            for field_name in _auto_credentials_field_names(self):
+            for field_name in auto_credentials_field_names(self):
                 if field_name in stripped_node.input_default:
                     stripped_node.input_default[field_name] = None
 
@@ -310,7 +310,7 @@ class NodeModel(Node):
         return stripped_node
 
 
-def _auto_credentials_field_names(node: Node) -> list[str]:
+def auto_credentials_field_names(node: Node) -> list[str]:
     """Inputs of the node's block that hold a picked file: the auto-credentials
     picker fields its schema declares, plus any input typed as a file carrying
     `_credentials_id`. The second covers the default of an agent's Google Drive
@@ -1198,7 +1198,7 @@ class GraphModel(Graph, GraphMeta):
             (node, field_name, value["_credentials_id"])
             for graph in (self, *self.sub_graphs)
             for node in graph.nodes
-            for field_name in _auto_credentials_field_names(node)
+            for field_name in auto_credentials_field_names(node)
             if isinstance(value := node.input_default.get(field_name), dict)
             and "_credentials_id" in value
         ]
