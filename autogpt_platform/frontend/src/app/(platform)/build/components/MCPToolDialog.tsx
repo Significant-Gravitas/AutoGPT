@@ -28,7 +28,9 @@ import {
   postV2DiscoverAvailableToolsOnAnMcpServer,
   postV2StoreABearerTokenForAnMcpServer,
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
+import { inOneLine, serverNameOf, signInFailure } from "@/lib/sign-in-failure";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { MCPAuthSchemeField } from "@/components/contextual/MCPAuthSchemeField/MCPAuthSchemeField";
 import {
@@ -281,6 +283,7 @@ export function MCPToolDialog({
     const { signal } = controller;
     setError(null);
     setOauthLoading(true);
+    let isSignedIn = false;
 
     try {
       const credential = await connectMCPOAuth({
@@ -294,6 +297,7 @@ export function MCPToolDialog({
         setError(credential.reason);
         return;
       }
+      isSignedIn = true;
       setLoading(true);
       setOauthLoading(false);
       setCredentials({
@@ -317,8 +321,10 @@ export function MCPToolDialog({
       if (signal.aborted) return;
       const status = getErrorStatus(error);
       const message = getErrorMessage(error, "Failed to complete sign-in");
-      if (message === "OAuth flow timed out") {
-        setError("OAuth sign-in timed out. Please try again.");
+      if (!isSignedIn) {
+        const failure = signInFailure(error, serverNameOf(serverUrl.trim()));
+        if (failure?.variant === "destructive") setError(inOneLine(failure));
+        else if (failure) toast(failure);
       } else if (status === 401 || status === 403) {
         setError(
           "Authentication succeeded but the server still rejected the request. " +

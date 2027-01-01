@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { reportedByService } from "@/lib/sign-in-failure";
 import { isNativeState, redirectToNativeApp } from "../native-return";
 
 /**
@@ -39,9 +40,7 @@ export async function GET(request: Request) {
         // Echo back `state` when present so the opener's state-keyed listener
         // routes the failure to its flow instead of waiting for the timeout.
         ...(state ? { state } : {}),
-        message: error
-          ? `${error}${errorDescription ? `: ${errorDescription}` : ""}`
-          : `Missing parameters: ${searchParams.toString()}`,
+        message: reportedByService(error),
       };
 
   return new NextResponse(
@@ -98,7 +97,7 @@ export async function GET(request: Request) {
           statusEl.textContent = "Sign-in successful! You can close this tab and return to the builder.";
           statusEl.style.color = "#059669";
         } else {
-          statusEl.textContent = "Sign-in failed: " + (msg.message || "Unknown error");
+          statusEl.textContent = msg.message + ". You can close this window.";
           statusEl.style.color = "#dc2626";
         }
       })();

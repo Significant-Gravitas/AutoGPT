@@ -13,9 +13,9 @@ export const OAUTH_ERROR_WINDOW_CLOSED = "Sign-in window was closed";
 export const OAUTH_ERROR_FLOW_CANCELED = "OAuth flow was canceled";
 export const OAUTH_ERROR_FLOW_TIMED_OUT = "OAuth flow timed out";
 export const OAUTH_ERROR_POPUP_BLOCKED =
-  "Popup blocked — the sign-in window opened in a new tab instead. If you don't see it, allow popups for this site and retry.";
+  "Your browser blocked the window. If you don't see the tab, allow pop-ups for this site and try again.";
 export const OAUTH_ERROR_POPUP_BLOCKED_NO_TAB =
-  "Popup blocked — allow popups for this site and try again.";
+  "Allow pop-ups for this site, then try again.";
 export const OAUTH_ERROR_UNSAFE_LOGIN_URL =
   "The sign-in link is not a web address, so it was not opened.";
 

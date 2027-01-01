@@ -175,6 +175,11 @@ describe("credential connect failures the card reports instead of throwing", () 
         provider: "google",
       }),
     );
+    expect(toast).toHaveBeenCalledWith({
+      title: "The Google sign-in wasn't finished in time",
+      description: "Nothing changed. Try again whenever you like.",
+      duration: Infinity,
+    });
   });
 
   it("counts a credential stored with narrower scopes than the card requires", async () => {

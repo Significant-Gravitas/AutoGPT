@@ -51,7 +51,7 @@ describe("MCP OAuth callback route", () => {
 
     const message = embeddedMessage(await response.text());
     expect(message.success).toBe(false);
-    expect(message.message).toContain("Missing parameters");
+    expect(message.message).toBe("The sign-in didn't work");
   });
 
   it("echoes state and the provider error when sign-in is denied", async () => {
@@ -65,7 +65,7 @@ describe("MCP OAuth callback route", () => {
     expect(message.success).toBe(false);
     // Without state the opener drops the message and waits out its timeout.
     expect(message.state).toBe("xyz");
-    expect(message.message).toBe("access_denied: User denied access");
+    expect(message.message).toBe("The sign-in was canceled");
   });
 
   it("reports failure without state when the provider sends none", async () => {
@@ -78,7 +78,7 @@ describe("MCP OAuth callback route", () => {
     const message = embeddedMessage(await response.text());
     expect(message.success).toBe(false);
     expect(message).not.toHaveProperty("state");
-    expect(message.message).toBe("server_error");
+    expect(message.message).toBe("The service refused the sign-in");
   });
 
   it("escapes script-breaking characters in query values", async () => {

@@ -21,7 +21,8 @@ vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2StoreABearerTokenForAnMcpServer: vi.fn(),
 }));
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   // Defaults to null — the browser-blocked case — so every cell that does not
   // care about the sign-in window behaves as it did before the window was

@@ -349,7 +349,7 @@ describe("CredentialsInput – OAuth flow", () => {
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Popup blocked" }),
+        expect.objectContaining({ title: "The sign-in opened in a new tab" }),
       ),
     );
     // The waiting modal must direct the user to the fallback tab instead of
