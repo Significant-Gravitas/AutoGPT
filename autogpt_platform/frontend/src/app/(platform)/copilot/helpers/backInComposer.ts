@@ -72,12 +72,6 @@ export function noteBackInBox(messages: RefusedMessage[], inputId: string) {
       });
 }
 
-/** The sentence that says where the message refused with `error` is. */
-export function whereItIs(error: Error) {
-  const { givenBack } = useCopilotUIStore.getState();
-  return givenBack?.error === error ? givenBack.sentence : undefined;
-}
-
 /** `reason` and then `sentence`, whether or not the reason ends with a stop. */
 export function thenSay(reason = "", sentence = "") {
   const said = reason.trim();

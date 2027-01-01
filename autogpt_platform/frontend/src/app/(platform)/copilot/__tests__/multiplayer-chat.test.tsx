@@ -3,7 +3,7 @@ import type { SessionDetailResponseMessagesItem } from "@/app/api/__generated__/
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { copilotStreamErrorHandler } from "@/tests/integrations/copilot-sse";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   renderHost,
@@ -192,15 +192,11 @@ describe.each(STREAM_PATHS)("a multiplayer chat on the %s path", (path) => {
 
     await typeAndSend("Also invite the design team");
 
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: "Message not sent",
-          description: `${BUSY} It's back in the composer.`,
-          variant: "destructive",
-        }),
-      ),
-    );
+    // In one place, and not as something that went wrong.
+    const banner = await screen.findByTestId("chat-error-banner");
+    await within(banner).findByText("This message wasn't sent.");
+    await within(banner).findByText(`${BUSY} It's back in the composer.`);
+    expect(toast).not.toHaveBeenCalled();
     const composer = screen.getByLabelText(
       /chat message input/i,
     ) as HTMLTextAreaElement;

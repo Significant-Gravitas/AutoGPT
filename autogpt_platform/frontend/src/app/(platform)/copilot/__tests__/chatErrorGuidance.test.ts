@@ -1,3 +1,4 @@
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { describe, expect, it } from "vitest";
 
 import { describeChatError } from "../chatErrorGuidance";
@@ -130,14 +131,24 @@ describe("describeChatError", () => {
       new SendRefusedError("Couldn't reach the server (HTTP 502).", 502),
     ],
     ["a 500", new SendRefusedError('{"detail":"Internal error"}', 500)],
-    [
-      "a conflict with a running turn",
-      new SendRefusedError('{"detail":"busy"}', 409),
-    ],
     ["an unknown failure", new Error("kaboom")],
   ])("%s says to send again, since that can work", (_state, error) => {
     const guidance = describeChatError(error);
     expect(guidance.title).toMatch(RESEND);
     expect(guidance.action).toBeNull();
   });
+
+  it.each([
+    ["the stream runtime", new SendRefusedError('{"detail":"Busy."}', 409)],
+    ["the AI SDK", new ApiError("Busy.", 409, { detail: "Busy." })],
+  ])(
+    "gives the server's reason while another reply runs, on %s",
+    (_, error) => {
+      expect(describeChatError(error)).toEqual({
+        title: "This message wasn't sent.",
+        action: null,
+        note: "Busy.",
+      });
+    },
+  );
 });

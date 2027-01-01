@@ -5,7 +5,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 export const TEAM_ORG_PLAN_REQUIRED =
   "This organization needs a team plan. An organization owner can contact AutoGPT to set one up.";
 
-// The backend's reason for refusing with a 402, when it gave one: an API
+// The backend's reason for a refusal, such as a 402, when it gave one: an API
 // error's `detail`, or that of the JSON body a refused chat send carries as
 // its message.
 export function paywallDetail(error: unknown) {

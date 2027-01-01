@@ -232,6 +232,31 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     WHOLE_CHAT_MS,
   );
 
+  it.each(REFUSALS)(
+    "%s: says so also after an answer that failed",
+    async (...answer) => {
+      refusal = answer;
+      renderHost({
+        sessionOverride: {
+          messages: [
+            { role: "user", content: "Who is next?", sequence: 0 },
+            {
+              role: "assistant",
+              content: "[__COPILOT_ERROR_f7a1__] The model is busy.",
+              sequence: 1,
+            },
+          ],
+        },
+      });
+      await screen.findByText(/The model is busy/);
+      await attachAndSend("Use these prices");
+      await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+      const banner = await screen.findByTestId("chat-error-banner");
+      await within(banner).findByText(/It's back in the composer/);
+    },
+    WHOLE_CHAT_MS,
+  );
+
   it.each(["open", "closed"])(
     "brings a folder back with its words, the chat %s",
     async (chat) => {

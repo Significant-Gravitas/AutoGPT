@@ -65,6 +65,7 @@ import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { useChatExtras } from "../../useChatExtras";
 import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
+import { isRefusedSend } from "../../helpers/giveBackLastSend";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
@@ -399,9 +400,11 @@ export function ChatMessagesContainer({
   // the SSE event sets ``error`` on ``useChat``. Without dedup, the user sees
   // the same error twice. Suppress the trailing banner whenever the last
   // assistant message already carries the marker. An unconfirmed send is the
-  // client's own finding, about a later prompt: no marker repeats it.
+  // client's own finding, and a refused one was never saved: both are about a
+  // later prompt, so no marker repeats them.
   const isErrorShownInline =
     !(error instanceof UnconfirmedSendError) &&
+    !(error && isRefusedSend(error)) &&
     hasTrailingErrorMarker(messages);
 
   const hasInflight = (() => {

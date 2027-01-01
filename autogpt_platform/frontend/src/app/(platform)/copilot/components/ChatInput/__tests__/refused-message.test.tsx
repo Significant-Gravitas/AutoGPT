@@ -10,7 +10,7 @@ import { expectTypingKept } from "@/tests/integrations/typing";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { giveBackRefused, whereItIs } from "../../../helpers/backInComposer";
+import { giveBackRefused } from "../../../helpers/backInComposer";
 import {
   MAX_ATTACHMENTS,
   type WorkspaceAttachment,
@@ -41,6 +41,12 @@ function files(name: string, count: number) {
   return Array.from({ length: count }, (_, i) =>
     file(`${name}-${i}`, `${name}-${i}.pdf`),
   );
+}
+
+/** What the chat's error banner says after the reason of `error`. */
+function whereItIs(error: Error) {
+  const { givenBack } = useCopilotUIStore.getState();
+  return givenBack?.error === error ? givenBack.sentence : null;
 }
 
 const onSend = vi.fn();

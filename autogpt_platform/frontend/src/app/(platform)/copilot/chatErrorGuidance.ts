@@ -84,6 +84,13 @@ export function describeChatError(
       title: "Sending needs an active plan, so this message wasn't sent.",
       action: "plans",
     };
+  // Another reply holds the chat; the server says when to send it again.
+  if (status === 409)
+    return {
+      title: "This message wasn't sent.",
+      action: null,
+      note: paywallDetail(error),
+    };
   if (status === 429 || /usage limit/i.test(error.message))
     return {
       title: "You've reached a usage limit, so this message wasn't sent.",
