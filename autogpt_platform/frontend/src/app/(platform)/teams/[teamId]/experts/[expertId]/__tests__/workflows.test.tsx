@@ -320,9 +320,17 @@ describe("Adding a workflow to a team's expert", () => {
     expect(await within(tab).findByText("Keyword finder")).toBeDefined();
   });
 
-  it("doesn't ask for one from the Marketplace that the expert has", async () => {
+  // The server would add the newer one beside it.
+  it.each([
+    ["as it is", "version-keyword"],
+    ["an earlier one", "version-keyword-before"],
+  ])("doesn't ask for one the expert has: %s", async (_what, version) => {
     expert.workflows = [
-      { ...AUDIT, store_listing_version_id: "version-keyword" },
+      {
+        ...AUDIT,
+        store_listing_version_id: version,
+        graph_id: LISTING.agent_graph_id,
+      },
     ];
     await openTab();
     const picker = await openPicker();
@@ -336,6 +344,85 @@ describe("Adding a workflow to a team's expert", () => {
     );
     expect(await screen.findByText("Already installed on Maria")).toBeDefined();
     expect(added).toEqual([]);
+  });
+
+  it("starts anew each time it opens", async () => {
+    await openTab();
+    let picker = await openPicker();
+    await userEvent.click(
+      within(picker).getByRole("button", { name: "Marketplace" }),
+    );
+    await userEvent.type(
+      within(picker).getByPlaceholderText("Search the Marketplace"),
+      "zzz",
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    picker = await openPicker();
+    expect(
+      within(picker).getByPlaceholderText<HTMLInputElement>(
+        "Search Design's workflows",
+      ).value,
+    ).toBe("");
+    expect(await within(picker).findByText("SEO report")).toBeDefined();
+  });
+
+  it("leaves a picker alone that was opened after the one it was asked from", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.post(`${EXPERT_URL}/workflows`, async () => {
+        await held;
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    await openTab();
+    const first = await openPicker();
+    await userEvent.click(
+      await within(first).findByRole("button", { name: "Install SEO report" }),
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await openPicker();
+    answer();
+    expect(await screen.findByText("Installed on Maria")).toBeDefined();
+    expect(
+      screen.getByRole("dialog", { name: "Install a workflow on Maria" }),
+    ).toBeDefined();
+  });
+
+  it("goes on from the page that failed", async () => {
+    // The first page has nothing the expert can get, so the next is read.
+    library = [
+      [entry("mine", "My draft", { owner_type: "USER" })],
+      [entry("seo", "SEO report")],
+    ];
+    const pages: number[] = [];
+    let canAnswer = false;
+    server.use(
+      http.get("*/api/library/agents", ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get("page"));
+        pages.push(page);
+        return page === 2 && !canAnswer
+          ? HttpResponse.json({ detail: "Busy" }, { status: 500 })
+          : undefined;
+      }),
+    );
+    await openTab();
+    const picker = await openPicker();
+    const failure = await within(picker).findByRole("alert");
+    expect(failure.textContent).toContain("Couldn't load these workflows.");
+    expect(within(picker).queryByText(/of its own yet/)).toBeNull();
+
+    canAnswer = true;
+    pages.length = 0;
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Try again" }),
+    );
+    expect(await within(picker).findByText("SEO report")).toBeDefined();
+    expect(pages).toEqual([2]);
   });
 
   it("says why the server refused, and keeps the list open", async () => {
@@ -418,6 +505,8 @@ describe("Adding a workflow to a team's expert", () => {
       "from Customer research's own",
       "From the team's workflows",
     ],
+    // As its people typed it.
+    ["acme", "acme's workflows", "from acme's own", "From acme's workflows"],
     [
       "Customer onboarding and renewals",
       "The team's workflows",
@@ -489,7 +578,47 @@ describe("Removing a workflow from a team's expert", () => {
       within(question).getByRole("button", { name: "Remove" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(within(tab).queryByText("Search audit")).toBeNull();
+    await waitFor(() =>
+      expect(within(tab).queryByText("Search audit")).toBeNull(),
+    );
+    expect(removed).toEqual(["w-audit"]);
+    // It is gone, as asked, though not by this press.
+    expect(screen.queryByText(/Couldn't remove/)).toBeNull();
+    expect(screen.queryByText(/was removed/)).toBeNull();
+  });
+
+  it.each([
+    ["it is removed", 204],
+    ["somebody else was faster", 404],
+  ])("closes no question but its own: %s", async (_what, status) => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.delete(`${EXPERT_URL}/workflows/w-audit`, async () => {
+        await held;
+        expert = { ...expert, workflows: [BRIEF] };
+        return status === 204
+          ? new HttpResponse(null, { status })
+          : HttpResponse.json({ detail: "Gone" }, { status });
+      }),
+    );
+    const tab = await openTab();
+    const first = await askToRemove("Search audit");
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Remove" }),
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await askToRemove("Content brief");
+    answer();
+    // The list is read again after the answer, so it has come by then.
+    await waitFor(() => expect(tab.textContent).not.toContain("Search audit"));
+    expect(
+      screen.getByRole("dialog", {
+        name: "Remove “Content brief” from Maria?",
+      }),
+    ).toBeDefined();
   });
 });
 
