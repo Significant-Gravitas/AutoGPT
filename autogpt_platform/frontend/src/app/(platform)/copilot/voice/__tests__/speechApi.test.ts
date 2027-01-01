@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../helpers", () => ({
-  getCopilotAuthHeaders: async () => ({ Authorization: "Bearer test" }),
+vi.mock("@/lib/auth/actions", () => ({
+  getWebSocketToken: async () => ({ token: "test" }),
 }));
 
-vi.mock("@/services/environment", () => ({
-  environment: { getAGPTServerBaseUrl: () => "http://backend" },
-}));
+vi.mock("@/services/environment", async (importActual) => {
+  const actual = await importActual<typeof import("@/services/environment")>();
+  return {
+    environment: {
+      ...actual.environment,
+      getAGPTServerBaseUrl: () => "http://backend",
+    },
+  };
+});
 
 import { synthesizeSpeech, transcribeUtterance } from "../speechApi";
 
@@ -19,7 +25,7 @@ describe("synthesizeSpeech", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("posts the text and session to the backend, authenticated", async () => {
-    await synthesizeSpeech("A first phrase.", "session-1");
+    await synthesizeSpeech("A first phrase.", "session-1", "org-acme");
 
     const [url, init] = vi.mocked(fetch).mock.calls[0];
     expect(url).toBe("http://backend/api/chat/speech");
@@ -27,15 +33,17 @@ describe("synthesizeSpeech", () => {
       text: "A first phrase.",
       session_id: "session-1",
     });
-    expect((init!.headers as Record<string, string>).Authorization).toBe(
-      "Bearer test",
-    );
+    const headers = new Headers(init!.headers);
+    expect(headers.get("Authorization")).toBe("Bearer test");
+    expect(headers.get("X-Org-Id")).toBe("org-acme");
   });
 
   it("surfaces the status code when synthesis is refused", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response("", { status: 404 }));
 
-    await expect(synthesizeSpeech("Flag is off.", null)).rejects.toThrow("404");
+    await expect(synthesizeSpeech("Flag is off.", null, null)).rejects.toThrow(
+      "404",
+    );
   });
 
   it.each([
@@ -57,9 +65,9 @@ describe("synthesizeSpeech", () => {
     async ({ status, message }) => {
       vi.mocked(fetch).mockResolvedValueOnce(new Response("", { status }));
 
-      await expect(synthesizeSpeech("A reply.", "session-1")).rejects.toThrow(
-        new Error(message),
-      );
+      await expect(
+        synthesizeSpeech("A reply.", "session-1", null),
+      ).rejects.toThrow(new Error(message));
     },
   );
 });

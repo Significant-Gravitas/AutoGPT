@@ -19,6 +19,7 @@ import {
 } from "./micStateMachine";
 import { setVoiceTurnActive, takeVoiceStart } from "./pendingVoiceStart";
 import { createReplyTextReader } from "./replyText";
+import { useCopilotTenantScope } from "../CopilotTenantScopeContext";
 import { synthesizeSpeech, transcribeUtterance } from "./speechApi";
 import { LATER_CHUNK_MIN_CHARS, takeSpeakableChunks } from "./speechChunker";
 import { createSpeechPlayer, type SpeechPlayer } from "./speechPlayer";
@@ -79,9 +80,15 @@ export function useVoiceMode({
   const [state, setState] = useState<VoiceState>("off");
   const { toast } = useToast();
 
-  const inputs = useRef({ sessionId, onSend, silenceTimeoutMs });
+  const { organizationId } = useCopilotTenantScope();
+  const inputs = useRef({
+    sessionId,
+    organizationId,
+    onSend,
+    silenceTimeoutMs,
+  });
   useInsertionEffect(() => {
-    inputs.current = { sessionId, onSend, silenceTimeoutMs };
+    inputs.current = { sessionId, organizationId, onSend, silenceTimeoutMs };
   });
 
   const stateRef = useRef<VoiceState>("off");
@@ -235,7 +242,12 @@ export function useVoiceMode({
   function player(): SpeechPlayer {
     if (!playerRef.current) {
       playerRef.current = createSpeechPlayer({
-        synthesize: (text) => synthesizeSpeech(text, inputs.current.sessionId),
+        synthesize: (text) =>
+          synthesizeSpeech(
+            text,
+            inputs.current.sessionId,
+            inputs.current.organizationId,
+          ),
         onIdle: () => {
           if (replyDone.current) dispatch({ type: "REPLY_DONE" });
         },

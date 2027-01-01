@@ -69,9 +69,9 @@ vi.mock("@/services/environment", async (importActual) => {
     },
   };
 });
-vi.mock("../helpers", async (importActual) => ({
-  ...(await importActual<typeof import("../helpers")>()),
-  getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+vi.mock("@/lib/auth/actions", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/auth/actions")>()),
+  getWebSocketToken: async () => ({ token: "test" }),
 }));
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
@@ -81,12 +81,14 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 const organizations = vi.hoisted(() => ({ on: false }));
+const voice = vi.hoisted(() => ({ on: false }));
 vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
   ...(await importActual<
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
   useGetFlag: (flag: string) =>
-    organizations.on && flag === "SHOW_ORG_SETTINGS",
+    (organizations.on && flag === "SHOW_ORG_SETTINGS") ||
+    (voice.on && flag === "copilot-voice-mode"),
   useFlagStatus: (flag: string) => ({
     enabled: organizations.on && flag === "SHOW_ORG_SETTINGS",
     ready: true,
@@ -833,6 +835,129 @@ describe("an open chat whose organization's plan ends", () => {
         name: "Start recording",
       }).disabled,
     ).toBe(true);
+  });
+});
+
+describe("a reply read aloud by the server", () => {
+  it.each([
+    [
+      "Acme's chat while the personal organization is open",
+      TEAM_CHAT,
+      PERSONAL,
+      ACME,
+    ],
+    ["a personal chat while Acme is open", PERSONAL_CHAT, ACME, PERSONAL],
+  ])(
+    "counts in the chat's own organization: %s",
+    async (_what, chat, open, own) => {
+      voice.on = true;
+      onTestFinished(() => {
+        voice.on = false;
+      });
+      serve({
+        openChatRead: async () =>
+          HttpResponse.json({
+            ...sessionDetail({
+              messages: [
+                { role: "user", content: "Who should I call?", sequence: 0 },
+                { role: "assistant", content: "Call Northwind.", sequence: 1 },
+              ],
+            }),
+            id: chat,
+            organization_id: own.id,
+          }),
+      });
+      const asked: (string | null)[] = [];
+      server.use(
+        http.post("*/api/chat/speech", ({ request }) => {
+          asked.push(request.headers.get("X-Org-Id"));
+          return HttpResponse.json({ detail: "off" }, { status: 503 });
+        }),
+      );
+      workIn(open);
+      openChat(chat);
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Read aloud" }),
+      );
+
+      await waitFor(() => expect(asked).toEqual([own.id]));
+    },
+  );
+});
+
+describe("a chat on the person's own connection, without a plan", () => {
+  it.each([
+    ["none", "when"],
+    ["canceled", "again when"],
+  ])("takes messages, but no upload and no voice: %s", async (state, when) => {
+    voice.on = true;
+    onTestFinished(() => {
+      voice.on = false;
+    });
+    serve({
+      team: { ...usage("NO_TIER", 100), state: "exhausted" },
+      openChatRead: async () =>
+        HttpResponse.json({
+          ...sessionDetail({
+            metadata: {
+              dry_run: false,
+              builder_graph_id: null,
+              llm_auth_provider: "codex",
+            },
+          }),
+          id: TEAM_CHAT,
+          organization_id: ACME.id,
+        }),
+    });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+      ),
+    );
+    workIn(ACME);
+    const client = openChat(TEAM_CHAT);
+    await waitForInputReady();
+    await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+    const input =
+      screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
+    expect(input.disabled).toBe(false);
+
+    const reason = `Files can be added ${when} Acme has a plan`;
+    fireEvent.paste(input, {
+      clipboardData: {
+        files: [new File(["x"], "x.png", { type: "image/png" })],
+        items: [],
+        getData: () => "",
+      },
+    });
+    expect(await screen.findByText(reason)).toBeDefined();
+    expect(screen.queryByText("x.png")).toBeNull();
+
+    fireEvent.pointerDown(screen.getByTestId("composer-plus-button"), {
+      button: 0,
+    });
+    for (const [name, said] of [
+      ["Attach file", reason],
+      [
+        "Voice mode",
+        when === "when"
+          ? "Starts when Acme has a plan"
+          : "Starts again when Acme has a plan",
+      ],
+      ["Connect service", `Services can be connected ${when} Acme has a plan`],
+    ] as const) {
+      const item = await screen.findByRole("menuitem", {
+        name: new RegExp(`^${name}`),
+      });
+      expect(item.getAttribute("aria-disabled")).toBe("true");
+      expect(within(item).getByText(said)).toBeDefined();
+    }
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Skills" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 });
 

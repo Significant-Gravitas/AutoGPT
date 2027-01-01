@@ -2,16 +2,19 @@ import { environment } from "@/services/environment";
 
 import { getCopilotAuthHeaders } from "../helpers";
 
+/** Goes by the plan, and counts towards the usage, of the organization the
+ *  chat is in, as its messages do, whichever one is open. */
 export async function synthesizeSpeech(
   text: string,
   sessionId: string | null,
+  organizationId: string | null,
 ): Promise<Blob> {
   const response = await fetch(
     `${environment.getAGPTServerBaseUrl()}/api/chat/speech`,
     {
       method: "POST",
       headers: {
-        ...(await getCopilotAuthHeaders()),
+        ...(await getCopilotAuthHeaders({ organizationId, teamId: null })),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ text, session_id: sessionId }),

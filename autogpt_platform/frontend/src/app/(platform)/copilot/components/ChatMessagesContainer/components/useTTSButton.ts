@@ -6,6 +6,7 @@ import { useTextToSpeech } from "@/components/contextual/Chat/components/ChatMes
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
+import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 import { synthesizeSpeech } from "../../../voice/speechApi";
 import { takeSpeakableChunks } from "../../../voice/speechChunker";
 import {
@@ -44,10 +45,11 @@ function useServerSpeech(text: string, sessionID: string | null) {
   const [isPlaying, setIsPlaying] = useState(false);
   const playerRef = useRef<SpeechPlayer | null>(null);
   const reportedRef = useRef(false);
-  const sessionRef = useRef(sessionID);
+  const { organizationId } = useCopilotTenantScope();
+  const chatRef = useRef({ sessionID, organizationId });
   useInsertionEffect(() => {
-    sessionRef.current = sessionID;
-  }, [sessionID]);
+    chatRef.current = { sessionID, organizationId };
+  }, [sessionID, organizationId]);
 
   useEffect(() => {
     playerRef.current?.stop();
@@ -78,7 +80,12 @@ function useServerSpeech(text: string, sessionID: string | null) {
   function ensurePlayer(): SpeechPlayer {
     if (!playerRef.current) {
       playerRef.current = createSpeechPlayer({
-        synthesize: (chunk) => synthesizeSpeech(chunk, sessionRef.current),
+        synthesize: (chunk) =>
+          synthesizeSpeech(
+            chunk,
+            chatRef.current.sessionID,
+            chatRef.current.organizationId,
+          ),
         onIdle: () => setIsPlaying(false),
         onError: report,
       });

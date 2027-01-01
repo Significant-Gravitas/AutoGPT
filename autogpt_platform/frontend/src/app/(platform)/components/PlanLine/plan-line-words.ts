@@ -65,6 +65,19 @@ const WHEN_BACK: Record<StoppedPlan["state"], string> = {
   canceled: "it has a new one",
 };
 
+// The grey words in a field that is off: "Chats start", "Search starts". "Again"
+// only where there was a plan before.
+export function startsWhen(
+  whatStarts: string,
+  { state }: StoppedPlan,
+  orgName: string,
+) {
+  if (state === "ended") return `${whatStarts} again when the plan is renewed`;
+  if (state === "canceled")
+    return `${whatStarts} again when ${orgName} has a plan`;
+  return `${whatStarts} when ${orgName} has a plan`;
+}
+
 function whatStopped(plan: StoppedPlan, orgName: string) {
   if (plan.state === "none") return `${orgName} has no plan yet`;
   if (plan.state === "canceled") return `${orgName}'s plan was canceled`;

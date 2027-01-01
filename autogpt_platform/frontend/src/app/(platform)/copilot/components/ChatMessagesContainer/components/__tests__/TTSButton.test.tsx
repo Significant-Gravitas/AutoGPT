@@ -79,6 +79,7 @@ describe("TTSButton", () => {
     expect(synthesizeSpeech.mock.calls[0]).toEqual([
       "No local voice reads this.",
       "s-1",
+      null,
     ]);
   });
 
