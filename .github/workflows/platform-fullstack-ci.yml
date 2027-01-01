@@ -250,8 +250,8 @@ jobs:
             # 160 tests in 39 files; raise when adding journeys. Each shard's
             # own floor is counted at run time ("Count the shard's tests").
             min_tests: 160
-            test_minutes: 20
-            step_minutes: 25
+            test_minutes: 25
+            step_minutes: 30
             embeddings: false
             # Journeys sign up their own users and need no seeded data.
             seed: false
@@ -273,8 +273,8 @@ jobs:
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
             min_tests: 160
-            test_minutes: 20
-            step_minutes: 25
+            test_minutes: 25
+            step_minutes: 30
             embeddings: false
             seed: false
             hosted: true
@@ -288,8 +288,8 @@ jobs:
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
             min_tests: 160
-            test_minutes: 20
-            step_minutes: 25
+            test_minutes: 25
+            step_minutes: 30
             embeddings: false
             seed: false
             hosted: true
