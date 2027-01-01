@@ -223,6 +223,29 @@ async def test_once_removed_the_newer_version_can_be_installed(
     assert [version for _, version in await owner.has()] == [2]
 
 
+async def test_updating_it_in_the_library_moves_the_expert(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    """The way to the newer version: nothing is installed again for it."""
+    owner = await _owner(scene, kind)
+    first = await owner.installs(api, store_listing_version_id=scene.listing_id)
+    newer = await _next_version(scene.listing_id)
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}
+    )
+
+    updated = await api.patch(
+        f"/api/library/agents/{row.libraryAgentId}",
+        json={"graph_version": 2},
+        headers=owner.headers,
+    )
+
+    assert updated.status_code == 200, updated.text
+    assert [version for _, version in await owner.has()] == [2]
+    again = await owner.installs(api, store_listing_version_id=newer)
+    assert (again["already_there"], _id(again)) == ("this_version", _id(first))
+
+
 async def test_a_team_hiring_again_gets_no_second_version_of_what_it_has(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -304,6 +327,42 @@ async def test_one_raised_with_two_versions_has_one(
     assert raised.json()["failed_attachments"] == []
     expert_id = raised.json()["expert"]["id"]
     assert await db.expertworkflow.count(where={"expertId": expert_id}) == 1
+
+
+async def test_a_teams_entry_takes_only_a_version_that_the_marketplace_has(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Also not one that the manager who asks wrote themselves."""
+    owner = await _owner(scene, "a team's")
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+    newer = await _next_version(scene.listing_id)
+    await db.storelistingversion.update(
+        where={"id": newer}, data={"submissionStatus": SubmissionStatus.PENDING}
+    )
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}, include={"LibraryAgent": True}
+    )
+    assert row.LibraryAgent is not None
+
+    async def asks() -> int:
+        refused = await api.patch(
+            f"/api/library/agents/{row.libraryAgentId}",
+            json={"graph_version": 2},
+            headers=owner.headers,
+        )
+        return refused.status_code
+
+    assert await asks() == 404
+    await db.agentgraph.update_many(
+        where={"id": row.LibraryAgent.agentGraphId},
+        data={
+            "userId": scene.lead.user_id,
+            "organizationId": scene.lead.org_id,
+            "teamId": scene.lead.team_id,
+        },
+    )
+    assert await asks() == 404
+    assert [version for _, version in await owner.has()] == [1]
 
 
 @pytest.mark.parametrize("who", ["a member", "another team's manager", "a stranger"])

@@ -235,8 +235,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   version. Installing it again in any version, from the library or the
   Marketplace, adds nothing, and the answer says so (`already_there`,
   `experts/workflow_once.py`). The way to a newer version is the library entry's
-  update, which moves every expert that has the entry. Schedules and triggers keep
-  the version they were made with.
+  update, which moves every expert that has the entry. The entry a team keeps for a
+  Marketplace workflow takes only a version the Marketplace has. Schedules and
+  triggers keep the version they were made with.
 - **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
   time, by whoever manages the team's experts, who may give it a connection its
   team or its organization owns (`team_expert_grants.py`). Giving needs a plan.

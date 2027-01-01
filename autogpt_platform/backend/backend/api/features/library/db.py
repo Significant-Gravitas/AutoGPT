@@ -1474,6 +1474,7 @@ async def update_agent_version_in_library(
     version_tenancy: tuple[str, str | None] | None = None,
     extra_fields: Optional[prisma.types.LibraryAgentUpdateManyMutationInput] = None,
     settings: Optional[GraphSettings] = None,
+    shared_entry: Optional[prisma.types.LibraryAgentWhereInput] = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the agent version in the library for any agent owned by the user.
@@ -1500,6 +1501,9 @@ async def update_agent_version_in_library(
         extra_fields: Other fields of the entry to write in the same
             transaction, so a refused version leaves them as they were.
         settings: Settings of the entry to save there too.
+        shared_entry: The owner of ``library_agent_id`` when that is a team's or an
+            organization's, which the user may change. It can be the entry a team
+            keeps for a marketplace workflow, whose versions aren't the team's.
 
     When the entry takes the place of one that a team's expert has, it takes over the
     settings the expert runs the workflow with (`settings_experts_run_with`).
@@ -1522,7 +1526,7 @@ async def update_agent_version_in_library(
     )
     organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
     scope_key = library_scope_key(organization_id, team_id)
-    owner = await _version_entry_owner(
+    owner = shared_entry or await _version_entry_owner(
         user_id, agent_graph_id, agent_graph_version, organization_id, team_id
     )
     entry: prisma.types.LibraryAgentWhereInput = {
@@ -1541,7 +1545,12 @@ async def update_agent_version_in_library(
         ]
     async with transaction() as tx:
         await _assert_target_version(
-            tx, user_id, agent_graph_id, agent_graph_version, organization_ids
+            tx,
+            user_id,
+            agent_graph_id,
+            agent_graph_version,
+            organization_ids,
+            for_everyone_there=shared_entry is not None,
         )
         # The entry, and any it takes the place of, there or where it moves to.
         scopes = [scope_key]
@@ -2369,8 +2378,12 @@ async def _assert_target_version(
     graph_id: str,
     version: int,
     organization_ids: Optional[frozenset[str | None]],
+    *,
+    for_everyone_there: bool = False,
 ) -> None:
-    """Refuse a graph version the user may not point a library entry at.
+    """Refuse a graph version the user may not point a library entry at. With
+    *for_everyone_there* it is a team's or an organization's entry, which no person's
+    version goes in unless the marketplace has it, the user's own included.
 
     Any of their own, within *organization_ids* when given: running the entry
     runs that version, billed where the entry is. Of another user's, a
@@ -2395,7 +2408,7 @@ async def _assert_target_version(
             ownership.SharedAction.EDIT,
             tx,
         )
-    elif target.userId != user_id:
+    elif for_everyone_there or target.userId != user_id:
         installable = await prisma.models.StoreListingVersion.prisma(tx).find_first(
             where={
                 "agentGraphId": graph_id,
@@ -2694,6 +2707,11 @@ async def _update_library_agent_locked(
             extra_fields=update_fields or None,
             settings=settings,
             organization_ids=organization_ids,
+            shared_entry=(
+                owner_where
+                if owner_where and owner_where.get("userId") is None
+                else None
+            ),
         )
 
     # Otherwise, just update the simple fields
