@@ -1,9 +1,11 @@
 import {
   getGetTeamExpertQueryKey,
   getListTeamExpertsQueryKey,
+  type listTeamExpertsResponse,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import { forgetDeleted } from "@/lib/react-query/forget-deleted";
 import type { QueryClient } from "@tanstack/react-query";
 
 type Expert = Pick<TeamExpert, "id" | "organization_id" | "team_id">;
@@ -26,4 +28,29 @@ export function invalidateTeamExpert(
       refetchType,
     }),
   ]);
+}
+
+/** One of a team's experts was fired: it is gone at once from the team's list as
+ *  it was last read, and with it what was read of the expert. */
+export function forgetFiredTeamExpert(
+  queryClient: QueryClient,
+  { id, organization_id, team_id }: Expert,
+) {
+  queryClient.setQueriesData<listTeamExpertsResponse>(
+    { queryKey: getListTeamExpertsQueryKey(organization_id, team_id) },
+    (list) =>
+      list?.status === 200
+        ? {
+            ...list,
+            data: {
+              ...list.data,
+              experts: list.data.experts.filter((expert) => expert.id !== id),
+            },
+          }
+        : list,
+  );
+  forgetDeleted(
+    queryClient,
+    getGetTeamExpertQueryKey(organization_id, team_id, id)[0],
+  );
 }

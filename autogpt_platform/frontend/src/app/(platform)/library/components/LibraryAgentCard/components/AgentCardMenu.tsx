@@ -31,7 +31,7 @@ import { useState } from "react";
 import { MoveToFolderDialog } from "../../MoveToFolderDialog/MoveToFolderDialog";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { isInAPersonsLibrary } from "../helpers";
+import { forgetWorkflow, isInAPersonsLibrary } from "../helpers";
 import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
@@ -139,13 +139,10 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
     try {
       await deleteAgent({ libraryAgentId: agent.id });
 
-      await queryClient.refetchQueries({
-        queryKey: getGetV2ListLibraryAgentsQueryKey(),
-      });
-
       toast({ title: "Workflow deleted" });
       setShowDeleteDialog(false);
       router.push("/library");
+      forgetWorkflow(queryClient, agent.id);
     } catch (error: unknown) {
       toast({
         title: "Failed to delete workflow",

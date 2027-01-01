@@ -1,11 +1,15 @@
 import { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 
 import {
+  getGetV2GetLibraryAgentQueryKey,
+  getGetV2ListFavoriteLibraryAgentsQueryKey,
+  getGetV2ListLibraryAgentsQueryKey,
   getV2ListFavoriteLibraryAgentsResponse,
   getV2ListLibraryAgentsResponse,
 } from "@/app/api/__generated__/endpoints/library/library";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
+import { forgetDeleted } from "@/lib/react-query/forget-deleted";
 
 // Folders are a person's own, so a workflow its team or organization owns goes
 // in none, and the backend refuses to move one.
@@ -176,4 +180,33 @@ function isSearchedQuery(query: Query) {
     "search_term" in params &&
     Boolean(params.search_term)
   );
+}
+
+/** A workflow was deleted: it is gone at once from the lists as they were last
+ *  read, and they are read again meanwhile. Nobody has to wait for that. */
+export function forgetWorkflow(queryClient: QueryClient, agentId: string) {
+  function without(
+    list: getV2ListLibraryAgentsResponse,
+  ): getV2ListLibraryAgentsResponse {
+    if (list.status !== 200) return list;
+    const agents = list.data.agents.filter(({ id }) => id !== agentId);
+    return { ...list, data: { ...list.data, agents } };
+  }
+
+  for (const queryKey of [
+    getGetV2ListLibraryAgentsQueryKey(),
+    getGetV2ListFavoriteLibraryAgentsQueryKey(),
+  ]) {
+    queryClient.setQueriesData<
+      | getV2ListLibraryAgentsResponse
+      | InfiniteData<getV2ListLibraryAgentsResponse>
+    >({ queryKey }, (list) => {
+      if (!list) return list;
+      return "pages" in list
+        ? { ...list, pages: list.pages.map(without) }
+        : without(list);
+    });
+    void queryClient.invalidateQueries({ queryKey });
+  }
+  forgetDeleted(queryClient, getGetV2GetLibraryAgentQueryKey(agentId)[0]);
 }
