@@ -27,7 +27,9 @@ export function useCompanyExperts({ hiredCount, isLoading }: Args) {
   const allTeams = useOrgTeamStore((state) => state.teams);
   const areTeamsLoaded = useOrgTeamStore((state) => state.isLoaded);
   const { offReason } = useOrgWork();
-  const { offReason: chatOffReason } = useChatWork();
+  const { offReason: chatOffReason } = useChatWork(undefined, {
+    startsOnSaved: true,
+  });
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
   const isRows = company !== null && isPhone;

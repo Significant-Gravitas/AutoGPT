@@ -261,8 +261,8 @@ test.each(STOPPED)(
       name: "Publish changes",
     });
     await waitFor(() => expect(publish).toHaveProperty("disabled", true));
-    const frame = screen.getByTestId("read-only-reason");
-    expect(frame.contains(publish)).toBe(true);
+    const frame = publish.parentElement!;
+    expect(frame.dataset.testid).toBe("read-only-reason");
     act(() => frame.focus());
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
   },
@@ -293,6 +293,51 @@ test.each(STOPPED)(
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
   },
 );
+
+const PLAN_LINE = /^Acme('s plan| has no plan)/;
+
+test.each(STOPPED)(
+  "a workflow never run says why it can't be set up while the plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({ listedVersions: ["1"], organizationID: ACME.id });
+    renderPage();
+
+    expect(await screen.findAllByText(PLAN_LINE)).toHaveLength(1);
+    const setup = screen.getByRole("button", { name: "Setup your task" });
+    expect(setup).toHaveProperty("disabled", true);
+    act(() => setup.parentElement!.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
+
+test.each([
+  ["with nothing selected", "Scheduled"],
+  ["and a task selected", null],
+])("the page %s has the plan's line once", async (_, emptyTab) => {
+  workInAcme(planStatus({ state: "none" }));
+  servePlan("ended");
+  serveMarketplaceCopy({
+    listedVersions: ["1"],
+    withRun: true,
+    organizationID: ACME.id,
+  });
+  renderPage();
+
+  expect(
+    await screen.findByRole("button", { name: "Rerun task" }),
+  ).toBeDefined();
+  if (emptyTab) {
+    await userEvent.click(
+      screen.getByRole("tab", { name: new RegExp(emptyTab) }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Rerun task" })).toBeNull(),
+    );
+  }
+  await waitFor(() => expect(screen.getAllByText(PLAN_LINE)).toHaveLength(1));
+});
 
 test("a task's line goes by the workflow's organization, as its buttons do", async () => {
   workInAcme(planStatus({ state: "none" }));

@@ -34,7 +34,9 @@ export function ExpertWorkflowActions({
   variant = "floating",
   size = "icon-xs",
 }: Props) {
-  const { offReason: chatOffReason } = useChatWork();
+  const { offReason: chatOffReason } = useChatWork(undefined, {
+    startsOnSaved: onAsk !== undefined,
+  });
   const shape = size === "icon-sm" ? "soft" : "sharp";
   return (
     <>
