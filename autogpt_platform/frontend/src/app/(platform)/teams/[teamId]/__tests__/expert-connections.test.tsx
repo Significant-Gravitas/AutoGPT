@@ -124,7 +124,7 @@ describe("What a team's expert can use", () => {
     // It shows once the connections are read, and with them who could help.
     expect(
       await screen.findByText(
-        'An expert uses only the ones chosen for it. Choose them under "Connections" in an expert\'s menu.',
+        "An expert uses only the ones chosen for it. Open an expert to choose.",
       ),
     ).toBeDefined();
     expect(quinn.queryByText(/can connect it/)).toBeNull();

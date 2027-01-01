@@ -21,10 +21,12 @@ import type { useTeamExpertTab } from "../../useTeamExpertTab";
 import { describeRoutineTile } from "../RoutinesTab/helpers";
 import { LatestRuns, RunsTile } from "./RunsOverview";
 import { useOverviewLine } from "./useOverviewLine";
+import { WorksWith } from "./WorksWith";
 
 interface Props {
   expert: TeamExpert;
   team: TeamResponse;
+  orgName: string;
   canManage: boolean;
   /** Null when it isn't known. */
   limitsUsed: TeamExpertLimitsUsed | null;
@@ -37,6 +39,7 @@ interface Props {
 export function OverviewTab({
   expert,
   team,
+  orgName,
   canManage,
   limitsUsed,
   onReadSoul,
@@ -99,6 +102,12 @@ export function OverviewTab({
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             <LatestRuns expert={expert} onOpenTab={onOpenTab} />
+            <WorksWith
+              expert={expert}
+              orgName={orgName}
+              teamName={team.name}
+              onOpenTab={onOpenTab}
+            />
           </div>
         </>
       ) : null}

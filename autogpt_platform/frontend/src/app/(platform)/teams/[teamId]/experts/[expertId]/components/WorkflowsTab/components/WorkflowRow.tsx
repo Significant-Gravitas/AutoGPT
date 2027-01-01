@@ -24,11 +24,13 @@ import { getWorkflowName } from "../helpers";
 interface Props {
   expert: TeamExpert;
   workflow: ExpertWorkflowRef;
+  /** "Needs Webflow", or null. */
+  needs: string | null;
   /** Left out for someone who may not. */
   onRemove?: () => void;
 }
 
-export function WorkflowRow({ expert, workflow, onRemove }: Props) {
+export function WorkflowRow({ expert, workflow, needs, onRemove }: Props) {
   const name = getWorkflowName(workflow);
   const row = (
     <>
@@ -38,15 +40,22 @@ export function WorkflowRow({ expert, workflow, onRemove }: Props) {
         tone="muted"
         className="shrink-0"
       />
-      <Text
-        as="span"
-        variant="body"
-        weight="medium"
-        tone="primary"
-        className="min-w-0 truncate"
-      >
-        {name}
-      </Text>
+      <span className="flex min-w-0 flex-col">
+        <Text
+          as="span"
+          variant="body"
+          weight="medium"
+          tone="primary"
+          className="truncate"
+        >
+          {name}
+        </Text>
+        {needs ? (
+          <Text as="span" variant="small" tone="warning-strong">
+            {needs}
+          </Text>
+        ) : null}
+      </span>
     </>
   );
 
