@@ -90,7 +90,9 @@ describe("formatProviderName", () => {
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
     expect(formatProviderName("mcp_teamviewer")).toBe("TeamViewer");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
+    expect(formatProviderName("mcp_msg91")).toBe("MSG91");
     expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
+    expect(formatProviderName("mcp_salarybox")).toBe("SalaryBox");
     expect(formatProviderName("mcp_stack")).toBe("STACK IQ");
     expect(formatProviderName("mcp_tiktok_ads")).toBe("TikTok for Business");
     expect(formatProviderName("mcp_wisk")).toBe("WISK");
