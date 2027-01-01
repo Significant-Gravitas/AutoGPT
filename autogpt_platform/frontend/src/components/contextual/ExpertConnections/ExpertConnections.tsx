@@ -145,8 +145,8 @@ export function ExpertConnections({
                   name={teamInSentence(team.name)}
                   isPrimary
                   stopped={choice.stopped}
-                  hint={isOnPage ? offReason : null}
                   onClick={() => choice.connect(provider)}
+                  hint={isOnPage ? offReason : null}
                 />
               ) : null}
             </MissingService>
@@ -176,8 +176,8 @@ export function ExpertConnections({
                   name={teamInSentence(team.name)}
                   isPrimary
                   stopped={choice.stopped}
-                  hint={isOnPage ? offReason : null}
                   onClick={() => choice.connect(null)}
+                  hint={isOnPage ? offReason : null}
                 />
               ) : null}
             </NothingConnected>

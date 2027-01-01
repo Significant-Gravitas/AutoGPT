@@ -10,7 +10,8 @@ interface Props {
   isPrimary?: boolean;
   // Why nothing new can be connected.
   stopped: string | null;
-  /** The same in a few words, for a page that has said it already. */
+  // The reason in a few words, on hovering it, where the page says the
+  // sentence already. Only while it is stopped.
   hint?: string | null;
   onClick: () => void;
 }
@@ -24,7 +25,7 @@ export function ConnectButton({
 }: Props) {
   return (
     <>
-      <ReadOnlyReasonTooltip reason={stopped && hint} className="w-fit">
+      <ReadOnlyReasonTooltip reason={stopped && hint}>
         <Button
           variant={isPrimary ? "primary" : "secondary"}
           size="small"
