@@ -15,8 +15,12 @@ interface Props {
 }
 
 function asTeamName(query: string) {
-  const [initial, ...rest] = query;
-  return `${initial.toUpperCase()}${rest.join("")}`;
+  const [initial] = query;
+  const capital = initial.toUpperCase();
+  // "ß" would become "SS", and the longest name too long.
+  return capital.length === initial.length
+    ? `${capital}${query.slice(initial.length)}`
+    : query;
 }
 
 /** In place of the groups, when the search finds no team. */
@@ -62,7 +66,7 @@ export function NoTeamMatches({
           size="small"
           onClick={onClear}
         >
-          Clear search
+          Show all teams
         </Button>
       </div>
     </section>

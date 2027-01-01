@@ -88,9 +88,8 @@ describe("The line after an old link", () => {
     signInAs(GRACE);
     openPage("?moved=1");
 
-    await screen.findByRole("region", { name: "Your teams" });
     expect(
-      screen.getByText(
+      await screen.findByText(
         "Join a team here. Open one of yours to see who is in it.",
       ),
     ).toBeDefined();
@@ -99,7 +98,8 @@ describe("The line after an old link", () => {
   it("isn't there for anyone who comes another way", async () => {
     openPage("");
 
-    await screen.findByRole("region", { name: "Your teams" });
+    // Like the line, it waits for what the person may do.
+    await screen.findByRole("button", { name: "New team" });
     expect(screen.queryByText(TITLE)).toBeNull();
   });
 });
