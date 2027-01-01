@@ -146,7 +146,7 @@ export function RoutineForm({
                 </WithTimeZone>
               </>
             ) : (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-3">
                 <Text as="span" variant="body" tone="secondary">
                   {shown?.words.times}
                 </Text>
