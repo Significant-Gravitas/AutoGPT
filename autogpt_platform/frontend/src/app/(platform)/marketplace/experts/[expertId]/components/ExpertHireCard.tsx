@@ -4,6 +4,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { creditsToUsdLabel } from "@/lib/credits";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { useExpertsLabels } from "@/services/experts/experts-label";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { CheckmarkCircle02Icon, Coins01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { useHiring } from "../../../hiring/useHiring";
@@ -35,6 +36,9 @@ export function ExpertHireCard({
   const weeklyBudget = expert.weekly_budget ?? null;
   const workflowCount = expert.workflows.length;
   const words = useExpertsLabels();
+  const { stoppedPlan } = useOrgWork();
+  // One that has ended comes back as it was.
+  const hasPlan = !stoppedPlan || stoppedPlan.state === "ended";
   const hiring = useHiring({
     expert,
     isYours: hiredExpert !== null,
@@ -83,15 +87,17 @@ export function ExpertHireCard({
         </Perk>
       </ul>
 
-      <div className="mt-5 border-t border-separator pt-4">
-        <h2 className="flex items-center gap-2 text-body font-semibold text-foreground-strong">
-          <Icon icon={Coins01Icon} size={16} tone="muted" />
-          Included with your plan
-        </h2>
-        <p className="mt-1.5 text-body leading-6 text-foreground-secondary">
-          {`Hiring ${firstName} costs nothing extra. ${drawsOn}`}
-        </p>
-      </div>
+      {hasPlan ? (
+        <div className="mt-5 border-t border-separator pt-4">
+          <h2 className="flex items-center gap-2 text-body font-semibold text-foreground-strong">
+            <Icon icon={Coins01Icon} size={16} tone="muted" />
+            Included with your plan
+          </h2>
+          <p className="mt-1.5 text-body leading-6 text-foreground-secondary">
+            {`Hiring ${firstName} costs nothing extra. ${drawsOn}`}
+          </p>
+        </div>
+      ) : null}
     </aside>
   );
 }

@@ -325,6 +325,36 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
     },
   );
 
+  it.each([
+    ["ended", true],
+    ["canceled", false],
+    ["none", false],
+  ] as const)(
+    "calls a hire included with a plan they have: %s",
+    async (state, isSaid) => {
+      servePlan(state);
+      PAGES.expert();
+      await screen.findByTestId("read-only-reason");
+      expect(screen.queryByText("Included with your plan") !== null).toBe(
+        isSaid,
+      );
+      expect(screen.getByText("No extra cost")).toBeDefined();
+    },
+  );
+
+  it("puts the line above the workflows when a search finds no expert", async () => {
+    server.use(getListExpertTemplatesMockHandler([]));
+    servePlan("ended");
+    PAGES.search();
+    await waitFor(() => expect(whatIsOff()).toEqual(ADD));
+    await screen.findByText(PLAN_LINE);
+    expect(
+      theLine()[0].compareDocumentPosition(
+        screen.getAllByTestId("store-card")[0],
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("has nobody install a workflow or a skill on an expert they have", async () => {
     server.use(getListExpertsMockHandler([OWN_REMY]));
     servePlan("ended");
