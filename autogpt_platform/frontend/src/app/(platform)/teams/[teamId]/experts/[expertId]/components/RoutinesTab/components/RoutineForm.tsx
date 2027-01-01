@@ -199,10 +199,19 @@ interface ChangeLineProps {
 function ChangeLine({ line, stops }: ChangeLineProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (stops > 0) ref.current?.scrollIntoView?.({ block: "nearest" });
+    if (stops === 0) return;
+    ref.current?.scrollIntoView?.({ block: "nearest" });
+    // It may be in sight already, so the press has to show something else.
+    ref.current?.focus({ preventScroll: true });
   }, [stops]);
   return (
-    <div ref={ref} role="status">
+    <div
+      ref={ref}
+      role="status"
+      tabIndex={-1}
+      // The dialog cuts off what stands outside.
+      className="mx-0.5 -my-1 rounded-lg py-1 outline-none focus:px-2 focus:ring-2 focus:ring-focus"
+    >
       <Text variant="small" tone="warning">
         {line}
       </Text>

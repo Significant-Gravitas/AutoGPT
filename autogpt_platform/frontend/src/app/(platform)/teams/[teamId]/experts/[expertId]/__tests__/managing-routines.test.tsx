@@ -1,3 +1,4 @@
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getListTeamExpertConnectionsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -694,11 +695,43 @@ describe("Managing the routines of a team's expert", () => {
       ).toBeDefined();
       expect(form.getByText("Now: Fridays at 4:00 PM")).toBeDefined();
       await save();
+      expect(sent).toEqual([]);
+      await save();
       await waitFor(() =>
         expect(sent).toEqual([
           { what: "change", body: { crons: ["0 9 * * *"] } },
         ]),
       );
+    });
+
+    it("warns before the first save also when the newer text was there already, and anew for the next", async () => {
+      const shown: (string | null)[] = [];
+      HTMLElement.prototype.scrollIntoView = function (this: Element) {
+        shown.push(this.textContent);
+      };
+      onTestFinished(() => {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      });
+      const { readAgain, form, prompt, save } = await openForm();
+      await retype(prompt, "Follow the links on the site.");
+      put("Links", { prompt: "Only the blog.", version: "v2" });
+      await readAgain();
+      expect(await form.findByText("Now: Only the blog.")).toBeDefined();
+      expect(shown).toEqual([]);
+
+      await save();
+      await waitFor(() => expect(shown).toHaveLength(1));
+      expect(document.activeElement?.textContent).toBe(shown[0]);
+      expect(sent).toEqual([]);
+
+      put("Links", { prompt: "Only the shop.", version: "v3" });
+      await save();
+      expect(await form.findByText("Now: Only the shop.")).toBeDefined();
+      await waitFor(() => expect(shown).toHaveLength(2));
+      expect(sent).toEqual([]);
+
+      await save();
+      await waitFor(() => expect(sent).toHaveLength(1));
     });
 
     it("keeps a save back that would only now make them responsible", async () => {
@@ -884,6 +917,98 @@ describe("Managing the routines of a team's expert", () => {
     expect(sent).toEqual([{ what: "on", body: { version: "v1" } }]);
   });
 
+  describe("before the reader's time zone is known", () => {
+    const failZone = () =>
+      server.use(
+        http.get("*/api/auth/user/timezone", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+    const SAYS = "Couldn't load your time zone, so no time can be set.";
+
+    it("sets no time, and says why; the rest can be changed", async () => {
+      failZone();
+      routines = [routine("Links")];
+      renderPage("?tab=routines&routine=Links");
+      await userEvent.click(
+        within(await findDialog("Links")).getByRole("button", {
+          name: "Change",
+        }),
+      );
+      const form = within(await findDialog("Change “Links”"));
+      await userEvent.type(form.getByLabelText("Name"), " on the site");
+      const save = form.getByRole("button", { name: "Save changes" });
+      expect(save.hasAttribute("disabled")).toBe(false);
+      await userEvent.click(
+        form.getByRole("button", { name: "Change the time" }),
+      );
+      expect(await form.findByText(SAYS)).toBeDefined();
+      expect(form.queryByRole("tab", { name: "Once" })).toBeNull();
+      expect(save.hasAttribute("disabled")).toBe(true);
+
+      server.use(
+        getGetV1GetUserTimezoneMockHandler({ timezone: "Europe/London" }),
+      );
+      await userEvent.click(form.getByRole("button", { name: "Try again" }));
+      expect(await form.findByRole("tab", { name: "Once" })).toBeDefined();
+      await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    });
+
+    it("switches no passed one on either", async () => {
+      failZone();
+      routines = [
+        off("Launch", {
+          crons: [],
+          timezone: null,
+          run_at: new Date("2026-06-30T05:00:00Z"),
+        }),
+      ];
+      renderPage();
+      await userEvent.click(await findSwitch("Launch"));
+      const dialog = within(await findDialog("Switch on “Launch”?"));
+      expect(await dialog.findByText(SAYS)).toBeDefined();
+      expect(
+        dialog
+          .getByRole("button", { name: "Switch it on" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+  });
+
+  it.each([
+    ["Add a routine", "Add routine", null],
+    ["Switch on “Report”?", "Switch it on", "Report"],
+  ])(
+    "stops “%s” when the plan stops while it is open",
+    async (title, button, pressed) => {
+      routines = [off("Report")];
+      const readAgain = renderPage();
+      await userEvent.click(
+        pressed
+          ? await findSwitch(pressed)
+          : await screen.findByRole("button", { name: title }),
+      );
+      const dialog = within(await findDialog(title));
+      if (!pressed) {
+        await userEvent.type(dialog.getByLabelText("Name"), "Weekly look");
+        await userEvent.type(
+          dialog.getByLabelText("What should Maria do?"),
+          "Read the site.",
+        );
+      }
+      const go = dialog.getByRole("button", { name: button });
+      await waitFor(() => expect(go.hasAttribute("disabled")).toBe(false));
+      work.offReason = "Read-only until Acme's plan is renewed";
+      routines = [...routines, off("Another")];
+      await readAgain();
+      await waitFor(() =>
+        expect(
+          dialog.getByRole("button", { name: button }).hasAttribute("disabled"),
+        ).toBe(true),
+      );
+    },
+  );
+
   it("takes no time that the clocks leave out", async () => {
     vi.useFakeTimers({
       toFake: ["Date"],
@@ -913,6 +1038,12 @@ describe("Managing the routines of a team's expert", () => {
         "There is no 1:30 AM on Sun, Mar 28: the clocks go forward then. Pick another time.",
       ),
     ).toBeDefined();
+    const field = document.getElementById("routine-once");
+    expect(field?.getAttribute("aria-invalid")).toBe("true");
+    expect(
+      document.getElementById(field?.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toMatch(/^There is no 1:30 AM/);
     const add = form.getByRole("button", { name: "Add routine" });
     expect(add.hasAttribute("disabled")).toBe(true);
     fireEvent.change(time, { target: { value: "02:30" } });
