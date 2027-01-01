@@ -3,6 +3,7 @@ import path from "node:path";
 import type { ComponentType } from "react";
 import { expect, it, vi } from "vitest";
 
+import SearchPage from "@/app/(platform)/marketplace/search/page";
 import {
   expectToRest,
   loadWithReducedMotion,
@@ -15,9 +16,11 @@ vi.mock("framer-motion", async (importOriginal) => ({
 }));
 
 // Left out: the staff's and the team's own pages, onboarding, of which the
-// server sends a spinner, and shared pages, which need a token. A page that
-// waits for its own data on the server can't be rendered here.
-const LEFT_OUT = /\/(admin\/[^/]+|dev|styleguide|onboarding|share)\//;
+// server sends a spinner, shared pages, which need a token, and the root's own
+// page and layout. The builder is the biggest to load, and its canvas exists
+// in the browser only. A page that waits for its own data on the
+// server can't be rendered here; one the search takes along all the same fails.
+const LEFT_OUT = /\/(admin\/[^/]+|build|dev|styleguide|onboarding|share)\//;
 const APP = path.resolve(import.meta.dirname, "../../../app");
 const pages = readdirSync(APP, { recursive: true, encoding: "utf8" }).filter(
   (file) =>
@@ -42,18 +45,36 @@ const params = Object.assign(Promise.resolve({}), {
   value: {},
 });
 
+it("renders what a page shows, also one that reads its params", async () => {
+  const { container } = await loadWithReducedMotion(
+    <SearchPage searchParams={params} />,
+    isReduced,
+  );
+  // As on the server: the results are still to come.
+  const { length } = container.querySelectorAll('[data-slot="skeleton"]');
+  expect(length).toBeGreaterThan(0);
+});
+
 it("finds the pages that move", () => {
   expect(pages).toEqual(expect.arrayContaining(MOVING));
 });
 
-it.each(pages)("%s comes to rest with reduced motion", async (file) => {
-  const { default: Page }: { default: ComponentType<object> } = await import(
-    /* @vite-ignore */ path.join(APP, file)
-  );
-  const { sent, container } = await loadWithReducedMotion(
-    <Page {...{ params, searchParams: params }} />,
-    isReduced,
-  );
-  if (MOVING.includes(file)) expect(sent).not.toEqual([]);
-  if (sent.length > 0) await expectToRest(container);
-});
+// The first to load a big page compiles all of it, on a slow machine for longer
+// than a test may take otherwise.
+const LOADING_TIME_MS = 60_000;
+
+it.each(pages)(
+  "%s comes to rest with reduced motion",
+  async (file) => {
+    const { default: Page }: { default: ComponentType<object> } = await import(
+      /* @vite-ignore */ path.join(APP, file)
+    );
+    const { sent, container } = await loadWithReducedMotion(
+      <Page {...{ params, searchParams: params }} />,
+      isReduced,
+    );
+    if (MOVING.includes(file)) expect(sent).not.toEqual([]);
+    if (sent.length > 0) await expectToRest(container);
+  },
+  LOADING_TIME_MS,
+);

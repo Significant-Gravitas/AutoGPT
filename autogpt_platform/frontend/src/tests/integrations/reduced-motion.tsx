@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render } from "@testing-library/react";
 import { MotionConfig, MotionGlobalConfig } from "framer-motion";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { act, type ReactNode } from "react";
-import { hydrateRoot } from "react-dom/client";
+import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { expect, onTestFinished, vi } from "vitest";
 
@@ -83,8 +83,7 @@ export async function loadWithReducedMotion(
   onTestFinished(() => {
     MotionGlobalConfig.skipAnimations = false;
   });
-  const root = await act(async () => hydrateRoot(container, ui));
-  onTestFinished(() => act(async () => root.unmount()));
+  render(ui, { container, hydrate: true });
   return { sent, container };
 }
 
