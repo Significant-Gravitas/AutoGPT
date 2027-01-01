@@ -26,6 +26,7 @@ from backend.api.features.local_executor.models import (
     ExecutorsResponse,
     ExecutorStatus,
     MachineID,
+    OrganizationRefusal,
     RecordingID,
     RecordingReviewRequest,
     RecordingStartRequest,
@@ -33,6 +34,12 @@ from backend.api.features.local_executor.models import (
     RecordingStopRequest,
     RecordingStopResponse,
     SessionID,
+)
+from backend.api.features.local_executor.organization import (
+    OrganizationRefusedError,
+    organization_rule,
+    require_computers,
+    require_screens,
 )
 from backend.api.features.local_executor.state import mark_recording_reviewed
 from backend.api.features.local_executor.websocket import router as websocket_router
@@ -85,9 +92,14 @@ logger = logging.getLogger(__name__)
 )
 async def list_local_executors(
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> ExecutorsResponse:
-    """List this user's currently connected persistent Local PC executors."""
+    """List this user's currently connected persistent Local PC executors, or
+    say that the organization they are in doesn't allow members' computers."""
     await _require_local_executor_enabled(user_id)
+    refusal = (await organization_rule(ctx.org_id)).computers_refusal()
+    if refusal is not None:
+        return ExecutorsResponse(executors=[], organization_refusal=_told(refusal))
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     presences = await list_machine_presences(user_id, client_id)
     return ExecutorsResponse(
@@ -122,9 +134,11 @@ async def list_local_executor_directories(
     machine_id: MachineID,
     request: DirectoryListRequest,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> DirectoryListResponse:
     """Browse directories through an owner-scoped persistent machine channel."""
     await _require_local_executor_enabled(user_id)
+    await require_computers(ctx.org_id)
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     try:
         presence = await get_machine_presence(
@@ -181,10 +195,18 @@ async def get_session_executor(
     """Return executor metadata only when the caller owns the session."""
     session = await _require_owned_session(session_id, user_id)
     await _require_session_status_enabled(session, user_id)
+    refusal = await _refused_by_organization(session)
+    if refusal is not None and refusal.refuses == "computers":
+        return ExecutorStatus(
+            kind="none", computer_use_consent="pending", organization_refusal=refusal
+        )
     hello = await _get_session_executor_hello(session, user_id)
-    # Outside the computer-use rollout the machine shows no computer use, so
-    # the consent dialog never opens.
-    computer = hello if await is_computer_use_enabled(user_id) else None
+    # Where the organization keeps Otto off the screen, the machine shows
+    # neither computer use nor recording.
+    screen = hello if refusal is None else None
+    # Outside the computer-use rollout it shows no computer use, so the consent
+    # dialog never opens.
+    computer = screen if await is_computer_use_enabled(user_id) else None
     asking = await how_it_asks(
         user_id,
         # The gate reads the chat's metadata, never its messages.
@@ -196,6 +218,7 @@ async def get_session_executor(
             kind="none",
             computer_use_consent=asking.consent,
             computer_use_asks_on_a_card=asking.on_a_card,
+            organization_refusal=refusal,
         )
     return ExecutorStatus(
         kind="shim",
@@ -209,8 +232,9 @@ async def get_session_executor(
         capabilities=hello.capabilities or None,
         computer_use_driver=_computer_use_driver_label(computer),
         computer_use_tools=_grantable_computer_use_tools(computer),
-        recording_channels=hello.recording_channels or None,
-        recording_routes=hello.recording_routes or None,
+        recording_channels=(screen.recording_channels if screen else None) or None,
+        recording_routes=(screen.recording_routes if screen else None) or None,
+        organization_refusal=refusal,
     )
 
 
@@ -236,6 +260,8 @@ async def set_session_computer_use_consent(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Computer use is not enabled",
         )
+    if request.approved:
+        await require_screens(session.organization_id)
     hello = await _get_session_executor_hello(session, user_id)
     if request.approved:
         if hello is None or not hello.machine_id or computer_use_scope(hello) is None:
@@ -311,8 +337,9 @@ async def stop_session_recording(
 ) -> RecordingStopResponse:
     """Stop and fetch the redacted recording for user review."""
     # Cleanup remains available after the workflow-recording rollout switch is
-    # disabled. Start/review stay gated; stop still requires the session owner,
-    # Local PC rollout, a live shim, and the recording capability.
+    # disabled, or the chat's organization keeps Otto off the screen. Start and
+    # review stay gated; stop still requires the session owner, Local PC
+    # rollout, a live shim, and the recording capability.
     shim = await _require_owned_shim(session_id, user_id)
     _require_recording_capability(shim)
     try:
@@ -534,6 +561,7 @@ async def _require_owned_shim(
     await _require_local_executor_enabled(user_id)
     if recording:
         await _require_workflow_recording_enabled(user_id)
+        await require_screens(session.organization_id)
     try:
         shim = await get_shim_manager().get_or_create_shim_for_session(
             session_id, timeout=1.0
@@ -555,6 +583,32 @@ async def _require_owned_shim(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="No Local PC executor is connected for this session",
             ) from restore_exc
+
+
+async def _refused_by_organization(
+    session: ChatSessionInfo,
+) -> OrganizationRefusal | None:
+    """What the chat's organization doesn't allow of the computer it runs on."""
+    if session.metadata.execution_target.kind != "local":
+        return None
+    refusal = (await organization_rule(session.organization_id)).screens_refusal()
+    return _told(refusal) if refusal is not None else None
+
+
+def _told(refusal: OrganizationRefusedError) -> OrganizationRefusal:
+    """The organization's no, as the page shows it. What could not be checked
+    is no answer: the request fails, and the page asks again."""
+    if refusal.unchecked:
+        raise refusal
+    return OrganizationRefusal(
+        organization=refusal.organization,
+        refuses=(
+            "screens"
+            if refusal.code == "local_pc_screens_off_in_organization"
+            else "computers"
+        ),
+        message=refusal.message,
+    )
 
 
 async def _require_local_executor_enabled(user_id: str) -> None:

@@ -8,12 +8,12 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 # Run forge agent server (port 8000)
-poetry run python -m forge
+uv run python -m forge
 
 # Run forge tests
-poetry run pytest forge/tests/
-poetry run pytest forge/tests/ --cov=forge
-poetry run pytest -k test_name
+uv run pytest forge/tests/
+uv run pytest forge/tests/ --cov=forge
+uv run pytest -k test_name
 ```
 
 ## Entry Point
@@ -196,7 +196,7 @@ OpenAIModelName.GPT6_3_ASTRA, GPT6_2_SOL, GPT6_1_TERRA, GPT6_LUNA
 AnthropicModelName.CLAUDE_OPUS, CLAUDE_SONNET, CLAUDE_HAIKU  # the latest of each
 
 # Groq
-GroqModelName.LLAMA3_8B, LLAMA3_70B, MIXTRAL_8X7B
+GroqModelName.GPT_OSS_120B, GPT_OSS_20B
 ```
 
 ### Key Types
@@ -328,8 +328,8 @@ GET  /ap/v1/agent/tasks/{id}/artifacts  # List artifacts
 
 Run from the `classic/` directory:
 ```bash
-poetry run pytest forge/tests/                    # All forge tests
-poetry run pytest forge/tests/ --cov=forge        # With coverage
+uv run pytest forge/tests/                    # All forge tests
+uv run pytest forge/tests/ --cov=forge        # With coverage
 ```
 
 **Note**: Tests requiring API keys (OPENAI_API_KEY, ANTHROPIC_API_KEY) will be skipped if not set.

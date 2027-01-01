@@ -1378,6 +1378,7 @@ FILES_PER_PAGE = 100
 IGNORE_FILES = {
     "autogpt_platform/frontend/src/app/api/openapi.json",
     "poetry.lock",
+    "uv.lock",
     "pnpm-lock.yaml",
     "package-lock.json",
     "yarn.lock",

@@ -1,3 +1,4 @@
+import { useNextRun } from "@/app/(platform)/components/PlanLine/useNextRun";
 import type { HomeAgentStatus } from "@/app/api/__generated__/models/homeAgentStatus";
 import { Button } from "@/components/atoms/Button/Button";
 import { BubbleChatIcon, Settings01Icon } from "@hugeicons/core-free-icons";
@@ -16,8 +17,10 @@ interface Props {
  *  anything that needs doing is already spelled out under Needs you. */
 export function AgentRow({ agent }: Props) {
   const spend = formatWeeklySpend(agent.spend_cents);
+  // It can't tell a run that repeats from a single one.
+  const { paused, onlyIf } = useNextRun(undefined, { canBeOnce: true });
   const nextRun = agent.next_run_time
-    ? `Next run ${formatUntil(agent.next_run_time)}`
+    ? (paused ?? `Next run ${formatUntil(agent.next_run_time)}${onlyIf}`)
     : null;
   const secondLine = [spend, nextRun].filter(Boolean).join(" · ");
 
@@ -57,7 +60,8 @@ export function AgentRow({ agent }: Props) {
             leading="4"
             tone="muted"
             tabular
-            className="truncate"
+            // What the run hangs on stays in sight.
+            className={onlyIf ? "break-words" : "truncate"}
           >
             {secondLine}
           </Text>
@@ -76,7 +80,7 @@ export function AgentRow({ agent }: Props) {
         />
         <Button
           as="NextLink"
-          href={`/team/${agent.expert.id}`}
+          href={`/experts/${agent.expert.id}`}
           variant="icon"
           size="icon-sm"
           shape="soft"

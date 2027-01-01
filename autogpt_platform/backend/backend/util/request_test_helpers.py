@@ -2,11 +2,13 @@
 
 import asyncio
 import re
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TypeVar
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 from aiohttp import web
 from pydantic import BaseModel
@@ -44,6 +46,23 @@ def trust_endpoints(monkeypatch: pytest.MonkeyPatch, *entries: str) -> None:
     monkeypatch.setattr(
         request_module, "TRUSTED_ENDPOINTS", parse_trusted_endpoints(entries)
     )
+
+
+_REAL_LOOKUP = socket.getaddrinfo
+
+
+def resolve_names(monkeypatch: pytest.MonkeyPatch, addresses: dict[str, str]) -> None:
+    """Has each name in *addresses* resolve to its address for one test, and any
+    other ``.example`` name to none, with no DNS server asked."""
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host not in addresses and str(host).endswith(".example"):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return _REAL_LOOKUP(addresses.get(host, host), *args, **kwargs)
+
+    monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
+    # aiohttp looks a trusted host up itself, with a resolver that can bypass it.
+    monkeypatch.setattr("aiohttp.connector.DefaultResolver", aiohttp.ThreadedResolver)
 
 
 # Far more waits than any cap in these tests asks for.

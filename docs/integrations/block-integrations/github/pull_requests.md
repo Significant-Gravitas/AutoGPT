@@ -239,7 +239,7 @@ When `include_pr_changes` is enabled, the block makes a second call to fetch the
 | title | Title of the pull request | str |
 | body | Body of the pull request | str |
 | author | User who created the pull request | str |
-| changes | Changes made in the pull request | str |
+| changes | Changes made in the pull request, as one diff of its files (at most 3,000; a larger pull request is refused). GitHub lists the files in pages. Every changed or added file is checked against pull_request.head.sha and the head and base are read again at the end, but this is not an atomic snapshot: a push or base change undone during the read can go unnoticed, and the pull request can move after it. Approving or merging with the GitHub blocks does not check the commit, so read the pull request again just before and compare pull_request.head.sha. | str |
 | pull_request | The full pull request object from the API, including head/base refs (with fork repo and branch name for cross-repo PRs), mergeability (mergeable, mergeable_state, rebaseable), draft state, review/comment counts, labels, milestone, and diff/commit stats. | Dict[str, Any] |
 | head_branch | Name of the branch the PR is created from (the head branch). For cross-repo PRs, this branch lives in the fork — see pull_request.head.repo for the fork's URL. | str |
 | target_branch | Name of the branch the PR targets (the base branch) | str |

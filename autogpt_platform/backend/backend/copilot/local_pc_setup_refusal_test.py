@@ -1,6 +1,7 @@
-"""A Local PC chat whose turn gets no computer says which of two things is
-wrong: the chat's folder there can no longer be used, or the computer is not
-connected. Only the second is fixed by starting the executor.
+"""A Local PC chat whose turn gets no computer says which of three things is
+wrong: the chat's organization doesn't allow it, the chat's folder there can no
+longer be used, or the computer is not connected. Only the last is fixed by
+starting the executor.
 
 The input is what the computer answers on its control channel; the output is
 what the turn tells the person.
@@ -13,7 +14,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.copilot.constants import COPILOT_ERROR_PREFIX
+from backend.api.features.local_executor import organization
+from backend.api.features.orgs.computers import OrgComputers
+from backend.copilot.constants import (
+    COPILOT_ERROR_PREFIX,
+    COPILOT_RETRYABLE_ERROR_PREFIX,
+)
 from backend.copilot.model import ChatSession, LocalExecutionTargetMetadata
 from backend.copilot.response_model import StreamError, StreamStart
 from backend.copilot.sdk import retry_scenarios_test as scenarios
@@ -35,8 +41,8 @@ _FOLDER_CHANGED = StreamError(
 )
 _NOT_CONNECTED = StreamError(
     errorText=(
-        "Your Local PC executor is not connected. Start it for this chat "
-        "session and try again."
+        "Your Local PC executor isn't connected. Start it on your computer, "
+        "then try again."
     ),
     code="local_pc_executor_unavailable",
 )
@@ -101,7 +107,9 @@ def _refusal(code: str, message: str) -> dict[str, Any]:
 
 
 async def _turn_on(
-    computer: _Computer, monkeypatch: pytest.MonkeyPatch
+    computer: _Computer,
+    monkeypatch: pytest.MonkeyPatch,
+    organization_id: str | None = None,
 ) -> tuple[list[StreamError], list[dict], ChatSession]:
     """Run one turn of a chat bound to a folder on *computer*; return its
     errors, the CLI launches and the session."""
@@ -114,6 +122,7 @@ async def _turn_on(
         return turns._make_client_mock(result_message=turns._make_result_message())
 
     session = turns._make_session()
+    session.organization_id = organization_id
     session.metadata = session.metadata.model_copy(
         update={
             "execution_target": LocalExecutionTargetMetadata(
@@ -133,6 +142,10 @@ async def _turn_on(
         stack.enter_context(_patched_turn(client, session))
         stack.enter_context(
             patch.object(service.config, "local_pc_executor_oauth_client_id", _CLIENT)
+        )
+        # The chat's folders are read again from the database.
+        stack.enter_context(
+            patch.object(service, "_refresh_local_folders", AsyncMock())
         )
         stack.enter_context(
             patch.object(service, "get_shim_manager", return_value=no_data_channel)
@@ -207,4 +220,63 @@ async def test_any_other_failure_still_says_the_computer_is_not_connected(
 
     assert errors == [_NOT_CONNECTED]
     assert launches == []
-    assert COPILOT_ERROR_PREFIX not in (session.messages[-1].content or "")
+    # Saved with the chat too, so it still says why after a reload, and still
+    # offers Try Again: starting the executor is what fixes it.
+    assert session.messages[-1].content == (
+        f"{COPILOT_RETRYABLE_ERROR_PREFIX} {_NOT_CONNECTED.errorText}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("says", "error", "marker"),
+    [
+        (
+            OrgComputers(name="Acme", computers=False, screens=False),
+            StreamError(
+                errorText=(
+                    "Acme doesn't allow members' own computers, so this chat can't "
+                    "reach yours. An owner or admin can change that in the "
+                    "organization's settings."
+                ),
+                code="local_pc_off_in_organization",
+            ),
+            COPILOT_ERROR_PREFIX,
+        ),
+        (
+            ConnectionError("the database is away"),
+            StreamError(
+                errorText=(
+                    "Whether this organization allows members' own computers could "
+                    "not be checked just now. Try again."
+                ),
+                code="local_pc_organization_unchecked",
+            ),
+            # Offers Try again, which may well help here.
+            COPILOT_RETRYABLE_ERROR_PREFIX,
+        ),
+    ],
+    ids=["turned-off", "unreadable"],
+)
+async def test_an_organization_that_does_not_allow_it_is_the_reason_given(
+    says: OrgComputers | Exception,
+    error: StreamError,
+    marker: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The computer is connected and would answer. It is asked nothing, and the
+    chat does not run in the cloud instead."""
+    is_a_teams = AsyncMock(return_value=MagicMock())
+    asked = AsyncMock(side_effect=[says])
+    monkeypatch.setattr(organization, "team_org_snapshot", is_a_teams)
+    monkeypatch.setattr(
+        organization, "orgs_db", lambda: MagicMock(get_org_computers=asked)
+    )
+    computer = _Computer({"type": "SESSION_RESTORED", "payload": {}})
+
+    errors, launches, session = await _turn_on(computer, monkeypatch, "org-acme")
+
+    assert errors == [error]
+    assert launches == []
+    assert computer.asked == []
+    asked.assert_awaited_once_with("org-acme")
+    assert session.messages[-1].content == f"{marker} {error.errorText}"

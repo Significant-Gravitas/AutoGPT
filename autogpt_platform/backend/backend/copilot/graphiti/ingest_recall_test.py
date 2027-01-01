@@ -9,6 +9,7 @@ The live runs are ``ingest_recall_integration_test.py`` and
 """
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,7 +20,7 @@ import pytest
 from graphiti_core.nodes import EpisodeType
 from graphiti_core.search.search_utils import RELEVANT_SCHEMA_LIMIT
 
-from . import ingest, scope_lock
+from . import health, ingest, scope_lock
 from .recall import is_recallable_episode, recallable_episode_predicate
 from .recall_fake_redis import FakeRedis
 from .scope import write_lock_key
@@ -91,6 +92,20 @@ def _graphiti_client() -> MagicMock:
     client.add_episode = AsyncMock()
     client.driver.execute_query = AsyncMock(side_effect=_policy_filtered_store)
     return client
+
+
+async def _provider_error(code: int, error: dict) -> openai.APIStatusError:
+    """What the real SDK raises when the provider answers *code*."""
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(code, json={"error": {"message": "raw text", **error}})
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    provider = openai.AsyncOpenAI(api_key="k", max_retries=0, http_client=http_client)
+    async with provider:
+        with pytest.raises(openai.APIStatusError) as raised:
+            await provider.embeddings.create(model="m", input="a fact")
+    return raised.value
 
 
 def _undo_calls(client: MagicMock) -> list:
@@ -330,25 +345,48 @@ class TestWriteLock:
         assert (completion.written, completion.failed, completion.pending) == (0, 1, 0)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("code", [401, 402, 403])
-    async def test_a_memory_the_provider_refuses_is_dropped_and_reported(
-        self, lock_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, code: int
+    @pytest.mark.parametrize(
+        ("code", "error", "logged"),
+        [
+            (401, {}, health.REJECTED_KEY),
+            (402, {}, health.NO_CREDIT),
+            (403, {}, health.REQUEST_REFUSED),
+            (404, {}, health.MODEL_NOT_FOUND),
+            (429, {"type": "insufficient_quota"}, health.NO_CREDIT),
+            (429, {"code": "rate_limit_exceeded"}, None),
+            # From OpenRouter's docs only, never seen live.
+            (402, {"metadata": {"limit_source": "openrouter_in_flight_budget"}}, None),
+            (400, {}, None),
+            (503, {}, None),
+        ],
+    )
+    async def test_a_memory_the_provider_refuses_is_dropped_and_named_in_the_log(
+        self,
+        lock_redis: FakeRedis,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        code: int,
+        error: dict,
+        logged: str | None,
     ) -> None:
-        """Tried once and gone, which is why a save refuses these up front."""
-        refusal = openai.APIStatusError(
-            "refused",
-            response=httpx.Response(code, request=httpx.Request("POST", "http://x")),
-            body=None,
-        )
+        """Tried once and gone, whatever the answer. The log says why when
+        waiting would not have helped."""
         client = _graphiti_client()
-        client.add_episode.side_effect = refusal
-        reported: list[BaseException] = []
-        monkeypatch.setattr(ingest, "log_ingest_failure", reported.append)
+        client.add_episode.side_effect = await _provider_error(code, error)
+        config = MagicMock()
+        config.resolve_embedder_api_key.return_value = "k"
+        config.resolve_llm_api_key.return_value = "k"
+        monkeypatch.setattr(health, "graphiti_config", config)
+        health.reset_for_tests()
 
-        await _run_worker(client, monkeypatch)
+        with caplog.at_level(logging.ERROR, logger=health.logger.name):
+            await _run_worker(client, monkeypatch)
+        health.reset_for_tests()
 
         client.add_episode.assert_awaited_once()
-        assert reported == [refusal]
+        lines = [r.getMessage() for r in caplog.records if r.name == health.__name__]
+        expected = [] if logged is None else [f"Memory ingestion is failing: {logged}"]
+        assert lines == expected
 
     @pytest.mark.asyncio
     async def test_without_redis_the_episode_is_written_anyway(

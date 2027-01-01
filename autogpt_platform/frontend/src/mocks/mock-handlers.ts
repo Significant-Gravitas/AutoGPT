@@ -1,7 +1,10 @@
 import { getAdminMock } from "@/app/api/__generated__/endpoints/admin/admin.msw";
 import { getAnalyticsMock } from "@/app/api/__generated__/endpoints/analytics/analytics.msw";
 import { getApiKeysMock } from "@/app/api/__generated__/endpoints/api-keys/api-keys.msw";
-import { getAuthMock } from "@/app/api/__generated__/endpoints/auth/auth.msw";
+import {
+  getAuthMock,
+  getGetV1GetUserTimezoneMockHandler,
+} from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getBlocksMock } from "@/app/api/__generated__/endpoints/blocks/blocks.msw";
 import {
   getCompleteBrainDumpGreetingMockHandler200,
@@ -73,6 +76,8 @@ export const mockHandlers = [
   ...getAdminMock(),
   ...getAnalyticsMock(),
   ...getApiKeysMock(),
+  // A made-up one is no time zone, and whatever writes a date with it throws.
+  getGetV1GetUserTimezoneMockHandler({ timezone: "UTC" }),
   ...getAuthMock(),
   ...getBlocksMock(),
   // Greeting already done by default so the onboarding greeting stays out

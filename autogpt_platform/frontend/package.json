@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "0.12.25",
+  "version": "0.12.31",
   "private": true,
   "engines": {
     "node": "24.x"
@@ -14,7 +14,7 @@
     "lint:shadcn": "cross-env NODE_OPTIONS=--disable-warning=MODULE_TYPELESS_PACKAGE_JSON oxlint",
     "lint:ds-baseline": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/eslint-rules/update-design-system-baseline.mts",
     "format": "next lint --fix; prettier --write .",
-    "types": "tsc --noEmit",
+    "types": "cross-env NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit",
     "knip": "knip",
     "knip:check": "node scripts/knip-check.mjs",
     "knip:baseline": "node scripts/knip-check.mjs --update",

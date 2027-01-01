@@ -202,8 +202,10 @@ def mock_model(monkeypatch):
         delegated_by_session_id: str | None = None,
         inherited_autopilot_mode: str | None = None,
         text_only_result: bool = False,
+        for_workflow: bool = False,
     ):
         sess = MagicMock()
+        sess.metadata.for_workflow = for_workflow
         sess.session_id = f"inner-{len(created) + 1}"
         sess.inherited_autopilot_mode = inherited_autopilot_mode
         sess.metadata.origin = origin
@@ -340,6 +342,18 @@ class TestRunSubSession:
         )
         assert mock_model["created"], "create_chat_session was never awaited"
         assert mock_model["created"][0].metadata.origin == "automation"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("for_workflow", [True, False])
+    async def test_fresh_sub_of_a_workflows_chat_is_one_too(
+        self, for_workflow, mock_queue, mock_waiter, mock_model
+    ):
+        parent = _session("alice")
+        parent.metadata.for_workflow = for_workflow
+        await RunSubSessionTool()._execute(
+            user_id="alice", session=parent, prompt="hi", wait_for_result=0
+        )
+        assert mock_model["created"][0].metadata.for_workflow is for_workflow
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

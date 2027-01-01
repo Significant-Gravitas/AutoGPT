@@ -10,6 +10,8 @@ interface Props {
   label: string;
   onPress: () => void;
   disabled?: boolean;
+  /** Set for a button that turns something on and off; off dims its icon. */
+  isOn?: boolean;
   /**
    * `menu` is the drawer's raised circle; `floating` the chat header's, which
    * sits over the thread.
@@ -22,6 +24,7 @@ export function IconButton({
   label,
   onPress,
   disabled,
+  isOn,
   variant = "tray",
 }: Props) {
   const styles = useStyles();
@@ -31,15 +34,15 @@ export function IconButton({
   const isLight = scheme === "light";
 
   function iconColor() {
-    if (!isPrimary) return colors.text;
+    if (!isPrimary) return isOn === false ? colors.textTertiary : colors.text;
     return disabled ? colors.onActionDisabled : colors.onAction;
   }
 
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={isOn === undefined ? "button" : "switch"}
       accessibilityLabel={label}
-      accessibilityState={{ disabled: !!disabled }}
+      accessibilityState={{ disabled: !!disabled, checked: isOn }}
       disabled={disabled}
       hitSlop={8}
       onPress={onPress}

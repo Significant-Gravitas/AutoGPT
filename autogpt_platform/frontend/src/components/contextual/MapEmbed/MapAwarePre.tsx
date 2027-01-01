@@ -1,3 +1,4 @@
+import { LiveOnly } from "@/providers/known-pictures/known-pictures";
 import type { ReactNode } from "react";
 import { MapEmbed } from "./MapEmbed";
 import { mapLanguageSource, parseMapSource } from "./helpers";
@@ -11,5 +12,9 @@ export function MapAwarePre({ children }: Props) {
   if (source === null) return <>{children}</>;
   const data = parseMapSource(source);
   if (!data) return <>{children}</>;
-  return <MapEmbed data={data} />;
+  return (
+    <LiveOnly instead={children}>
+      <MapEmbed data={data} />
+    </LiveOnly>
+  );
 }

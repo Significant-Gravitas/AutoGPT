@@ -38,7 +38,8 @@ def customer(
     }
 
 
-SAM = customer("SAM", "Sam@Example.com", "15550100100")
+SAM_EMAIL, SAM_PHONE = "Sam@Example.com", "15550100100"
+SAM = customer("SAM", SAM_EMAIL, SAM_PHONE)
 KIM = customer("KIM", "kim@example.com", "15550100100", firstName="Kim")
 
 
@@ -135,6 +136,47 @@ async def test_people_sharing_a_phone_are_told_apart_by_email(clover):
     assert (await add_sam())["customer_id"] == "SAM"
 
 
+async def test_a_customer_clover_finds_by_email_with_the_same_phone_ends_the_search(
+    clover,
+):
+    clover.on_list(LIST, *[customer(f"OTHER-{n}") for n in range(250)], SAM)
+    clover.on_search(LIST, "emailAddress=sam@example.com", SAM)
+
+    result = await add_sam()
+
+    assert (result["customer_id"], result["created"]) == ("SAM", False)
+    assert result["may_be_duplicate"] is False
+    assert clover.filters(LIST) == [["emailAddress=sam@example.com"]]
+
+
+async def test_an_email_too_many_share_is_not_settled_by_the_first_page(clover):
+    """A shop can type one placeholder email for everybody."""
+    others = [customer(f"OTHER-{n}", SAM_EMAIL) for n in range(2)]
+    everyone = [SAM, *others, customer("TWIN", SAM_EMAIL, SAM_PHONE)]
+    clover.on_list(LIST, *everyone)
+    clover.on_search(LIST, "emailAddress=sam@example.com", *everyone)
+
+    with (
+        patch.object(_customers, "BATCH_SIZE", 2),
+        pytest.raises(Exception, match="2 customers with this email or phone"),
+    ):
+        await add_sam()
+
+    assert clover.sent(CREATE) == []
+
+
+async def test_an_email_alone_is_still_compared_with_everyone(clover):
+    """Clover's search could miss the same email in another spelling."""
+    twin = customer("TWIN", "SAM@EXAMPLE.COM")
+    clover.on_list(LIST, SAM, twin)
+    clover.on_search(LIST, "emailAddress=sam@example.com", SAM)
+
+    with pytest.raises(Exception, match="2 customers with this email or phone"):
+        await add_sam(phone="")
+
+    assert clover.sent(CREATE) == []
+
+
 async def test_an_unclear_match_asks_which_one(clover):
     clover.on_list(LIST, KIM, SAM)
 
@@ -168,7 +210,8 @@ async def test_past_the_cap_clovers_own_search_is_used_and_the_doubt_is_told(clo
 )
 async def test_past_the_cap_a_customer_clovers_search_finds_is_returned(clover, search):
     clover.on_list(LIST, *[customer(f"OTHER-{n}") for n in range(5)])
-    clover.on_search(LIST, search, SAM)
+    email, phone = (SAM_EMAIL, "") if "email" in search else ("", SAM_PHONE)
+    clover.on_search(LIST, search, customer("SAM", email, phone))
 
     with (
         patch.object(_customers, "MAX_CHECK_PAGES", 2),
@@ -181,8 +224,22 @@ async def test_past_the_cap_a_customer_clovers_search_finds_is_returned(clover, 
     assert clover.sent(CREATE) == []
 
 
+async def test_past_the_cap_an_email_alone_is_searched_for_too(clover):
+    clover.on_list(LIST, *[customer(f"OTHER-{n}") for n in range(5)])
+    clover.on_search(LIST, "emailAddress=sam@example.com", SAM)
+
+    with (
+        patch.object(_customers, "MAX_CHECK_PAGES", 2),
+        patch.object(_customers, "BATCH_SIZE", 2),
+    ):
+        result = await add_sam(phone="")
+
+    assert (result["customer_id"], result["may_be_duplicate"]) == ("SAM", True)
+
+
 async def test_a_match_found_among_too_many_may_not_be_the_only_one(clover):
-    clover.on_list(LIST, SAM, *[customer(f"OTHER-{n}") for n in range(5)])
+    others = [customer(f"OTHER-{n}") for n in range(5)]
+    clover.on_list(LIST, customer("SAM", SAM_EMAIL), *others)
 
     with (
         patch.object(_customers, "MAX_CHECK_PAGES", 2),

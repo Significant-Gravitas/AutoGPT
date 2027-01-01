@@ -2,8 +2,9 @@
 
 Everyone in the organization sees the tier, whether the plan is in effect and
 who owns the organization. Those who can renew it (its owner, admins and
-billing managers) also see its seats and its last day: members are told a date
-only once it has passed, as the banner tells them (``org_plan_status.py``).
+billing managers) also see its seats and its last day. Here, members are told a
+date only once it has passed; from two weeks before it, the plan-status call
+tells them (``org_plan_status.py``).
 """
 
 from datetime import datetime, timezone

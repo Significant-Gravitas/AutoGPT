@@ -31,11 +31,18 @@ from backend.copilot.expert_context import (
     EXPERT_SESSION_TEMPORARY_MESSAGE,
     OWNED_BLOCK_TAGS,
     ExpertSessionUnavailableError,
+    _listed_workflows,
     build_expert_identity_suffix,
+    build_team_workflows_update,
+    render_team_expert_workflows_block,
 )
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 
 _EC = "backend.copilot.expert_context"
+_TEAM_ACTOR = TeamExpertActor(
+    expert_id="exp-1", organization_id="org-1", team_id="team-1", user_id="user-1"
+)
 
 
 # SHA-256 of _CACHEABLE_SYSTEM_PROMPT. The prompt cache contract requires this
@@ -713,6 +720,77 @@ class TestBuildExpertContextExpertSession:
             )
 
         assert result == ""
+
+
+class TestBuildTeamWorkflowsUpdate:
+    async def _update(self, workflows: list, first_message: str) -> str:
+        with (
+            acting_as(_TEAM_ACTOR),
+            patch(f"{_EC}.team_expert_chats_db") as team_db,
+        ):
+            team_db.return_value.team_expert_with_workflows = AsyncMock(
+                return_value=_expert(workflows=workflows)
+            )
+            return await build_team_workflows_update("user-1", "exp-1", first_message)
+
+    @staticmethod
+    def _first_message(workflows: list) -> str:
+        block = render_team_expert_workflows_block(_expert(workflows=workflows))
+        return f"{block.text}Hi"
+
+    @pytest.mark.asyncio
+    async def test_nothing_in_a_name_or_description_hides_a_change(self):
+        audit = _workflow()
+        looks_like_audit = (
+            "Brief\n- SEO Audit (library_agent_id: la-1, graph_id: graph-1)"
+        )
+        brief = _workflow(
+            wf_id="wf-2",
+            name=looks_like_audit,
+            description=looks_like_audit,
+            library_agent_id="la-2",
+            graph_id="graph-2",
+        )
+        none, one, both = [], [brief], [audit, brief]
+
+        assert _listed_workflows(self._first_message(none)) == set()
+        assert _listed_workflows(self._first_message(one)) == {"la-2"}
+        assert _listed_workflows(self._first_message(both)) == {"la-1", "la-2"}
+
+        assert "la-2" in await self._update(one, self._first_message(none))
+        emptied = await self._update(none, self._first_message(one))
+        assert "No workflows yet" in emptied and "la-2" not in emptied
+        assert await self._update(one, self._first_message(both))
+        assert await self._update(both, self._first_message(one))
+        for same in (none, one, both):
+            assert await self._update(same, self._first_message(same)) == ""
+
+    @pytest.mark.asyncio
+    async def test_a_chat_loaded_without_its_start_gets_the_list(self):
+        """Also an empty one: what the chat was told first isn't known."""
+        assert "No workflows yet" in await self._update([], "And now?")
+        assert "la-1" in await self._update([_workflow()], "And now?")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_leaves_the_turn_as_it_is(self):
+        read = AsyncMock(side_effect=RuntimeError("database hiccup"))
+        with (
+            acting_as(_TEAM_ACTOR),
+            patch(f"{_EC}.team_expert_chats_db") as team_db,
+        ):
+            team_db.return_value.team_expert_with_workflows = read
+            update = await build_team_workflows_update("user-1", "exp-1", "Hi")
+
+        assert update == ""
+        read.assert_awaited_once_with("user-1", "exp-1")
+
+    @pytest.mark.asyncio
+    async def test_a_persons_own_expert_reads_its_list_with_a_tool(self):
+        with patch(f"{_EC}.team_expert_chats_db") as team_db:
+            update = await build_team_workflows_update("user-1", "exp-1", "Hi")
+
+        assert update == ""
+        team_db.assert_not_called()
 
 
 class TestBuildExpertContextPlainSession:

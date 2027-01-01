@@ -6,6 +6,7 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { useShallow } from "zustand/react/shallow";
+import { OffFrame } from "../OffFrame";
 import { RunInputDialog } from "../RunInputDialog/RunInputDialog";
 import { useRunGraph } from "./useRunGraph";
 import { cn } from "@/lib/utils";
@@ -24,13 +25,21 @@ interface Props {
   blockedReason?: string | null;
   // Runs the saved workflow as it is, for someone who can't save it.
   isShared?: boolean;
+  // Whether it's known who the person is and whether the plan has ended. A
+  // link that opens the run dialog waits for it.
+  isSettled?: boolean;
 }
 
 export const RunGraph = ({
   flowID,
   blockedReason = null,
   isShared = false,
+  isSettled = true,
 }: Props) => {
+  const isGraphRunning = useGraphStore(
+    useShallow((state) => state.isGraphRunning),
+  );
+  const isBlocked = blockedReason !== null && !isGraphRunning;
   const {
     handleRunGraph,
     handleStopGraph,
@@ -40,13 +49,14 @@ export const RunGraph = ({
     isTerminatingGraph,
     isSaving,
     runTarget,
-  } = useRunGraph({ isShared });
-  const isGraphRunning = useGraphStore(
-    useShallow((state) => state.isGraphRunning),
-  );
+  } = useRunGraph({
+    isShared,
+    isSettled,
+    // Even while a run is still going: what stays on then is Stop.
+    isBlocked: blockedReason !== null,
+  });
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
-  const isBlocked = blockedReason !== null && !isGraphRunning;
   const simulateLabel = "Simulate workflow";
   const runLabel = isLoading
     ? "Processing..."
@@ -75,26 +85,30 @@ export const RunGraph = ({
       {!isGraphRunning && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              size="icon"
-              variant="ghost"
-              tone="quiet-warning"
-              aria-label={simulateLabel}
-              withTooltip={false}
-              data-id="simulate-graph-button"
-              onClick={() => void handleRunGraph({ dryRun: true })}
-              disabled={!flowID || isLoading || isBlocked}
-              className="group"
-            >
-              <Icon
-                icon={FlaskConicalIcon}
-                motion="transform"
-                className="size-4 group-hover:scale-110"
-              />
-            </Button>
+            <OffFrame isOff={isBlocked}>
+              <Button
+                size="icon"
+                variant="ghost"
+                tone="quiet-warning"
+                aria-label={simulateLabel}
+                withTooltip={false}
+                data-id="simulate-graph-button"
+                onClick={() => void handleRunGraph({ dryRun: true })}
+                disabled={!flowID || isLoading || isBlocked}
+                className="group"
+              >
+                <Icon
+                  icon={FlaskConicalIcon}
+                  motion="transform"
+                  className="size-4 group-hover:scale-110"
+                />
+              </Button>
+            </OffFrame>
           </TooltipTrigger>
           <TooltipContent>
-            {simulateLabel} (no real execution — LLM-generated outputs)
+            {isBlocked
+              ? blockedReason
+              : `${simulateLabel} (no real execution — LLM-generated outputs)`}
           </TooltipContent>
         </Tooltip>
       )}
@@ -102,22 +116,26 @@ export const RunGraph = ({
       {/* Run / Stop button */}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
-            size="icon"
-            variant={isGraphRunning ? "destructive" : "primary"}
-            aria-label={runLabel}
-            withTooltip={false}
-            data-id={isGraphRunning ? "stop-graph-button" : "run-graph-button"}
-            onClick={
-              isGraphRunning ? handleStopGraph : () => void handleRunGraph()
-            }
-            disabled={!flowID || isLoading || isBlocked}
-            className="group"
-          >
-            {renderIcon()}
-          </Button>
+          <OffFrame isOff={isBlocked}>
+            <Button
+              size="icon"
+              variant={isGraphRunning ? "destructive" : "primary"}
+              aria-label={runLabel}
+              withTooltip={false}
+              data-id={
+                isGraphRunning ? "stop-graph-button" : "run-graph-button"
+              }
+              onClick={
+                isGraphRunning ? handleStopGraph : () => void handleRunGraph()
+              }
+              disabled={!flowID || isLoading || isBlocked}
+              className="group"
+            >
+              {renderIcon()}
+            </Button>
+          </OffFrame>
         </TooltipTrigger>
-        <TooltipContent>{runLabel}</TooltipContent>
+        <TooltipContent>{isBlocked ? blockedReason : runLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
         isOpen={openRunInputDialog}

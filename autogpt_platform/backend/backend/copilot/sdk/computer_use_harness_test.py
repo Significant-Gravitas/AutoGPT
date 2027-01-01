@@ -31,9 +31,10 @@ from backend.api.features.graph_executions.review.model import (
     PendingHumanReviewModel,
     ReviewItem,
 )
-from backend.api.features.local_executor import routes
+from backend.api.features.local_executor import organization, routes
 from backend.api.features.local_executor.consent import set_computer_use_consent
 from backend.api.features.local_executor.models import ExecutorStatus
+from backend.api.features.orgs.computers import OrgComputers
 from backend.copilot.gate import action_shadow, held
 from backend.copilot.gate.chat_rules import ChatRule, Scope
 from backend.copilot.gate.classifier import Judgement
@@ -61,6 +62,7 @@ from backend.util.json import sanitize_json
 
 _GATE = "backend.copilot.gate"
 _ASKING = computer_use_asking.__name__
+_ORGANIZATION = organization.__name__
 _REVIEWS = reviews.__name__
 USER = "user-1"
 ACME = "org-acme"
@@ -178,6 +180,7 @@ class Turn(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    # The computer's own tools: seeing and working the screen, and recordings.
     tools: dict[str, held.McpHandler]
     # What the chat shows while an approved call runs.
     heard: list[str] = []
@@ -190,14 +193,14 @@ class Turn(BaseModel):
 async def begin_turn(user_id: str, chat: ChatSession, computer: LocalPCShim) -> Turn:
     """The chat's next turn, begun as the engine begins it."""
     tool_adapter.set_execution_context(user_id, chat, sandbox=computer)
-    has_it = await service._offers_local_pc_computer(computer, chat, user_id)
+    screen = await service._screen_tools(computer, chat, user_id)
     turn = Turn(
         tools=tool_adapter.held_call_handlers(
-            use_local_pc_computer=has_it, use_recording=True
+            use_local_pc_computer=screen.computer_use, use_recording=screen.recording
         )
     )
     async for status in held.resolve_answered(
-        user_id, chat, turn.delivered.append, mcp_handlers=turn.tools
+        user_id, chat, turn.delivered.append, mcp_handlers=screen.held_handlers()
     ):
         turn.heard.append(status.message)
     return turn
@@ -235,6 +238,9 @@ class Scene:
         self.computer = connected()
         # The organizations, by id: a team's by its name, their own by None.
         self.organizations: dict[str, str | None] = {ACME: "Acme", OWN: None}
+        self.names_can_be_read = True
+        # What Acme says of its members' own computers. None: it can't be read.
+        self.rule: OrgComputers | None = OrgComputers(name="Acme")
         # A supervisor that would let anything run: only the person's word may
         # stand for a call that asks.
         self.supervisor = AsyncMock(
@@ -370,7 +376,11 @@ class Scene:
                 f"{_REVIEWS}.get_chat_session_metadata": AsyncMock(return_value=None),
                 f"{_REVIEWS}.wake_for_held_calls": AsyncMock(return_value=True),
                 f"{_ASKING}.team_org_snapshot": self._team,
-                f"{_ASKING}.org_plan_db": lambda: MagicMock(query_org_name=self._team),
+                f"{_ASKING}.org_plan_db": lambda: MagicMock(query_org_name=self._name),
+                f"{_ORGANIZATION}.team_org_snapshot": self._team,
+                f"{_ORGANIZATION}.orgs_db": lambda: MagicMock(
+                    get_org_computers=self._org_computers
+                ),
                 "backend.api.features.local_executor.consent.get_redis_async": redis,
                 f"{routes.__name__}.get_chat_session_metadata": self._chat_info,
                 f"{routes.__name__}._get_session_executor_hello": self._hello,
@@ -392,6 +402,7 @@ class Scene:
             Flag.COPILOT_AUTO_MODE.value: self.approvals,
             Flag.LOCAL_PC_EXECUTOR.value: True,
             Flag.LOCAL_PC_COMPUTER_USE.value: True,
+            Flag.WORKFLOW_RECORDING.value: True,
         }
         return served.get(flag_key, default), flag_key in served
 
@@ -401,6 +412,17 @@ class Scene:
 
     async def _team(self, organization_id: str) -> str | None:
         return self.organizations[organization_id]
+
+    async def _name(self, organization_id: str) -> str | None:
+        if not self.names_can_be_read:
+            raise ConnectionError("the database is away")
+        return self.organizations[organization_id]
+
+    async def _org_computers(self, organization_id: str) -> OrgComputers:
+        assert self.organizations[organization_id], "their own restricts nobody"
+        if self.rule is None:
+            raise ConnectionError("the database is away")
+        return self.rule
 
     async def _hello(self, *_: Any) -> ShimHello:
         return hello_of(self.computer)

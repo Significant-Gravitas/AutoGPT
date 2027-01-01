@@ -51,6 +51,17 @@ def expert_skills_folder(expert_id: str) -> str:
     return f"{EXPERTS_ROOT}{expert_id}/skills"
 
 
+def skills_folder_relative_path(path: str) -> str | None:
+    """Where *path* sits inside a skills folder, the account's or an expert's:
+    ``""`` for the folder itself, ``None`` outside one. Case-sensitive; the
+    leading slash is optional."""
+    root, _, rest = path.lstrip("/").partition("/")
+    if root == EXPERTS_ROOT.strip("/"):
+        _, _, rest = rest.partition("/")
+        root, _, rest = rest.partition("/")
+    return rest if root == SKILLS_ROOT.strip("/") else None
+
+
 def is_skill_package_path(path: str) -> bool:
     """Whether *path* sits in a skill folder: the account's ``/skills/``, or
     ``/experts/<id>/skills/`` for a hired expert's own. Only the skills

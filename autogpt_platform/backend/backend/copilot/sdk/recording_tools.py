@@ -30,6 +30,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
+from backend.api.features.local_executor.organization import screens_refused_to_otto
 from backend.api.features.local_executor.state import (
     get_recording_state,
     list_recording_states,
@@ -346,16 +347,22 @@ def _get_local_pc_shim() -> LocalPCShim | None:
     return sb if is_local_pc_executor(sb) else None
 
 
-def _require_recording() -> tuple[LocalPCShim | None, dict[str, Any] | None]:
-    """Resolve the active LocalPCShim, refusing if the capability isn't granted."""
+async def _require_recording() -> tuple[LocalPCShim | None, dict[str, Any] | None]:
+    """Resolve the active LocalPCShim, refusing if the capability isn't granted,
+    or if the chat's organization keeps Otto off the screen: a recording is of
+    that."""
     shim = _get_local_pc_shim()
-    if shim is None:
+    _, session = get_execution_context()
+    if shim is None or session is None:
         return None, _err(
             "NO_LOCAL_PC_EXECUTOR",
             "No LocalPC shim is connected for this session. Workflow "
             "recording requires the autogpt-local-executor daemon to be "
             "running on the user's machine.",
         )
+    refused = await screens_refused_to_otto(session.organization_id)
+    if refused is not None:
+        return None, _err(*refused)
     if "recording" not in (shim.capabilities or []):
         return None, _err(
             "CAPABILITY_NOT_GRANTED",
@@ -445,7 +452,7 @@ def _handle_shim_error(exc: ShimRecordingError) -> dict[str, Any]:
 
 
 async def _h_record_workflow(args: dict[str, Any]) -> dict[str, Any]:
-    shim, gate = _require_recording()
+    shim, gate = await _require_recording()
     if shim is None:
         assert gate is not None
         return gate
@@ -495,7 +502,7 @@ async def _h_record_workflow(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _h_list_recordings(args: dict[str, Any]) -> dict[str, Any]:
-    shim, gate = _require_recording()
+    shim, gate = await _require_recording()
     if shim is None:
         assert gate is not None
         return gate
@@ -523,7 +530,7 @@ async def _h_list_recordings(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _h_generate_skill(args: dict[str, Any]) -> dict[str, Any]:
-    shim, gate = _require_recording()
+    shim, gate = await _require_recording()
     if shim is None:
         assert gate is not None
         return gate
@@ -645,6 +652,15 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
     return _ok(result.to_dict())
 
 
+async def recording_subject(_args: dict[str, Any]) -> Subject | None:
+    """Nothing in particular, for the gate: it goes by the tool. A call that
+    cannot go ahead is answered before the gate asks anyone about it."""
+    _, refusal = await _require_recording()
+    if refusal is not None:
+        await answer_unasked(refusal)
+    return None
+
+
 async def dry_run_subject(args: dict[str, Any]) -> Subject | None:
     """What a dry run acts on, for the gate: it works the mouse and keyboard
     through the computer's own tools, so it is computer use there and runs on
@@ -659,7 +675,7 @@ async def dry_run_subject(args: dict[str, Any]) -> Subject | None:
 
 async def _dry_run_of(args: dict[str, Any]) -> _DryRun | dict[str, Any]:
     """The dry run *args* ask for, or the MCP error that answers them."""
-    shim, gate = _require_recording()
+    shim, gate = await _require_recording()
     if shim is None:
         assert gate is not None
         return gate
@@ -797,4 +813,7 @@ RECORDING_TOOLS: list[
 RECORDING_TOOL_NAMES: list[str] = [name for name, *_ in RECORDING_TOOLS]
 
 # What a call acts on, for the gate's seam in ``tool_adapter``.
-RECORDING_SUBJECTS = {_DRY_RUN_TOOL: dry_run_subject}
+RECORDING_SUBJECTS = {
+    **dict.fromkeys(RECORDING_TOOL_NAMES, recording_subject),
+    _DRY_RUN_TOOL: dry_run_subject,
+}

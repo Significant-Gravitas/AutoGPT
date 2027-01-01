@@ -691,6 +691,20 @@ jobs:
       - name: Generate Prisma Client
         uses: $/.github/actions/generate-prisma-client
 
+      - name: Cache tokenizer files
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /tmp/tiktoken
+          key: tiktoken-${{ hashFiles('autogpt_platform/backend/backend/util/tokenizer.py') }}
+
+      - name: Fetch tokenizer files
+        # Reads and checks the cached ones. backend/conftest.py fails a test
+        # that downloads one itself.
+        timeout-minutes: 5
+        run: |
+          echo "TIKTOKEN_CACHE_DIR=/tmp/tiktoken" >> "$GITHUB_ENV"
+          TIKTOKEN_CACHE_DIR=/tmp/tiktoken poetry run python -m backend.util.tokenizer
+
       - name: Wait for isolated stateful services
         wait: stateful-services
 

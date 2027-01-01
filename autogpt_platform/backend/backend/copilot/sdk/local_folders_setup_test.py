@@ -131,7 +131,7 @@ async def test_each_folder_is_restored_under_its_own_grant(restored):
     session = _session("f1", "f2")
 
     shim = await _setup_local_pc_executor(
-        CHAT, "user-1", MagicMock(), _target(), _extras(session)
+        CHAT, "user-1", MagicMock(), _target(), _extras(session), organization_id=None
     )
 
     assert shim is not None
@@ -155,7 +155,12 @@ async def test_a_folder_the_computer_refuses_is_left_out_not_fatal(restored):
 
     with patch.object(service, "_setup_local_folder_executor", _helper):
         shim = await _setup_local_pc_executor(
-            CHAT, "user-1", MagicMock(), _target(), _extras(session)
+            CHAT,
+            "user-1",
+            MagicMock(),
+            _target(),
+            _extras(session),
+            organization_id=None,
         )
 
     assert shim is not None
@@ -174,7 +179,7 @@ async def test_a_folder_that_never_connects_is_told_as_unreachable_until_it_is_b
     session.metadata.folder_notice_roots = ["/work/f1", "/work/f2"]
 
     shim = await _setup_local_pc_executor(
-        CHAT, "user-1", MagicMock(), _target(), _extras(session)
+        CHAT, "user-1", MagicMock(), _target(), _extras(session), organization_id=None
     )
 
     assert shim is not None
@@ -187,7 +192,7 @@ async def test_a_folder_that_never_connects_is_told_as_unreachable_until_it_is_b
     shims[f"{CHAT}-f1"] = away
     shims[CHAT] = _shim("/work/one")
     back = await _setup_local_pc_executor(
-        CHAT, "user-1", MagicMock(), _target(), _extras(session)
+        CHAT, "user-1", MagicMock(), _target(), _extras(session), organization_id=None
     )
     told = await _send(session, back, "again")
     assert "additional_folder: /work/f1" in told and "unreachable" not in told
@@ -226,7 +231,13 @@ async def test_a_folder_that_does_not_answer_holds_a_turn_up_once(
     ):
         async with asyncio.timeout(30):
             shim = await _setup_local_pc_executor(
-                CHAT, "user-1", MagicMock(), _target(), _extras(_session("f1")), named
+                CHAT,
+                "user-1",
+                MagicMock(),
+                _target(),
+                _extras(_session("f1")),
+                named,
+                organization_id=None,
             )
 
     assert shim is not None and shim.folder_shims == {}
@@ -250,7 +261,7 @@ async def test_the_first_folder_failing_fails_the_turn(restored):
     session = _session("f1")
 
     shim = await _setup_local_pc_executor(
-        CHAT, "user-1", MagicMock(), _target(), _extras(session)
+        CHAT, "user-1", MagicMock(), _target(), _extras(session), organization_id=None
     )
 
     assert shim is None
@@ -338,7 +349,12 @@ async def test_a_setup_cancelled_midway_releases_what_it_had_connected(restored)
     ):
         setup = asyncio.create_task(
             _setup_local_pc_executor(
-                CHAT, "user-1", config, _target(), _extras(session)
+                CHAT,
+                "user-1",
+                config,
+                _target(),
+                _extras(session),
+                organization_id=None,
             )
         )
         await asyncio.wait_for(waiting.wait(), 30)
@@ -497,7 +513,12 @@ async def test_the_folders_connect_together_and_a_slow_one_holds_up_no_other(res
 
     with patch.object(LocalPCShim, "for_session", side_effect=for_session):
         shim = await _setup_local_pc_executor(
-            CHAT, "user-1", MagicMock(), _target(), _extras(session)
+            CHAT,
+            "user-1",
+            MagicMock(),
+            _target(),
+            _extras(session),
+            organization_id=None,
         )
 
     assert shim is not None and set(shim.folder_shims) == {"f1", "f3"}
@@ -564,7 +585,12 @@ async def test_a_folder_the_computer_refuses_for_good_is_told_with_what_helps(
 
     with patch.object(service, "restore_machine_session", restore):
         shim = await _setup_local_pc_executor(
-            CHAT, "user-1", MagicMock(), _target(), _extras(session)
+            CHAT,
+            "user-1",
+            MagicMock(),
+            _target(),
+            _extras(session),
+            organization_id=None,
         )
     assert shim is not None and shim.folder_shims == {}
 

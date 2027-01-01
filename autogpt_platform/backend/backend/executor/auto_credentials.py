@@ -12,6 +12,7 @@ from backend.blocks._base import BlockSchema
 from backend.data.db_accessors import experts_db
 from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_scope import usable_here
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
@@ -104,7 +105,7 @@ async def acquire_auto_credentials(
                     file_name = field_data.get("name", "selected file")
                     if expert_id is not None and not is_system_credential(cred_id):
                         if allowed is None:
-                            allowed = set(
+                            allowed = usable_here(
                                 await experts_db().expert_allowed_credential_ids(
                                     user_id, expert_id
                                 )

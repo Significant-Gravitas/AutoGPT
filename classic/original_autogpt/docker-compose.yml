@@ -11,8 +11,6 @@ services:
       dockerfile: Dockerfile.autogpt
     env_file:
       - .env
-    ports:
-      - "127.0.0.1:8000:8000"
     volumes:
       - ./:/app/classic/original_autogpt/
       - ./docker-compose.yml:/app/classic/original_autogpt/docker-compose.yml:ro
@@ -30,8 +28,8 @@ services:
       S3_ENDPOINT_URL: http://minio:9000
       AWS_ACCESS_KEY_ID: minio
       AWS_SECRET_ACCESS_KEY: minio123
-    entrypoint: ["poetry", "run"]
-    command: ["pytest", "-v"]
+    entrypoint: ["pytest"]
+    command: ["-v"]
     volumes:
       - ./autogpt:/app/classic/original_autogpt/autogpt
       - ./tests:/app/classic/original_autogpt/tests

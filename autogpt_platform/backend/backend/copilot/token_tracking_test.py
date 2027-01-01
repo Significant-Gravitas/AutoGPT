@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
+
 from . import rate_limit, token_tracking
 from .model import ChatSession, Usage
 from .token_tracking import drain_pending_cost_logs, persist_and_record_usage
@@ -831,6 +833,35 @@ class TestExpertSpendMetering:
 
         # $0.0123 is 1.23 credits at 100 credits = $1.
         added.assert_awaited_once_with("expert-1", pytest.approx(1.23))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("known_by", ["the chat", "the turn"])
+    async def test_a_teams_experts_thinking_uses_none_of_its_credit_limits(
+        self, monkeypatch, known_by
+    ):
+        """It is its member's usage in the organization, which still counts."""
+        added, recorded = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", recorded)
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+        session = self._expert_session()
+        session.metadata.team_expert = known_by == "the chat"
+        actor = TeamExpertActor(
+            expert_id="expert-1", organization_id="o", team_id="t", user_id="user-abc"
+        )
+
+        with acting_as(actor if known_by == "the turn" else None):
+            await persist_and_record_usage(
+                session=session,
+                user_id="user-abc",
+                prompt_tokens=100,
+                completion_tokens=50,
+                cost_usd=0.05,
+            )
+
+        added.assert_not_awaited()
+        assert recorded.await_args is not None
+        assert recorded.await_args.kwargs["cost_microdollars"] == 50_000
 
     @pytest.mark.asyncio
     async def test_unlimited_global_limits_still_record_expert_spend(self, monkeypatch):

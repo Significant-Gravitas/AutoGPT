@@ -97,6 +97,50 @@ describe("SettingsIntegrationsPage — MCP catalogue", () => {
     ).toBeDefined();
   });
 
+  test("opens PandaDoc without a Setup required badge and hides the custom URL prompt until Custom URL is chosen", async () => {
+    server.use(
+      getGetV1ListProvidersMockHandler([
+        shippedCatalogProvider("mcp_pandadoc"),
+      ]),
+    );
+
+    render(<SettingsIntegrationsPage />);
+    const row = await screen.findByRole("button", { name: /pandadoc/i });
+    expect(within(row).queryByText("Setup required")).toBeNull();
+    fireEvent.click(row);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).queryByText(
+        "Enter the server URL from the service's setup instructions.",
+      ),
+    ).toBeNull();
+
+    const region = within(dialog).getByRole("combobox", {
+      name: "Server region",
+    });
+    fireEvent.keyDown(region, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "EU" }));
+
+    const url = within(dialog).getByLabelText<HTMLInputElement>("Server URL");
+    expect(url.value).toBe("https://mcp.pandadoc.eu/v1/mcp");
+    expect(url.readOnly).toBe(true);
+    expect(
+      within(dialog).queryByText(
+        "Enter the server URL from the service's setup instructions.",
+      ),
+    ).toBeNull();
+
+    fireEvent.keyDown(region, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Custom URL" }));
+    expect(
+      within(dialog).getByText(
+        "Enter the server URL from the service's setup instructions.",
+      ),
+    ).toBeDefined();
+    expect(url.readOnly).toBe(false);
+  });
+
   test("opens OpenSEO on its cloud server and lets self-hosters change the URL", async () => {
     server.use(
       getGetV1ListProvidersMockHandler([shippedCatalogProvider("mcp_openseo")]),

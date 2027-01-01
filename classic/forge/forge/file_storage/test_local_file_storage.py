@@ -201,6 +201,18 @@ async def test_copy_file(storage: LocalFileStorage):
 
 
 @pytest.mark.asyncio
+async def test_copy_and_rename_create_missing_folders(storage: LocalFileStorage):
+    await storage.write_file("test_file.txt", "test content")
+
+    storage.copy("test_file.txt", "new_dir/sub_dir/copied.txt")
+    storage.rename("test_file.txt", "other_dir/sub_dir/moved.txt")
+
+    assert storage.read_file("new_dir/sub_dir/copied.txt") == "test content"
+    assert storage.read_file("other_dir/sub_dir/moved.txt") == "test content"
+    assert not storage.exists("test_file.txt")
+
+
+@pytest.mark.asyncio
 async def test_copy_dir(storage: LocalFileStorage):
     storage.make_dir("dir")
     storage.make_dir("dir/sub_dir")
@@ -209,3 +221,54 @@ async def test_copy_dir(storage: LocalFileStorage):
     storage.copy("dir", "dir_copy")
     assert storage.read_file("dir_copy/test_file.txt") == "test content"
     assert storage.read_file("dir_copy/sub_dir/test_file.txt") == "test content"
+
+
+@pytest.mark.asyncio
+async def test_copy_dir_into_itself(storage: LocalFileStorage):
+    await storage.write_file("dir/test_file.txt", "test content")
+    storage.copy(".", "backup")
+    assert set(map(str, storage.list_files("backup"))) == {"dir/test_file.txt"}
+
+
+@pytest.mark.asyncio
+async def test_protected_files(storage: LocalFileStorage):
+    """Nothing reaches them, whether it names them or a folder that they are in."""
+    for file in ("dir/secret/a.txt", "dir/b.txt", "other/secret/a.txt"):
+        await storage.write_file(file, file)
+    (storage.root / "link").symlink_to(storage.root / "dir/secret/a.txt")
+    (storage.root / "dir/secret/b").symlink_to(storage.root / "dir/b.txt")
+    (storage.root / "dir/secret/c").mkdir()
+    (storage.root / "pivot").symlink_to(storage.root / "dir/secret/c")
+    secret = storage.root / "dir/secret"
+    storage.protected = lambda path: path.is_relative_to(secret)
+
+    for path in (
+        "dir/secret",
+        "dir/secret/a.txt",
+        "dir/secret/b",
+        "x/../dir/secret/a.txt",
+        "link",
+        "pivot/../a.txt",
+    ):
+        with pytest.raises(ValueError):
+            storage.read_file(path)
+        with pytest.raises(ValueError):
+            await storage.write_file(path, "changed")
+    with pytest.raises(ValueError):
+        await storage.write_file("dir/secret/c.txt", "changed")
+    assert set(map(str, storage.list_files("dir"))) == {"b.txt"}
+    assert not storage.list_folders("dir")
+    assert Path("dir/secret") not in storage.list_folders(recursive=True)
+
+    storage.copy(".", "copy")
+    assert set(map(str, storage.list_files("copy"))) == {
+        "dir/b.txt",
+        "other/secret/a.txt",
+    }
+    with pytest.raises(ValueError):
+        storage.copy("other", "dir")
+    with pytest.raises(ValueError):
+        storage.rename("dir", "moved")
+    storage.rename("other", "moved")
+    assert (secret / "a.txt").read_text() == "dir/secret/a.txt"
+    assert {file.name for file in secret.iterdir()} == {"a.txt", "b", "c"}

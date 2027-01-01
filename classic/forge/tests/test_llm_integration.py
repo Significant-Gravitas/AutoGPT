@@ -4,7 +4,7 @@ These tests make actual API calls and cost real money. They are skipped
 unless the relevant API key is set in the environment. Run explicitly with:
 
     OPENAI_API_KEY=sk-... ANTHROPIC_API_KEY=sk-ant-... \
-        poetry run pytest forge/tests/test_llm_integration.py -v
+        uv run pytest forge/tests/test_llm_integration.py -v
 
 Each test is cheap (~100-500 tokens) but validates the full round-trip:
 message prep → API call → response parsing → tool call handling.

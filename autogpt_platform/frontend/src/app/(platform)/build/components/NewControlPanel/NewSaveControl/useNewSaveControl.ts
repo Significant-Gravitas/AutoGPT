@@ -12,10 +12,12 @@ import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { useSaveGraph } from "../../../hooks/useSaveGraph";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import {
-  CreateSurface,
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { getSavedLine } from "@/components/contextual/TeamPicker/teamActions";
+import { useWorkPlace } from "@/components/contextual/TeamPicker/useWorkPlace";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
 import { retryUnlessClientError } from "../../../helpers/graphLoadError";
 
@@ -28,33 +30,38 @@ type SaveableGraphFormValues = z.infer<typeof formSchema>;
 
 export const useNewSaveControl = () => {
   const tenantScope = useBuilderTenantScope();
-  const { setSaveControlOpen } = useControlPanelStore();
+  const { saveControlOpen, forceOpenSave, setSaveControlOpen } =
+    useControlPanelStore();
 
   const onSuccess = (graph: GraphModel) => {
     setSaveControlOpen(false);
+    teamSelection.forgetCompanyWide();
     form.reset({
       name: graph.name,
       description: graph.description,
     });
   };
 
-  // Only a brand-new agent gets a team owner; saving over an existing graph
-  // (flowID present) reuses its ownership, so hide the picker then.
-  const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
-    CreateSurface.BuilderSave,
-    tenantScope.organizationId,
-  );
+  // Where a first save puts a new workflow. A later one leaves the workflow
+  // where it is, so it offers no choice.
+  const teamSelection = useCreateTeamSelection(tenantScope.organizationId);
 
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: true,
     onSuccess,
-    teamId,
+    teamId: teamSelection.teamId,
   });
 
   const [{ flowID, flowVersion }] = useQueryStates({
     flowID: parseAsString,
     flowVersion: parseAsInteger,
   });
+
+  // The server saves nothing in an organization whose plan has stopped.
+  const { offReason } = useOrgWork(tenantScope.organizationId);
+  const isReady =
+    offReason === null &&
+    (flowID ? tenantScope.isReady : teamSelection.isReady);
 
   const { data: graph } = useGetV1GetSpecificGraph(
     flowID ?? "",
@@ -97,11 +104,18 @@ export const useNewSaveControl = () => {
     [isReady, saveGraph],
   );
 
+  // The team may have been picked on another page, so the shortcut's first save
+  // shows it before anything is saved there.
+  const { hasTeams, teamsFailed } = teamSelection;
+  const isPanelOpen = saveControlOpen || forceOpenSave;
+  const mustShowTeam = !flowID && !isPanelOpen && (hasTeams || teamsFailed);
+
   useEffect(() => {
     const handleKeyDown = async (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "s") {
         event.preventDefault();
-        handleSave(form.getValues());
+        if (mustShowTeam && offReason === null) setSaveControlOpen(true);
+        else handleSave(form.getValues());
       }
     };
 
@@ -110,7 +124,15 @@ export const useNewSaveControl = () => {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [handleSave]);
+  }, [handleSave, mustShowTeam, offReason, setSaveControlOpen, form]);
+
+  // One from before teams owned workflows is still its maker's alone.
+  const isShared = !!graph?.owner_type && graph.owner_type !== "USER";
+  const savedPlace = useWorkPlace(
+    isShared
+      ? { organizationId: graph.organization_id, teamId: graph.team_id }
+      : null,
+  );
 
   useEffect(() => {
     if (graph) {
@@ -121,18 +143,14 @@ export const useNewSaveControl = () => {
     }
   }, [graph, form]);
 
-  // Show the picker only when creating a new agent (no flowID) and the user
-  // actually has teams to choose from.
-  const showTeamPicker = !flowID && hasTeams;
-
   return {
     form,
     isSaving: isSaving,
     graphVersion: graph?.version,
     handleSave,
-    teamId,
-    setTeamId,
-    showTeamPicker,
+    teamSelection: flowID ? null : teamSelection,
     isReady,
+    savedLine: flowID && savedPlace ? getSavedLine(savedPlace) : null,
+    offReason,
   };
 };

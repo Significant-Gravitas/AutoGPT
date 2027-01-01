@@ -10,6 +10,7 @@ import { gateDiscriminatorOptions } from "@/components/renderers/InputRenderer/c
 import { credentialNotApplicable } from "@/components/renderers/InputRenderer/custom/CredentialField/helpers";
 import type { BlockIOCredentialsSubSchema } from "@/lib/autogpt-server-api";
 import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
+import { WorkOffReasonContext } from "../../../WorkOffReasonContext";
 import type { CustomNodeData } from "./CustomNode/CustomNode";
 
 const NO_HARDCODED_VALUES: CustomNodeData["hardcodedValues"] = {};
@@ -44,6 +45,7 @@ export const FormCreator: React.FC<FormCreatorProps> = React.memo(
   }) => {
     const updateNodeData = useNodeStore((state) => state.updateNodeData);
     const tenantScope = useBuilderTenantScope();
+    const workOffReason = useContext(WorkOffReasonContext);
 
     const getHardCodedValues = useNodeStore(
       (state) => state.getHardCodedValues,
@@ -168,6 +170,7 @@ export const FormCreator: React.FC<FormCreatorProps> = React.memo(
             size: "small",
             organizationId: tenantScope.organizationId,
             teamId: tenantScope.teamId,
+            workOffReason,
           }}
         />
       </div>

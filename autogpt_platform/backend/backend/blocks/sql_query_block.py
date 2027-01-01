@@ -340,8 +340,14 @@ class SQLQueryBlock(Block):
             return host, "", "Unix socket connections are not allowed."
         try:
             resolved_ips = await self.check_host_allowed(host)
-        except (ValueError, OSError) as e:
-            return host, "", f"Blocked host: {str(e).strip()}"
+        except (ValueError, OSError):
+            # The check's own text names the host, which is a secret input.
+            return (
+                host,
+                "",
+                "The database host could not be found, or is on a private "
+                "network, which is not allowed.",
+            )
         return host, resolved_ips[0], None
 
     @staticmethod

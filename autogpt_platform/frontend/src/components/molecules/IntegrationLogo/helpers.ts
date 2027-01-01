@@ -7,6 +7,8 @@ const MCP_ICON_IDS = new Map([
   ["mcp_algolia_productivity", "algolia"],
   ["mcp_apollo_io", "apollo"],
   ["mcp_atlassian_forge", "atlassian"],
+  ["mcp_avalara_avatax", "avalara"],
+  ["mcp_avalara_exemption_certificates", "avalara"],
   ["mcp_aws_databases", "aws"],
   ["mcp_customer_io_eu", "customer_io"],
   ["mcp_gojiberry_ai", "gojiberry"],

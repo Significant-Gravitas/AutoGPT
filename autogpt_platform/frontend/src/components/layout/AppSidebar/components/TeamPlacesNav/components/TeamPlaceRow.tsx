@@ -1,4 +1,4 @@
-import { LockIcon } from "@hugeicons/core-free-icons";
+import { SquareLock01Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
 import { getTeamHref } from "@/app/(platform)/teams/helpers";
@@ -9,6 +9,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { isPrivateTeam } from "@/components/molecules/TeamRow/helpers";
 import type { Team } from "@/services/org-team/store";
 
 interface Props {
@@ -48,9 +49,9 @@ export function TeamPlaceRow({ team, isActive }: Props) {
               Everyone
             </Text>
           ) : null}
-          {team.joinPolicy === "PRIVATE" ? (
+          {isPrivateTeam(team) ? (
             <Icon
-              icon={LockIcon}
+              icon={SquareLock01Icon}
               size={12}
               tone="muted"
               role="img"

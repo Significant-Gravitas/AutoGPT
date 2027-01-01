@@ -14,7 +14,6 @@ including that nothing a routine's own turn does can create another one.
 
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
@@ -23,28 +22,30 @@ from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession, get_chat_session
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import experts_db
-from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
+from backend.util.exceptions import (
+    RoutineChangingError,
+    RoutineNotFoundError,
+    RoutineUnansweredAsksError,
+)
 
 from .base import BaseTool
 from .capability_gates import SWITCHES_ROUTINES_OFF
 from .expert_scope import RoutineOwner, resolve_routine_owner
-from .models import (
-    ErrorResponse,
-    ResponseType,
-    SetupRequirementsResponse,
-    ToolResponseBase,
+from .models import ErrorResponse, SetupRequirementsResponse, ToolResponseBase
+from .routine_responses import (
+    MIN_DELAY_SECONDS,
+    RoutineResponse,
+    RoutinesResponse,
+    run_at_after,
 )
 from .schedule_credentials import (
     INTEGRATIONS_PARAM,
     has_account_choices,
     pin_schedule_credentials,
 )
+from .team_routines import list_for_team, schedule_for_team
 
 logger = logging.getLogger(__name__)
-
-# The shortest deferral ``schedule_followup`` accepts, kept identical so the
-# two tools cannot disagree about what "soon" means.
-_MIN_DELAY_SECONDS = 60
 
 _EXPERT_ID_PARAM = {
     "type": "string",
@@ -54,18 +55,6 @@ _EXPERT_ID_PARAM = {
     ),
     "entity": "expert",
 }
-
-
-class RoutinesResponse(ToolResponseBase):
-    type: ResponseType = ResponseType.ROUTINES
-    expert_id: str | None = None
-    routines: list[ExpertRoutine]
-
-
-class RoutineResponse(ToolResponseBase):
-    type: ResponseType = ResponseType.ROUTINE
-    expert_id: str | None = None
-    routine: ExpertRoutine
 
 
 class ListRoutinesTool(BaseTool):
@@ -110,6 +99,8 @@ class ListRoutinesTool(BaseTool):
         owner = await resolve_routine_owner(user_id, session, expert_id)
         if isinstance(owner, ErrorResponse):
             return owner
+        if owner.team is not None:
+            return await list_for_team(owner.team, session_id)
         routines = await experts_db().list_routines(
             user_id, owner.expert_id, organization_id=session.organization_id
         )
@@ -193,7 +184,7 @@ class ScheduleRoutineTool(BaseTool):
                 },
                 "delay_seconds": {
                     "type": "integer",
-                    "minimum": _MIN_DELAY_SECONDS,
+                    "minimum": MIN_DELAY_SECONDS,
                     "description": (
                         "One-off work: seconds from now. Convert an absolute "
                         "time ('at six') to a delay. Not with 'crons'."
@@ -295,6 +286,10 @@ class ScheduleRoutineTool(BaseTool):
         owner = await resolve_routine_owner(user_id, session, expert_id)
         if isinstance(owner, ErrorResponse):
             return owner
+        if owner.team is not None:
+            return await schedule_for_team(
+                owner.team, session_id, routine_id, enabled, kwargs
+            )
         pinned = await self._pinned_session(user_id, session, owner, kwargs)
         if isinstance(pinned, ErrorResponse):
             return pinned
@@ -318,6 +313,15 @@ class ScheduleRoutineTool(BaseTool):
             return ErrorResponse(
                 message=str(e),
                 error="unanswered_asks",
+                session_id=session_id,
+            )
+        except RoutineChangingError:
+            return ErrorResponse(
+                message=(
+                    "The routine was being changed somewhere else, so this change "
+                    "wasn't saved. Read it again with `tool:list_routines`, then retry."
+                ),
+                error="routine_changing",
                 session_id=session_id,
             )
         except RoutineNotFoundError:
@@ -466,7 +470,7 @@ class ScheduleRoutineTool(BaseTool):
         kwargs: dict[str, Any],
         organization_id: str | None,
     ) -> ExpertRoutine:
-        run_at = _run_at(kwargs.get("delay_seconds"))
+        run_at = run_at_after(kwargs.get("delay_seconds"))
         crons = kwargs.get("crons")
         grant = kwargs.get("grants_credentials")
         if not routine_id:
@@ -525,14 +529,6 @@ class ScheduleRoutineTool(BaseTool):
 def _only_switches_off(args: dict[str, Any]) -> bool:
     """Without a ``routine_id`` the call makes a new routine, switched off or not."""
     return bool(args.get("routine_id")) and args.get("enabled") is False
-
-
-def _run_at(delay_seconds: int | None) -> datetime | None:
-    if delay_seconds is None:
-        return None
-    if delay_seconds < _MIN_DELAY_SECONDS:
-        raise ValueError(f"`delay_seconds` must be at least {_MIN_DELAY_SECONDS}.")
-    return datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
 
 
 def _confirmation(routine: ExpertRoutine) -> str:

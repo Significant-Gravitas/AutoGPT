@@ -34,6 +34,7 @@ operation can execute.
 | Pairing | Public-client OAuth with PKCE, for the dedicated `CONNECT_LOCAL_EXECUTOR` scope: it grants the Local PC connection and nothing else, and API keys cannot carry it. The platform verifies user, client, and session ownership. Companion keychain records bind deployment, client, and credential-bearing endpoints. Legacy unscoped tokens require reauthentication; redirects cannot forward credentials. |
 | Remote folder selection | One-level directory browsing returns expiring, connection-bound opaque references. A raw path supplied by a model is not a selection grant. |
 | Chat binding | A selected root grant binds machine, session, revision, canonical folder, and filesystem fingerprint. Reconnection cannot select a different execution target. |
+| Organization | Whoever may change a team organization's settings decides whether its members may use their own computers there, and whether Otto may see and control their screens, recording included. The chat's organization decides, whatever a request names. A new chat goes by the one that is open, and a chat with an expert by the one that expert was hired in, checked again as the chat is made. Nothing is cached: files and commands stop at the chat's next message, the screen at the next call. A setting that can't be read refuses, and never falls back to the cloud. The companion's own connection stays its person's. |
 | Files | Each file operation validates its complete canonical path, including missing destinations. Content operations check opened descriptors and reject non-regular or multi-linked files before reading/truncating. Moves never fall back to copying across filesystems. |
 | Optional capabilities | Shell, computer use, clipboard, and hardware require companion configuration. Platform flags or model output cannot enable them remotely. Local models and recording remain disabled previews. |
 | Computer use | The user decides in the authenticated UI. Where approvals are on, the chat's approval card asks: a yes counts on one computer, in the organization it was given in, for the rest of that chat or for as long as the rule the user picks. The clipboard, and each call that reaches the disk, ask on cards of their own. A chat the user set to Unsupervised asks about none of them, as about nothing else: there the switches on the computer are the limit. Elsewhere a consent dialog asks, its decision is scoped to the user, session, machine, and advertised capabilities, and calls that reach the disk are refused. An answer to the dialog, a yes or a no, counts only while it is the dialog that asks: once approvals are on, the card asks anew. Tool registration and invocation check the relevant capability. |
@@ -95,6 +96,10 @@ Before expanding access, verify these cases at the tool boundary:
    legacy records and redirects cannot forward credentials implicitly.
 6. Failed session creation is compensated; a cleanup error after successful
    creation preserves the valid chat. Failed deletion does not detach it.
+7. An organization that turns members' computers off refuses a chat already on
+   one from its next message, whichever organization the request names. One that
+   turns screens off refuses the next call and recording. A setting that can't
+   be read refuses too, in words of its own.
 
 These deterministic tests remain necessary even if a model resists prompt
 injection in evaluations. Full Muse-style isolation would require a separate

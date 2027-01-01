@@ -2,6 +2,7 @@
 CompactionTracker state machine."""
 
 import json as stdlib_json
+from pathlib import Path
 
 import pytest
 
@@ -298,6 +299,35 @@ class TestCompactionTracker:
         result2 = await tracker.emit_end_if_ready(session)
         assert result2.just_ended is False
         assert result2.events == []
+
+    def test_abort_sdk_compaction_closes_open_row_without_persisting(
+        self, tmp_path: Path
+    ):
+        tracker = CompactionTracker()
+        tracker.on_compact(str(tmp_path / "session.jsonl"))
+        start_evts = tracker.emit_start_if_ready()
+        assert len(start_evts) == 4
+
+        abort_evts = tracker.abort_sdk_compaction()
+        assert len(abort_evts) == 2
+        assert isinstance(abort_evts[0], StreamToolOutputAvailable)
+        assert abort_evts[0].output == ""
+        assert isinstance(abort_evts[1], StreamFinishStep)
+        assert tracker.pending_transcript_path is None
+        assert tracker.attempt_sources == ("sdk_internal",)
+        assert tracker.completed_sources == ()
+        # Calling abort again is a no-op
+        assert tracker.abort_sdk_compaction() == []
+
+    def test_abort_sdk_compaction_before_start_clears_pending_quietly(
+        self, tmp_path: Path
+    ):
+        tracker = CompactionTracker()
+        tracker.on_compact(str(tmp_path / "session.jsonl"))
+        assert tracker.abort_sdk_compaction() == []
+        assert tracker.pending_transcript_path is None
+        assert tracker.attempt_sources == ("sdk_internal",)
+        assert tracker.completed_sources == ()
 
     @pytest.mark.asyncio
     async def test_emit_end_no_op_when_nothing_happened(self):

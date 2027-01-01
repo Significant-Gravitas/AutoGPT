@@ -3,6 +3,7 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+import { resumeTaskActivities } from "@/features/taskActivity/taskActivity";
 import { registerDevice, removeDevice } from "@/lib/api/push";
 
 import { setUpChannels } from "./pushSetup";
@@ -67,6 +68,13 @@ export async function turnPushOff() {
 /** Saves the previews choice and tells the server. Returns false, with the
  * old choice back in place, when the server could not be told. */
 export async function updatePreviews(isOn: boolean) {
+  const isSaved = await savePreviews(isOn);
+  // The lock screen's running tasks follow the same choice.
+  if (isSaved) resumeTaskActivities();
+  return isSaved;
+}
+
+async function savePreviews(isOn: boolean) {
   if (!canPush()) {
     saveShowPreviews(isOn);
     return true;

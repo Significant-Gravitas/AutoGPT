@@ -8,20 +8,18 @@ import { Key, storage } from "@/services/storage/local-storage";
 // atom only handles string values, so null teamId maps to this sentinel.
 export const ORG_HOME_OPTION_VALUE = "__org_home__";
 
-// Stable per-surface keys for last-used-team storage. One key per distinct
-// create surface so each remembers its own default.
-export const CreateSurface = {
-  BuilderSave: "builder-save",
-  BuilderDuplicate: "builder-duplicate",
-  BuilderSchedule: "builder-schedule",
-  LibraryFolder: "library-folder",
-  LibraryUpload: "library-upload",
-  ApiKey: "api-key",
-  MarketplaceAdd: "marketplace-add",
-  Copilot: "copilot",
-} as const;
+// What a remembered team is for. Everything that makes work shares one, so a
+// team picked on one screen is the team on the next. An API key has its own:
+// it holds no work, and a team only limits what it may do. New work is stored
+// under the name Home's picker had when each screen remembered its own.
+export type TeamMemory = "new-work" | "api-key";
 
-// Stored marker for "org-home was the last-used choice on this surface".
+const STORED_NAMES: Record<TeamMemory, string> = {
+  "new-work": "copilot",
+  "api-key": "api-key",
+};
+
+// Stored marker for "org-home was the last choice".
 const ORG_HOME_STORED = "org-home";
 const CONTEXT_LOADING_TEAM_ID = "__org_context_loading__";
 
@@ -36,28 +34,47 @@ function readMap(): Record<string, string> {
   }
 }
 
-// Last team the user picked on a given create surface (null == org-home, or
-// never used). Callers seed the picker's default from this.
-function storageKey(orgId: string, surfaceKey: string) {
-  return `${orgId}:${surfaceKey}`;
+function storageKey(orgId: string, memory: TeamMemory) {
+  return `${orgId}:${STORED_NAMES[memory]}`;
 }
 
+interface RememberedTeam {
+  orgId: string;
+  teamId: string | null;
+  memory: TeamMemory;
+}
+
+const listeners = new Set<(remembered: RememberedTeam) => void>();
+
+// Tells every form on the page about a pick, so none keeps showing, or using,
+// the team from before it. Returns the unsubscribe.
+export function onTeamRemembered(
+  listener: (remembered: RememberedTeam) => void,
+) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+// The team last picked in an organization (null == org-home, or never picked).
 export function getLastUsedTeam(
   orgId: string,
-  surfaceKey: string,
+  memory: TeamMemory = "new-work",
 ): string | null {
-  const value = readMap()[storageKey(orgId, surfaceKey)];
+  const value = readMap()[storageKey(orgId, memory)];
   return value && value !== ORG_HOME_STORED ? value : null;
 }
 
 export function setLastUsedTeam(
   orgId: string,
-  surfaceKey: string,
   teamId: string | null,
+  memory: TeamMemory = "new-work",
 ): void {
   const map = readMap();
-  map[storageKey(orgId, surfaceKey)] = teamId ?? ORG_HOME_STORED;
+  map[storageKey(orgId, memory)] = teamId ?? ORG_HOME_STORED;
   storage.set(Key.CREATE_SURFACE_TEAMS, JSON.stringify(map));
+  listeners.forEach((listener) => listener({ orgId, teamId, memory }));
 }
 
 // Sentinel X-Team-Id value that tells customMutator to force org-home scope:

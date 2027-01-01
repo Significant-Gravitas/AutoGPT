@@ -22,7 +22,7 @@ const FILTER_LABELS: Partial<Record<AttentionFilter, string>> = {
 export function useNeedsYou({ items }: Args) {
   const { pendingIDs, decide } = useAttentionDecisions();
   const held = useHeldReview({ items });
-  const carousel = useReviewCarousel({ rows: held.rows, held });
+  const carousel = useReviewCarousel({ rows: held.ordered, held });
   const [activeKind, setActiveKind] = useState<AttentionFilter>("all");
   const filterKinds = Array.from(new Set(items.map((item) => item.kind)));
   const selectedKind: AttentionFilter =
@@ -39,7 +39,7 @@ export function useNeedsYou({ items }: Args) {
   }
 
   return {
-    visibleRows,
+    ...held.split(visibleRows),
     pendingCount: held.pendingCount,
     filterOptions: (["all", ...filterKinds] as AttentionFilter[]).map(
       (value) => ({ value, label: FILTER_LABELS[value] ?? value }),

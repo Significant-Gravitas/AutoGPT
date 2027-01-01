@@ -51,6 +51,7 @@ class ResponseType(str, Enum):
     INPUT_VALIDATION_ERROR = "input_validation_error"
     EXECUTION_STARTED = "execution_started"
     AGENT_OUTPUT = "agent_output"
+    RUN_SHARE = "run_share"
     UNDERSTANDING_UPDATED = "understanding_updated"
     SUGGESTED_GOAL = "suggested_goal"
 
@@ -137,6 +138,9 @@ class ResponseType(str, Enum):
     # Web
     WEB_FETCH = "web_fetch"
     WEB_SEARCH = "web_search"
+
+    # A routine's run
+    LAST_RESULT = "last_result"
 
     # Feature requests
     FEATURE_REQUEST_SEARCH = "feature_request_search"
@@ -1215,6 +1219,8 @@ class CapabilityListResponse(ToolResponseBase):
     fallback: list[dict[str, Any]] = Field(default_factory=list)
     # Connected or better-covering entries a ``kind`` filter hid.
     other_kinds: list[dict[str, Any]] = Field(default_factory=list)
+    # Tool gateways that may cover the query, each with ``how`` to use it.
+    gateways: list[dict[str, Any]] = Field(default_factory=list)
     service: str | None = None
 
 
@@ -1324,6 +1330,14 @@ class WebFetchResponse(ToolResponseBase):
         description="Original response body size in bytes",
     )
     truncated: bool = False
+
+
+class LastResultResponse(ToolResponseBase):
+    """Response for read_last_result tool."""
+
+    type: ResponseType = ResponseType.LAST_RESULT
+    result: str
+    written_at: datetime
 
 
 class WebSearchResult(BaseModel):

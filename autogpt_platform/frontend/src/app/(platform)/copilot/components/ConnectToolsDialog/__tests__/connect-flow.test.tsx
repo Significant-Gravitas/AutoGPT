@@ -29,8 +29,8 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
 });
 
 const openOAuthPopup = vi.fn();
-vi.mock("@/lib/oauth-popup", () => ({
-  OAUTH_ERROR_POPUP_BLOCKED: "Popup blocked",
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: () => null,
   openOAuthPopup: (...args: unknown[]) => openOAuthPopup(...args),
 }));
@@ -603,7 +603,7 @@ describe("ConnectToolsPanel — OAuth without a plan", () => {
     );
     expect(openOAuthPopup).not.toHaveBeenCalled();
     expect(toastSpy).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: "OAuth connection failed" }),
+      expect.objectContaining({ title: "The GitHub sign-in didn't work" }),
     );
   });
 });

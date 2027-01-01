@@ -80,7 +80,9 @@ async def _owned_preview(user_id: str, token: str) -> DesktopPreview:
         raise HTTPException(status_code=404, detail="Preview unavailable")
     if preview.team_chat:
         try:
-            await get_chat_for_its_computer(preview.team_chat, user_id)
+            chat = await get_chat_for_its_computer(preview.team_chat, user_id)
         except NotFoundError as gone:
             raise HTTPException(status_code=404, detail="Preview unavailable") from gone
+        if chat.expert_id != preview.teams_expert:
+            raise HTTPException(status_code=404, detail="Preview unavailable")
     return preview

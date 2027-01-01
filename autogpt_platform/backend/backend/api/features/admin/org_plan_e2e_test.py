@@ -35,7 +35,8 @@ from backend.util.test import SpinTestServer
 
 pytestmark = pytest.mark.real_org_access
 
-PAID_PROBE = "/api/workspace/files/{file_id}/preview"
+# Copies a workflow, of which there is none by the id it is given.
+PAID_PROBE = "/api/library/agents/{library_agent_id}/fork"
 
 
 class _Account:
@@ -105,9 +106,9 @@ async def _as(
 async def _paid_status(
     client: httpx.AsyncClient, account: _Account, org_id: str | None
 ) -> int:
-    """402 when the paywall refuses; 404 (no such file) once it lets through."""
-    url = PAID_PROBE.format(file_id=uuid.uuid4())
-    return (await _as(client, account, "GET", url, org_id)).status_code
+    """402 when the paywall refuses; 404 (no such workflow) once it lets through."""
+    url = PAID_PROBE.format(library_agent_id=uuid.uuid4())
+    return (await _as(client, account, "POST", url, org_id)).status_code
 
 
 async def _subscription(
@@ -149,7 +150,11 @@ async def test_a_team_plan_from_sale_to_its_end_date(
     assert created.status_code == 200, created.text
     org_id = created.json()["id"]
     refused = await _as(
-        client, owner, "GET", PAID_PROBE.format(file_id=uuid.uuid4()), org_id
+        client,
+        owner,
+        "POST",
+        PAID_PROBE.format(library_agent_id=uuid.uuid4()),
+        org_id,
     )
     assert refused.status_code == 402
     assert "organization needs an active plan" in refused.json()["detail"]

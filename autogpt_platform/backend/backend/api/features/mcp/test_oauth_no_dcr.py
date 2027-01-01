@@ -1,9 +1,12 @@
 """Sign-in to MCP servers that offer no Dynamic Client Registration.
 
-The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10: no
+The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10, and
+the Asana and Xero metadata what their servers served on 2026-12-31: no
 ``registration_endpoint`` and confidential clients only.
 """
 
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -15,7 +18,9 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.credential_scope import credential_user_id
+from backend.api.features.mcp.oauth_registration import PREREGISTERED_APPS
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
+from backend.util.settings import Secrets
 
 
 def _request_context(user_id: str) -> RequestContext:
@@ -54,6 +59,72 @@ HUBSPOT_AUTH_SERVER = {
     "token_endpoint_auth_methods_supported": ["client_secret_post"],
     "code_challenge_methods_supported": ["S256"],
 }
+ASANA_PROTECTED_RESOURCE = {
+    "resource": "https://mcp.asana.com/v2/mcp",
+    "authorization_servers": ["https://app.asana.com"],
+    "scopes_supported": ["default"],
+    "bearer_methods_supported": ["header"],
+}
+ASANA_AUTH_SERVER = {
+    "issuer": "https://app.asana.com",
+    "authorization_endpoint": "https://app.asana.com/-/oauth_authorize",
+    "token_endpoint": "https://app.asana.com/-/oauth_token",
+    "revocation_endpoint": "https://app.asana.com/-/oauth_revoke",
+    "response_types_supported": ["code"],
+    "grant_types_supported": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+    "token_endpoint_auth_methods_supported": [
+        "client_secret_post",
+        "client_secret_basic",
+    ],
+    "code_challenge_methods_supported": ["S256"],
+}
+XERO_PROTECTED_RESOURCE = {
+    "resource": "https://api.xero.com/mcp/v1",
+    "authorization_servers": ["https://identity.xero.com"],
+    "bearer_methods_supported": ["header"],
+    "scopes_supported": [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "accounting.invoices",
+        "accounting.invoices.read",
+        "accounting.banktransactions",
+        "accounting.banktransactions.read",
+        "accounting.contacts",
+        "accounting.contacts.read",
+        "accounting.reports.profitandloss.read",
+        "accounting.reports.trialbalance.read",
+        "accounting.reports.balancesheet.read",
+        "accounting.reports.aged.read",
+        "accounting.settings",
+        "accounting.settings.read",
+        "accounting.payments",
+        "accounting.payments.read",
+        "accounting.manualjournals",
+        "accounting.manualjournals.read",
+    ],
+}
+XERO_AUTH_SERVER = {
+    "issuer": "https://identity.xero.com",
+    "authorization_endpoint": "https://login.xero.com/identity/connect/authorize",
+    "token_endpoint": "https://identity.xero.com/connect/token",
+    "revocation_endpoint": "https://identity.xero.com/connect/revocation",
+    "grant_types_supported": [
+        "authorization_code",
+        "client_credentials",
+        "refresh_token",
+    ],
+    "token_endpoint_auth_methods_supported": [
+        "client_secret_basic",
+        "client_secret_post",
+    ],
+    "code_challenge_methods_supported": ["S256"],
+}
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -63,8 +134,10 @@ async def client():
         yield c
 
 
-@pytest.fixture
-def login():
+@contextmanager
+def _discovering(
+    protected_resource: dict[str, Any], auth_server: dict[str, Any], issuer: str
+):
     with (
         patch("backend.api.features.mcp.routes.MCPClient") as mcp_client,
         patch("backend.api.features.mcp.routes.creds_manager") as manager,
@@ -74,17 +147,25 @@ def login():
             new_callable=AsyncMock,
         ),
     ):
-        auth_server = dict(HUBSPOT_AUTH_SERVER)
+        auth_server = dict(auth_server)
         mcp_client.return_value.discover_auth = AsyncMock(
-            return_value=HUBSPOT_PROTECTED_RESOURCE
+            return_value=(protected_resource, False)
         )
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
-            return_value=(auth_server, "https://mcp.hubspot.com")
+            return_value=(auth_server, issuer)
         )
         manager.store.store_state_token = AsyncMock(
             return_value=("state-abc", "challenge-xyz")
         )
         settings.config.frontend_base_url = "https://platform.example.com"
+        yield auth_server, settings, manager
+
+
+@pytest.fixture
+def login():
+    with _discovering(
+        HUBSPOT_PROTECTED_RESOURCE, HUBSPOT_AUTH_SERVER, "https://mcp.hubspot.com"
+    ) as (auth_server, settings, manager):
         settings.secrets.hubspot_mcp_client_id = ""
         settings.secrets.hubspot_mcp_client_secret = ""
         yield auth_server, settings, manager
@@ -121,6 +202,74 @@ async def test_hubspot_signs_in_with_the_configured_app(client, login):
     assert state["client_secret"] == "hubspot-secret"
     assert state["token_endpoint_auth_method"] == "client_secret_post"
     assert state["token_url"] == "https://mcp.hubspot.com/oauth/v3/token"
+
+
+@pytest.mark.parametrize(
+    "server_url,protected_resource,auth_server,id_field,secret_field,revoke_url",
+    [
+        pytest.param(
+            "https://mcp.asana.com/v2/mcp",
+            ASANA_PROTECTED_RESOURCE,
+            ASANA_AUTH_SERVER,
+            "asana_mcp_client_id",
+            "asana_mcp_client_secret",
+            ASANA_AUTH_SERVER["revocation_endpoint"],
+            id="asana",
+        ),
+        # Xero's app is the Xero blocks' too, and revoking at Xero would
+        # disconnect their organisations, so disconnecting only forgets the
+        # tokens.
+        pytest.param(
+            "https://api.xero.com/mcp/v1",
+            XERO_PROTECTED_RESOURCE,
+            XERO_AUTH_SERVER,
+            "xero_client_id",
+            "xero_client_secret",
+            None,
+            id="xero",
+        ),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_registered_app_signs_in_with_its_configured_keys(
+    client,
+    server_url,
+    protected_resource,
+    auth_server,
+    id_field,
+    secret_field,
+    revoke_url,
+):
+    with _discovering(protected_resource, auth_server, auth_server["issuer"]) as (
+        _,
+        settings,
+        manager,
+    ):
+        setattr(settings.secrets, id_field, "registered-client-id")
+        setattr(settings.secrets, secret_field, "registered-secret")
+
+        response = await client.post("/oauth/login", json={"server_url": server_url})
+
+    assert response.status_code == 200
+    login_url = response.json()["login_url"]
+    assert login_url.split("?")[0] == auth_server["authorization_endpoint"]
+    query = parse_qs(urlsplit(login_url).query)
+    assert query["client_id"] == ["registered-client-id"]
+    assert query["resource"] == [protected_resource["resource"]]
+    assert query["scope"] == [" ".join(protected_resource["scopes_supported"])]
+    assert "registered-secret" not in login_url
+    state = manager.store.store_state_token.call_args.kwargs["state_metadata"]
+    assert state["client_secret"] == "registered-secret"
+    assert state["token_endpoint_auth_method"] == "client_secret_basic"
+    assert state["token_url"] == auth_server["token_endpoint"]
+    assert state["revoke_url"] == revoke_url
+
+
+@pytest.mark.parametrize(
+    "host,app", PREREGISTERED_APPS.items(), ids=list(PREREGISTERED_APPS)
+)
+def test_every_registered_app_reads_settings_that_exist(host, app):
+    assert {app.client_id_field, app.client_secret_field} <= Secrets.model_fields.keys()
 
 
 @pytest.mark.asyncio(loop_scope="session")

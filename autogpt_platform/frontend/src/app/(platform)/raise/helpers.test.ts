@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, test } from "vitest";
 import {
   assembledKit,
   EMPTY_DRAFT,
-  getExpertLimitCode,
   kitBudgetLabel,
   kitToolsLabel,
   loadDraft,
@@ -46,16 +45,6 @@ describe("raise helpers", () => {
     expect(raisedIdentity("Otto")).toBe(
       "I'm Otto, an AI Expert created by you. I use your instructions to help with your work.",
     );
-  });
-
-  test("extracts a structured expert-limit code safely", () => {
-    expect(
-      getExpertLimitCode({
-        detail: { code: "raised_expert_lifetime_limit", limit: 100 },
-      }),
-    ).toBe("raised_expert_lifetime_limit");
-    expect(getExpertLimitCode({ detail: "legacy error" })).toBeNull();
-    expect(getExpertLimitCode(null)).toBeNull();
   });
 
   test("formats weekly budget and tool labels for the soul preview", () => {

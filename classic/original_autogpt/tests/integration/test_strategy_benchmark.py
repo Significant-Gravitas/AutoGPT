@@ -5,14 +5,14 @@ allowing it to be run as part of the pytest suite.
 
 Usage:
     # Run tests that don't need an agent (--help, invalid args, etc.)
-    poetry run pytest tests/integration/test_strategy_benchmark.py \
+    uv run pytest tests/integration/test_strategy_benchmark.py \
         -v -k "help or invalid"
 
     # Run full tests (requires API keys and agent to be configured)
-    poetry run pytest tests/integration/test_strategy_benchmark.py -v
+    uv run pytest tests/integration/test_strategy_benchmark.py -v
 
     # Run only specific test functions
-    poetry run pytest tests/integration/test_strategy_benchmark.py::test_harness_help -v
+    uv run pytest tests/integration/test_strategy_benchmark.py::test_harness_help -v
 """
 
 import os
@@ -141,7 +141,7 @@ def test_single_strategy():
 
 def test_harness_help():
     """Verify the harness CLI is functional."""
-    result = run_harness("--help", timeout=30)
+    result = run_harness("--help", timeout=120)
 
     assert result.returncode == 0, "Harness --help should return 0"
     assert "strategies" in result.stdout.lower(), "Help should mention strategies"
@@ -150,7 +150,7 @@ def test_harness_help():
 
 def test_harness_invalid_strategy():
     """Verify the harness handles invalid strategies correctly."""
-    result = run_harness("--strategies", "invalid_strategy", timeout=30)
+    result = run_harness("--strategies", "invalid_strategy", timeout=120)
 
     assert result.returncode != 0, "Invalid strategy should return non-zero"
     # Error message may be in stdout or stderr depending on the CLI framework

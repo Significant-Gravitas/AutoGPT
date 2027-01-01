@@ -16,12 +16,13 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import orjson
-from openai import APIConnectionError, APIError
+from openai import APIConnectionError, APIError, AsyncOpenAI
 from openai import omit as openai_omit
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
@@ -49,6 +50,7 @@ from backend.copilot.builder_context import (
     build_builder_system_prompt_suffix,
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
+from backend.copilot.company_context import company_context_now
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.constants import BUDGET_EXHAUSTED_NOTICE, EMPTY_COMPLETION_NOTICE
 from backend.copilot.context import (
@@ -59,7 +61,10 @@ from backend.copilot.context import (
     turn_sandbox,
 )
 from backend.copilot.continuation import send_trailing_note_as_user
-from backend.copilot.expert_context import build_expert_identity_suffix
+from backend.copilot.expert_context import (
+    build_expert_identity_suffix,
+    build_team_workflows_update,
+)
 from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
@@ -131,6 +136,7 @@ from backend.copilot.pending_messages import (
 )
 from backend.copilot.permissions import allowed_providers, denied_tool_names
 from backend.copilot.prompting import (
+    ISOLATED_SHELL_NOTES,
     SHARED_TOOL_NOTES,
     approval_mode_supplement,
     get_chat_platform_supplement,
@@ -168,6 +174,7 @@ from backend.copilot.service import (
     _get_main_client,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     config,
     inject_user_context,
     strip_user_context_tags,
@@ -190,11 +197,11 @@ from backend.copilot.tool_display import tool_calls_for_provider, tool_display_c
 from backend.copilot.tools import (
     ToolGroup,
     execute_tool,
-    expert_tool_disabled_groups,
     get_available_tools,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
+    session_expert_groups_disabled,
     tool_names_in_groups,
 )
 from backend.copilot.tools.e2b_sandbox import (
@@ -233,8 +240,16 @@ from backend.copilot.transcript import (
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
 from backend.copilot.turn_ending import note_broke_off
+from backend.copilot.xai import (
+    XAI_CHAT_MODELS,
+    is_usable_xai_credential,
+    xai_client,
+    xai_error_message,
+)
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
+from backend.data.llm_registry.llm_models import LLMModel
+from backend.data.model import APIKeyCredentials, Credentials
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -582,6 +597,61 @@ async def _resolve_baseline_model(
     return await resolve_model_route("fast", tier_name, user_id, config=config)
 
 
+async def _resolve_deployment_model(
+    tier: CopilotLLMModel | None,
+    user_id: str | None,
+    session_id: str,
+    *,
+    interview: bool,
+) -> tuple[str, RoutingSource]:
+    """The model the deployment's own provider runs this turn on, spelled the
+    way its transport takes it.
+
+    An onboarding interview runs on its own route, whatever tier the turn
+    carries: one fast model, picked in the catalog.
+    """
+    resolved_route = (
+        await resolve_onboarding_interview_model(config=config)
+        if interview
+        else await _resolve_baseline_model(tier, user_id)
+    )
+    resolved_model = resolved_route.model
+    try:
+        return (
+            normalize_model_for_transport(resolved_model, config),
+            resolved_route.source,
+        )
+    except ValueError as exc:
+        # Mirror SDK's LD-reject soft-fallback (see ``copilot.sdk.service``):
+        # a per-user LD ``copilot-model-routing`` cell can pin a non-Anthropic
+        # slug (e.g. ``moonshotai/kimi-*``) on a direct-Anthropic deployment
+        # where the baseline transport rejects it.  Fall back to the
+        # TIER-SPECIFIC config default so the request still streams instead
+        # of erroring at the user.  Re-raises the original error if the
+        # config default is also invalid (deployment-level misconfig caught
+        # by the ``model_validator`` at startup).
+        if interview:
+            tier_default = config.onboarding_interview_model
+        elif tier == "advanced":
+            tier_default = config.fast_advanced_model
+        else:
+            tier_default = config.fast_standard_model
+        try:
+            active_model = normalize_model_for_transport(tier_default, config)
+        except ValueError:
+            raise exc
+        logger.warning(
+            "[Baseline] [%s] LD model %r rejected for tier=%s (%s); falling "
+            "back to tier default %s",
+            session_id[:12] if session_id else "?",
+            resolved_model,
+            "advanced" if tier == "advanced" else "standard",
+            exc,
+            active_model,
+        )
+        return active_model, "env"
+
+
 @dataclass
 class _BaselineStreamState:
     """Mutable state shared between the tool-call loop callbacks.
@@ -601,6 +671,15 @@ class _BaselineStreamState:
     # what already ran; see backend/copilot/segments.py.
     llm_auth_provider: CopilotLlmAuthProvider | None = None
     llm_credential_id: str | None = None
+    # Set on a turn on the user's own xAI key: every request of the turn goes
+    # through it, never through the deployment's client.
+    xai: AsyncOpenAI | None = None
+
+    @property
+    def baseline_provider(self) -> str:
+        """The API this turn's requests actually go to."""
+        return "xai" if self.xai else config.baseline_provider
+
     # Whose turn this is and in which chat, sent on OpenRouter requests so
     # Broadcast attributes each generation (see ``llm_attribution``).
     user_id: str | None = None
@@ -982,6 +1061,13 @@ def _prepend_skills_notice_to_current_message(
             break
 
 
+def _message_text(msg: dict[str, Any]) -> str:
+    content = msg.get("content") or ""
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content)
+
+
 def _add_message_text(msg: dict[str, Any], text: str, *, prepend: bool) -> None:
     content = msg.get("content") or ""
     if isinstance(content, list):
@@ -1026,7 +1112,7 @@ async def _baseline_llm_caller(
     round_text = ""
     try:
         prune_image_context(messages)
-        client = _get_main_client()
+        client = state.xai or _get_main_client()
         supports_cache = _supports_prompt_cache_markers(state.model)
         if supports_cache:
             # Build cached system message once; splice on each round to avoid O(n) list copy.
@@ -1066,10 +1152,10 @@ async def _baseline_llm_caller(
         # to an OpenRouter endpoint in subscription mode with OR creds present,
         # where ``transport.name`` is ``"subscription"`` but the baseline client
         # still routes to OpenRouter.
-        baseline_provider = config.baseline_provider
+        baseline_provider = state.baseline_provider
         is_openrouter_transport = baseline_provider == "openrouter"
         extra_body: dict[str, Any] = {}
-        if baseline_provider == "local":
+        if baseline_provider in ("local", "xai"):
             # Local backends govern their own context window at launch (e.g.
             # OLLAMA_CONTEXT_LENGTH); Otto reads it back at runtime for
             # compaction (see local_context_probe). Send no extra_body — skip
@@ -1126,8 +1212,11 @@ async def _baseline_llm_caller(
             # OR-only: Anthropic's compat endpoint 400s on stream_options; OR embeds cost via it.
             # Local transport (``is_openrouter_transport == False``) also gets
             # ``None`` so stricter local backends don't 400 on the extension.
+            # xAI reports a stream's usage only when asked to.
             stream_options=(
-                {"include_usage": True} if is_openrouter_transport else None
+                {"include_usage": True}
+                if is_openrouter_transport or state.xai
+                else None
             ),
             tools=cast(list[dict[str, Any]] | None, list(tools)) if tools else None,
             max_tokens=max_tokens_arg,
@@ -1192,6 +1281,8 @@ async def _baseline_llm_caller(
                         state.cost_usd = (state.cost_usd or 0.0) + cost
                     elif (
                         not direct_mode
+                        # xAI bills the user, so there is no cost to miss.
+                        and not state.xai
                         and "cost" not in (chunk.usage.model_extra or {})
                         and not state.cost_missing_logged
                     ):
@@ -1742,6 +1833,7 @@ def _begin_baseline_tool_round(
 async def _compress_session_messages(
     messages: list[ChatMessage],
     model: str,
+    xai: AsyncOpenAI | None = None,
 ) -> list[ChatMessage]:
     """Compress session messages if they exceed the model's token limit.
 
@@ -1765,7 +1857,12 @@ async def _compress_session_messages(
     # ~120k and never fire before the (much smaller) local window overflows.
     # Probe the backend for its real window and target compaction at it.
     target_tokens: int | None = None
-    if config.effective_transport == "local" and config.base_url:
+    if xai:
+        # xAI bills the user double past this many input tokens, so compact
+        # short of it rather than of the model's much larger window.
+        cap = LLMModel(model).max_input_tokens
+        target_tokens = compaction_target_for_window(cap) if cap else None
+    elif config.effective_transport == "local" and config.base_url:
         window = await probe_local_context_window(config.base_url, model)
         target_tokens = compaction_target_for_window(window)
 
@@ -1774,7 +1871,7 @@ async def _compress_session_messages(
             messages=messages_dict,
             target_tokens=target_tokens,
             model=model,
-            client=_get_main_client(),
+            client=xai or _get_main_client(),
         )
     except Exception as e:
         logger.warning("[Baseline] Context compression with LLM failed: %s", e)
@@ -1806,14 +1903,20 @@ async def _compress_session_messages(
     return messages
 
 
-def _humanize_baseline_error(e: Exception) -> str:
+def _humanize_baseline_error(e: Exception, auth_provider: str | None = None) -> str:
     """Map a raw streaming exception to a user-facing message.
 
     A connection error under the local transport almost always means the
     operator's LLM backend (Ollama/vLLM/…) isn't running — say so, instead of
     surfacing a bare "Connection error.".
     """
-    if isinstance(e, APIConnectionError) and config.effective_transport == "local":
+    if auth_provider == "xai" and (said := xai_error_message(e)):
+        return said
+    if (
+        isinstance(e, APIConnectionError)
+        and auth_provider != "xai"
+        and config.effective_transport == "local"
+    ):
         return (
             f"Can't reach the local LLM backend at {config.base_url}. Make sure "
             "your model server is running — for Ollama, start it with "
@@ -2103,6 +2206,7 @@ async def stream_chat_completion_baseline(
     organization_id: str | None = None,
     team_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
+    xai_credentials: Credentials | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """Baseline LLM with tool calling via OpenAI-compatible API.
@@ -2132,6 +2236,27 @@ async def stream_chat_completion_baseline(
             code="local_pc_requires_sdk_engine",
         )
         return
+
+    # An xAI chat runs on the user's key or not at all: never on a model the
+    # platform pays for.
+    xai_key: APIKeyCredentials | None = None
+    if session.metadata.llm_auth_provider == "xai":
+        if not is_usable_xai_credential(xai_credentials):
+            unavailable = (
+                "This chat runs on an xAI API key that isn't available any more. "
+                "Connect a key in Settings, then start a new chat."
+            )
+            # Saved, so a reloaded chat still says why the turn did not run.
+            if append_error_marker(session, unavailable, retryable=False):
+                try:
+                    await upsert_chat_session(session)
+                except Exception as marker_err:
+                    logger.error(
+                        "[Baseline] Failed to persist the error marker: %s", marker_err
+                    )
+            yield StreamError(errorText=unavailable, code="xai_credential_required")
+            return
+        xai_key = xai_credentials
 
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
@@ -2246,43 +2371,14 @@ async def stream_chat_completion_baseline(
         # An onboarding interview runs on its own route, whatever tier the turn
         # carries: one fast model, picked in the catalog.
         interview = is_onboarding_interview(session)
-        resolved_route = (
-            await resolve_onboarding_interview_model(config=config)
-            if interview
-            else await _resolve_baseline_model(model, user_id)
-        )
-        resolved_model = resolved_route.model
-        routing_source = resolved_route.source
-        try:
-            active_model = normalize_model_for_transport(resolved_model, config)
-        except ValueError as exc:
-            # Mirror SDK's LD-reject soft-fallback (see ``copilot.sdk.service``):
-            # a per-user LD ``copilot-model-routing`` cell can pin a non-Anthropic
-            # slug (e.g. ``moonshotai/kimi-*``) on a direct-Anthropic deployment
-            # where the baseline transport rejects it.  Fall back to the
-            # TIER-SPECIFIC config default so the request still streams instead
-            # of erroring at the user.  Re-raises the original error if the
-            # config default is also invalid (deployment-level misconfig caught
-            # by the ``model_validator`` at startup).
-            if interview:
-                tier_default = config.onboarding_interview_model
-            elif model == "advanced":
-                tier_default = config.fast_advanced_model
-            else:
-                tier_default = config.fast_standard_model
-            try:
-                active_model = normalize_model_for_transport(tier_default, config)
-            except ValueError:
-                raise exc
-            routing_source = "env"
-            logger.warning(
-                "[Baseline] [%s] LD model %r rejected for tier=%s (%s); falling "
-                "back to tier default %s",
-                session_id[:12] if session_id else "?",
-                resolved_model,
-                "advanced" if model == "advanced" else "standard",
-                exc,
-                active_model,
+        if xai_key:
+            # The user's own key runs xAI's models, whatever the deployment
+            # routes its tiers to.
+            active_model = XAI_CHAT_MODELS[model or "standard"]
+            routing_source: RoutingSource = "catalog"
+        else:
+            active_model, routing_source = await _resolve_deployment_model(
+                model, user_id, session_id, interview=interview
             )
 
         # --- E2B sandbox setup (feature parity with SDK path) ---
@@ -2464,6 +2560,8 @@ async def stream_chat_completion_baseline(
         system_prompt = (
             base_system_prompt
             + SHARED_TOOL_NOTES
+            # An interview has no shell to explain.
+            + ("" if interview or e2b_sandbox is not None else ISOLATED_SHELL_NOTES)
             # Empty unless the run's permissions restrict connected accounts.
             + get_provider_ceiling_supplement(permissions)
             + delegation_supplement
@@ -2500,10 +2598,15 @@ async def stream_chat_completion_baseline(
         prior_context = await extract_context_messages(
             transcript_download, session.messages, session_id=session.session_id
         )
-        messages_for_context = await _compress_session_messages(
-            prior_context + without_stored_first_turn_memory(session.messages[-1:]),
-            model=active_model,
-        )
+        # Its own client: setup can end the turn before the reply's cleanup.
+        async with (
+            xai_client(xai_key, session_id) if xai_key else nullcontext()
+        ) as summarizer:
+            messages_for_context = await _compress_session_messages(
+                prior_context + without_stored_first_turn_memory(session.messages[-1:]),
+                model=active_model,
+                xai=summarizer,
+            )
 
         # Build OpenAI message list from session history.
         # Include tool_calls on assistant messages and tool-role results so the
@@ -2600,6 +2703,7 @@ async def stream_chat_completion_baseline(
                 user_id=user_id,
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
+                company_organization_id=session.company_organization_id,
                 team_id=session.team_id,
                 others_read=own_team_only(session, envelope),
             )
@@ -2615,6 +2719,23 @@ async def stream_chat_completion_baseline(
                 )
             else:
                 logger.warning("[Baseline] No user message found for context injection")
+        elif is_user_message and persisted_invocation is None:
+            transcript_context_prefix = await company_context_after_kickoff(
+                session_id,
+                session.messages,
+                user_id=user_id,
+                company_organization_id=session.company_organization_id,
+            )
+            if transcript_context_prefix:
+                user_message_for_transcript = strip_user_context_tags(turn_text)
+                for msg in reversed(openai_messages):
+                    if msg["role"] == "user":
+                        # A turn that runs again reads it on the row already.
+                        if not _message_text(msg).startswith(transcript_context_prefix):
+                            _add_message_text(
+                                msg, transcript_context_prefix, prepend=True
+                            )
+                        break
         # A ``/skill-name arguments`` send carries the skill's instructions into
         # this turn and every later one; same row, and same ordering reason, as
         # the injection above.
@@ -2701,6 +2822,20 @@ async def stream_chat_completion_baseline(
                 )
                 if matched_skills_notice:
                     _add_message_text(msg, matched_skills_notice, prepend=False)
+                break
+
+    # What the company says about itself now, when that changed since the chat began
+    # or a compaction dropped the message that has it. For this turn's model input
+    # only.
+    company_now = await company_context_now(
+        user_id,
+        session,
+        [_message_text(msg) for msg in openai_messages if msg["role"] == "user"],
+    )
+    if company_now:
+        for msg in reversed(openai_messages):
+            if msg["role"] == "user":
+                _add_message_text(msg, company_now, prepend=True)
                 break
 
     # Live budget, every turn — the first-turn ``<budget_context>`` above is
@@ -2808,6 +2943,16 @@ async def stream_chat_completion_baseline(
         _prepend_skills_notice_to_current_message(openai_messages, skills_notice)
         # NOTE: keep the helper above in sync with _maybe_prepend_skills_update
         # in sdk/service.py — both engines share the query-only contract.
+        # What a team's expert may run, when that changed — same contract, see
+        # _maybe_prepend_workflows_update in sdk/service.py.
+        _prepend_skills_notice_to_current_message(
+            openai_messages,
+            await build_team_workflows_update(
+                user_id,
+                session.expert_id,
+                next((m.content for m in session.messages if m.role == "user"), None),
+            ),
+        )
         # Already-seen capability record (SECRT-2791) — same contract, see
         # _maybe_prepend_seen_capabilities in sdk/service.py.
         _prepend_skills_notice_to_current_message(
@@ -2913,13 +3058,7 @@ async def stream_chat_completion_baseline(
     disabled_tool_groups: list[ToolGroup] = []
     if not graphiti_enabled:
         disabled_tool_groups.append("graphiti")
-    # ``experts_enabled`` was resolved with the system-prompt supplements
-    # above; the role split lives in the shared helper.
-    disabled_tool_groups.extend(
-        expert_tool_disabled_groups(
-            experts_enabled=experts_enabled, expert_id=session.expert_id
-        )
-    )
+    disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway. The onboarding
@@ -3017,6 +3156,8 @@ async def stream_chat_completion_baseline(
     state = _BaselineStreamState(
         model=active_model,
         routing_source=routing_source,
+        # Opens no connection until the reply, whose cleanup closes it.
+        xai=xai_client(xai_key, session_id) if xai_key else None,
         llm_auth_provider=(
             session.metadata.llm_auth_provider if session is not None else None
         ),
@@ -3457,7 +3598,7 @@ async def stream_chat_completion_baseline(
         error_msg = (
             PROVIDER_UNAVAILABLE_MESSAGE
             if out_of_credits
-            else _humanize_baseline_error(e)
+            else _humanize_baseline_error(e, state.llm_auth_provider)
         )
         logger.error("[Baseline] Streaming error: %s", error_msg, exc_info=True)
         if out_of_credits:
@@ -3571,7 +3712,7 @@ async def stream_chat_completion_baseline(
         # ``persist_and_record_usage`` charges nothing when cost is None).
         # Skip fallback when an error occurred and no output was produced —
         # charging rate-limit tokens for completely failed requests is unfair.
-        baseline_provider = config.baseline_provider
+        baseline_provider = state.baseline_provider
         if (
             baseline_provider != "anthropic"
             and state.turn_prompt_tokens == 0
@@ -3598,6 +3739,12 @@ async def stream_chat_completion_baseline(
             - state.turn_cache_read_tokens
             - state.turn_cache_creation_tokens,
         )
+        # Before the writes below, any of which can fail.
+        if state.xai:
+            try:
+                await state.xai.close()
+            except Exception as close_err:
+                logger.warning("[Baseline] Failed to close the client: %s", close_err)
         await persist_and_record_usage(
             session=session,
             user_id=user_id,
@@ -3611,11 +3758,17 @@ async def stream_chat_completion_baseline(
             provider=(
                 "open_router"
                 if baseline_provider == "openrouter"
-                else config.transport.cost_log_provider
+                else "xai" if state.xai else config.transport.cost_log_provider
+            ),
+            # xAI bills the key's owner; the row says whose key paid.
+            credential_id_override=state.llm_credential_id if state.xai else None,
+            extra_metadata=(
+                {"billing_mode": "user_subscription"} if state.xai else None
             ),
             # The platform pays for the onboarding interview, which draws on
-            # no plan: its turns are logged and leave the plan alone.
-            charge_plan=not interview,
+            # no plan: its turns are logged and leave the plan alone. So is a
+            # turn on the user's own xAI key.
+            charge_plan=not (interview or state.xai),
         )
 
         # Persist structured tool-call history (assistant + tool messages)

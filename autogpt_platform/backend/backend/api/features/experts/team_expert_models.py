@@ -1,13 +1,19 @@
 """What the API takes and answers for the experts a team owns."""
 
-from datetime import datetime
-from typing import Annotated, Literal
+import hashlib
+import json
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from typing import Annotated, Literal, Self
 
 import prisma.models
+from prisma.enums import ExpertRoutineSource
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     Field,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -16,11 +22,17 @@ from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
 from backend.api.features.experts.experts_db import to_model
 from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
+    MAX_ROUTINE_CRONS,
+    WEEKLY_BUDGET_MAX_CREDITS,
+    AlreadyThere,
+    ExpertBudgetUpdate,
     ExpertSetupStatus,
+    ExpertSoulUpdate,
     ExpertWorkflowRef,
     RaisedExpertProfile,
     strip_expert_name,
 )
+from backend.api.features.experts.spend_approval import approval_window, threshold_of
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -30,6 +42,7 @@ from backend.integrations.service_identity import (
     credential_display_name,
     service_for_credential,
 )
+from backend.util.cron import MAX_CRON_LENGTH
 
 
 def _builtin(url: str | None) -> str | None:
@@ -47,6 +60,15 @@ BuiltinAvatarUrl = Annotated[
 ]
 
 
+RoutineTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+RoutinePrompt = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)
+]
+RoutineCron = Annotated[str, StringConstraints(max_length=MAX_CRON_LENGTH)]
+
+
 class TeamExpertPermissions(BaseModel):
     """What the caller may do with a team's experts."""
 
@@ -54,7 +76,9 @@ class TeamExpertPermissions(BaseModel):
         description="In the team as its admin or a member, or only looking at it."
     )
     can_manage: bool = Field(description="Hire, change and resume its experts.")
-    can_stop: bool = Field(description="Pause and archive them.")
+    can_stop: bool = Field(
+        description="Pause and archive them, and switch their routines off."
+    )
     can_chat: bool = Field(
         default=False, description="Start a chat with one of its experts."
     )
@@ -87,6 +111,69 @@ class TeamExpertBudgets(BaseModel):
     weekly: int | None
     daily: int | None
     five_hour: int | None
+    approval_threshold: int | None = Field(
+        description="After how many credits its paid work waits until someone who "
+        "manages the team's experts approves more; null is never. The web app has no "
+        "field for it yet."
+    )
+    approval_window: Literal["week", "day"] = Field(
+        default="week",
+        description="What `approval_threshold` counts in, for every expert of this "
+        "installation: the calendar week, or the day, in UTC.",
+    )
+
+
+class UsedOfALimit(BaseModel):
+    used: int | None = Field(
+        description="In credits. A part of one counts as a whole, and a reset or a "
+        "resume begins at zero again. Null when it can't be read now."
+    )
+    from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
+
+
+class TeamExpertLimitsUsed(BaseModel):
+    """What the expert has used in the time each limit counts in, whether it has that
+    limit or not. The approval threshold counts in the one its `approval_window`
+    names."""
+
+    weekly: UsedOfALimit
+    daily: UsedOfALimit
+    five_hour: UsedOfALimit
+
+
+class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
+    """``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets
+    it spend up to its limits without asking."""
+
+    approval_threshold: int | None = Field(
+        default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class PauseOfTeamExpert(BaseModel):
+    """Why the expert is paused, and who paused it. `paused_at` says since when."""
+
+    why: Literal["weekly_budget", "by_hand"]
+    used: int | None = Field(
+        default=None,
+        description="Credits used this week, for one its weekly budget paused.",
+    )
+    weekly_budget: int | None = Field(
+        default=None, description="In credits, for one its weekly budget paused."
+    )
+    paused_by_user_id: str | None = Field(
+        default=None, description="For one paused by hand, if that is on record."
+    )
+    paused_by_name: str | None = Field(
+        default=None,
+        description="Null for somebody who gave no name, and once their account is "
+        "gone.",
+    )
+    from_outside_the_team: bool = Field(
+        default=False,
+        description="The organization's owner or an admin paused it without being in "
+        "the team.",
+    )
 
 
 class TeamExpert(BaseModel):
@@ -112,6 +199,11 @@ class TeamExpert(BaseModel):
     identity: str
     voice_preferences: str
     boundaries: str
+    soul_version: str = Field(
+        description="Changes with its name, identity, voice and boundaries, and with "
+        "nothing else. Sent along when saving those, a save that would replace "
+        "somebody else's is refused.",
+    )
     workflows: list[ExpertWorkflowRef]
     budgets: TeamExpertBudgets | None = Field(
         description="Null for someone who only looks at the team."
@@ -125,9 +217,21 @@ class TeamExpert(BaseModel):
         "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
+    pause: PauseOfTeamExpert | None = Field(
+        default=None,
+        description="Why, and by whom, while it is paused. Null for someone who only "
+        "looks at the team.",
+    )
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
-        description="Workflows the hire couldn't install; hiring again retries them."
+        description="Workflows and routines the hire couldn't install; hiring again "
+        "retries them."
+    )
+    needs_someone_responsible: bool | None = Field(
+        default=None,
+        description="One of its routines is on and doesn't run until somebody who "
+        "manages the team's experts takes it over. Null for someone who only looks at "
+        "the team.",
     )
 
     @staticmethod
@@ -135,14 +239,19 @@ class TeamExpert(BaseModel):
         row: prisma.models.Expert,
         standing: TeamExpertStanding,
         connected_providers: list[str],
+        *,
+        needs_someone_responsible: bool,
+        pause: PauseOfTeamExpert | None,
+        workflow_scopes: Mapping[str, dict[str, list[str]] | None],
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
-        sees it. Its limits and who hired it are for the team, and for the
-        organization's owner and admins, who may stop it."""
+        sees it. Its limits, who hired it, why it is paused and what its routines need
+        are for the team, and for the organization's owner and admins, who may stop
+        it."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
-        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
+        only_looks = standing.only_looks
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,
@@ -161,7 +270,13 @@ class TeamExpert(BaseModel):
             identity=expert.identity,
             voice_preferences=expert.voice_preferences,
             boundaries=expert.boundaries,
-            workflows=expert.workflows,
+            soul_version=soul_version(row),
+            workflows=[
+                workflow.model_copy(
+                    update={"integration_scopes": workflow_scopes.get(workflow.id)}
+                )
+                for workflow in expert.workflows
+            ],
             budgets=(
                 None
                 if only_looks
@@ -169,19 +284,86 @@ class TeamExpert(BaseModel):
                     weekly=expert.weekly_budget,
                     daily=expert.daily_budget,
                     five_hour=expert.five_hour_budget,
+                    approval_threshold=threshold_of(row),
+                    approval_window=approval_window(),
                 )
             ),
             connected_providers=connected_providers,
             autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
+            pause=None if only_looks else pause,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
+            needs_someone_responsible=(
+                None if only_looks else needs_someone_responsible
+            ),
         )
+
+
+def soul_version(row: prisma.models.Expert) -> str:
+    return _soul_hash(row.name, row.identity, row.voicePreferences, row.boundaries)
+
+
+def _soul_hash(*said: str | None) -> str:
+    return hashlib.sha256(
+        json.dumps([text or "" for text in said]).encode()
+    ).hexdigest()
+
+
+class TeamExpertProfileUpdate(ExpertSoulUpdate):
+    soul_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The expert's `soul_version` as these texts were written. The save "
+        "is refused with 409 if somebody saved others since.",
+    )
+
+    @field_validator("soul_version")
+    @classmethod
+    def one_that_is_empty_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    def is_saved_in(self, row: prisma.models.Expert) -> bool:
+        return soul_version(row) == _soul_hash(
+            self.name, self.identity, self.voice_preferences, self.boundaries
+        )
+
+    def was_written_on(self, row: prisma.models.Expert) -> bool:
+        """Whether its writer saw the texts that *row* has. Yes, if they don't say."""
+        return self.soul_version in (None, soul_version(row))
+
+
+class TeamExpertProfileRefusal(BaseModel):
+    """Why nothing was saved."""
+
+    detail: str
+    code: Literal["soul_changed"] | None = None
 
 
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
+    limits_used: TeamExpertLimitsUsed | None = Field(
+        default=None,
+        description="Null, as its limits are, for someone who only looks "
+        "at the team.",
+    )
     permissions: TeamExpertPermissions
+    waits_for_spend_approval: bool = Field(
+        default=False,
+        description="It reached the approval threshold: its paid work is refused "
+        "until someone who manages the team's experts approves more.",
+    )
+
+
+class TeamExpertWorkflowAdded(TeamExpertDetail):
+    workflow_id: str = Field(
+        description="Of the expert's workflows, the one that was added or was there."
+    )
+    already_there: AlreadyThere | None = Field(
+        description="The expert had this workflow already, and nothing was added. It "
+        "has the version that was asked for, an older or a newer one. Its update in the "
+        "library moves the expert to another version.",
+    )
 
 
 class TeamExpertList(BaseModel):
@@ -229,6 +411,234 @@ class TeamExpertConnectionList(BaseModel):
 
 class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
+
+
+# A run missed while nothing asked still happens, once, unless it is older.
+LATEST = timedelta(hours=6)
+
+
+class TeamExpertRoutine(BaseModel):
+    """Work a team's expert does on its own, each run in a new chat."""
+
+    id: str
+    expert_id: str
+    created_at: datetime
+    title: str
+    prompt: str
+    crons: list[str] = Field(
+        description="When it repeats, in its time zone. Empty for one that runs "
+        "once. One from the roster may say 'H' for the minute, which is picked when "
+        "it is switched on."
+    )
+    timezone: str | None = Field(
+        description="The time zone it repeats in: that of whoever set its times. Null "
+        "for one that runs once, and for one from the roster until it is switched on."
+    )
+    run_at: datetime | None = Field(description="When it runs, if only once.")
+    ran_at: datetime | None = Field(
+        default=None,
+        description="When the run for `run_at` started. Null while it hasn't, also when "
+        "that time has passed without one, and for a routine that repeats.",
+    )
+    asks: list[str] = Field(
+        description="What it needs to know before it can be switched on. New "
+        "instructions or a new time answer it."
+    )
+    from_roster: bool = Field(
+        description="It came with the expert, rather than from the team."
+    )
+    enabled: bool
+    responsible_user_id: str | None = Field(
+        description="Who switched it on, or last changed what it does while it was "
+        "on. It runs on their usage in the organization. Null while it is off, and "
+        "once their account is erased."
+    )
+    connection_ids: list[str] | None = Field(
+        default=None,
+        description="Which of the expert's connections its runs may use. Null for "
+        "someone outside the team.",
+    )
+    stopped_by: Literal["nobody_responsible", "not_a_manager"] | None = Field(
+        default=None,
+        description="Why it doesn't run although it is on, in the list: whoever was "
+        "responsible has no account any more, or doesn't manage the team's experts "
+        "now. Switching it on makes the caller responsible. A run can also be left out "
+        "for another reason, such as an organization without a plan.",
+    )
+    version: str = Field(
+        description="Stands for what it does, when, with which accounts and for whom. "
+        "Sent along when switching it on, changing or removing it, that is refused if "
+        "any of it has changed."
+    )
+    notice: str | None = Field(
+        default=None,
+        description="What whoever switches it on, or takes it over, should know first, "
+        "in the list and for those who can.",
+    )
+
+    @staticmethod
+    def of(row: prisma.models.ExpertRoutine) -> "TeamExpertRoutine":
+        if row.expertId is None:
+            raise ValueError(f"Routine #{row.id} is not an expert's")
+        enabled = row.enabledAt is not None and row.firedAt is None
+        return TeamExpertRoutine(
+            id=row.id,
+            expert_id=row.expertId,
+            created_at=row.createdAt,
+            title=row.title,
+            prompt=row.prompt,
+            crons=row.crons,
+            timezone=row.timezone,
+            run_at=row.runAt,
+            ran_at=_ran_at(row),
+            asks=row.asks,
+            from_roster=row.source == ExpertRoutineSource.TEMPLATE,
+            enabled=enabled,
+            responsible_user_id=row.responsibleUserId if enabled else None,
+            connection_ids=row.connectionIds,
+            version=_version(row),
+        )
+
+
+def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
+    """A new time that isn't switched on yet leaves the run of the old one on the row.
+    One that was given up, for being past `LATEST`, used to get the mark of a run."""
+    if row.runAt is None or row.firedAt is None:
+        return None
+    started_in_time = row.runAt <= row.firedAt <= row.runAt + LATEST
+    return row.firedAt if started_in_time else None
+
+
+def _version(row: prisma.models.ExpertRoutine) -> str:
+    shown = [
+        row.title,
+        row.prompt,
+        row.crons,
+        row.timezone,
+        row.runAt.isoformat() if row.runAt else None,
+        sorted(row.connectionIds),
+        row.responsibleUserId,
+    ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
+    return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
+
+
+class TeamExpertRoutineList(BaseModel):
+    routines: list[TeamExpertRoutine]
+    permissions: TeamExpertPermissions
+
+
+class TeamExpertRoutineChanged(BaseModel):
+    routine: TeamExpertRoutine
+    notice: str | None = Field(
+        description="Whose usage it runs on and who can read its runs, where the change "
+        "made the caller responsible for it."
+    )
+
+
+class TeamExpertRoutineSwitchedOn(BaseModel):
+    routine: TeamExpertRoutine
+    notice: str = Field(
+        description="Whose usage it runs on, who can read its runs and which connections "
+        "they use, to show whoever switched it on."
+    )
+
+
+class TeamExpertRoutineRefusal(BaseModel):
+    """Why nothing was done to the routine."""
+
+    detail: str
+    code: Literal["routine_changed"] | None = Field(
+        default=None, description="Set when it isn't the `version` that was sent."
+    )
+    routine: TeamExpertRoutine | None = Field(
+        default=None,
+        description="With that code, the routine as it is now. None if it was removed "
+        "in the same moment.",
+    )
+
+
+class SwitchTeamExpertRoutineOnRequest(BaseModel):
+    connection_ids: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=128)]] | None
+    ) = Field(
+        default=None,
+        max_length=100,
+        description="Which of the expert's connections its runs may use, replacing "
+        "those it had. Left out, it keeps them; a new routine has none.",
+    )
+    version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The routine's version that was agreed to. It is refused with 409 "
+        "if the routine has changed since.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
+    )
+
+
+class _RoutineRequest(BaseModel):
+    session_mode: Literal["FRESH"] = Field(
+        default="FRESH",
+        description="A routine of a team's expert starts a new chat for each run.",
+    )
+    crons: list[RoutineCron] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_ROUTINE_CRONS,
+        description="When it repeats: 5-field crons in the caller's time zone, "
+        "which it keeps. 'H' for the minute picks one.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None, description="When it runs, for one that runs once."
+    )
+
+    @model_validator(mode="after")
+    def one_kind_of_time(self) -> Self:
+        if self.crons is not None and self.run_at is not None:
+            raise ValueError("Give times it repeats at or a single time, not both")
+        return self
+
+
+class AddTeamExpertRoutineRequest(_RoutineRequest):
+    title: RoutineTitle
+    prompt: RoutinePrompt
+
+    @model_validator(mode="after")
+    def has_a_time(self) -> Self:
+        if self.crons is None and self.run_at is None:
+            raise ValueError("Say when it runs: times it repeats at, or a single time")
+        return self
+
+
+class ChangeTeamExpertRoutineRequest(_RoutineRequest):
+    """What to change; the rest stays."""
+
+    title: RoutineTitle | None = None
+    prompt: RoutinePrompt | None = None
+    version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The routine's version as this change was written. It is refused "
+        "with 409 if the routine has changed since.",
+    )
+
+    @property
+    def changed(self) -> list[str]:
+        return [
+            name
+            for name in ("title", "prompt", "crons", "run_at")
+            if getattr(self, name) is not None
+        ]
+
+    @property
+    def only_renames(self) -> bool:
+        return self.changed == ["title"]
 
 
 class HireForTeamRequest(BaseModel):

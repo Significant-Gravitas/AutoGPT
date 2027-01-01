@@ -180,7 +180,7 @@ export async function createKeyInSettings(
 
   const [response] = await Promise.all([
     page.waitForResponse(isKeyCreate),
-    form.getByRole("button", { name: "Create Key", exact: true }).click(),
+    form.getByRole("button", { name: "Create key", exact: true }).click(),
   ]);
   expect(response.status(), `creating ${name}`).toBe(200);
   const created = (await response.json()) as {

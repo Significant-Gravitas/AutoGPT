@@ -1,0 +1,129 @@
+"use client";
+
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { CustomerList } from "../CustomerList/CustomerList";
+import { CustomerRecord } from "../CustomerRecord/CustomerRecord";
+import { Receipt } from "../Receipt/Receipt";
+import { SetupDialog } from "../SetupDialog";
+import { SetUpCustomer } from "../SetUpCustomer/SetUpCustomer";
+import { SetupRecord } from "../SetupRecord/SetupRecord";
+import { TurnAccountOffDialog } from "../TurnAccountOffDialog/TurnAccountOffDialog";
+import { TurnOnDialog } from "../TurnOnDialog/TurnOnDialog";
+import { PAGE_HEADER_ID } from "./useHeaderFocus";
+import { useTeamCustomers } from "./useTeamCustomers";
+
+export function TeamCustomers() {
+  const customers = useTeamCustomers();
+  const { shownSetup, customer, dialog } = customers;
+
+  return (
+    <div className="flex w-full max-w-[1120px] flex-col gap-6">
+      <header
+        id={PAGE_HEADER_ID}
+        tabIndex={-1}
+        className="flex flex-col gap-3 focus:outline-none md:flex-row md:items-start md:justify-between md:gap-6"
+      >
+        <div className="flex min-w-0 flex-col gap-1">
+          <Text variant="h4" as="h1">
+            Team customers
+          </Text>
+          <Text variant="body" tone="secondary">
+            Every company with a team plan, or about to get one.
+          </Text>
+        </div>
+        <Button
+          size="small"
+          leadingIcon={PlusSignIcon}
+          onClick={() => customers.setUp()}
+          className="shrink-0"
+        >
+          Set up a customer
+        </Button>
+      </header>
+      <CustomerList
+        setups={customers.setups}
+        isError={customers.isError}
+        onRetry={customers.retry}
+        tab={customers.tab}
+        onTabChange={customers.setTab}
+        search={customers.search}
+        onSearchChange={customers.setSearch}
+        onOpen={(setup) => customers.show(setup.id)}
+        newSetupID={customers.receipt?.result.pending?.id}
+        onFix={customers.fix}
+        onSetUp={customers.setUp}
+        onTurnOn={customers.askToTurnOn}
+        onTurnOff={customers.askToTurnOff}
+        onOpenCustomer={customers.openCustomer}
+        onRenew={(customer) => customers.openCustomer(customer, "renew")}
+      />
+      {customers.settingUp ? (
+        <SetUpCustomer
+          initialEmail={customers.settingUp.email}
+          setups={customers.setups ?? []}
+          onSaved={customers.showReceipt}
+          onShowSetup={customers.show}
+          onClose={customers.closePanel}
+        />
+      ) : null}
+      {customers.receipt ? (
+        <Receipt
+          saved={customers.receipt}
+          setup={customers.receiptSetup}
+          isGone={customers.isReceiptGone}
+          onChange={(setup) => customers.act(setup, "change")}
+          onCancel={(setup) => customers.act(setup, "cancel")}
+          onOpen={customers.openCustomer}
+          onClose={customers.closePanel}
+        />
+      ) : null}
+      {customers.isRecordOpen && shownSetup ? (
+        <SetupRecord
+          setup={shownSetup}
+          onFix={(kind) => customers.fix(shownSetup, kind)}
+          onAction={(job) => customers.act(shownSetup, job)}
+          onClose={customers.closePanel}
+        />
+      ) : null}
+      {customer ? (
+        <CustomerRecord
+          key={customer.organization.id}
+          orgID={customer.organization.id}
+          name={customer.organization.name}
+          initialJob={customer.job}
+          invoice={customer.invoice}
+          onSetUp={customers.setUp}
+          onClose={customers.closePanel}
+        />
+      ) : null}
+      {customers.isTurningOn ? (
+        <TurnOnDialog
+          onSetUp={customers.setUpInstead}
+          onClose={customers.closeAccess}
+        />
+      ) : null}
+      {customers.turningOff ? (
+        <TurnAccountOffDialog
+          userID={customers.turningOff.user_id}
+          email={customers.turningOff.email}
+          onClose={customers.closeAccess}
+        />
+      ) : null}
+      {dialog ? (
+        <SetupDialog
+          setup={dialog.setup}
+          job={dialog.job}
+          setups={customers.setups ?? []}
+          onSaved={customers.handleDialogSaved}
+          onMoved={customers.handleMoved}
+          onCanceled={customers.handleCanceled}
+          onShowSetup={customers.showInstead}
+          onLookUp={customers.lookUp}
+          onClose={customers.closeDialog}
+        />
+      ) : null}
+    </div>
+  );
+}

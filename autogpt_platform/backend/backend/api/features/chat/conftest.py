@@ -47,3 +47,14 @@ def chat_lookups_read_routes(mocker: pytest_mock.MockerFixture) -> None:
     mocker.patch.object(
         chat_sessions, "has_live_resource_access", new=live_resource_access
     )
+
+
+@pytest.fixture
+def organizations_restrict_nobody(mocker: pytest_mock.MockerFixture) -> None:
+    """A chat on the person's computer asks the organization it is in, which is
+    read from the database (``local_executor/organization.py``). Here each one
+    is their own, and that restricts nobody."""
+    mocker.patch(
+        "backend.api.features.local_executor.organization.team_org_snapshot",
+        new=AsyncMock(return_value=None),
+    )

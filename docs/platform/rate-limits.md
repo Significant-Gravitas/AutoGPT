@@ -63,7 +63,31 @@ Neither is configurable.
 
 In one chat, Otto can run each workflow up to 30 times and set up to 30 schedules for it. Past that, Otto tells you it has reached the maximum for this chat. Self-hosters can change both with `CHAT_MAX_AGENT_RUNS` and `CHAT_MAX_AGENT_SCHEDULES` (default `30` each).
 
+### Actions outside the Platform in Auto
+
+In a chat set to **Auto**, an automatic check can decide which of Otto's actions outside the Platform run at once: an email, a payment, a post, something typed into a website. Where that check is on, Otto counts what has run since your last message, and asks you before it goes on:
+
+| What Otto did                                                | Asks you after |
+| ------------------------------------------------------------ | -------------- |
+| Something hard to undo, such as an email or a payment        | 10             |
+| Any other use of a service or a website outside the Platform | 50             |
+
+- **Counted per:** chat, each kind by itself. One run of a workflow counts once, whatever its steps do. A single click or look on a website isn't counted, unless something was typed there earlier in the chat or the click is hard to undo.
+- **What you see:** an approval card for the next action. Nothing is refused for good.
+- **Resets:** with your next message, or when you approve that card. Declining it doesn't start the count over.
+
+Not configurable.
+
 ## Experts
+
+### Number of Experts
+
+| Counts                                                | You | A team in a company organization |
+| ----------------------------------------------------- | --- | -------------------------------- |
+| Experts at work, so not archived                      | 20  | 50                               |
+| Experts made from scratch, archived ones included     | 100 | 500                              |
+
+Another one is refused with `409 Conflict`. Archiving an Expert makes room for one at work, not for one more that you make yourself; hiring from the marketplace doesn't count towards that. Not configurable.
 
 ### Weekly budget per Expert
 
@@ -79,7 +103,7 @@ Each Expert you hire has a weekly budget for the work it runs on its own: its sc
 
 You can also give an Expert a daily limit, a 5-hour limit, or both. Neither is set unless you set it, and both count the same spend as the weekly budget.
 
-- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
+- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. An Expert's limits, the weekly budget included, are checked when a run starts and nothing is set aside for it, so runs that are going at the same time can take the Expert past a limit by what they cost. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
 - The daily limit resets at 00:00 UTC. The 5-hour limit resets every five hours, counted from 00:00 UTC on 1 January 1970, so its reset times move through the day. The Expert's page shows when each one resets.
 - The Expert's page shows what each limit has used, with a Reset button that starts its count over at once.
 
@@ -89,9 +113,22 @@ Where spending approval is enabled, an Expert that has spent $2.50 in a week ask
 
 **Self-hosting:** approval needs the credit system on (`ENABLE_CREDIT=true`). `EXPERT_SPEND_APPROVAL_THRESHOLD_DEFAULT` sets the amount in credits (default `250`; `0` turns it off), and `EXPERT_SPEND_APPROVAL_WINDOW` counts it per `week` (the default) or per UTC `day`.
 
+### Limits of an Expert a team owns
+
+An Expert that belongs to a team in a company organization has the same weekly budget, daily and 5-hour limits and spending approval, and they count the work of all the team's members together.
+
+- When its weekly budget is used up, it pauses for the whole team. While it is paused, for that or by a person, it runs no routine, workflow or paid tool, also not in a chat.
+- Its limits are also checked before each paid tool it uses in a chat, and before each run of its routines. Runs that are left out for that are noted in the list of runs, once for each routine until the limit resets.
+- When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review. The people who manage the team's Experts can set the amount for each Expert, or turn the approval off for it. For now that works only through the API (`approval_threshold` in `PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget`): the web app has no field for it yet.
+- Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
+- Its thinking in a chat counts toward the chat allowance of the member who chats, not toward these limits. They count what its workflows and tools cost.
+- The team can add up to 20 routines to one Expert, besides the ones it came with. Another one is refused with `400 Bad Request`.
+- A routine's runs use the chat allowance of the member who is responsible for it: whoever switched it on, or last changed what it does. When that is used up, the run is skipped, and that member is told once for each reset. While that member has 15 tasks running or waiting, a run waits a few minutes.
+- A routine can run once an hour at most. Times that come closer together are refused with `400 Bad Request`, looking at the first eight days. Of two that first meet after that, the later one is skipped. Neither limit is configurable.
+
 ### Results posted in an Expert's chat
 
-An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. Not configurable.
+An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. For an Expert a team owns, each member has 10 a day of their own, and a result goes into the chat the run was started from. Not configurable.
 
 ### Avatar generation
 
@@ -101,6 +138,24 @@ An Expert posts the result of each finished run in its chat, up to 10 a day per 
 | 15 seconds between generations | account     |                                           |
 
 Failed generations count too. Past either limit, the request is refused with `429`, the message "Please wait before generating again. Limit: 10 avatars per day.", and a `Retry-After` header. Not configurable.
+
+## Shared skill files
+
+Skills can use files kept once in a shared folder, one folder for your own skills and one for each Expert's. A skill uses them in one of two ways:
+
+- It lists files under `shared:` in its frontmatter and reads them from `_shared/` inside its own folder.
+- Its instructions name them as `../_shared/<path>`, as skills kept side by side on disk do. It gets the whole shared folder beside it, with nothing to list.
+
+A file a skill lists or names, itself or through a folder above it, cannot be deleted while the skill uses it. A file that only another shared file uses is not protected.
+
+| Limit | Value |
+|---|---|
+| Files in one shared folder | 500 |
+| Size of one shared file | 2 MB |
+| All the files in one shared folder together | 20 MB |
+| A skill's own files plus the shared files it uses | 20 MB |
+
+An upload that would pass one of the first three limits is refused and the folder stays as it was. A skill over the last limit is not loaded, and Otto or the Expert is told why.
 
 ## Workflows
 
@@ -131,6 +186,15 @@ With a delimiter set, a **File Read** block sends each row of the file on as an 
 
 - **Counted per:** run of the block. Without a delimiter there is no such limit.
 - **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
+- Not configurable.
+
+### Pull request files and review comments a GitHub block reads
+
+With **Include PR Changes** on, a **Read Pull Request** block reads at most 3,000 changed files of a pull request, which is also the most GitHub lists for one. A **Get PR Review Comments** block reads at most 1,000 review comments, from the whole pull request or from the one review it names.
+
+- **Counted per:** run of the block.
+- **What you see:** a **Read Pull Request** block refuses a pull request with more than 3,000 changed files rather than return part of its changes, and reports an error if the changes, together with its other outputs, would pass 32 MiB once encoded. If the base or head commit changes while the block reads files, retry the block. A **Get PR Review Comments** block stops its list at 1,000 comments, or earlier if the comments would pass 32 MiB, and then its **Comments Truncated** output is true, so the workflow can tell the list is incomplete.
+- **Not an atomic snapshot:** GitHub lists a pull request's files and comments in pages. The block checks each changed file against the head commit it first read and reads the head and base again at the end, but a push or base change undone while it reads can still slip through, and the pull request can move after the block finishes. The **Merge Pull Request** and **Create PR Review** blocks don't take a commit to check, so before approving or merging, read the pull request again and compare its `pull_request.head.sha` with the one you reviewed.
 - Not configurable.
 
 ### Schedules
@@ -258,6 +322,14 @@ Up to 10 phones can be signed up for push notifications on one account. Signing 
 
 - **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
 - **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
+- Not configurable.
+
+### Tasks on the iPhone lock screen
+
+Up to 20 tasks at once can follow their chat on an account's iPhone lock screens. A task's step changes reach the lock screen at most once every 5 seconds; its last state always arrives.
+
+- **Counted per:** account. A task leaves the count when it ends, when its chat is deleted, when the phone that started it signs out, or 12 hours after the phone last checked in for it. A task waiting on you keeps its place until one of those happens.
+- **What you see:** a task past the limit stays in the app only, and the phone's request is refused with `400` and "Live activity limit of 20 per user reached".
 - Not configurable.
 
 ## Signing in and account emails

@@ -662,7 +662,10 @@ test("a key added from the run form is the one the run uses", async () => {
     await screen.findByPlaceholderText("My Firecrawl key"),
     "New key",
   );
-  await userEvent.type(screen.getByPlaceholderText("sk-..."), "fc-123");
+  await userEvent.type(
+    screen.getByPlaceholderText("Paste your API key"),
+    "fc-123",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 
   // The only key shows as a row rather than a picker
@@ -1144,6 +1147,26 @@ test("an LLM step whose model comes from a link, saved on Anthropic's platform k
   );
 });
 
+test("switching provider clears the step key and blocks a run until a matching key is picked", async () => {
+  mockLLMWorkflow({ savedCredentials: [OPENAI_PLATFORM_KEY, USER_OPENAI_KEY] });
+  renderAgentPage();
+  await openRunForm();
+  await screen.findByRole("combobox", { name: LLM_PICKER });
+  await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: /^(Add API key|Connect Anthropic)$/i,
+    }),
+  ).toBeDefined();
+  expect(screen.queryByRole("combobox", { name: LLM_PICKER })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Start Task" }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
 // No platform key for any LLM provider, and none of the user's own
 test.each([
   { case: "a provider of the user's", systemProviders: [] },
@@ -1164,7 +1187,17 @@ test.each([
       name: "Settings → Integrations",
     });
     expect(link.getAttribute("href")).toBe("/settings/integrations");
-    expect(screen.getByText(/Openai or Anthropic/)).toBeDefined();
+    expect(screen.getByText(/OpenAI or Anthropic/)).toBeDefined();
+    const provider = screen.getByRole("combobox", { name: "Provider" });
+    await userEvent.click(provider);
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Anthropic" }),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: /^(Add API key|Connect Anthropic)$/i,
+      }),
+    ).toBeDefined();
     expect(
       screen
         .getByRole("button", { name: "Start Task" })
@@ -1529,4 +1562,32 @@ test("a task from such a template, for a user with two Exa keys, waits for their
   expect(keyIn(executeBodies[0].credentials_inputs, EXA_FIELD)).toBe(
     OTHER_EXA_KEY.id,
   );
+});
+
+test("the provider choice survives closing System credentials", async () => {
+  mockLLMWorkflow({
+    stepCredentials: savedOnStep(OPENAI_PLATFORM_KEY),
+    savedCredentials: [OPENAI_PLATFORM_KEY],
+  });
+  renderAgentPage();
+  await openRunForm();
+  await userEvent.click(
+    await screen.findByRole("button", { name: SYSTEM_SECTION }),
+  );
+  await userEvent.click(
+    await screen.findByRole("combobox", { name: "Provider" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: SYSTEM_SECTION }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: SYSTEM_SECTION })).toBeNull(),
+  );
+  expect(
+    (await screen.findByRole("combobox", { name: "Provider" })).textContent,
+  ).toContain("Anthropic");
+  expect(
+    screen.getByRole("button", { name: "Start Task" }).hasAttribute("disabled"),
+  ).toBe(true);
 });

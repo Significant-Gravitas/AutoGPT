@@ -103,7 +103,12 @@ jest.mock("@/features/push/usePushPrimer", () => ({
   usePushPrimer: () => ({ isVisible: false, offer: jest.fn(), close: jest.fn() }),
 }));
 jest.mock("@/lib/session", () => ({
-  queryClient: { invalidateQueries: jest.fn(), setQueryData: jest.fn() },
+  queryClient: {
+    invalidateQueries: jest.fn(),
+    setQueryData: jest.fn(),
+    getQueryData: jest.fn(),
+    getQueryState: jest.fn(),
+  },
   sessionGeneration: () => 1,
   isSessionGone: () => false,
   signOut: jest.fn(),

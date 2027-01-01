@@ -28,7 +28,7 @@ This server acts on your AutoGPT account. To let an assistant **read these docs*
 
 ## Connect a client
 
-Create an API key for the assistant first. For a coding assistant that should be able to do everything, tick **Identity, Read Library, Write Library, Read Graph, Write Graph, Read Block, Run Agent, Read Run, Read Files, Write Files, Read Schedule, Write Schedule**. Then set `AUTOGPT_API_URL` and `AUTOGPT_API_KEY` in the environment the client starts from.
+Create an API key for the assistant first. For a coding assistant that should be able to do everything, tick **Identity, Read Library, Write Library, Read Graph, Write Graph, Read Block, Run Agent, Read Run, Share Run, Read Files, Write Files, Read Schedule, Write Schedule, Read Credits**. Then set `AUTOGPT_API_URL` and `AUTOGPT_API_KEY` in the environment the client starts from.
 
 On AutoGPT Cloud, an example that builds the address from `$AUTOGPT_API_URL` reaches the server at its earlier address, which still works. You can write `https://mcp.agpt.co/mcp` in its place.
 
@@ -201,7 +201,9 @@ A client that registers itself has no secret and must use PKCE. It can send the 
 A client that does neither needs the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). Register the application with:
 
 * the redirect URI the client listens on. Claude Code uses `http://localhost:<port>/callback`, with the port you give it as `--callback-port`.
-* every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
+* every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Share Run, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
+
+When an update gives the tools a new permission, as Share Run came with `share_run` and `unshare_run`, an application registered before it can't sign in until an admin allows it that permission under Admin › OAuth Apps. A client that registered itself with every permission the tools needed until then is updated with the release; one that registered with fewer keeps them, and registers again to get the new permission. A client that uses a metadata document is updated with the release too, or at the latest when its document is next fetched, within a day.
 
 To use one with Claude Code:
 
@@ -220,6 +222,7 @@ It asks for the client secret. Then run `/mcp` in Claude Code and pick the serve
 | `find_library_agent` | Search your library, or look an agent up by ID. | Read Library |
 | `run_agent` | Run or schedule a library agent, after checking its inputs and credentials. | Run Agent |
 | `view_agent_output` | Read the outputs of an agent's runs. | Read Run |
+| `share_run`, `unshare_run` | Share a run on a public page, or stop sharing it. `share_run` returns `{"type": "run_share", "shared": true, "share_url": "..."}`: anyone with that link sees the workflow's name and description, the run's status and start time, and its outputs and output files, without signing in. Sharing a run again gives it a new link, and the old one stops working. After `unshare_run`, the link answers not found. Like the REST API's `POST` and `DELETE /runs/{run_id}/share`, both take the run's ID as `run_id`, the `execution_id` that `run_agent` returns, and need Read Run as well as Share Run. | Read Run, Share Run |
 | `get_agent_building_guide` | Return the guide the agent-building tools follow. | none |
 | `create_agent` | Validate, fix and save a new agent from graph JSON. | Write Graph, Write Library, Read Library |
 | `edit_agent` | Validate, fix and save a new version of an agent. Its webhook triggers move onto it only if the credential also has Run Agent. | Write Graph, Write Library |

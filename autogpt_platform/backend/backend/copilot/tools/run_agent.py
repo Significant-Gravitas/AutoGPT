@@ -16,19 +16,21 @@ from backend.api.features.library.model import (
 from backend.copilot.config import ChatConfig
 from backend.copilot.constants import MAX_TOOL_WAIT_SECONDS
 from backend.copilot.context import get_current_permissions, is_unattended_turn
-from backend.copilot.gate.subject import (
-    NO_OP,
-    Subject,
-    graph_cost_credits,
-    workflow_subject,
+from backend.copilot.gate.outward_steps import Run, run_subject
+from backend.copilot.gate.subject import NO_OP, Subject, graph_cost_credits
+from backend.copilot.gate.unwatched import (
+    why_workflow_not_now,
+    why_workflow_not_unwatched,
 )
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_graph_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.db_accessors import (
     execution_db,
     graph_db,
@@ -47,11 +49,13 @@ from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH
 from backend.data.tenancy import ResourceAccess
 from backend.executor import utils as execution_utils
 from backend.executor.utils import is_credential_validation_error_message
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import (
     BlockDisabledError,
     DatabaseError,
     ExpertNotFoundError,
+    ExpertRunPausedError,
     GraphValidationError,
     InvalidInputError,
     MissingConfigError,
@@ -81,6 +85,7 @@ from .expert_scope import (
     provider_slug,
     require_installed_workflow,
     resolve_credential_scope,
+    session_workflow_scope,
     ungranted_credential_hint,
 )
 from .external_scope import in_tenant
@@ -233,8 +238,9 @@ class RunAgentTool(BaseTool):
             params = RunAgentInput(**args)
         except ValidationError:
             return NO_OP
-        if params.dry_run or session.dry_run:
+        if params.dry_run or session.dry_run or _not_for_team_experts(params):
             return NO_OP
+        preset = None
         try:
             if params.preset_id:
                 preset, graph = await _preset_graph(user_id, session, params.preset_id)
@@ -257,11 +263,16 @@ class RunAgentTool(BaseTool):
             return NO_OP
         if not params.preset_id and _asks_for_inputs(graph, params):
             return NO_OP  # the run answers with the inputs it needs
-        return workflow_subject(
-            graph,
+        run = Run(
+            user_id=user_id,
+            chat_began=session.started_at,
             schedules=bool(params.schedule_name or params.cron),
-            saves_preset=params.save_as_preset,
+            cron=params.cron,
+            timezone=params.timezone,
+            preset_name=preset.name if preset else "",
+            preset_inputs=preset.inputs if preset else None,
         )
+        return run_subject(graph, run, saves_preset=params.save_as_preset)
 
     @property
     def allow_external_use(self):
@@ -409,6 +420,17 @@ class RunAgentTool(BaseTool):
         if session.dry_run:
             params.dry_run = True
         session_id = session.session_id
+        if params.dry_run and is_unwatched_run(session):
+            return _not_in_a_run(_NO_TRIAL, session_id)
+        if _not_for_team_experts(params):
+            return ErrorResponse(
+                message=(
+                    "An expert a team owns can run a workflow now, but can't "
+                    "schedule one, or use or save a preset. Say so plainly."
+                ),
+                error="not_for_team_experts",
+                session_id=session_id,
+            )
 
         # Running a saved preset is a distinct path (uses the preset's stored
         # graph + inputs + credentials). Handle it before agent-identifier
@@ -538,6 +560,13 @@ class RunAgentTool(BaseTool):
                     graph_version=graph.version,
                 ).from_outside()
 
+            if is_unwatched_run(session):
+                asks = library_agent is None or (
+                    library_agent.settings.human_in_the_loop_safe_mode
+                )
+                if why := why_workflow_not_unwatched(graph, params.inputs, asks=asks):
+                    return _not_in_a_run(why, session_id)
+
             # Before the credential and input prompts: no setup card for a
             # run that the ceiling refuses anyway.
             if refusal := _provider_refusal(graph, session_id):
@@ -553,6 +582,13 @@ class RunAgentTool(BaseTool):
             )
             if prereq_error:
                 return prereq_error
+
+            if is_unwatched_run(session) and (
+                why := await why_workflow_not_now(
+                    graph, params.inputs, graph_credentials
+                )
+            ):
+                return _not_in_a_run(why, session_id)
 
             # Step 3: Execute or Schedule
             if is_schedule:
@@ -609,6 +645,11 @@ class RunAgentTool(BaseTool):
                 message="This expert is no longer available. Please start a new chat.",
                 error="expert_not_found",
                 session_id=session_id,
+            ).from_outside()
+        except ExpertRunPausedError as e:
+            # Paused, or a limit is used up: the words say which, and what helps.
+            return ErrorResponse(
+                message=str(e), error="expert_paused", session_id=session_id
             ).from_outside()
         except NotFoundError as e:
             return ErrorResponse(
@@ -1680,6 +1721,18 @@ def _unexpected_error(error: Exception, session: ChatSession) -> ErrorResponse:
     ).from_outside(str(error))
 
 
+_NO_TRIAL = (
+    "A routine's run doesn't try workflows out. Run it without dry_run, or say in your "
+    "result what it would have needed."
+)
+
+
+def _not_in_a_run(why: str, session_id: str) -> ErrorResponse:
+    return ErrorResponse(
+        message=why, error=NOT_IN_A_ROUTINES_RUN, session_id=session_id
+    )
+
+
 def _provider_refusal(graph: GraphModel, session_id: str) -> ErrorResponse | None:
     """Refuse an agent whose blocks act with a provider's credentials the run
     may not use: the run's ceiling on connected accounts covers what it
@@ -1703,10 +1756,30 @@ def _provider_refusal(graph: GraphModel, session_id: str) -> ErrorResponse | Non
 async def _agent_graph(
     user_id: str, session: ChatSession, params: RunAgentInput
 ) -> tuple[GraphModel | None, LibraryAgent | None]:
-    """The workflow the call names, as the org the run belongs to sees it.
+    """The workflow the call names, as the org the run belongs to sees it. For a
+    team's expert it is the entry its team gave it, so at that entry's version:
+    the call may name the listing, or the member's own entry for another one.
 
     Raises InAnotherOrganizationError for one in another of the user's orgs.
     """
+    graph, library_agent = await _named_graph(user_id, session, params)
+    if graph is None or acting_team_expert() is None:
+        return graph, library_agent
+    scope = await session_workflow_scope(user_id, session)
+    given = scope.entry_of_graph.get(graph.id) if scope else None
+    if scope is None or given is None:
+        return graph, library_agent
+    if library_agent and library_agent.id in scope.library_agent_ids:
+        return graph, library_agent
+    # Again, by the entry it was given: that one says which version it runs.
+    return await _named_graph(
+        user_id, session, params.model_copy(update={"library_agent_id": given})
+    )
+
+
+async def _named_graph(
+    user_id: str, session: ChatSession, params: RunAgentInput
+) -> tuple[GraphModel | None, LibraryAgent | None]:
     org_id, _ = await chat_tenancy(user_id, session)
     if params.library_agent_id:
         try:
@@ -1830,6 +1903,14 @@ def _call_key(
         session.session_id,
         session.organization_id,
         session.team_id,
+    )
+
+
+def _not_for_team_experts(params: RunAgentInput) -> bool:
+    """Whether a team's expert asks for more than a run now, which `_execute`
+    refuses."""
+    return acting_team_expert() is not None and bool(
+        params.schedule_name or params.cron or params.preset_id or params.save_as_preset
     )
 
 

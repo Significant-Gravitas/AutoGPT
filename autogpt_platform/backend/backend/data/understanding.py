@@ -397,8 +397,12 @@ async def clear_business_understanding(user_id: str) -> bool:
     return deleted > 0
 
 
-def format_understanding_for_prompt(understanding: BusinessUnderstanding) -> str:
-    """Format business understanding as text for system prompt injection."""
+def format_understanding_for_prompt(
+    understanding: BusinessUnderstanding, *, include_company: bool = True
+) -> str:
+    """Format business understanding as text for system prompt injection.
+    Without *include_company*, the company's name, industry and size are left
+    out: the organization the chat is in says those itself."""
     if not understanding:
         return ""
     sections = []
@@ -414,11 +418,11 @@ def format_understanding_for_prompt(understanding: BusinessUnderstanding) -> str
 
     # Business section
     business_info = []
-    if understanding.business_name:
+    if include_company and understanding.business_name:
         business_info.append(f"Company: {understanding.business_name}")
-    if understanding.industry:
+    if include_company and understanding.industry:
         business_info.append(f"Industry: {understanding.industry}")
-    if understanding.business_size:
+    if include_company and understanding.business_size:
         business_info.append(f"Size: {understanding.business_size}")
     if understanding.user_role:
         business_info.append(f"Role Context: {understanding.user_role}")

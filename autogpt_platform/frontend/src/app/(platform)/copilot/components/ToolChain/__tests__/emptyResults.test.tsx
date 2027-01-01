@@ -3,7 +3,8 @@ import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MessagePart } from "../../ChatMessagesContainer/helpers";
 import { ChainRowView } from "../ChainRowView";
-import { toChainRow, type ChainRow } from "../helpers";
+import { type ChainRow } from "../helpers";
+import { toChainRow } from "./withTeamLabels";
 import { isEmptyResult } from "../resultHelpers";
 import { ToolResult } from "../ToolResult";
 

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import prisma.models
@@ -5,7 +6,7 @@ import pytest
 from prisma.enums import ReviewStatus
 
 from backend.api.features.experts import spend_approval as sa
-from backend.data.expert_spend import window_start
+from backend.data.expert_spend import WindowSpend, window_start
 from backend.util.settings import Config
 
 NEEDED = sa.SpendApprovalNeeded(
@@ -48,6 +49,40 @@ def _arm(
         return_value=MagicMock(find_first=AsyncMock(return_value=expert)),
     )
     return get_spend, reviews
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "shown, kept, approved, needed",
+    [
+        (100, 100, False, True),
+        # It goes by the spend its page shows, whatever was spent since.
+        (100, 99, False, True),
+        (99, 100, False, False),
+        (0, None, False, False),
+        (100, 100, True, False),
+    ],
+)
+async def test_an_experts_page_says_what_home_says(
+    mocker, shown, kept, approved, needed
+) -> None:
+    """For one and for all it is one rule, of the window that the moment falls in."""
+    _arm(mocker, spent=0)
+    moment = datetime(2026, 12, 6, 23, 59, tzinfo=UTC)
+    read = mocker.patch.object(
+        sa,
+        "read_spends",
+        AsyncMock(return_value={"e-1": WindowSpend(spent=kept, approved=approved)}),
+    )
+    expert = MagicMock(id="e-1", ownerType="TEAM", spendApprovalThreshold=100)
+
+    said = await sa.approval_needed_by_team(expert, moment, spent=shown)
+
+    assert said == ((shown, 100) if needed else None)
+    read.assert_awaited_once_with(["e-1"], "week", moment)
+    if shown == kept:
+        home = await sa.approvals_needed_by_teams([expert], moment)
+        assert home.get("e-1") == said
 
 
 @pytest.mark.asyncio

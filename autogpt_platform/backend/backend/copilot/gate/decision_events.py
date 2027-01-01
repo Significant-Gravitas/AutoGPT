@@ -23,6 +23,8 @@ from backend.util.posthog_events import PostHogEvent
 from .action_shadow import RUBRIC_VERSION, ModeVerdict, subject_kind
 from .chat_rules import ChatRule
 from .classifier import Judgement
+from .code_summary import VERSION as PLAIN_WORDS_VERSION
+from .code_summary import Summary
 from .policy import POLICY_VERSION, AutopilotMode, Effect
 from .review import GATE_NODE_PREFIX, GateReviewPayload
 from .shadow_arms import arm_version
@@ -47,9 +49,11 @@ def record_decision(
     ruled: ModeVerdict,
     judgement: Judgement | None,
     started: float,
+    summary: Summary | None = None,
 ) -> None:
     """One call that the gate ruled on: by the person's rule, the mode, or a judge.
-    ``started``: when it reached the gate, by the monotonic clock."""
+    ``started``: when it reached the gate, by the monotonic clock. ``summary``: what its
+    card says of the code it runs."""
     try:
         posthog_client.capture(
             user_id,
@@ -71,6 +75,7 @@ def record_decision(
                 "decided_by": ruled.decided_by,
                 "reason_code": ruled.reason_code,
                 "gate_ms": round((time.monotonic() - started) * 1000),
+                **_plain_words(summary),
             },
             source=SOURCE,
         )
@@ -114,6 +119,19 @@ def record_answer(
         logger.warning(f"Could not record the answer to {node_exec_id}", exc_info=True)
 
 
+def _plain_words(summary: Summary | None) -> dict[str, Any]:
+    """Whether the card had them, never the words."""
+    if summary is None:
+        return {}
+    return {
+        "plain_words": summary.missing or "said",
+        "plain_words_version": PLAIN_WORDS_VERSION,
+        "plain_words_ms": summary.ms,
+        "plain_words_second_look": summary.second_look,
+        "code_chars": summary.code_chars,
+    }
+
+
 def _asked(payload: GateReviewPayload) -> dict[str, Any]:
     """What the card was about."""
     return {
@@ -124,6 +142,8 @@ def _asked(payload: GateReviewPayload) -> dict[str, Any]:
         "reason_code": payload.reason_code,
         "mode": payload.mode,
         "effect": payload.subject.effect,
+        "plain_words": payload.plain_words_missing
+        or ("said" if payload.plain_words else None),
     }
 
 

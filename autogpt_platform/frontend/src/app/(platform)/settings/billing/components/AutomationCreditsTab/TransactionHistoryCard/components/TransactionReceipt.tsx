@@ -10,6 +10,10 @@ type Props = {
   receiptID: string;
   loadedTransactions: Transaction[];
   onSelectRelated: (executionID: string) => void;
+  // What the list it opens from calls the charge, and a workflow whose name
+  // the server leaves out.
+  name?: string;
+  unnamedWorkflow?: string;
 };
 
 export function TransactionReceipt({
@@ -17,6 +21,8 @@ export function TransactionReceipt({
   receiptID,
   loadedTransactions,
   onSelectRelated,
+  name = activityName(transaction),
+  unnamedWorkflow = "Workflow unavailable",
 }: Props) {
   const hasRelations =
     !!transaction.parent_execution_id ||
@@ -32,13 +38,13 @@ export function TransactionReceipt({
   return (
     <section
       id={receiptID}
-      aria-label={`${activityName(transaction)} credit receipt`}
+      aria-label={`${name} credit receipt`}
       className="mx-2 mb-3 rounded-medium border border-separator bg-surface-muted p-3 sm:mx-4 sm:p-5"
     >
       <Text variant="body" weight="medium" as="h3">
         {heading}
       </Text>
-      <ReceiptBreakdown transaction={transaction} />
+      <ReceiptBreakdown transaction={transaction} name={name} />
       {note && (
         <Text variant="small" tone="secondary" className="mt-3">
           {note}
@@ -48,6 +54,7 @@ export function TransactionReceipt({
         transaction={transaction}
         loadedTransactions={loadedTransactions}
         onSelectRelated={onSelectRelated}
+        unnamedWorkflow={unnamedWorkflow}
       />
       <ReceiptMetadata transaction={transaction} />
       <ReceiptEntries transaction={transaction} />

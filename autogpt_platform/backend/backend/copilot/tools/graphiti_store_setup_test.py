@@ -12,6 +12,7 @@ from backend.copilot.graphiti import health
 from backend.copilot.graphiti.health import (
     USER_KEY_REJECTED,
     USER_MODEL_NOT_ALLOWED,
+    USER_MODEL_NOT_FOUND,
     USER_NO_CREDIT,
     USER_NOT_SET_UP,
     ProbeResult,
@@ -107,11 +108,16 @@ async def test_store_with_a_rejected_extraction_key_says_so_and_queues_nothing()
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
 @pytest.mark.parametrize(
-    ("code", "says"), [(402, USER_NO_CREDIT), (403, USER_MODEL_NOT_ALLOWED)]
+    ("code", "says"),
+    [
+        (402, USER_NO_CREDIT),
+        (403, USER_MODEL_NOT_ALLOWED),
+        (404, USER_MODEL_NOT_FOUND),
+    ],
 )
 async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, says):
     mock_enqueue = AsyncMock(return_value=True)
-    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    refused = ProbeResult("refused", "for the admin", 0.0, lasting_refusal=code)
     with (
         patch(
             f"backend.copilot.tools.graphiti_store.{probe}",
@@ -128,10 +134,9 @@ async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
-@pytest.mark.parametrize("code", [429, 500, 503])
-async def test_store_still_queues_on_a_refusal_that_may_pass(probe, code):
+async def test_store_still_queues_on_a_refusal_that_may_pass(probe):
     mock_enqueue = AsyncMock(return_value=True)
-    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    refused = ProbeResult("refused", "for the admin", 0.0)
     with (
         patch(
             f"backend.copilot.tools.graphiti_store.{probe}",
@@ -303,3 +308,51 @@ async def test_a_slow_check_that_ends_rejected_stops_the_next_save():
     assert second.message == USER_KEY_REJECTED
     mock_enqueue.assert_awaited_once()
     assert asked == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        ({"type": "insufficient_quota", "code": "insufficient_quota"}, True),
+        ({"type": "insufficient_quota", "code": "credit_balance_exhausted"}, True),
+        ({"type": "requests", "code": "rate_limit_exceeded"}, False),
+    ],
+)
+async def test_a_429_stops_a_save_only_when_the_account_is_empty(error, refused):
+    """OpenAI's own answers, through the real check."""
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": "m", **error}})
+
+    client = openai.AsyncOpenAI(
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+    config = MagicMock(embedder_model="text-embedding-3-small")
+    config.resolve_embedder_api_key.return_value = "k"
+    mock_enqueue = AsyncMock(return_value=True)
+    health.reset_for_tests()
+    try:
+        with (
+            patch.object(health, "graphiti_config", config),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+            patch(
+                "backend.copilot.tools.graphiti_store.probe_embedder",
+                health.probe_embedder,
+            ),
+            patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 10),
+            patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+        ):
+            result = await _store()
+    finally:
+        health.reset_for_tests()
+
+    if refused:
+        assert isinstance(result, ErrorResponse)
+        assert result.message == USER_NO_CREDIT
+        mock_enqueue.assert_not_awaited()
+    else:
+        assert isinstance(result, MemoryStoreResponse)
+        mock_enqueue.assert_awaited_once()

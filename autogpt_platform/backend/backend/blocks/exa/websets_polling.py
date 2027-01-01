@@ -408,7 +408,8 @@ class ExaWaitForEnrichmentBlock(Block):
             while time.time() - start_time < input_data.timeout:
                 # Get current enrichment status using SDK
                 enrichment = await aexa.websets.enrichments.get(
-                    webset_id=input_data.webset_id, id=input_data.enrichment_id
+                    webset_id=segment(input_data.webset_id),
+                    id=segment(input_data.enrichment_id),
                 )
                 merge_exa_cost(self, enrichment)
 
@@ -458,7 +459,8 @@ class ExaWaitForEnrichmentBlock(Block):
 
             # Get last known status
             enrichment = await aexa.websets.enrichments.get(
-                webset_id=input_data.webset_id, id=input_data.enrichment_id
+                webset_id=segment(input_data.webset_id),
+                id=segment(input_data.enrichment_id),
             )
             merge_exa_cost(self, enrichment)
             final_status = (
@@ -485,7 +487,7 @@ class ExaWaitForEnrichmentBlock(Block):
     ) -> tuple[list[SampleEnrichmentModel], int]:
         """Get sample enriched data and count."""
         # Get a few items to see enrichment results using SDK
-        response = await aexa.websets.items.list(webset_id=webset_id, limit=5)
+        response = await aexa.websets.items.list(webset_id=segment(webset_id), limit=5)
         merge_exa_cost(self, response)
 
         sample_data: list[SampleEnrichmentModel] = []

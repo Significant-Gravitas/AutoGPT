@@ -167,6 +167,7 @@ def store():
         # tests are in account_erasure/org_segment_db_test.py.
         patch.multiple(
             member_removal,
+            assert_somebody_takes_over=AsyncMock(),
             stop_member_work_in_org=AsyncMock(),
             stop_member_runs=AsyncMock(),
             hand_over_in_org=AsyncMock(),

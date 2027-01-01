@@ -29,7 +29,8 @@ from backend.copilot.tools.test.mcp_tool_search_test_support import (
 from ._test_data import make_session
 from .base import _LARGE_OUTPUT_THRESHOLD
 from .describe_capability import DescribeCapabilityTool
-from .mcp_discovery import ONE_TOOL_SCHEMA_MAX_CHARS, MCPToolLookup, discovery_response
+from .mcp_discovery import MCPToolLookup, discovery_response
+from .mcp_one_tool import ONE_TOOL_SCHEMA_MAX_CHARS
 from .models import MCPToolOutputResponse, MCPToolsDiscoveredResponse, ToolResponseBase
 from .run_capability import RunCapabilityTool
 

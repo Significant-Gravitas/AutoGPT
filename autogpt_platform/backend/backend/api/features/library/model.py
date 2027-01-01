@@ -236,15 +236,27 @@ class MarketplaceListing(pydantic.BaseModel):
     creator: MarketplaceListingCreator
 
 
+def library_display_name(stored_name: str | None, graph_name: str | None) -> str:
+    """Return a Library entry's display name.
+
+    A stored name wins, even when it is intentionally empty. Only a missing
+    snapshot falls back to the graph's name.
+    """
+    if stored_name is not None:
+        return stored_name
+    return graph_name or ""
+
+
 class LibraryAgentRef(pydantic.BaseModel):
     """Just enough of a library agent to label and deep-link a run.
 
-    Deliberately cheap: no relation includes, no schedule info, unlike
-    :class:`LibraryAgent`. Used where a caller only needs to turn a set of
-    graph ids into display names and links.
+    Includes only the linked graph (for its name). No schedules or nodes,
+    unlike :class:`LibraryAgent`. Used where a caller only needs to turn a set
+    of graph ids into display names and links.
     """
 
-    id: str
+    # None for a teammate's own, which only they may open: it names the workflow.
+    id: str | None
     graph_id: str
     name: str
     organization_id: str | None = None
@@ -357,6 +369,13 @@ class LibraryAgent(pydantic.BaseModel):
         default=None,
         description="Whether the reader may delete it; null where it wasn't checked",
     )
+    can_update: bool | None = pydantic.Field(
+        default=None,
+        description="Whether the reader may move an entry that a team or the "
+        "organization keeps to another version and change its settings, for everyone "
+        "there. Set when it is read by its id, by its workflow's or in a batch; null "
+        "for a person's own entry, in the library's lists and where it wasn't checked",
+    )
 
     is_hidden: bool = False
 
@@ -390,6 +409,7 @@ class LibraryAgent(pydantic.BaseModel):
         store_listing_version_id: Optional[str] = None,
         graph: Optional[GraphModel] = None,
         can_delete: Optional[bool] = None,
+        can_update: Optional[bool] = None,
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
@@ -547,7 +567,7 @@ class LibraryAgent(pydantic.BaseModel):
             # time; fall back to the graph's own values for user-created agents
             # (which have no snapshot). `is not None` so an intentionally empty
             # published value is preserved rather than replaced by the graph's.
-            name=agent.name if agent.name is not None else graph.name,
+            name=library_display_name(agent.name, graph.name),
             description=(
                 agent.description
                 if agent.description is not None
@@ -577,6 +597,7 @@ class LibraryAgent(pydantic.BaseModel):
             team_id=agent.teamId,
             owner_type=agent.ownerType,
             can_delete=can_delete,
+            can_update=can_update,
             recommended_schedule_cron=agent.AgentGraph.recommendedScheduleCron,
             is_scheduled=next_scheduled_run is not None,
             next_scheduled_run=next_scheduled_run,

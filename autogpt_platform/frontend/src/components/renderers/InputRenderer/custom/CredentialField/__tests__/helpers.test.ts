@@ -166,6 +166,8 @@ describe("conditional credential requirements", () => {
 describe("toDisplayName", () => {
   it("keeps a brand's own spelling and title-cases the rest", () => {
     expect(toDisplayName("sam_gov")).toBe("SAM.gov");
+    expect(toDisplayName("callrail")).toBe("CallRail");
+    expect(toDisplayName("shipstation")).toBe("ShipStation");
     expect(toDisplayName("google_maps")).toBe("Google Maps");
   });
 });

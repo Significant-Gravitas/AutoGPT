@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { LiveOnly } from "@/providers/known-pictures/known-pictures";
 import { OutputMedia } from "../components/OutputMedia";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -121,6 +122,14 @@ function MarkdownImage({
 }
 
 function renderVideoEmbed(url: string): React.ReactNode {
+  return (
+    <LiveOnly instead={renderPlainLink(getYouTubeWatchUrl(url) ?? url)}>
+      {renderPlayer(url)}
+    </LiveOnly>
+  );
+}
+
+function renderPlayer(url: string): React.ReactNode {
   if (getYouTubeVideoId(url)) {
     return (
       <div className="my-4">

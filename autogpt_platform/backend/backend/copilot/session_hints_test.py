@@ -173,22 +173,30 @@ async def test_a_download_keeps_cached_hints_only_when_asked(
     ids=["memory", "memory-tag-cut-short", "skills", "skills-tag-only"],
 )
 def test_hints_a_user_left_open_are_read_in_linear_time(opened) -> None:
-    """Four times the text may take about four times as long, on any machine;
-    a scrub that searches the rest again at every tag takes sixteen."""
+    """One long text may take about as long as the same text in 64 pieces; a
+    scrub that searches the rest again at every tag takes many times as long.
 
-    def seconds(length: int) -> float:
-        text = opened * (length // len(opened))
+    Other work on the same CPU core can double a thread's CPU time. So the two
+    readings cost the same, and each one in pieces comes between two whole."""
+    pieces = 64
+    piece = opened * (4 * _MESSAGE_LIMIT // pieces // len(opened))
+
+    def seconds(text: str, times: int) -> float:
         line = json.dumps(
             {"type": "user", "message": {"role": "user", "content": text}}
         )
-        runs = []
-        for _ in range(5):
-            started = time.thread_time()
+        started = time.thread_time()
+        for _ in range(times):
             assert without_send_hints_in_line(line) == line
-            runs.append(time.thread_time() - started)
-        return min(runs)
+        return time.thread_time() - started
 
-    assert seconds(4 * _MESSAGE_LIMIT) < 8 * seconds(_MESSAGE_LIMIT)
+    whole, in_pieces = [seconds(piece * pieces, 1)], []
+    for _ in range(3):
+        in_pieces.append(seconds(piece, pieces))
+        whole.append(seconds(piece * pieces, 1))
+
+    # Measured under load: up to 2 as it is, 4 or more if it searches again.
+    assert min(whole) < 3 * min(in_pieces)
 
 
 @pytest.mark.asyncio

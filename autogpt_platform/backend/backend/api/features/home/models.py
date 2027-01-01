@@ -25,6 +25,21 @@ class HomeHeadline(BaseModel):
     object: str | None = None
 
 
+class HomeTeamExpertAction(BaseModel):
+    """What someone who manages a team's experts can do about the item right there."""
+
+    action: Literal["resume", "approve_more", "take_over"]
+    organization_id: str
+    team_id: str
+    expert_id: str
+    # The routine to take over.
+    routine_id: str | None = None
+    # It was to run a single time, which has passed: taking it over takes a new one.
+    needs_a_new_time: bool = False
+    # Somebody wanted it paused, so resuming asks first.
+    paused_by_a_person: bool = False
+
+
 class HomeAttentionItem(BaseModel):
     id: str
     kind: Literal["approval", "setup", "paused", "credits", "question"]
@@ -39,6 +54,8 @@ class HomeAttentionItem(BaseModel):
     created_at: datetime | None = None
     preview: str | None = None
     review: PendingHumanReviewModel | None = None
+    # Taken instead of following `primary_action`, where the page can.
+    team_expert: HomeTeamExpertAction | None = None
     primary_action: HomeAction
     secondary_action: HomeAction | None = None
 

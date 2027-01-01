@@ -86,6 +86,7 @@ from backend.data.db_errors import DatabaseConnectionError
 from backend.util import json
 from backend.util.exceptions import DatabaseError, ScopeLocksBusyError
 from backend.util.service import HTTPServerError
+from backend.util.service_e2e_test_support import HANG_SECONDS
 
 from .conftest import build_test_transcript as _build_transcript
 from .service import (
@@ -1626,6 +1627,30 @@ class TestFollowUpWarmContextCallSite:
         assert "Bob leads Atlas" in queries[1]
         assert "Alice works on Atlas" not in queries[1]
 
+    @pytest.mark.asyncio
+    async def test_a_team_experts_changed_workflows_are_in_every_send(self):
+        """The query and its rebuild after an overflow both open with the current
+        list, compared with the chat's first message."""
+        prior = self._big_prior()
+        queries: list[str] = []
+        update = AsyncMock(
+            return_value="<expert_workflows>\nthe current list\n</expert_workflows>\n\n"
+        )
+
+        await self._run(
+            self._session("run the new one", prior=prior),
+            AsyncMock(return_value=None),
+            self._clients(queries, fail_first=True),
+            extra=[
+                *self._compacting(prior),
+                (f"{_SVC}.build_team_workflows_update", dict(new=update)),
+            ],
+        )
+
+        assert [query.count("the current list") for query in queries] == [1, 1]
+        assert update.await_args is not None
+        assert update.await_args.args[2] == prior[0].content
+
     @staticmethod
     def _forget_then_fail(queries: list[str], forgotten: list[bool], failure: str):
         """Client factory recording every query sent: the first attempt runs
@@ -2901,7 +2926,8 @@ class TestStreamChatCompletionRetryIntegration:
             with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
                 async for event in stream:
                     events.append(event)
-            await asyncio.gather(*(asyncio.all_tasks() - running_before))
+            started = asyncio.all_tasks() - running_before
+            await asyncio.wait_for(asyncio.gather(*started), HANG_SECONDS)
             title.assert_awaited_once()
             capture.assert_awaited_once()
 

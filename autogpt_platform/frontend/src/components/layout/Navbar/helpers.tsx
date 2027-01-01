@@ -26,9 +26,20 @@ export type MenuItemGroup = {
   }[];
 };
 
+// Inside an organization its card leads to its settings and billing, so the
+// person's rows are one, and it says whose settings they are.
+const YOUR_SETTINGS: MenuItemGroup["items"] = [
+  {
+    icon: IconType.Settings,
+    text: "Your settings",
+    href: "/settings/profile",
+  },
+];
+
 export function getAccountMenuItems(
   userRole?: string,
   isBillingEnabled = true,
+  isInOrganization = false,
 ): MenuItemGroup[] {
   const footerItems: MenuItemGroup["items"] = [
     {
@@ -60,27 +71,29 @@ export function getAccountMenuItems(
 
   return [
     {
-      items: [
-        {
-          icon: IconType.Edit,
-          text: "Profile",
-          href: "/settings/profile",
-        },
-        {
-          icon: IconType.Settings,
-          text: "Settings",
-          href: "/settings/account",
-        },
-        ...(isBillingEnabled
-          ? [
-              {
-                icon: IconType.Billing,
-                text: "Billing",
-                href: "/settings/billing",
-              },
-            ]
-          : []),
-      ],
+      items: isInOrganization
+        ? YOUR_SETTINGS
+        : [
+            {
+              icon: IconType.Edit,
+              text: "Profile",
+              href: "/settings/profile",
+            },
+            {
+              icon: IconType.Settings,
+              text: "Settings",
+              href: "/settings/account",
+            },
+            ...(isBillingEnabled
+              ? [
+                  {
+                    icon: IconType.Billing,
+                    text: "Billing",
+                    href: "/settings/billing",
+                  },
+                ]
+              : []),
+          ],
     },
     {
       items: footerItems,

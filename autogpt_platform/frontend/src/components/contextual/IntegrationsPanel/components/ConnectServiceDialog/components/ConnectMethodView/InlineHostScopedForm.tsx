@@ -26,6 +26,8 @@ import {
   type HeaderPair,
 } from "@/components/contextual/CredentialsInput/helpers";
 
+import { useConnectLabel } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useInlineConnectForm } from "./useInlineConnectForm";
 
 const hostScopedConnectSchema = z
@@ -66,6 +68,7 @@ export function InlineHostScopedForm({ provider, host, onSuccess }: Props) {
     failureTitle: "Couldn't save host credentials",
     onSuccess,
   });
+  const label = useConnectLabel("Connect", "Connect");
 
   const form = useForm<HostScopedConnectFormValues>({
     resolver: zodResolver(hostScopedConnectSchema),
@@ -185,6 +188,8 @@ export function InlineHostScopedForm({ provider, host, onSuccess }: Props) {
         </Button>
       </div>
 
+      <ConnectOwnerField isSignIn={false} />
+
       <Button
         type="submit"
         variant="primary"
@@ -193,7 +198,7 @@ export function InlineHostScopedForm({ provider, host, onSuccess }: Props) {
         disabled={!canSubmit}
         loading={isPending}
       >
-        {isPending ? "Connecting…" : "Connect"}
+        {isPending ? "Connecting…" : label}
       </Button>
     </Form>
   );

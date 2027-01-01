@@ -67,6 +67,7 @@ import {
   rememberInterviewSession,
 } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
+import { organizationRefusal } from "./organizationRefusal";
 import { refusedLocalStart } from "./refusedLocalStart";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
@@ -116,7 +117,11 @@ function createSessionData(
   // in Settings stopped taking effect: the server skips its own default
   // whenever the client names one. `copilotLlmAuth` is null until the
   // user actually picks, and null means "use whatever the server says".
-  if (copilotLlmAuth !== null) {
+  // A pick of Grok can't follow a chat to the user's computer, where the
+  // picker locks it: the server chooses the connection instead.
+  const cannotFollow =
+    executionTarget?.kind === "local" && resolvedLLMAuth.authProvider === "xai";
+  if (copilotLlmAuth !== null && !cannotFollow) {
     sessionData.llm_auth_provider = resolvedLLMAuth.authProvider;
     if (resolvedLLMAuth.authProvider !== "platform") {
       sessionData.llm_credential_id = resolvedLLMAuth.credentialId;
@@ -163,6 +168,11 @@ export function useChatSession({
   adoptLatestExpertThread = true,
 }: UseChatSessionOptions = {}) {
   const [sessionId, setSessionId] = useQueryState("sessionId", parseAsString);
+  const chatBegunHere = useCopilotUIStore((state) => state.chatBegunHere);
+  const setChatBegunHere = useCopilotUIStore((state) => state.setChatBegunHere);
+  const setChatThatIsNoRun = useCopilotUIStore(
+    (state) => state.setChatThatIsNoRun,
+  );
   const [{ organizationId, teamId }] = useQueryStates({
     organizationId: parseAsString,
     teamId: parseAsString,
@@ -521,6 +531,7 @@ export function useChatSession({
         .getState()
         .bindPendingFirstSendToSession(newSessionId);
       useAutopilotModeStore.getState().bindNewChatToSession(newSessionId);
+      setChatBegunHere(newSessionId);
       setSessionId(newSessionId);
       // Taken on every new chat, so a source never outlives its send.
       const source = takeExpertThreadSource();
@@ -535,6 +546,7 @@ export function useChatSession({
         const { title, message, target } = await refusedLocalStart(
           error,
           executionTarget,
+          createRequestInit,
         );
         // Unless they chose something else meanwhile.
         const { newChatExecutionTarget } = useCopilotUIStore.getState();
@@ -545,6 +557,40 @@ export function useChatSession({
         }
         toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
+      }
+      if (
+        error instanceof ApiError &&
+        error.response?.detail === "xai_local_pc_unsupported"
+      ) {
+        const message =
+          "Grok can't run on your computer. Pick another connection, or start a Cloud chat.";
+        toast({
+          variant: "destructive",
+          title: "Grok can't run this chat",
+          description: message,
+        });
+        throw new ReportedSendError(message);
+      }
+      const refusal = organizationRefusal(error);
+      if (refusal) {
+        // What couldn't be checked says nothing against the choice, so it
+        // stands for the next try. One that is off is dropped, unless they
+        // chose something else meanwhile.
+        const { newChatExecutionTarget } = useCopilotUIStore.getState();
+        if (refusal.isOff && newChatExecutionTarget === executionTarget) {
+          setNewChatExecutionTarget({ kind: "cloud" });
+          setExecutionTargetError(refusal.message);
+        }
+        toast({
+          variant: "destructive",
+          title: refusal.isOff
+            ? "This chat can't run on your computer"
+            : "Couldn't check your organization's settings",
+          description: refusal.isOff
+            ? `${refusal.message} Send your message again to run it in the cloud.`
+            : refusal.message,
+        });
+        throw new ReportedSendError(refusal.message);
       }
       // The caller owns the one toast for this failure (see
       // toastSendFailure); toasting here as well stacked two contradictory
@@ -603,9 +649,11 @@ export function useChatSession({
     | "platform"
     | "codex"
     | "microsoft_365_copilot"
+    | "xai"
     | null = sessionId
     ? storedLlmAuthProvider === "codex" ||
-      storedLlmAuthProvider === "microsoft_365_copilot"
+      storedLlmAuthProvider === "microsoft_365_copilot" ||
+      storedLlmAuthProvider === "xai"
       ? storedLlmAuthProvider
       : "platform"
     : null;
@@ -617,8 +665,12 @@ export function useChatSession({
   // new chat the one it will start on (null until that is known).
   const chatLlmAuthProvider = sessionId
     ? sessionLlmAuthProvider
-    : (resolveCopilotLLMAuthSelection(chatTransports, copilotLlmAuth)
-        ?.authProvider ?? null);
+    : (resolveCopilotLLMAuthSelection(
+        executionTarget?.kind === "local"
+          ? chatTransports?.filter((t) => t.auth_provider !== "xai")
+          : chatTransports,
+        copilotLlmAuth,
+      )?.authProvider ?? null);
 
   // The expert this session actually belongs to, straight off the session
   // response rather than the URL — the ?expertId= param only describes what
@@ -688,6 +740,18 @@ export function useChatSession({
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
       : null;
 
+  // A run of a team expert's routine: nobody writes in it.
+  const isRoutineRun =
+    sessionQuery.data?.status === 200 &&
+    !!sessionQuery.data.data.metadata?.team_routine_run;
+  // One whose session isn't read yet can be one too, but for a chat begun here.
+  const isUnread = !!sessionId && sessionQuery.data?.status !== 200;
+  const mayBeRoutineRun =
+    isRoutineRun || (isUnread && sessionId !== chatBegunHere);
+  useEffect(() => {
+    setChatThatIsNoRun(mayBeRoutineRun ? null : sessionId);
+  }, [sessionId, mayBeRoutineRun, setChatThatIsNoRun]);
+
   // Several people talk in a multiplayer chat.
   const sessionIsMultiplayer =
     sessionQuery.data?.status === 200
@@ -739,6 +803,8 @@ export function useChatSession({
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
   };
 }
 

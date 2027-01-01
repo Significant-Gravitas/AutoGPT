@@ -1,7 +1,9 @@
 """What a team organization's people are told as its plan ends.
 
-- From ``ENDING_WARNING_DAYS`` before the end date, its owners, admins and
-  billing managers are warned (``ending``).
+- From ``ENDING_WARNING_DAYS`` before the end date, every member is told the
+  plan's last day (``ending``). ``can_renew`` marks its owners, admins and
+  billing managers, whom the web app's banner warns. Before that, only those
+  three read the last day, on the Billing page (``org_plan_details``).
 - From the end date, everyone keeps full access for the grace days
   (``ORG_PLAN_GRACE_DAYS``, 0 by default) under a banner saying until when
   (``grace``).
@@ -46,8 +48,8 @@ class OrgPlanStatus(PlanEnd):
     # Whom members are asked to talk to about renewing: the owner's name, or
     # their email when they have none.
     owner_name: str | None
-    # The caller owns, administers or manages billing for the organization:
-    # warned before the end date, and offered Renew.
+    # The caller owns, administers or manages billing for the organization: the
+    # banner warns them before the end date, and offers them Renew.
     can_renew: bool
 
 

@@ -18,6 +18,7 @@ from backend.blocks._person import refusal_for_a_teams_expert
 from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
+from backend.copilot.config import runs_only_on_baseline
 from backend.copilot.constants import (
     COPILOT_NODE_PREFIX,
     COPILOT_SESSION_PREFIX,
@@ -40,6 +41,7 @@ from backend.data.acting_for import closing_out
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
+    expert_limits_db,
     spend_approval_db,
     user_db,
     workspace_db,
@@ -81,6 +83,7 @@ from backend.integrations.providers import ProviderName
 from backend.util.exceptions import (
     BlockError,
     BlockInputError,
+    ExpertRunPausedError,
     InsufficientBalanceError,
 )
 from backend.util.file import separate_exec_files
@@ -1893,18 +1896,61 @@ def required_input_keys(block: AnyBlockSchema) -> set[str]:
     return set(block.input_schema.jsonschema().get("required", [])) - credentials
 
 
-async def check_spend_approval(
-    prep: BlockPreparation, user_id: str, session: ChatSession
-) -> "ReviewRequiredResponse | None":
-    """Park a paid block once the session's expert has reached her spend
-    threshold (SECRT-2599). None means the block may run."""
-    if session.expert_id is None:
-        return None
+def _is_paid(
+    block: AnyBlockSchema,
+    input_data: dict[str, Any],
+    credentials: dict[str, CredentialsMetaInput],
+) -> bool:
     # Price with the credentials the run will use, not the model's own. A
     # block priced on its usage is paid even before its cost is known.
-    resolved = {f: m.model_dump() for f, m in prep.matched_credentials.items()}
-    cost, _ = _pre_run_charge(prep.block, {**prep.input_data, **resolved})
-    if cost <= 0:
+    resolved = {f: m.model_dump() for f, m in credentials.items()}
+    cost, _ = _pre_run_charge(block, {**input_data, **resolved})
+    return cost > 0
+
+
+async def past_the_teams_limits(
+    block: AnyBlockSchema,
+    input_data: dict[str, Any],
+    credentials: dict[str, CredentialsMetaInput],
+    user_id: str,
+    session: ChatSession,
+) -> ErrorResponse | None:
+    """Why a paid block of the team's expert the chat is with may not run: what a
+    workflow's start would be refused for. Its limits first, of which the weekly one
+    pauses it, then the approval that its managers give."""
+    if session.expert_id is None or not _is_paid(block, input_data, credentials):
+        return None
+    try:
+        await expert_limits_db().enforce_expert_run_budget(user_id, session.expert_id)
+    except ExpertRunPausedError as why:
+        return ErrorResponse(
+            message=str(why), error="expert_paused", session_id=session.session_id
+        )
+    needed = await spend_approval_db().spend_approval_required(
+        user_id, session.expert_id
+    )
+    if needed is None:
+        return None
+    return ErrorResponse(
+        message=needed.refusal,
+        error="spend_approval_needed",
+        session_id=session.session_id,
+    )
+
+
+async def check_spend_approval(
+    prep: BlockPreparation, user_id: str, session: ChatSession
+) -> "ReviewRequiredResponse | ErrorResponse | None":
+    """Park a paid block once the session's expert has reached her spend
+    threshold (SECRT-2599), or refuse it for one a team owns, which the user may
+    not be the one to approve. None means the block may run."""
+    if session.metadata.team_expert:
+        return await past_the_teams_limits(
+            prep.block, prep.input_data, prep.matched_credentials, user_id, session
+        )
+    if session.expert_id is None or not _is_paid(
+        prep.block, prep.input_data, prep.matched_credentials
+    ):
         return None
     needed = await spend_approval_db().spend_approval_required(
         user_id, session.expert_id
@@ -2147,8 +2193,10 @@ def require_guide_read(session: ChatSession, tool_name: str):
     if session_read_building_guide(session):
         return None
     if session.has_tool_been_called(_ENTER_BUILDING_MODE_TOOL_NAME):
-        if not chat_config.transport.supports_sdk:
-            # SDK-less deployment: the enter tool served the guide inline.
+        if not chat_config.transport.supports_sdk or runs_only_on_baseline(
+            session.metadata.llm_auth_provider
+        ):
+            # No SDK engine for this chat: the enter tool served the guide inline.
             return None
         return ErrorResponse(
             message=(

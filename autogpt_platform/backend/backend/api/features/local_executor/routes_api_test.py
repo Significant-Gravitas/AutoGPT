@@ -216,7 +216,8 @@ def test_list_executors_is_strictly_owner_scoped() -> None:
                 "shim_version": "0.2.0",
                 "capabilities": ["files", "shell"],
             }
-        ]
+        ],
+        "organization_refusal": None,
     }
     assert list_presences.await_args.args[0] == "owner-1"
 
@@ -672,6 +673,7 @@ def test_executor_status_includes_server_side_consent() -> None:
         "computer_use_tools": None,
         "recording_channels": None,
         "recording_routes": None,
+        "organization_refusal": None,
     }
 
 
