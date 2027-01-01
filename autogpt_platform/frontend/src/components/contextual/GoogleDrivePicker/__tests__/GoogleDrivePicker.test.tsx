@@ -298,7 +298,11 @@ describe("GoogleDrivePicker – click-to-open flow", () => {
     fireEvent.click(button);
 
     await waitFor(() => {
-      expect(mockPostPickerToken).toHaveBeenCalledWith("google", "full-cred");
+      expect(mockPostPickerToken).toHaveBeenCalledWith(
+        "google",
+        "full-cred",
+        expect.objectContaining({ headers: expect.anything() }),
+      );
     });
     expect(build).toHaveBeenCalled();
     expect(setOAuthToken).toHaveBeenCalledWith("ya29.picker-token");
