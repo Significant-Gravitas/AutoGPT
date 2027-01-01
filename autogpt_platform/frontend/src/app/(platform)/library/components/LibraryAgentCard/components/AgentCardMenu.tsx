@@ -1,5 +1,6 @@
 "use client";
 
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 import {
   getGetV2ListLibraryAgentsQueryKey,
   useDeleteV2DeleteLibraryAgent,
@@ -22,6 +23,7 @@ import {
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -63,6 +65,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   // Sharing targets a team, so it only shows in a team organization.
   // Ownership/admin rights are enforced by the backend (surfaced as a toast).
   const canShare = useOrgTeamStore(canShareWithATeam);
+  const { offReason } = useOrgWork(agent.organization_id ?? null);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   const tenantRequest = getTenantRequestInit(
@@ -228,16 +231,20 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
               <DropdownMenuSeparator />
             </>
           )}
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              if (asksForTeam) setShowDuplicateDialog(true);
-              else handleDuplicateAgent(tenantRequest);
-            }}
-            disabled={isDuplicatingAgent}
-          >
-            Duplicate workflow
-          </DropdownMenuItem>
+          {offReason ? (
+            <OffMenuItem label="Duplicate workflow" reason={offReason} />
+          ) : (
+            <DropdownMenuItem
+              onClick={(e) => {
+                e.stopPropagation();
+                if (asksForTeam) setShowDuplicateDialog(true);
+                else handleDuplicateAgent(tenantRequest);
+              }}
+              disabled={isDuplicatingAgent}
+            >
+              Duplicate workflow
+            </DropdownMenuItem>
+          )}
           {showOrgSettings && canShare && (
             <>
               <DropdownMenuSeparator />

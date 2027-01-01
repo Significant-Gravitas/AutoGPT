@@ -46,12 +46,120 @@ export function ManageConnectionDialog({
     );
   }
 
+  if (connection?.auth_provider === "xai") {
+    return (
+      <GrokConnectionDialog
+        connection={connection}
+        credential={credential}
+        onOpenChange={onOpenChange}
+      />
+    );
+  }
+
   return (
     <ChatGPTConnectionDialog
       connection={connection}
       credential={credential}
       onOpenChange={onOpenChange}
     />
+  );
+}
+
+interface GrokProps {
+  connection: AIConnectionOffer;
+  credential?: CredentialsMetaResponse;
+  onOpenChange: (open: boolean) => void;
+}
+
+/** A pasted key has nothing to reconnect: replacing it is disconnect, then add. */
+function GrokConnectionDialog({
+  connection,
+  credential,
+  onOpenChange,
+}: GrokProps) {
+  const [forceMessage, setForceMessage] = useState<string | null>(null);
+  const { remove, isPending: isDisconnecting } = useDeleteIntegration();
+  const credentialId = connection.credential_id;
+  // With several keys the server's name for the row carries the key's title.
+  const keyName = credential?.title ?? connection.display_name;
+
+  async function disconnect(force = false) {
+    if (!credentialId) return;
+    const target = { id: credentialId, provider: "xai", name: keyName };
+    const result = await remove([target], force);
+    const confirmation = result.needsConfirmation[0];
+    if (confirmation) {
+      setForceMessage(confirmation.message);
+      return;
+    }
+    if (result.succeeded.length === 0) return;
+
+    setForceMessage(null);
+    onOpenChange(false);
+  }
+
+  return (
+    <>
+      <Dialog
+        title="Grok"
+        styling={{ maxWidth: "28rem" }}
+        controlled={{
+          isOpen: forceMessage === null,
+          set: (open) => {
+            if (!open && forceMessage !== null) return;
+            onOpenChange(open);
+          },
+        }}
+      >
+        <Dialog.Content>
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1">
+              <Text variant="small" tone="muted">
+                Connected API key
+              </Text>
+              <Text variant="body" weight="medium">
+                {keyName}
+              </Text>
+            </div>
+
+            <Text variant="small" tone="body">
+              {connection.is_default
+                ? "New chats start on this key, and xAI bills your account."
+                : "Chats you route here are billed by xAI instead of using AutoGPT credits."}
+            </Text>
+
+            <div className="flex justify-end pt-2">
+              <Button
+                variant="destructive"
+                size="small"
+                onClick={() => void disconnect()}
+                loading={isDisconnecting}
+              >
+                Disconnect
+              </Button>
+            </div>
+
+            <Text variant="small" tone="muted">
+              Disconnecting stops chats and workflows using this key. Your chat
+              history is kept. To replace the key, disconnect it and add the new
+              one.
+            </Text>
+          </div>
+        </Dialog.Content>
+      </Dialog>
+
+      <DeleteConfirmDialog
+        open={forceMessage !== null}
+        onOpenChange={(open) => {
+          if (!open) setForceMessage(null);
+        }}
+        itemNames={[keyName]}
+        isPending={isDisconnecting}
+        onConfirm={() => void disconnect(true)}
+        variant="force"
+        notice={forceMessage ?? undefined}
+      />
+    </>
   );
 }
 

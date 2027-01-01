@@ -441,10 +441,16 @@ describe("New team", () => {
 
   it("returns to the name when somebody else took it meanwhile", async () => {
     server.use(
-      http.post(TEAMS_PATH, () => {
-        hiring = { ...DESIGN, id: HIRING, name: "Hiring" };
-        return HttpResponse.json({ detail: "no" }, { status: 500 });
-      }),
+      http.post(TEAMS_PATH, () =>
+        HttpResponse.json(
+          {
+            detail:
+              "Another team in this organization is already called Hiring.",
+            code: "team_name_taken",
+          },
+          { status: 400 },
+        ),
+      ),
     );
     const dialog = await openNewTeam();
     await goToPeople(dialog);
@@ -452,7 +458,9 @@ describe("New team", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
 
     expect(
-      await dialog.findByText("Another team is called Hiring."),
+      await dialog.findByText(
+        "Another team in this organization is already called Hiring.",
+      ),
     ).toBeDefined();
     expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe(
       "Hiring",
@@ -568,12 +576,127 @@ describe("New team", () => {
     );
   });
 
+  it("lists the new team even when the teams can't be read again", async () => {
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await dialog.findByRole("checkbox", { name: "Lee Chen" });
+    server.use(
+      http.get(TEAMS_PATH, () =>
+        HttpResponse.json({ detail: "no" }, { status: 500 }),
+      ),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
+
+    await waitFor(() => expect(route.push).toHaveBeenCalled());
+    expect(useOrgTeamStore.getState().teams.map((team) => team.name)).toEqual([
+      "Hiring",
+    ]);
+  });
+
+  it("can't be closed while the team is being made", async () => {
+    const made = Promise.withResolvers<void>();
+    onTestFinished(() => made.resolve());
+    server.use(
+      http.post(TEAMS_PATH, async () => {
+        await made.promise;
+        return HttpResponse.json({ detail: "no" }, { status: 503 });
+      }),
+    );
+    const dialog = await openNewTeam();
+    expect(dialog.getByRole("button", { name: "Close" })).toBeDefined();
+    await goToPeople(dialog);
+    await dialog.findByRole("checkbox", { name: "Lee Chen" });
+    await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
+
+    expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeDefined();
+
+    made.resolve();
+    expect(await dialog.findByRole("button", { name: "Close" })).toBeDefined();
+  });
+
+  it("stays put away when an earlier retry ends after it", async () => {
+    await makeTeamWithoutLee();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    let retries = 0;
+    server.use(
+      http.post(`${TEAMS_PATH}/:wsId/members`, async () => {
+        retries += 1;
+        await answer.promise;
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(retries).toBe(1));
+
+    // Away from the members and back, where nothing says a retry is under way.
+    await userEvent.click(screen.getByRole("tab", { name: "Chats" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Members" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Dismiss" }),
+    );
+    const ended = vi.fn();
+    onTestFinished(useNotAddedStore.subscribe(ended));
+    answer.resolve();
+
+    await waitFor(() => expect(ended).toHaveBeenCalled());
+    expect(screen.queryByText(/couldn't be added/)).toBeNull();
+  });
+
+  it("counts three people, names two, and keeps how the team was made", async () => {
+    refused = [LEE.id, GRACE.id, NADIA.id];
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(
+      dialog,
+      "Lee Chen",
+      "Grace Kim",
+      "Nadia Rahman",
+      "Elena Petrova",
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 5 members" }),
+    );
+    await waitFor(() => expect(route.push).toHaveBeenCalled());
+    openMembers();
+    expect(await screen.findByText("3 people couldn't be added")).toBeDefined();
+
+    refused = [LEE.id, GRACE.id];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByText(/^(Lee and Grace|Grace and Lee) still couldn't/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(/Hiring was made with 2 of its 5 members/),
+    ).toBeDefined();
+  });
+
   it("puts the note away when asked", async () => {
     await makeTeamWithoutLee();
 
     await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 
     expect(screen.queryByText("Lee couldn't be added")).toBeNull();
+  });
+
+  it("says of nobody that they made it once whoever did has left", async () => {
+    const madeAt = new Date();
+    hiring = { ...DESIGN, id: HIRING, name: "Hiring", created_at: madeAt };
+    members = [
+      teamMember(LEE, {
+        is_admin: true,
+        joined_at: new Date(madeAt.getTime() + 20_000),
+      }),
+    ];
+    openMembers();
+
+    expect(
+      await screen.findByText("Team admin · added just now"),
+    ).toBeDefined();
+    expect(screen.queryByText(/made it/)).toBeNull();
   });
 
   it("keeps the organization's owner recognizable in a new team", async () => {

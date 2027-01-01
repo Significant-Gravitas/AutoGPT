@@ -41,6 +41,7 @@ from backend.copilot.provider_failure_wording import (
     codex_message,
 )
 from backend.copilot.rate_limit import UserPaywalledError
+from backend.copilot.xai import xai_out_of_credits, xai_refused_key
 from backend.integrations.codex.http_client import quota_spent, usage_limit_resets_at
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
@@ -229,6 +230,8 @@ def _kind_of(
         return ProviderFailureKind.TRANSIENT
     if isinstance(exc, AuthenticationError):
         return ProviderFailureKind.AUTH_EXPIRED
+    if auth_provider == "xai" and xai_out_of_credits(exc):
+        return ProviderFailureKind.USAGE_LIMIT
     if isinstance(exc, PermissionDeniedError):
         return ProviderFailureKind.POLICY_DENIED
     if isinstance(exc, RateLimitError):
@@ -237,11 +240,17 @@ def _kind_of(
         # that one, and retries the other.
         if auth_provider == "codex" and not quota_spent(exc.response.headers, exc.body):
             return ProviderFailureKind.TRANSIENT
+        # Spent credits were named above, so this 429 is requests arriving
+        # too fast.
+        if auth_provider == "xai":
+            return ProviderFailureKind.TRANSIENT
         return ProviderFailureKind.USAGE_LIMIT
     if isinstance(exc, NotFoundError):
         return ProviderFailureKind.MODEL_UNAVAILABLE
     if isinstance(exc, (APIConnectionError, APITimeoutError, InternalServerError)):
         return ProviderFailureKind.TRANSIENT
+    if auth_provider == "xai" and xai_refused_key(exc):
+        return ProviderFailureKind.INVALID_CREDENTIAL
     if isinstance(exc, APIStatusError):
         # Any other 5xx is worth another attempt; a 4xx we have not named
         # above is a request we built wrong, which is ours, not the

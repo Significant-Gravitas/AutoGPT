@@ -166,6 +166,14 @@ describe("The organization's head", () => {
     );
   });
 
+  it("says no more of an owner without a name", async () => {
+    const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
+    openAs(PLAIN_MEMBER, {}, [{ ...owner, name: null }, ...others]);
+    expect(
+      (await findHeader()).getByText("You're a member of Acme Inc."),
+    ).toBeDefined();
+  });
+
   it("tells an owner that nobody else is in it", async () => {
     openAs(OWNER_MEMBER, {}, [OWNER_MEMBER]);
     expect(

@@ -153,11 +153,12 @@ export function ConnectionPicker({
   const label = showsTier
     ? tierName(active, tier)
     : (active?.display_name ?? "Choose connection");
-  // "ChatGPT · your plan". Spending your own subscription rather than the
-  // platform's is the thing worth noticing before sending, so the chip says
-  // so.
+  // "ChatGPT · your plan". Spending your own subscription or API key rather
+  // than the platform's is the thing worth noticing before sending, so the
+  // chip says so.
+  const payer = active?.auth_method === "api_key" ? "your key" : "your plan";
   const triggerLabel =
-    runsOnOwnPlan && !showsTier ? `${label} · your plan` : label;
+    runsOnOwnPlan && !showsTier ? `${label} · ${payer}` : label;
 
   // Naming only the tier, the chip folds down to its glyph among the other
   // quiet icons on the composer's right; the tier and its model wait in the

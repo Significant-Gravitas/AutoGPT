@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 
@@ -240,6 +241,7 @@ class TeamExpert(BaseModel):
         *,
         needs_someone_responsible: bool,
         pause: PauseOfTeamExpert | None,
+        workflow_scopes: Mapping[str, dict[str, list[str]] | None],
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
         sees it. Its limits, who hired it, why it is paused and what its routines need
@@ -268,7 +270,12 @@ class TeamExpert(BaseModel):
             voice_preferences=expert.voice_preferences,
             boundaries=expert.boundaries,
             soul_version=soul_version(row),
-            workflows=expert.workflows,
+            workflows=[
+                workflow.model_copy(
+                    update={"integration_scopes": workflow_scopes.get(workflow.id)}
+                )
+                for workflow in expert.workflows
+            ],
             budgets=(
                 None
                 if only_looks

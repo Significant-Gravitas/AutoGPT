@@ -27,6 +27,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import {
+  asReadBy,
   LAST_DAY_DEC_20,
   NICHOLAS,
   PEOPLE,
@@ -120,7 +121,7 @@ function prepare({
   });
   server.use(
     getGetV2GetOrganizationPlanMockHandler(plan),
-    getGetV2ListOrganizationMembersMockHandler(people),
+    getGetV2ListOrganizationMembersMockHandler(asReadBy(viewer, people)),
     http.get("*/api/credits", () => HttpResponse.json({ credits: 217_440 })),
   );
 }
