@@ -2,8 +2,18 @@ import { useGetV2GetOrganizationDetails } from "@/app/api/__generated__/endpoint
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-export function useOrgDetails({ enabled = true } = {}) {
-  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+interface Args {
+  // The active organization unless given.
+  organizationID?: string;
+  enabled?: boolean;
+}
+
+export function useOrgDetails({
+  organizationID: givenID,
+  enabled = true,
+}: Args = {}) {
+  const activeID = useOrgTeamStore((state) => state.activeOrgID);
+  const organizationID = givenID ?? activeID;
   const { data } = useGetV2GetOrganizationDetails(organizationID ?? "", {
     request: getTenantRequestInit(organizationID, null),
     query: {

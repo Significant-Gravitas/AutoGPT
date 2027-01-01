@@ -286,9 +286,7 @@ describe("Spend, on an installation without Billing", () => {
       ],
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
-    expect(
-      screen.getByText("Couldn't load where the credits went."),
-    ).toBeDefined();
+    expect(screen.getByText("Couldn't load what was spent.")).toBeDefined();
     const title = screen.getByRole("heading", { name: "Spend" });
     expect(title.parentElement?.children).toHaveLength(1);
 

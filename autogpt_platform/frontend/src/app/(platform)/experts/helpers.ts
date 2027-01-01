@@ -230,17 +230,29 @@ const LIMIT_RESET_RETRY_MAX_MS = 60_000;
 
 /** How long until the page should read the expert again for a daily or
  *  5-hour limit it has set, so the meter starts the new window without a
- *  reload: just after the soonest reset. A window already over when its read
- *  arrived (taken just before the reset, or by a server whose clock is behind
- *  the browser's) is read again after as long as it has been over, from a
- *  second up to a minute. False when no such limit is set. */
+ *  reload. False when no such limit is set. */
 export function msUntilLimitReset(
   expert: Expert | null | undefined,
   now = Date.now(),
 ) {
   if (!expert) return false;
-  const waits = (["day", "fivehour"] as const).flatMap((window) => {
-    const resetsAt = getShortWindowSpend(expert, window)?.resetsAt;
+  return msUntilSoonestReset(
+    (["day", "fivehour"] as const).map(
+      (window) => getShortWindowSpend(expert, window)?.resetsAt,
+    ),
+    now,
+  );
+}
+
+/** Just after the soonest of these resets. A window already over when its read
+ *  arrived (taken just before the reset, or by a server whose clock is behind
+ *  the browser's) is read again after as long as it has been over, from a
+ *  second up to a minute. False without any. */
+export function msUntilSoonestReset(
+  resets: (Date | string | null | undefined)[],
+  now = Date.now(),
+) {
+  const waits = resets.flatMap((resetsAt) => {
     if (!resetsAt) return [];
     const wait = new Date(resetsAt).getTime() - now;
     if (Number.isNaN(wait)) return [];

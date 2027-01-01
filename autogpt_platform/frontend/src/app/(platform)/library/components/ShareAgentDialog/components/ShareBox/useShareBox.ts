@@ -95,14 +95,15 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
   const grants = listing?.grants ?? [];
   const teams = (teamsQuery.data ?? []).map(normalizeTeam);
   const versions = versionsQuery.data ?? [];
-  const members = membersQuery.data ?? [];
+  // An older list can name somebody who has left or lost their role.
+  const members = membersQuery.isError ? null : (membersQuery.data ?? null);
   const ownerType =
     currentVersion(versions)?.owner_type ?? agent.owner_type ?? null;
   const owner = describeOwner({
     versions,
     teams,
     teamToJoin: listing?.team_to_join ?? null,
-    members,
+    members: members ?? [],
     userId,
   });
 
@@ -145,7 +146,7 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     grants,
     teams,
     mayShare: listing?.may_share ?? false,
-    members: membersQuery.data ?? null,
+    members,
     isLoadingMembers: membersQuery.isLoading,
     versions,
     owner,

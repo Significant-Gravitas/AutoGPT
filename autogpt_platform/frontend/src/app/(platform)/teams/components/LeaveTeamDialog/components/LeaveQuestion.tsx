@@ -42,7 +42,7 @@ export function LeaveQuestion({
     isLoading,
     isLeaving,
     leave,
-  } = useLeaveQuestion({ orgID, team, onBusy, onLeft });
+  } = useLeaveQuestion({ orgID, team, isAlone, onBusy, onLeft });
   const teamName = teamInSentence(team.name);
 
   return (

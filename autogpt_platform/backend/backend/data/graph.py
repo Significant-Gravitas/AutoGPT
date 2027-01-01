@@ -47,6 +47,7 @@ from prisma.types import (
     AgentNodeLinkCreateInput,
     LibraryAgentOrderByInput,
     LibraryAgentWhereInput,
+    StoreListingVersionWhereInput,
 )
 from pydantic import (
     BaseModel,
@@ -2851,11 +2852,12 @@ def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, i
         ref
         for node in graph.Nodes or []
         if node.agentBlockId == agent_block_id
-        and (ref := _sub_graph_ref(dict(node.constantInput)))
+        and (ref := sub_graph_ref(dict(node.constantInput)))
     ]
 
 
-def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+def sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+    """The graph version an Agent Executor node with this input runs, if any."""
     try:
         graph_id, graph_version = _SUB_GRAPH_REF.validate_python(
             (node_input.get("graph_id"), node_input.get("graph_version"))
@@ -3868,12 +3870,34 @@ async def is_graph_published_in_marketplace(graph_id: str, graph_version: int) -
         where={
             "agentGraphId": graph_id,
             "agentGraphVersion": graph_version,
-            "submissionStatus": SubmissionStatus.APPROVED,
-            "isDeleted": False,
-            "StoreListing": {"is": {"isDeleted": False}},
+            **_PUBLISHED,
         }
     )
     return marketplace_listing is not None
+
+
+async def published_in_marketplace(
+    refs: Iterable[tuple[str, int]],
+) -> set[tuple[str, int]]:
+    """Those of the graph versions *refs* that `is_graph_published_in_marketplace`
+    is true of."""
+    named: list[StoreListingVersionWhereInput] = [
+        {"agentGraphId": graph_id, "agentGraphVersion": version}
+        for graph_id, version in refs
+    ]
+    if not named:
+        return set()
+    listed = await StoreListingVersion.prisma().find_many(
+        where={"OR": named, **_PUBLISHED}
+    )
+    return {(row.agentGraphId, row.agentGraphVersion) for row in listed}
+
+
+_PUBLISHED: StoreListingVersionWhereInput = {
+    "submissionStatus": SubmissionStatus.APPROVED,
+    "isDeleted": False,
+    "StoreListing": {"is": {"isDeleted": False}},
+}
 
 
 async def create_graph(

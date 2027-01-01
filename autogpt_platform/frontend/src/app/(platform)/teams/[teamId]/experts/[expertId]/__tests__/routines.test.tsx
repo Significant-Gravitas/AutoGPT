@@ -75,6 +75,7 @@ const MARIA: TeamExpert = {
   workflows: [],
   budgets: null,
   connected_providers: [],
+  soul_version: "as-read",
   paused_at: null,
   setup_status: "ready",
   setup_failures: [],
@@ -165,8 +166,8 @@ beforeEach(() => {
   server.use(
     getGetV1GetUserTimezoneMockHandler({ timezone: "Europe/London" }),
     getGetV2ListOrganizationMembersMockHandler([
-      person("user-lee", "Lee Chen"),
-      person("nadia", "Nadia Rahman"),
+      { ...person("user-lee", "Lee Chen"), is_you: true },
+      { ...person("nadia", "Nadia Rahman"), is_you: false },
     ]),
     getGetV2ListWorkspaceMembersMockHandler([
       person("nadia", "Nadia Rahman", true),
@@ -521,7 +522,9 @@ describe("The Routines tab of a team's expert", () => {
       ),
     );
     renderPage("");
-    expect(await screen.findByText("Unavailable")).toBeDefined();
+    // The tile beside it can say the same of what was spent.
+    const tile = await screen.findByRole("button", { name: /^Routines/ });
+    expect(await within(tile).findByText("Couldn't load")).toBeDefined();
   });
 
   it("asks nothing about routines for somebody outside the team", async () => {

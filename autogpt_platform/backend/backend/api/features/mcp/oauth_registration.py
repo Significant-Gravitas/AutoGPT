@@ -30,6 +30,11 @@ PREREGISTERED_APPS: dict[str, PreregisteredApp] = {
         client_secret_field="hubspot_mcp_client_secret",
         endpoint_hosts=frozenset({"mcp.hubspot.com"}),
     ),
+    "mcp.asana.com": PreregisteredApp(
+        client_id_field="asana_mcp_client_id",
+        client_secret_field="asana_mcp_client_secret",
+        endpoint_hosts=frozenset({"app.asana.com"}),
+    ),
 }
 
 
