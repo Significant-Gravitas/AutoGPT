@@ -126,6 +126,10 @@ describe("running a workflow once its organization's plan ended", () => {
     expect(isDisabled("Start Task")).toBe(true);
     expect(isDisabled("Simulate")).toBe(true);
     expect(isDisabled("Schedule Task")).toBe(true);
+    for (const name of ["Start Task", "Simulate", "Schedule Task"])
+      expect(
+        screen.getByRole("button", { name }).parentElement?.dataset.testid,
+      ).toBe("read-only-reason");
   });
 
   test("before the end date they stay on", async () => {
