@@ -47,5 +47,8 @@ export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
     ? data.filter((graph) => graph.user_id === userID).map(({ name }) => name)
     : null;
 
-  return { isLoading, names: names?.every((name) => name.trim()) ? names : null };
+  return {
+    isLoading,
+    names: names?.every((name) => name.trim()) ? names : null,
+  };
 }

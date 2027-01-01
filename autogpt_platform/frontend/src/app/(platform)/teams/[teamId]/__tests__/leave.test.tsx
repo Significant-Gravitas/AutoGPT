@@ -354,7 +354,10 @@ describe("Leaving a team", () => {
       "can't be read",
       () => HttpResponse.json({ detail: "no" }, { status: 400 }),
     ],
-    ["have one without a name", () => HttpResponse.json([made("", GRACE.id)])],
+    [
+      "have one without a name",
+      () => HttpResponse.json([made("  ", GRACE.id)]),
+    ],
     [
       "are more than the server sends at once",
       () =>

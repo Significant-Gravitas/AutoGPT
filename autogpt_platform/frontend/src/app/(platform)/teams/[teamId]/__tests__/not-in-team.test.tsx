@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { OPS, SECRET } from "../../__tests__/fixtures";
+import { settled } from "../../__tests__/settled";
 import TeamPlacePage from "../page";
 import { MARIA, QUINN, READS, serveTeamExperts } from "./experts";
 import {
@@ -53,6 +55,7 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
+const EXPERTS_PATH = "*/api/orgs/:orgId/workspaces/:teamId/experts";
 // What the server lets the organization's owner and admins do from outside.
 const LOOKS = { ...READS, access: "view" as const, can_stop: true };
 const MEMBERS = [teamMember(LEE), teamMember(NADIA, { is_admin: true })];
@@ -68,7 +71,11 @@ function openTeam(
   serveTeam({ team: { ...shown, workflow_count: null }, members });
   server.use(getGetV2ListWorkspacesMockHandler([shown]));
   serveTeamExperts({ experts, permissions: LOOKS });
-  render(<TeamPlacePage />);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<TeamPlacePage />, { queryClient });
+  return queryClient;
 }
 
 async function menuItems() {
@@ -318,10 +325,65 @@ describe("The experts of a team, from outside it", () => {
   });
 
   it("aren't shown to a member, who can do nothing with them", async () => {
-    openTeam(OPS, MEMBERS, [MARIA]);
+    const asked = vi.fn();
+    const queryClient = openTeam(OPS, MEMBERS, [MARIA]);
+    server.use(
+      http.get(EXPERTS_PATH, () => {
+        asked();
+        return HttpResponse.json({ experts: [MARIA], permissions: LOOKS });
+      }),
+    );
     expect(await screen.findByText("You're not in Ops")).toBeDefined();
-    const box = await teamBox("Ops");
-    expect(await box.findByText("Lee Chen")).toBeDefined();
-    expect(screen.queryByText("Ops's experts")).toBeNull();
+    await settled(queryClient);
+
+    expect(asked).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Ops's experts" })).toBeNull();
+  });
+
+  it("aren't shown to an admin whom the server lets do nothing with them", async () => {
+    signInAs(ELENA);
+    const asked = vi.fn();
+    const queryClient = openTeam(SECRET);
+    server.use(
+      http.get(EXPERTS_PATH, () => {
+        asked();
+        return HttpResponse.json({
+          experts: [MARIA],
+          permissions: { ...LOOKS, can_stop: false },
+        });
+      }),
+    );
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await settled(queryClient);
+
+    expect(
+      screen.queryByRole("region", { name: "Secret's experts" }),
+    ).toBeNull();
+  });
+
+  it("can be asked for again when they can't be read", async () => {
+    signInAs(ELENA);
+    let isDown = true;
+    openTeam(SECRET);
+    server.use(
+      http.get(EXPERTS_PATH, () =>
+        isDown
+          ? HttpResponse.json({ detail: "no" }, { status: 400 })
+          : HttpResponse.json({ experts: [MARIA], permissions: LOOKS }),
+      ),
+    );
+    // The list asks again by itself first.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(
+      await screen.findByText("Couldn't load Secret's experts."),
+    ).toBeDefined();
+
+    isDown = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("region", { name: "Secret's experts" }),
+    ).toBeDefined();
   });
 });
