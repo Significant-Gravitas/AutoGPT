@@ -8108,5 +8108,53 @@
       "delete_record",
       "delete_task"
     ]
+  },
+  "mcp_xero": {
+    "source": "https://developer.xero.com/documentation/guides/remote-mcp/overview/#tools",
+    "read": [
+      "get_connected_tenants",
+      "list_accounts",
+      "list_aged_payables_by_contact",
+      "list_aged_receivables_by_contact",
+      "list_bank_transactions",
+      "list_contacts",
+      "list_credit_notes",
+      "list_invoices",
+      "list_items",
+      "list_manual_journals",
+      "list_organisation_details",
+      "list_payments",
+      "list_profit_and_loss",
+      "list_quotes",
+      "list_report_balance_sheet",
+      "list_tax_rates",
+      "list_tracking_categories",
+      "list_trial_balance"
+    ],
+    "external": [
+      "create_contact",
+      "create_credit_note",
+      "create_invoice",
+      "create_item",
+      "create_quote",
+      "create_tracking_category",
+      "create_tracking_options",
+      "update_contact",
+      "update_credit_note",
+      "update_invoice",
+      "update_item",
+      "update_quote",
+      "update_tracking_category",
+      "update_tracking_options"
+    ],
+    "irreversible": [
+      "authorise_invoice",
+      "create_bank_transaction",
+      "create_manual_journal",
+      "create_payment",
+      "update_bank_transaction",
+      "update_manual_journal",
+      "void_invoice"
+    ]
   }
 }
