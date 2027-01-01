@@ -127,6 +127,46 @@ test("a secret renders hidden, never its value", async () => {
   expect(screen.queryByText("[redacted]")).toBeNull();
 });
 
+test.each([
+  ["Otto", "ask_first", {}, /^Ask First is on, so Otto asks before changing/],
+  ["Otto", "auto", {}, /^Otto asks before anything that reaches outside/],
+  [
+    "the chat's expert",
+    "ask_first",
+    { expert_id: "ada", expert_name: "Ada" },
+    /^Ask First is on, so Ada asks before changing/,
+  ],
+  [
+    "the chat's expert",
+    "auto",
+    { expert_id: "ada", expert_name: "Ada" },
+    /^Ada asks before anything that reaches outside/,
+  ],
+  [
+    "nobody, when an expert's name can't be read",
+    "ask_first",
+    { expert_id: "ada" },
+    /^Ask First is on, so you're asked before anything outside/,
+  ],
+  [
+    "nobody, when an expert's name can't be read",
+    "auto",
+    { expert_id: "ada" },
+    /^You're asked before anything that reaches outside/,
+  ],
+])("the line over the cards names %s, in %s", async (_, mode, by, line) => {
+  const card = heldReview({
+    id: "a",
+    tool: "create_folder",
+    args: { name: "Q3 reports" },
+    mode,
+  });
+  serve([{ ...card, ...by }]);
+  renderQueue();
+  await queue();
+  expect(screen.getByText(line)).toBeDefined();
+});
+
 test("the mode's reason is said once, in the header, and on no card", async () => {
   serve([folder("a", "Q3 reports"), folder("b", "Invoices")]);
   renderQueue();
@@ -134,7 +174,7 @@ test("the mode's reason is said once, in the header, and on no card", async () =
   await queue();
   expect(
     screen.getAllByText(
-      /Ask First is on, so Otto asks before he changes anything outside his workspace/,
+      /^Ask First is on, so Otto asks before changing anything outside the workspace\.$/,
     ),
   ).toHaveLength(1);
   expect(screen.queryByText(/so this action needs your approval/)).toBeNull();

@@ -152,7 +152,10 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
                   expertName={current.item.expert?.name ?? null}
                   note={
                     approval.reasonKind === "mode"
-                      ? modeLine(approval.mode)
+                      ? modeLine(
+                          approval.mode,
+                          current.item.expert?.name ?? approval.asker,
+                        )
                       : null
                   }
                   onApprove={(rule, scope) =>

@@ -72,6 +72,7 @@ export function ApprovalQueue({
 
   const compact = pending.length >= COMPACT_FROM;
   const mode = pending.find((item) => item.mode)?.mode ?? null;
+  const asker = expertName ?? pending[0]?.asker ?? null;
   const showModeLine = pending.some((item) => item.reasonKind === "mode");
   const approvable = canApproveAll(pending, compact) ? pending : null;
   const anyBusy = pending.some(
@@ -131,7 +132,7 @@ export function ApprovalQueue({
       />
       {showModeLine && pending.length > 0 && (
         <p className="border-b border-separator px-4 py-2 text-body text-foreground-tertiary">
-          {modeLine(mode)}
+          {modeLine(mode, asker)}
         </p>
       )}
       <ol className="divide-y divide-separator">
