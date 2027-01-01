@@ -38612,7 +38612,10 @@
             ],
             "title": "Cooldown Minutes"
           },
-          "paused": { "type": "boolean", "title": "Paused", "default": false },
+          "paused": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Paused"
+          },
           "count_automation_activity": {
             "type": "boolean",
             "title": "Count Automation Activity",

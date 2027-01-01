@@ -11,7 +11,10 @@ import pytest
 from backend.api.features.experts.idle_instructions import (
     SKIP_BUDGET,
     SKIP_BUSY,
+    SKIP_CONNECTION,
     SKIP_ORGANIZATION,
+    SKIP_PLAN,
+    SKIP_REFUSED,
     SKIP_UNAVAILABLE,
     SKIP_UNCHECKED,
     SKIP_USAGE,
@@ -20,6 +23,7 @@ from backend.api.features.experts.idle_instructions import (
 )
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
+from backend.copilot.permissions import ALL_TOOL_NAMES
 from backend.executor import idle_runs
 from backend.util.exceptions import ExpertRunPausedError
 
@@ -122,8 +126,11 @@ async def test_a_due_run_starts_one_unattended_idle_turn(started):
 async def test_an_idle_run_cannot_schedule_more_work(started):
     await idle_runs.start_idle_run(_due(), now=NOW)
 
-    denied = set(started.schedule.await_args.kwargs["permissions"].tools)
-    assert {"schedule_routine", "schedule_followup"} <= denied
+    assert _allowed(started).isdisjoint({"schedule_routine", "schedule_followup"})
+    # A misspelt name in the list would silently allow nothing.
+    assert set(started.schedule.await_args.kwargs["permissions"].tools) <= (
+        ALL_TOOL_NAMES
+    )
 
 
 async def test_the_spend_limit_stops_the_run_and_says_so(started):
@@ -170,7 +177,7 @@ async def test_an_organization_refusal_says_what_stopped_it(started, answer, rea
 
 async def test_the_owners_usage_limit_stops_the_run(started):
     started.refusal.return_value = SimpleNamespace(
-        refusal=SimpleNamespace(reason="usage limit")
+        refusal=SimpleNamespace(reason="usage limit", kind="usage")
     )
 
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
@@ -462,16 +469,60 @@ async def test_a_cancelled_sweep_resumes_after_the_last_finished_run(monkeypatch
 async def test_a_run_without_permission_cannot_reach_connected_services(started):
     await idle_runs.start_idle_run(_due(), now=NOW)
 
-    denied = set(started.schedule.await_args.kwargs["permissions"].tools)
-    assert {"run_agent", "bash_exec", "post_to_chat_platform"} <= denied
+    allowed = _allowed(started)
+    assert {"web_search", "read_workspace_file", "write_workspace_file"} <= allowed
+    assert allowed.isdisjoint(
+        {
+            "run_agent",
+            "bash_exec",
+            "post_to_chat_platform",
+            "run_block",
+            "run_mcp_tool",
+            "message_session",
+            "resume_schedule",
+            "share_run",
+            "browser_act",
+            "delete_schedule",
+            "schedule_routine",
+        }
+    )
 
 
 async def test_a_permitted_run_may_reach_connected_services(started):
     await idle_runs.start_idle_run(_due(use_connected_services=True), now=NOW)
 
-    denied = set(started.schedule.await_args.kwargs["permissions"].tools)
-    assert denied.isdisjoint({"run_agent", "bash_exec", "post_to_chat_platform"})
-    assert "schedule_routine" in denied
+    allowed = _allowed(started)
+    assert {"run_agent", "bash_exec", "post_to_chat_platform", "share_run"} <= allowed
+    # Never, whatever the owner granted: these outlast the run or leave its filter.
+    assert allowed.isdisjoint(
+        {"schedule_routine", "resume_schedule", "message_session"}
+    )
+
+
+def _allowed(started) -> frozenset[str]:
+    permissions = started.schedule.await_args.kwargs["permissions"]
+    return permissions.effective_allowed_tools(ALL_TOOL_NAMES)
+
+
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("usage", SKIP_USAGE),
+        ("plan_ended", SKIP_PLAN),
+        ("no_plan", SKIP_PLAN),
+        ("codex_access", SKIP_CONNECTION),
+        ("banned", SKIP_REFUSED),
+        ("outage", SKIP_REFUSED),
+    ],
+)
+async def test_a_refused_turn_says_what_refused_it(started, kind, reason):
+    started.refusal.return_value = SimpleNamespace(
+        refusal=SimpleNamespace(reason="x", kind=kind)
+    )
+
+    assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
+
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", reason)
 
 
 async def test_a_spend_limit_is_named_whatever_its_wording(started):

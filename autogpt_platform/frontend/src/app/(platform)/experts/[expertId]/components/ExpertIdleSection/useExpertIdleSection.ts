@@ -231,7 +231,6 @@ export function useExpertIdleSection({ expert }: Args) {
         workflow_id: workflowId || null,
         idle_minutes: idle,
         cooldown_minutes: cooldownText ? cooldown : null,
-        paused: saved?.paused ?? false,
         count_automation_activity: countAutomation,
         use_connected_services: useServices,
         active_days: activeDays,

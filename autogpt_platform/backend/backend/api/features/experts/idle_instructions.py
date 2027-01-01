@@ -62,6 +62,9 @@ SKIP_BUSY = "The expert was busy."
 SKIP_BUDGET = "The expert's spend limit was reached."
 SKIP_UNAVAILABLE = "The expert was paused or archived."
 SKIP_USAGE = "Your usage limit was reached."
+SKIP_PLAN = "Your plan doesn't cover new work."
+SKIP_CONNECTION = "Your ChatGPT connection needs reconnecting."
+SKIP_REFUSED = "The run could not be started."
 SKIP_ORGANIZATION = "The expert's organization no longer allows it to run."
 SKIP_UNCHECKED = "The expert's organization could not be checked."
 SKIP_NO_WORKFLOW = "The chosen workflow is no longer in your library."
@@ -90,7 +93,9 @@ class IdleInstructionInput(BaseModel):
     cooldown_minutes: int | None = Field(
         default=None, ge=MIN_IDLE_MINUTES, le=MAX_COOLDOWN_MINUTES
     )
-    paused: bool = False
+    # None leaves a saved instruction's pause as it is, so that an edit made
+    # from an out-of-date page cannot lift one.
+    paused: bool | None = None
     # Whether chats automation opened (routines, scheduled follow-ups) count as
     # the expert being active. The idle run's own chat never does.
     count_automation_activity: bool = False
@@ -317,7 +322,7 @@ def idle_turn_message(
     elif prompt:
         lines.append(f"Idle instructions:\n{prompt}")
     elif workflow_library_agent_id:
-        lines.append(f"{run_workflow} and report what it did.")
+        lines.append(f"{run_workflow}, wait for it to finish and report what it did.")
     return "\n\n".join(lines)
 
 
@@ -424,7 +429,6 @@ async def set_idle_instruction(
         "prompt": data.prompt,
         "idleMinutes": data.idle_minutes,
         "cooldownMinutes": data.cooldown_minutes,
-        "pausedAt": datetime.now(timezone.utc) if data.paused else None,
         "countAutomationActivity": data.count_automation_activity,
         "activeDays": data.active_days,
         "activeStartMinute": data.active_start_minute,
@@ -433,6 +437,8 @@ async def set_idle_instruction(
         # A saved edit may be the fix, so failures are counted afresh.
         "failureStreak": 0,
     }
+    if data.paused is not None:
+        fields["pausedAt"] = datetime.now(timezone.utc) if data.paused else None
     create: prisma.types.ExpertIdleInstructionCreateInput = {
         **fields,
         "expertId": expert_id,
@@ -504,8 +510,10 @@ class _LastActivity(BaseModel):
 # chats. $1 owner, $2 expert, $3 chats left out, $4 count automation chats.
 # An automation chat that another chat or a workflow opened never counts: an idle
 # run opens those (subtasks, AutoPilot blocks), and would start the next one.
-# Nor does a chat that another session spoke in after its owner last did
-# (``message_session``, which an idle run or its subtasks can call).
+# Nor does a chat last spoken to by an automation chat, such as work an idle run
+# delegated; work handed over from a chat the owner drives does count. Nor one
+# whose newest message the server posted (a result card, a budget notice), which
+# moved ``updatedAt`` with nobody using it.
 #
 # Both halves stop early, as the sweep asks this every minute: the first walks
 # chats newest first and takes the first that counts, the second takes only the
@@ -519,12 +527,23 @@ SELECT GREATEST(
           OR ($4::boolean
             AND s."metadata"->>'delegated_by_session_id' IS NULL
             AND s."metadata"->>'for_workflow' IS DISTINCT FROM 'true'))
-        AND (SELECT m."metadata"->>'from_session_id'
+        AND NOT EXISTS (
+          SELECT 1 FROM {schema_prefix}"ChatSession" sender
+          WHERE sender."userId" = $1
+            AND sender."metadata"->>'origin' = 'automation'
+            AND sender."id" = (
+              SELECT m."metadata"->>'from_session_id'
               FROM {schema_prefix}"ChatMessage" m
               WHERE m."sessionId" = s."id" AND m."role" = 'user'
                 AND (m."authorUserId" IS NOT NULL
                   OR m."metadata"->>'from_session_id' IS NOT NULL)
-              ORDER BY m."sequence" DESC LIMIT 1) IS NULL
+              ORDER BY m."sequence" DESC LIMIT 1))
+        AND NOT EXISTS (
+          SELECT 1 FROM (
+            SELECT m."metadata" FROM {schema_prefix}"ChatMessage" m
+            WHERE m."sessionId" = s."id"
+            ORDER BY m."sequence" DESC LIMIT 1) newest
+          WHERE newest."metadata"->>'server_post' = 'true')
       ORDER BY s."updatedAt" DESC LIMIT 1),
     (SELECT MAX(said."createdAt") FROM {schema_prefix}"ChatSession" s
       CROSS JOIN LATERAL (

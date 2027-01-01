@@ -35,7 +35,10 @@ from backend.api.features.experts.idle_admit_lock import (
 from backend.api.features.experts.idle_instructions import (
     SKIP_BUDGET,
     SKIP_BUSY,
+    SKIP_CONNECTION,
     SKIP_ORGANIZATION,
+    SKIP_PLAN,
+    SKIP_REFUSED,
     SKIP_UNAVAILABLE,
     SKIP_UNCHECKED,
     SKIP_USAGE,
@@ -52,9 +55,9 @@ from backend.copilot.executor.utils import (
     schedule_turn,
 )
 from backend.copilot.model import create_chat_session, delete_chat_session
-from backend.copilot.permissions import CopilotPermissions, routine_disabled_tools
+from backend.copilot.permissions import idle_run_permissions
 from backend.copilot.transports import resolve_default_chat_route
-from backend.copilot.turn_queue import turn_refusal
+from backend.copilot.turn_queue import TurnRefusalKind, turn_refusal
 from backend.data.db import prisma
 from backend.data.db_accessors import experts_db
 from backend.util.clients import get_database_manager_async_client
@@ -75,15 +78,14 @@ _resume_after_id: str | None = None
 # How long a sweep reads due instructions before it stops asking for more.
 _LISTING_SECONDS = 35
 
-
-def idle_turn_permissions(*, granted: bool) -> CopilotPermissions:
-    """The filter an idle turn runs under.
-
-    *granted* is the owner's answer to "may idle runs use my connected
-    services", off until they say so: nobody watches an idle run read a page or
-    an inbox. No idle run gets the tools that schedule more standing work.
-    """
-    return CopilotPermissions(tools=sorted(routine_disabled_tools(granted=granted)))
+_SKIP_BY_REFUSAL: dict[TurnRefusalKind, str] = {
+    "usage": SKIP_USAGE,
+    "plan_ended": SKIP_PLAN,
+    "no_plan": SKIP_PLAN,
+    "codex_access": SKIP_CONNECTION,
+    "banned": SKIP_REFUSED,
+    "outage": SKIP_REFUSED,
+}
 
 
 async def _enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
@@ -173,7 +175,7 @@ async def start_idle_run(
             f"Idle run for expert {due.expert_id[:12]} not started: "
             f"owner {refusal.reason}"
         )
-        return await skip(SKIP_USAGE)
+        return await skip(_SKIP_BY_REFUSAL[refusal.kind])
 
     if await _live_turn_running(due):
         return await skip(SKIP_BUSY)
@@ -314,7 +316,7 @@ async def _schedule_idle_turn(due: DueIdleInstruction, session, on_publishing) -
             team_id=session.team_id,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
-            permissions=idle_turn_permissions(granted=due.use_connected_services),
+            permissions=idle_run_permissions(granted=due.use_connected_services),
             scheduled=ScheduledTurnOrigin(
                 schedule_id=f"{IDLE_SCHEDULE_PREFIX}{due.id}"
             ),

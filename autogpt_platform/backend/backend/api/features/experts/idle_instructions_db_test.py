@@ -9,6 +9,7 @@ import pytest_asyncio
 from prisma import Json
 
 from backend.api.features.experts import idle_instructions as idle
+from backend.copilot.db import append_expert_run_message
 from backend.data.db import prisma as db_client
 from backend.data.user import get_or_create_user
 
@@ -159,9 +160,10 @@ async def test_a_chat_last_spoken_to_by_another_session_is_not_use(
     """An idle run that writes into the owner's chat with ``message_session``
     moves the chat's ``updatedAt``, and would start the next billed run."""
     user_id, expert_id = owner_and_expert
+    idle_chat = await _chat(user_id, expert_id, hours_ago=20, origin="automation")
     chat = await _chat(user_id, expert_id, hours_ago=1, origin="interactive")
     await _message(chat, author=user_id, hours_ago=9, sequence=0)
-    await _message(chat, author=None, hours_ago=2, sequence=1, sender="idle-chat")
+    await _message(chat, author=None, hours_ago=2, sequence=1, sender=idle_chat)
     # A later server row, such as a subtask's result, changes nothing.
     await _message(chat, author=None, hours_ago=1, sequence=2)
 
@@ -207,3 +209,36 @@ async def test_saving_again_updates_the_same_row(owner_and_expert):
     assert await idle.has_unpaused_idle_instruction(user_id, expert_id)
     await idle.set_idle_paused(user_id, expert_id, paused=True)
     assert not await idle.has_unpaused_idle_instruction(user_id, expert_id)
+
+
+async def test_work_handed_over_from_the_owners_chat_is_use(owner_and_expert):
+    """``delegate_to_expert`` and ``handoff_to_expert`` open a chat whose only
+    user message is stamped with the chat that sent it."""
+    user_id, expert_id = owner_and_expert
+    otto = await _chat(user_id, expert_id, hours_ago=20, origin="interactive")
+    idle_chat = await _chat(user_id, expert_id, hours_ago=20, origin="automation")
+    handed = await _chat(user_id, expert_id, hours_ago=2, origin="interactive")
+    await _message(handed, author=None, hours_ago=2, sequence=0, sender=otto)
+    by_idle_run = await _chat(user_id, expert_id, hours_ago=1, origin="interactive")
+    await _message(by_idle_run, author=None, hours_ago=1, sequence=0, sender=idle_chat)
+
+    assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=2)
+
+
+async def test_a_server_post_into_a_chat_is_not_use(owner_and_expert):
+    """Result cards and budget notices move ``updatedAt`` on their own."""
+    user_id, expert_id = owner_and_expert
+    chat = await _chat(user_id, expert_id, hours_ago=9, origin="interactive")
+    await _message(chat, author=user_id, hours_ago=9, sequence=0)
+
+    await append_expert_run_message(
+        user_id=user_id,
+        expert_id=expert_id,
+        content="Your workflow finished.",
+        message_id=str(uuid.uuid4()),
+        organization_id="org-idle",
+        team_id=None,
+        session_id=chat,
+    )
+
+    assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=9)

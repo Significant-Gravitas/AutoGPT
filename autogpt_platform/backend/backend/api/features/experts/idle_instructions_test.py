@@ -861,3 +861,29 @@ def test_a_workflow_needs_permission_to_use_connected_services():
 
     assert allowed.use_connected_services is True
     assert IdleInstructionInput(prompt="Tidy.").use_connected_services is False
+
+
+def test_a_workflow_only_turn_waits_for_the_run_to_finish():
+    """A run that fails after an unwaited start would be counted as a success."""
+    text = idle_turn_message(
+        idle_minutes=45,
+        prompt=None,
+        workflow_name="Backlog Sweep",
+        workflow_library_agent_id="lib-1",
+    )
+    assert "wait for it to finish" in text
+
+
+@pytest.mark.parametrize("paused,written", [(None, False), (True, True)])
+async def test_saving_changes_the_pause_only_when_asked(paused, written):
+    rows = _table(upsert=AsyncMock(return_value=_row()))
+    with (
+        patch.object(idle, "_require_owned_expert", AsyncMock()),
+        patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows),
+    ):
+        await idle.set_idle_instruction(
+            "user-1", "expert-1", IdleInstructionInput(prompt="p", paused=paused)
+        )
+
+    data = rows.upsert.await_args.kwargs["data"]
+    assert ("pausedAt" in data["update"]) is written

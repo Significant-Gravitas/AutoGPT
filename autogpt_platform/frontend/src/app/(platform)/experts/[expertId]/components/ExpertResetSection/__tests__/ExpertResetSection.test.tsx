@@ -1,3 +1,4 @@
+import { useGetExpertIdleInstruction } from "@/app/api/__generated__/endpoints/experts/experts";
 import { getResetExpertMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { kickoffStorageKey } from "@/app/(platform)/copilot/expertKickoff";
@@ -262,4 +263,33 @@ describe("Reset expert", () => {
     );
     expect(screen.getByRole("dialog", { name: "Reset Maria?" })).toBeTruthy();
   });
+});
+
+function IdleReader() {
+  useGetExpertIdleInstruction("expert-maria");
+  return null;
+}
+
+test("reads the idle instructions again once a reset has paused them", async () => {
+  let reads = 0;
+  server.use(
+    getResetExpertMockHandler(DONE),
+    http.get("*/api/experts/expert-maria/idle-instruction", () => {
+      reads += 1;
+      return HttpResponse.json(null);
+    }),
+  );
+  const user = userEvent.setup();
+  render(
+    <>
+      <IdleReader />
+      <ExpertResetSection expert={maria} />
+    </>,
+  );
+  await waitFor(() => expect(reads).toBe(1));
+
+  await user.click(screen.getByTestId("expert-reset-button"));
+  await user.click(await screen.findByTestId("reset-expert-confirm"));
+
+  await waitFor(() => expect(reads).toBe(2));
 });

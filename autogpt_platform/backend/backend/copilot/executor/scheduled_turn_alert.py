@@ -213,8 +213,9 @@ class ScheduledTurnWatch:
 
     async def _record_idle_outcome(self, outcome: RunOutcome) -> None:
         """Never raises, and bounded, like ``record``. A run that failed only
-        in part still did its work, so it ends the count."""
-        if outcome.neutral or self._entry.user_id is None:
+        in part still did its work, so it ends the count. One that tried
+        nothing proves nothing either way."""
+        if outcome.neutral or outcome.idle or self._entry.user_id is None:
             return
         schedule_id = self._origin.schedule_id or ""
         try:
