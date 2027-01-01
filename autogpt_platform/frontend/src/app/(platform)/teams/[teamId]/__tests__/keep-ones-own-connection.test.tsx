@@ -250,7 +250,7 @@ describe("Connecting for a team with a sign-in", () => {
     await signInWithTheirOwn();
     const dialog = await pressGiveThisOne();
     await userEvent.click(
-      dialog.getByRole("button", {
+      dialog.getByRole("link", {
         name: "Sign in with an account made for the team",
       }),
     );

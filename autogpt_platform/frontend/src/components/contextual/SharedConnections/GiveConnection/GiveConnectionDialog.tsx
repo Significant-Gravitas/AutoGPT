@@ -4,6 +4,7 @@ import { FateList } from "@/app/(platform)/teams/components/FateList/FateList";
 import { isLongTeamName, teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Button } from "@/components/atoms/Button/Button";
+import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { ChosenOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ChosenOwner";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
@@ -156,21 +157,30 @@ export function GiveConnectionDialog(props: Props) {
               !dialog.failure ? (
                 <Text variant="small" tone="muted">
                   Rather not hand over your own?{" "}
-                  <Button
-                    variant="link"
-                    size="inline"
-                    onClick={() => onSignInInstead(owner)}
+                  <Link
+                    variant="secondary"
+                    size="small"
+                    tone="inherit"
+                    href={
+                      isTeam
+                        ? `/teams/${owner.id}?tab=experts`
+                        : "/settings/integrations"
+                    }
+                    onClick={(event) => {
+                      event.preventDefault();
+                      onSignInInstead(owner);
+                    }}
                   >
                     Sign in with an account made for{" "}
                     {isTeam ? "the team" : owner.name}
-                  </Button>
+                  </Link>
                   {address ? `, like ${address}` : null}.
                 </Text>
               ) : null}
             </>
           )}
 
-          <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-3 lg:static">
+          <div className="flex flex-col gap-3 pt-3">
             {dialog.failure ? (
               <div role="alert">
                 <Text variant="body" tone="error-strong">
