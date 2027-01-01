@@ -133,7 +133,7 @@ function ExpertRow({ expert, team, permissions }: ExpertRowProps) {
         permissions={permissions}
         actions={actions}
         // Only ending a pause waits for the plan, which nobody does from here.
-        isReadOnly={false}
+        offReason={null}
         isQuiet
       />
       <TeamExpertDialogs
