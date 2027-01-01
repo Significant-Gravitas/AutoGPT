@@ -1,3 +1,9 @@
+import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import {
+  getGetV2GetPersonalOrganizationContextMockHandler,
+  getGetV2GetPersonalOrganizationContextResponseMock,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { server } from "@/mocks/mock-server";
 import {
   GMAIL,
   fakeCredentialStore,
@@ -6,11 +12,13 @@ import {
   subscriptionStatus,
 } from "@/tests/integrations/account-deletion-fixtures";
 import {
+  act,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -72,7 +80,70 @@ beforeEach(() => {
   });
 });
 
+function planWaits(isWaiting: boolean) {
+  server.use(
+    getGetV2GetPersonalOrganizationContextMockHandler(
+      getGetV2GetPersonalOrganizationContextResponseMock({
+        team_plan_waiting: isWaiting,
+        team_plan_organization_name: null,
+        team_plan_about: null,
+        team_plan_terms: isWaiting
+          ? {
+              tier: "BUSINESS",
+              seats: 15,
+              ends_at: null,
+              credits: 0,
+              version: "as-shown",
+            }
+          : null,
+      }),
+    ),
+  );
+}
+
 describe("PaywallModal delete account flow for a user without a plan", () => {
+  test.each([
+    ["is withdrawn", true, "Your team plan is ready", "Choose your plan"],
+    ["is set up", false, "Choose your plan", "Your team plan is ready"],
+  ])(
+    "keeps what was filled in when a team plan %s meanwhile",
+    async (_, isWaiting, before, after) => {
+      planWaits(isWaiting);
+      const queryClient = new QueryClient();
+      render(<PaywallModal />, { queryClient });
+      const user = userEvent.setup();
+      const paywall = await screen.findByRole("dialog", { name: before });
+      await user.click(
+        within(paywall).getByRole("button", { name: "Delete account" }),
+      );
+      const leaving = { name: "Why are you leaving?" };
+      const flow = await screen.findByRole("dialog", leaving);
+      await user.click(
+        within(flow).getByRole("radio", { name: "It costs too much" }),
+      );
+      await user.type(
+        await within(flow).findByRole("textbox", { name: /^Tell us more/ }),
+        "Too many seats",
+      );
+
+      planWaits(!isWaiting);
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
+        }),
+      );
+      expect(await screen.findByText(after)).toBeDefined();
+      expect(screen.getByRole("dialog", leaving)).toBe(flow);
+      expect(
+        within(flow).getByRole("radio", {
+          name: "It costs too much",
+          checked: true,
+        }),
+      ).toBeDefined();
+      expect(within(flow).getByDisplayValue("Too many seats")).toBeDefined();
+    },
+  );
+
   test("tells them the account costs nothing, and Keep my account closes only the flow", async () => {
     const feedback = recordFeedback();
     const { user, paywall, flow } = await openDeleteFlow();

@@ -7,6 +7,9 @@ import { cn } from "@/lib/utils";
 import { useOpenInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
 import type { NewOrganizationValues } from "@/components/contextual/StartOrganization/helpers";
+import { DeleteAccountFlow } from "@/components/organisms/DeleteAccountFlow/DeleteAccountFlow";
+import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
+import { useDeleteAccountFlowOpener } from "@/components/organisms/DeleteAccountFlow/useDeleteAccountFlowOpener";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
@@ -75,6 +78,15 @@ function Paywall({ typed, onTyped }: PaywallProps) {
   const waitingTeamPlan = useWaitingTeamPlan();
   const [isCreating, setIsCreating] = useState(false);
   const teamPlan = recovery.paymentFailed ? null : waitingTeamPlan;
+  const canDeleteAccount = useCanDeleteAccount();
+  const deletion = useDeleteAccountFlowOpener("paywall");
+  // At the foot while a plan waits, above the prices otherwise.
+  const accountActions = (
+    <PaywallAccountActions
+      onLogOut={handleLogout}
+      onDelete={canDeleteAccount ? deletion.openFlow : undefined}
+    />
+  );
 
   return (
     <Dialog
@@ -110,7 +122,7 @@ function Paywall({ typed, onTyped }: PaywallProps) {
         >
           {teamPlan ? null : (
             <div className="flex w-full flex-wrap justify-start gap-1">
-              <PaywallAccountActions onLogOut={handleLogout} />
+              {accountActions}
             </div>
           )}
           {recovery.paymentFailed ? (
@@ -215,8 +227,18 @@ function Paywall({ typed, onTyped }: PaywallProps) {
         </Button>
         {teamPlan ? (
           <div className="flex w-full flex-wrap justify-center gap-1">
-            <PaywallAccountActions onLogOut={handleLogout} />
+            {accountActions}
           </div>
+        ) : null}
+        {/* One for both places, or it would close with what was filled in when
+            the plan comes or goes. Inside the content, so that it is a layer of
+            the paywall and a press in it isn't one outside. */}
+        {canDeleteAccount ? (
+          <DeleteAccountFlow
+            source="paywall"
+            open={deletion.isFlowOpen}
+            onOpenChange={deletion.handleFlowOpenChange}
+          />
         ) : null}
       </Dialog.Content>
       {pendingTier && pendingTierLabel ? (

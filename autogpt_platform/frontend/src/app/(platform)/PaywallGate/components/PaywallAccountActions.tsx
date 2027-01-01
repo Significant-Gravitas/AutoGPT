@@ -1,17 +1,15 @@
-import { Logout03Icon } from "@hugeicons/core-free-icons";
+import { Logout03Icon, UserRemove01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
-
-import { DeleteAccountButton } from "./DeleteAccountButton/DeleteAccountButton";
 
 interface Props {
   onLogOut: () => void;
+  /** Missing where the account can't be deleted. */
+  onDelete?: () => void;
 }
 
-export function PaywallAccountActions({ onLogOut }: Props) {
-  const canDeleteAccount = useCanDeleteAccount();
+export function PaywallAccountActions({ onLogOut, onDelete }: Props) {
   return (
     <>
       <Button
@@ -23,7 +21,17 @@ export function PaywallAccountActions({ onLogOut }: Props) {
       >
         Log out
       </Button>
-      {canDeleteAccount ? <DeleteAccountButton /> : null}
+      {onDelete ? (
+        <Button
+          variant="ghost"
+          tone="quiet"
+          size="small"
+          onClick={onDelete}
+          leftIcon={<Icon icon={UserRemove01Icon} size={16} />}
+        >
+          Delete account
+        </Button>
+      ) : null}
     </>
   );
 }
