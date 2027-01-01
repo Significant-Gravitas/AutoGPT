@@ -14,21 +14,9 @@ import {
   readFlag,
 } from "@/services/feature-flags/last-answer";
 import { Flag } from "@/services/feature-flags/use-get-flag";
-import type { Query } from "@tanstack/react-query";
 
 const FLAG_QUERIES = { queryKey: getGetFeatureFlagsQueryKey() };
 const FLAGS_MAX_WAIT_MS = 5_000;
-
-// Answers that are the same whichever organization is open. Add one only
-// after reading its route on the server: it may take neither an organization
-// nor a team.
-const SAME_IN_EVERY_ORGANIZATION = new Set<unknown>([
-  getGetV2GetUserProfileQueryKey()[0],
-  getGetV1GetNotificationPreferencesQueryKey()[0],
-  getGetV1GetUserTimezoneQueryKey()[0],
-  getGetV1ListProvidersQueryKey()[0],
-  getGetV2ListStoreAgentsQueryKey()[0],
-]);
 
 /**
  * Refetches everything loaded so far, flags aside. resetQueries, not clear():
@@ -48,20 +36,32 @@ export function resetScopedQueries() {
  * organization stays, so the parts of the page that show it aren't rebuilt.
  */
 export function resetQueriesForFirstOrganization() {
+  const same = pathsSameInEveryOrganization();
   void getQueryClient().resetQueries({
-    predicate: (query) =>
-      query.queryKey[0] !== FLAG_QUERIES.queryKey[0] &&
-      !isSameInEveryOrganization(query),
+    predicate: ({ queryKey: [path, ...rest], state }) => {
+      if (path === FLAG_QUERIES.queryKey[0]) return false;
+      const stays =
+        state.status === "success" &&
+        same.has(path) &&
+        !rest.some(namesOrganization);
+      return !stays;
+    },
   });
 }
 
-function isSameInEveryOrganization({ queryKey, state }: Query) {
-  const [path, ...rest] = queryKey;
-  return (
-    state.status === "success" &&
-    SAME_IN_EVERY_ORGANIZATION.has(path) &&
-    !rest.some(namesOrganization)
-  );
+/**
+ * Where answers come from that are the same whichever organization is open.
+ * Add one only after reading its route on the server: it may take neither an
+ * organization nor a team.
+ */
+function pathsSameInEveryOrganization() {
+  return new Set<unknown>([
+    getGetV2GetUserProfileQueryKey()[0],
+    getGetV1GetNotificationPreferencesQueryKey()[0],
+    getGetV1GetUserTimezoneQueryKey()[0],
+    getGetV1ListProvidersQueryKey()[0],
+    getGetV2ListStoreAgentsQueryKey()[0],
+  ]);
 }
 
 function namesOrganization(part: unknown) {

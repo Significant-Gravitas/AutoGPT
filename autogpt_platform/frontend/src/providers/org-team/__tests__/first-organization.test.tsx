@@ -293,7 +293,7 @@ describe("everything that has loaded goes", () => {
 });
 
 describe("what somebody is in the middle of as their company opens", () => {
-  it("is still there: a key half typed in Connect a service", async () => {
+  it("is still there: a key half typed for a service, where nobody is asked whose it will be", async () => {
     server.use(
       getGetV1ListProvidersMockHandler([
         {
