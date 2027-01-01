@@ -10,7 +10,7 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { withShared, type RunPlace } from "./helpers";
+import { withShared, withoutShared, type RunPlace } from "./helpers";
 
 const RunPlaceContext = createContext<RunPlace | null>(null);
 
@@ -101,6 +101,20 @@ export function RunPlaceProvider({
   return (
     <RunPlaceContext.Provider value={outer ?? place}>
       <CredentialsProvidersContext.Provider value={providers}>
+        {children}
+      </CredentialsProvidersContext.Provider>
+    </RunPlaceContext.Provider>
+  );
+}
+
+/** Around what the server does with the person's own connection only: inside,
+ *  there are no others. */
+export function OwnConnectionsOnly({ children }: { children: ReactNode }) {
+  const providers = useContext(CredentialsProvidersContext);
+  const own = useMemo(() => providers && withoutShared(providers), [providers]);
+  return (
+    <RunPlaceContext.Provider value={null}>
+      <CredentialsProvidersContext.Provider value={own}>
         {children}
       </CredentialsProvidersContext.Provider>
     </RunPlaceContext.Provider>

@@ -11167,7 +11167,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "402": {
-            "description": "The plan of the organization the expert is in"
+            "description": "The plan of the organization the expert is in. Only removing needs none"
           },
           "404": { "description": "Expert or skill not found" },
           "422": {
@@ -50312,7 +50312,7 @@
               { "$ref": "#/components/schemas/TeamExpertRoutine" },
               { "type": "null" }
             ],
-            "description": "With that code, the routine as it is now."
+            "description": "With that code, the routine as it is now. None if it was removed in the same moment."
           }
         },
         "type": "object",
