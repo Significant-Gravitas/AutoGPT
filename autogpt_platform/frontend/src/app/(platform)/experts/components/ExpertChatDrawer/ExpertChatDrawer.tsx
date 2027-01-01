@@ -213,6 +213,7 @@ function ChatPanelBody({ target, identity, chat, plan }: BodyProps) {
                   organizationID={chat.chatScope.organizationId}
                   // A chat that hasn't begun has nothing to read.
                   place={sessionId ? "chat" : "page"}
+                  startsOnSaved
                   isJoined
                   isFrameless
                   onShownChange={setIsPlanLineShown}

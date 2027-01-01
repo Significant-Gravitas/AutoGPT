@@ -27,7 +27,9 @@ export function ExpertDetailHeader({
   onEditSoul,
   onChat,
 }: Props) {
-  const { offReason: chatOffReason } = useChatWork();
+  const { offReason: chatOffReason } = useChatWork(undefined, {
+    startsOnSaved: true,
+  });
   const cover = getExpertCover(expert);
   const topic = expert.categories?.[0];
 

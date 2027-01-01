@@ -1,12 +1,17 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
+import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import {
+  OWN,
+  PLATFORM,
   RUNNING,
   servePlan,
   STOPPED,
+  untilPlanDrawn,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import {
   serve,
@@ -14,6 +19,7 @@ import {
   usage,
 } from "@/app/(platform)/copilot/__tests__/chat-organization-helpers";
 import { sessionDetail } from "@/app/(platform)/copilot/__tests__/sse-helpers";
+import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
 import { useCopilotStreamStore } from "@/app/(platform)/copilot/copilotStreamStore";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -62,6 +68,9 @@ interface DrawerArgs {
 }
 
 function openDrawer({ chatRunsOn }: DrawerArgs = {}) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   server.use(
     http.get("*/api/chat/sessions", () =>
       HttpResponse.json({
@@ -105,6 +114,17 @@ function openDrawer({ chatRunsOn }: DrawerArgs = {}) {
       }}
       onClose={() => undefined}
     />,
+    { queryClient },
+  );
+  return queryClient;
+}
+
+// AutoGPT's models saved as the default, with a connection of their own beside it.
+function serveBoth() {
+  server.use(
+    getGetV2ListChatConnectionsMockHandler200({
+      offers: [PLATFORM, { ...OWN, is_default: false }],
+    }),
   );
 }
 
@@ -180,13 +200,33 @@ it("the open chat's connection decides, not the next one's", async () => {
   expect(screen.getByLabelText("New task")).toHaveProperty("disabled", false);
 });
 
+it.each([
+  ["their own, though the chat page has AutoGPT's picked", true, false],
+  ["AutoGPT's, though the chat page has their own picked", false, true],
+])(
+  "a new chat goes by the connection the person saved: %s",
+  async (_, hasOwnConnection, isOff) => {
+    const asked = servePlan("none", { hasOwnConnection });
+    if (!hasOwnConnection) serveBoth();
+    useCopilotUIStore.setState({
+      copilotLlmAuth: hasOwnConnection
+        ? { authProvider: "platform", credentialId: null }
+        : { authProvider: "codex", credentialId: "cred-1" },
+    });
+    onTestFinished(() => useCopilotUIStore.setState({ copilotLlmAuth: null }));
+    const queryClient = openDrawer();
+
+    await untilPlanDrawn(asked, queryClient);
+    expect(await box()).toHaveProperty("disabled", isOff);
+    expect(screen.queryAllByText(LINE)).toHaveLength(isOff ? 1 : 0);
+  },
+);
+
 it.each(RUNNING)("nothing is off while the plan is %s", async (state) => {
   const asked = servePlan(state);
-  openDrawer({ chatRunsOn: "platform" });
+  const queryClient = openDrawer({ chatRunsOn: "platform" });
 
-  await waitFor(() => expect(asked).toHaveBeenCalled());
-  await waitFor(async () =>
-    expect(await box()).toHaveProperty("disabled", false),
-  );
+  await untilPlanDrawn(asked, queryClient);
+  expect(await box()).toHaveProperty("disabled", false);
   expect(screen.queryByText(LINE)).toBeNull();
 });

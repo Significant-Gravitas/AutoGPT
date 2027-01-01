@@ -17,7 +17,9 @@ export function useDrawerPlan({
   sessionID,
   authProvider,
 }: Args) {
-  const { offReason: newTaskOffReason } = useChatWork(organizationID);
+  const { offReason: newTaskOffReason } = useChatWork(organizationID, {
+    startsOnSaved: true,
+  });
   const chatPlan = useChatPlan({
     organizationID,
     isBlockedWithoutPlan: sessionID
