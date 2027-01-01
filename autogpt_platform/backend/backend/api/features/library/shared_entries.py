@@ -33,7 +33,7 @@ from backend.api.features.library._add_to_library import (
 )
 from backend.api.features.library.model import parse_settings
 from backend.data import ownership
-from backend.data.expert_access import team_expert_standing
+from backend.data.expert_access import manages_team_experts, team_expert_standing
 from backend.data.graph import GraphSettings
 from backend.data.tenancy import lock_agent_graph_rows, roles_already_read
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
@@ -284,6 +284,56 @@ async def require_may_change(
     )
     if standing is None or not standing.may_manage:
         raise NotAuthorizedError(EXPERT_HAS_IT)
+
+
+async def updatable_entries(
+    entries: list[LibraryAgent], user_id: str
+) -> dict[str, bool]:
+    """Of *entries*, the shared ones, each with whether *user_id* may change its version
+    and settings, by what a change asks: their role there, and whether they manage the
+    team's experts when one of those has it (`require_may_change`). One read for all of
+    them, and two for each place they are in. If one fails, they are all left out: not
+    checked, which is no reason to fail reading them (`deletable_entries`)."""
+    shared = [entry for entry in entries if ownership.is_shared(entry.ownerType)]
+    if not shared:
+        return {}
+    try:
+        return await _updatable(shared, user_id)
+    except Exception:
+        logger.exception(
+            f"Could not check whether user #{user_id} may update library entries"
+        )
+        return {}
+
+
+async def _updatable(shared: list[LibraryAgent], user_id: str) -> dict[str, bool]:
+    experts_have = {
+        row.libraryAgentId
+        for row in await ExpertWorkflow.prisma().find_many(
+            where={
+                "libraryAgentId": {"in": [entry.id for entry in shared]},
+                "Expert": {"is": _TEAMS_EXPERT},
+            }
+        )
+    }
+    may_edit: dict[ownership.Place, bool] = {}
+    may_manage: dict[ownership.Place, bool] = {}
+    for place in {(entry.organizationId, entry.teamId) for entry in shared}:
+        organization_id, team_id = place
+        refusal = await ownership.shared_role_refusal(
+            user_id, organization_id, team_id, ownership.SharedAction.EDIT
+        )
+        may_edit[place] = refusal is None
+        if may_edit[place] and organization_id is not None and team_id is not None:
+            may_manage[place] = await manages_team_experts(
+                user_id, organization_id, team_id
+            )
+    return {
+        entry.id: may_edit[place]
+        and (entry.id not in experts_have or may_manage.get(place, False))
+        for entry in shared
+        for place in [(entry.organizationId, entry.teamId)]
+    }
 
 
 async def settings_experts_run_with(
