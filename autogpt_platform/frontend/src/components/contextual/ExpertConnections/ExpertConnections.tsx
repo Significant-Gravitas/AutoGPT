@@ -2,14 +2,10 @@
 
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 
-import { firstName } from "@/app/(platform)/teams/people";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
-import { useTeamRights } from "@/app/(platform)/teams/useTeamRights";
-import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { okData } from "@/app/api/helpers";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -23,12 +19,16 @@ import { ConnectButton } from "@/components/contextual/SharedConnections/Connect
 import { ConnectionRow } from "@/components/contextual/SharedConnections/ConnectionRow";
 import {
   accountLine,
+  whatOneIsFor,
   whoConnects,
 } from "@/components/contextual/SharedConnections/helpers";
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
+import { GOOGLE_PROVIDER } from "@/lib/google-access";
 
+import { MissingParts } from "./MissingParts";
 import { MissingService } from "./MissingService";
 import {
+  thatUse,
   whatRoutinesLost,
   whatWaits,
   whichRoutinesUseIt,
@@ -43,19 +43,29 @@ interface Props {
   expert: TeamExpert;
   /** Whether the person chooses, or only reads: the server's `can_manage`. */
   canChoose: boolean;
+  /** It is open. What fails once it isn't is said in a message. */
+  isShown?: boolean;
 }
 
 /** What one of a team's experts may use: what its workflows still need, then
  *  the team's connections and the organization's, each with a switch. The
  *  heading is the caller's. */
-export function ExpertConnections(props: Props) {
-  const { orgID, orgName, team, expert, canChoose } = props;
-  const choice = useExpertConnections(props);
-  const canConnect = useTeamRights(orgID).canChange(team);
-  const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
-    query: { select: okData, enabled: !canConnect },
+export function ExpertConnections({
+  orgID,
+  orgName,
+  team,
+  expert,
+  canChoose,
+  isShown = true,
+}: Props) {
+  const choice = useExpertConnections({
+    orgID,
+    team,
+    expert,
+    canChoose,
+    isShown,
   });
-  const { ofTeam, ofOrg, missing } = choice;
+  const { ofTeam, ofOrg, missing, canConnect } = choice;
   const isEmpty = ofTeam.length + ofOrg.length + missing.length === 0;
   const startOfSentence = teamInSentence(team.name, "The team");
   const inSentence = teamInSentence(team.name, "the team");
@@ -66,6 +76,8 @@ export function ExpertConnections(props: Props) {
     name: team.name,
     memberCount: team.member_count,
   };
+
+  const waiting = choice.gaps.flatMap(({ workflows }) => workflows);
 
   const groups = [
     { name: `${startOfSentence}'s`, connections: ofTeam },
@@ -98,13 +110,8 @@ export function ExpertConnections(props: Props) {
               mark={`${expert.name} needs it`}
               sentence={`${startOfSentence} has none. ${
                 canConnect
-                  ? whatWaits(expert.workflows, provider)
-                  : whoCan(
-                      (members ?? [])
-                        .filter((member) => member.is_admin)
-                        .map(firstName),
-                      "connect it",
-                    )
+                  ? whatWaits(thatUse(expert.workflows, provider), "it")
+                  : whoCan(choice.adminNames, "connect it")
               }`}
             >
               {canConnect ? (
@@ -117,12 +124,23 @@ export function ExpertConnections(props: Props) {
               ) : null}
             </MissingService>
           ))}
+          {choice.gaps.map((gap) => (
+            <MissingParts
+              key={gap.connectionID}
+              expert={expert}
+              gap={gap}
+              connectionName={nameGoogle(gap.connectionID)}
+              teamName={inSentence}
+              canConnect={canConnect}
+              adminNames={choice.adminNames}
+            />
+          ))}
           {isEmpty ? (
             <NothingConnected
               name={team.name}
               sentence={
                 canConnect
-                  ? `A connection made for ${inSentence} can be used by everyone in it${canChoose ? ", and by the experts you choose" : ""}.`
+                  ? whatOneIsFor(inSentence, canChoose)
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
             >
@@ -146,7 +164,7 @@ export function ExpertConnections(props: Props) {
                   <ConnectionRow
                     key={connection.id}
                     connection={connection}
-                    detail={accountLine(connection)}
+                    detail={accountLine(connection, waiting)}
                     note={whichRoutinesUseIt(choice.routinesOf(connection))}
                     mark={
                       choice.needs(connection) && !choice.isUsed(connection) ? (
@@ -201,11 +219,12 @@ export function ExpertConnections(props: Props) {
             {choice.lost.map(({ connectionID, service, titles }) => (
               <div key={connectionID} ref={reveal} className="scroll-mb-24">
                 <Text variant="small" tone="warning-strong">
-                  {whatRoutinesLost(
+                  {whatRoutinesLost({
+                    expertName: expert.name,
                     titles,
                     service,
-                    choice.isUsedByID(connectionID),
-                  )}
+                    isBack: choice.isUsedByID(connectionID),
+                  })}
                 </Text>
               </div>
             ))}
@@ -215,13 +234,18 @@ export function ExpertConnections(props: Props) {
               {choice.stoppedSwitching}
             </Text>
           ) : null}
-          {choice.failure ? (
-            <div role="alert" ref={reveal} className="scroll-mb-24">
+          {choice.failures.map((failure) => (
+            <div
+              key={failure}
+              role="alert"
+              ref={reveal}
+              className="scroll-mb-24"
+            >
               <Text variant="body" tone="error-strong">
-                {choice.failure}
+                {failure}
               </Text>
             </div>
-          ) : null}
+          ))}
         </>
       )}
       <ConnectServiceDialog
@@ -235,6 +259,17 @@ export function ExpertConnections(props: Props) {
       />
     </div>
   );
+
+  // "Design's Google", or "Design's Google (pm@acme.com)" among several.
+  function nameGoogle(connectionID: string) {
+    const google = [...ofTeam, ...ofOrg].filter(
+      ({ provider }) => provider === GOOGLE_PROVIDER,
+    );
+    const connection = google.find(({ id }) => id === connectionID);
+    const owner = connection?.team_id ? startOfSentence : orgName;
+    const account = google.length > 1 ? connection?.username : null;
+    return `${owner}'s Google${account ? ` (${account})` : ""}`;
+  }
 
   function switchLabel(connection: SharedCredentialMeta) {
     return `${expert.name} can use ${serviceName(connection)}, ${accountLine(connection)}`;

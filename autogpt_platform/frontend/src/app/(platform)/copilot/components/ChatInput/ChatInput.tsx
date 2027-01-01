@@ -348,8 +348,10 @@ export const ChatInput = memo(function ChatInput({
     inputId,
     isStreaming,
   });
-  // The mic button is also the Stop control, so Record again follows it.
-  const isMicDisabled = disabled || isTranscribing || isStreaming;
+  // The mic button is also the Stop control, so it stays on while it records,
+  // even once the box is off. Record again follows it.
+  const isMicDisabled =
+    isTranscribing || (!isRecording && (disabled || isStreaming));
 
   const { isGlowing: isMicGlowing, dismissGlow } = useOnboardingMicGlow({
     isTranscribing,
@@ -530,7 +532,7 @@ export const ChatInput = memo(function ChatInput({
         )}
       >
         {topStrip && (
-          <div className="-mx-3.5 -mt-3 self-stretch border-b border-separator bg-surface-muted px-3.5 py-3">
+          <div className="-mx-3.5 -mt-3 self-stretch border-b border-separator bg-surface-muted px-3.5 py-3 empty:hidden">
             {topStrip}
           </div>
         )}

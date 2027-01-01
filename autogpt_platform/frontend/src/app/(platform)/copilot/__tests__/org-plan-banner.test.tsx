@@ -6,7 +6,12 @@ import {
   READ_ONLY_REASON,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { CopilotPage } from "../CopilotPage";
 
@@ -22,7 +27,20 @@ const chat = vi.hoisted(() => ({
 
 // The chat itself is stubbed: the page only needs its organization.
 vi.mock("../components/ChatContainer/ChatContainer", () => ({
-  ChatContainer: () => <div data-testid="chat-container" />,
+  ChatContainer: ({
+    onPlanLineShownChange,
+  }: {
+    onPlanLineShownChange?: (isShown: boolean) => void;
+  }) => (
+    <div data-testid="chat-container">
+      <button onClick={() => onPlanLineShownChange?.(true)}>
+        Say it in the box
+      </button>
+      <button onClick={() => onPlanLineShownChange?.(false)}>
+        Take it back
+      </button>
+    </div>
+  ),
 }));
 vi.mock("../components/NotificationBanner/NotificationBanner", () => ({
   NotificationBanner: () => null,
@@ -109,13 +127,26 @@ function openChatIn(
 }
 
 describe("the plan banner above a chat", () => {
-  test("tells of Acme, whose plan ended, for Acme's chat opened from the personal organization", async () => {
-    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+  test("tells of Acme's grace days, for Acme's chat opened from the personal organization", async () => {
+    workInAcme(planStatus({ state: "grace" }), { active: PERSONAL });
     openChatIn(ACME.id);
 
     expect(
-      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+      await screen.findByText(/^The plan ended on Jan 15\./),
     ).toBeDefined();
+  });
+
+  test("stays until the message box says it, and is back when it no longer does", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    openChatIn(ACME.id);
+    const reason = `${READ_ONLY_REASON} Ask Dana to renew.`;
+    expect(await screen.findByText(reason)).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Say it in the box" }));
+    expect(screen.queryByTestId("org-plan-banner")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Take it back" }));
+    expect(screen.getByText(reason)).toBeDefined();
   });
 
   test("says nothing over a personal chat while Acme, whose plan ended, is open", async () => {
