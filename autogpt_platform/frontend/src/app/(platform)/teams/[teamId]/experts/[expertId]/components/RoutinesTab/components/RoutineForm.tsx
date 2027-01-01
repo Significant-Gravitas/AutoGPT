@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { CronScheduler } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/ScheduleAgentModal/components/CronScheduler/CronScheduler";
@@ -225,6 +225,7 @@ function NewerText({ text }: { text: string | null }) {
 }
 
 function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
+  const [isPicking, setIsPicking] = useState(false);
   return (
     <TabsLine
       variant="pill"
@@ -236,7 +237,10 @@ function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
         <TabsLineTrigger value="once">Once</TabsLineTrigger>
       </TabsLineList>
       <TabsLineContent value="repeats">
-        <CronScheduler onCronExpressionChange={form.setCron} />
+        <CronScheduler
+          initialCronExpression={form.oldCron ?? undefined}
+          onCronExpressionChange={form.setCron}
+        />
       </TabsLineContent>
       <TabsLineContent value="once">
         <DateTimeInput
@@ -244,7 +248,8 @@ function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
           label="Day and time"
           value={form.at}
           onChange={(value) => form.setAt(value ?? "")}
-          error={form.timeError ?? undefined}
+          onOpenChange={setIsPicking}
+          error={isPicking ? undefined : form.timeError}
         />
       </TabsLineContent>
     </TabsLine>

@@ -246,6 +246,7 @@ function RoutineDetails({
             variant="secondary"
             size="small"
             tone="danger"
+            disabled={manage.requests.isPending(routine.id)}
             onClick={() => manage.remove(routine.id)}
           >
             Remove
@@ -254,6 +255,7 @@ function RoutineDetails({
             variant="secondary"
             size="small"
             leadingIcon={PencilEdit02Icon}
+            disabled={manage.requests.isPending(routine.id)}
             onClick={() => manage.change(routine.id)}
           >
             Change

@@ -129,15 +129,19 @@ export function SwitchOnDialog({
               ) : null}
             </Part>
           )}
-          <Part title="What you take on">
-            {isOtherChoice ? (
-              <Text variant="body" tone="secondary">
-                This note is for what was ticked before. The one for your choice
-                shows once it is on, and you can switch it off there.
-              </Text>
-            ) : null}
-            {routine.notice ? <RoutineNotice notice={routine.notice} /> : null}
-          </Part>
+          {isOtherChoice || routine.notice ? (
+            <Part title="What you take on">
+              {isOtherChoice ? (
+                <Text variant="body" tone="secondary">
+                  This note is for what was ticked before. The one for your
+                  choice shows once it is on, and you can switch it off there.
+                </Text>
+              ) : null}
+              {routine.notice ? (
+                <RoutineNotice notice={routine.notice} />
+              ) : null}
+            </Part>
+          ) : null}
           {time.isNeeded ? (
             <NewTimeField
               id={`new-time-${routine.id}`}

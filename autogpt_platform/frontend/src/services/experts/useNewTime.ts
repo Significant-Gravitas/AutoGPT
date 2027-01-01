@@ -24,8 +24,7 @@ export function useNewTime(
   }
 
   const value = picked ?? proposeNewTime(old, new Date(), timeZone);
-  const newTime = readZoned(value, timeZone) ?? undefined;
-  const isTooLate = newTime !== undefined && hasPassed(newTime);
+  const { time, error } = checkTime(value, timeZone);
 
   function reset() {
     setPicked(null);
@@ -37,12 +36,25 @@ export function useNewTime(
     field: {
       value,
       onChange: (next: string | undefined) => setPicked(next ?? ""),
-      error: isTooLate
-        ? "That time has already passed. Give a future one."
-        : (sayLeftOut(value, timeZone) ?? undefined),
+      error,
     },
-    newTime,
-    isReady: newTime !== undefined && !isTooLate,
+    newTime: time,
+    isReady: time !== undefined,
     reset,
   };
+}
+
+/** A time that was picked for a single run, as "2027-01-01T06:00" in that time zone:
+ *  the moment when it can be taken, and why not when it can't. Neither while none is
+ *  picked. */
+export function checkTime(
+  picked: string,
+  timeZone: string,
+): { time?: Date; error?: string } {
+  const time = readZoned(picked, timeZone);
+  if (time === null)
+    return { error: sayLeftOut(picked, timeZone) ?? undefined };
+  return hasPassed(time)
+    ? { error: "That time has already passed. Give a future one." }
+    : { time };
 }
