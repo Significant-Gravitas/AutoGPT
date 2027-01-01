@@ -269,77 +269,68 @@ function ScopedCredentialsProvider({
     [upsertCredentials],
   );
 
-  /** Wraps `BackendAPI.oAuthCallback`, and adds the result to the internal credentials store. */
+  // A list that can't be read doesn't undo what was just made.
+  const isListed = useCallback(
+    async (id: string) => {
+      try {
+        const saved = await api.listCredentials();
+        return saved.some((credential) => credential.id === id);
+      } catch {
+        return true;
+      }
+    },
+    [api],
+  );
+
+  /** Wraps `BackendAPI.oAuthCallback`, and adds the result to the internal
+   *  credentials store. Whoever calls it says what went wrong. */
   const oAuthCallback = useCallback(
     async (
       provider: CredentialsProviderName,
       code: string,
       state_token: string,
     ): Promise<CredentialsMetaResponse> => {
-      try {
-        const credsMeta = await api.oAuthCallback(provider, code, state_token);
-        if (
-          (await api.listCredentials()).some(
-            (credential) => credential.id === credsMeta.id,
-          )
-        ) {
-          upsertCredentials(provider, credsMeta);
-          refreshConnectionLists();
-        }
-        return credsMeta;
-      } catch (error) {
-        onFailToast("complete OAuth authentication")(error);
-        throw error;
+      const credsMeta = await api.oAuthCallback(provider, code, state_token);
+      if (await isListed(credsMeta.id)) {
+        upsertCredentials(provider, credsMeta);
+        refreshConnectionLists();
       }
+      return credsMeta;
     },
-    [api, upsertCredentials, refreshConnectionLists, onFailToast],
+    [api, isListed, upsertCredentials, refreshConnectionLists],
   );
 
-  /** Exchanges an MCP OAuth code for tokens and adds the result to the internal credentials store. */
+  /** Exchanges an MCP OAuth code for tokens and adds the result to the internal
+   *  credentials store. Whoever calls it says what went wrong. */
   const mcpOAuthCallback = useCallback(
     async (
       code: string,
       state_token: string,
       iss?: string,
     ): Promise<CredentialsMetaResponse> => {
-      try {
-        const response = await postV2ExchangeOauthCodeForMcpTokens(
-          {
-            code,
-            state_token,
-            iss,
-          },
-          { headers: { "X-Org-Id": organizationID ?? "", "X-Team-Id": "" } },
-        );
-        if (response.status !== 200) throw response.data;
-        const credsMeta: CredentialsMetaResponse = {
-          ...response.data,
-          title: response.data.title ?? undefined,
-          scopes: response.data.scopes ?? undefined,
-          username: response.data.username ?? undefined,
-          host: response.data.host ?? undefined,
-        };
-        if (
-          (await api.listCredentials()).some(
-            (credential) => credential.id === credsMeta.id,
-          )
-        ) {
-          upsertCredentials("mcp", credsMeta);
-          refreshConnectionLists();
-        }
-        return credsMeta;
-      } catch (error) {
-        onFailToast("complete MCP OAuth authentication")(error);
-        throw error;
+      const response = await postV2ExchangeOauthCodeForMcpTokens(
+        {
+          code,
+          state_token,
+          iss,
+        },
+        { headers: { "X-Org-Id": organizationID ?? "", "X-Team-Id": "" } },
+      );
+      if (response.status !== 200) throw response.data;
+      const credsMeta: CredentialsMetaResponse = {
+        ...response.data,
+        title: response.data.title ?? undefined,
+        scopes: response.data.scopes ?? undefined,
+        username: response.data.username ?? undefined,
+        host: response.data.host ?? undefined,
+      };
+      if (await isListed(credsMeta.id)) {
+        upsertCredentials("mcp", credsMeta);
+        refreshConnectionLists();
       }
+      return credsMeta;
     },
-    [
-      upsertCredentials,
-      refreshConnectionLists,
-      onFailToast,
-      organizationID,
-      api,
-    ],
+    [isListed, upsertCredentials, refreshConnectionLists, organizationID],
   );
 
   /** Stores a manual MCP credential, and adds the result to the internal credentials store. */

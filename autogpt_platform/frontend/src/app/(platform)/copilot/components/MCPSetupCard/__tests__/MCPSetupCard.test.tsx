@@ -11,6 +11,7 @@ import {
   cleanup,
 } from "@/tests/integrations/test-utils";
 import {
+  CredentialsActionsContext,
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
@@ -639,6 +640,35 @@ describe("MCPSetupCard", () => {
     await waitFor(() => {
       expect(screen.getByText(words)).toBeDefined();
     });
+  });
+
+  it("doesn't say that nothing changed when our server's answer got lost", async () => {
+    loginOnce("https://example.com/oauth", "s1");
+    popupOnce(Promise.resolve({ code: "auth-code", state: "s1" }));
+    const providers = {
+      mcp: {
+        mcpOAuthCallback: vi
+          .fn()
+          .mockRejectedValue(new TypeError("Failed to fetch")),
+      },
+    } as unknown as CredentialsProvidersContextType;
+    const reload = vi.fn();
+    render(
+      <CredentialsActionsContext.Provider value={{ reload, upsert: vi.fn() }}>
+        <CredentialsProvidersContext.Provider value={providers}>
+          <MCPSetupCard output={makeSetupOutput()} />
+        </CredentialsProvidersContext.Provider>
+      </CredentialsActionsContext.Provider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+    expect(
+      await screen.findByText(
+        /^We don't know whether .+ is connected now\. The answer got lost\./,
+      ),
+    ).toBeDefined();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("says in a message, not in red, that the window was closed", async () => {

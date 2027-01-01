@@ -272,6 +272,23 @@ describe("MCPToolDialog credential binding", () => {
     expect(line.closest("[data-sonner-toast]")).toBeNull();
   });
 
+  it("doesn't say that nothing changed when our server's answer got lost", async () => {
+    const { postV2ExchangeOauthCodeForMcpTokens } = await import(
+      "@/app/api/__generated__/endpoints/mcp/mcp"
+    );
+    vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    await discoverAndSignIn(
+      Promise.resolve({ code: "auth-code", state: "state" }),
+    );
+    expect(
+      await screen.findByText(
+        "We don't know whether private.example.com is connected now. The answer got lost. Look for it in your connections before you try again.",
+      ),
+    ).toBeDefined();
+  });
+
   it("says in a message that the window was closed", async () => {
     await discoverAndSignIn(
       Promise.reject(new Error(OAUTH_ERROR_WINDOW_CLOSED)),
