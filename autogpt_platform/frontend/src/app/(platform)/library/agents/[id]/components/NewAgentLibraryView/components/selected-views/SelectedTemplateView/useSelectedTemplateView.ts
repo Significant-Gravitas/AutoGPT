@@ -133,7 +133,7 @@ export function useSelectedTemplateView({
     );
   }
 
-  const { applySaved, rememberSave, resetBaseline, seededPreset } =
+  const { applySaved, onSaveError, needsRetry, resetBaseline, seededPreset } =
     useSeedPresetForm({
       presetId: templateId,
       preset: query.data,
@@ -148,6 +148,7 @@ export function useSelectedTemplateView({
     organizationId,
     teamId,
     onSaved: applySaved,
+    onSaveError,
     onRunCreated,
     onCredentialsConflict: setConflictID,
   });
@@ -217,11 +218,11 @@ export function useSelectedTemplateView({
     // turn another tab's edits into changes to send back.
     const base = seededPreset() ?? query.data;
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (base.name || "")) {
+    if (needsRetry("name") || name !== (base.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (base.description || "")) {
+    if (needsRetry("description") || description !== (base.description || "")) {
       updateData.description = description;
     }
 
@@ -231,13 +232,17 @@ export function useSelectedTemplateView({
     const credentialsChanged =
       JSON.stringify(credentials) !== JSON.stringify(base.credentials || {});
 
-    if (inputsChanged || credentialsChanged) {
+    if (
+      inputsChanged ||
+      needsRetry("inputs") ||
+      credentialsChanged ||
+      needsRetry("credentials")
+    ) {
       updateData.inputs = storedInputs;
       updateData.credentials = credentials;
     }
 
     submittedCredentials.current = credentialDraft;
-    rememberSave(updateData);
     updateMutation.mutate({
       presetId: templateId,
       data: updateData,

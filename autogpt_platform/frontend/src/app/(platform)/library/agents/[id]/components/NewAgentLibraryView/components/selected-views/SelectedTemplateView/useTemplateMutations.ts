@@ -9,6 +9,7 @@ import {
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
+import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { okData } from "@/app/api/helpers";
 import {
   getTenantRequestInit,
@@ -29,6 +30,10 @@ type Args = {
   organizationId: string | null;
   teamId: string | null;
   onSaved: (preset: LibraryAgentPreset) => void;
+  onSaveError: (
+    error: unknown,
+    variables: { presetId: string; data: LibraryAgentPresetUpdatable },
+  ) => void;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
   onCredentialsConflict: (presetId: string) => void;
 };
@@ -40,6 +45,7 @@ export function useTemplateMutations({
   organizationId,
   teamId,
   onSaved,
+  onSaveError,
   onRunCreated,
   onCredentialsConflict,
 }: Args) {
@@ -74,7 +80,8 @@ export function useTemplateMutations({
           });
         }
       },
-      onError: (error: any) => {
+      onError: (error: any, variables) => {
+        onSaveError(error, variables);
         toast({
           title: "Failed to update template",
           description: error.message || "An unexpected error occurred.",

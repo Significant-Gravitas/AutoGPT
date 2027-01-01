@@ -7,8 +7,8 @@ import {
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
+import { ApiError } from "@/lib/api-error";
 import { useQueryClient } from "@tanstack/react-query";
-import isEqual from "lodash/isEqual";
 import { useEffect, useRef } from "react";
 
 type Args = {
@@ -21,8 +21,7 @@ type Args = {
   teamId: string | null;
 };
 
-const formFields = ["name", "description", "inputs", "credentials"] as const;
-type FormField = (typeof formFields)[number];
+type FormField = keyof LibraryAgentPresetUpdatable;
 
 // Seeds a template's or trigger's form when it opens a preset, not when it
 // re-reads one, so unsaved edits survive (#17615).
@@ -35,7 +34,7 @@ export function useSeedPresetForm({
 }: Args) {
   const queryClient = useQueryClient();
   const seeded = useRef<LibraryAgentPreset | null>(null);
-  const unconfirmed = useRef(new Map<FormField, unknown[]>());
+  const unconfirmed = useRef(new Set<FormField>());
   // `seed` is rebuilt on every render and a save can finish after the view
   // has moved on, so the latest `seed` and preset id are kept here.
   const latestSeed = useRef(seed);
@@ -59,35 +58,33 @@ export function useSeedPresetForm({
       seeded.current = null;
       return;
     }
-    if (preset.id === seeded.current?.id) {
-      // A read can confirm a write even when its response was lost. Only
-      // advance fields we submitted, leaving edits from other tabs alone.
-      for (const [key, values] of unconfirmed.current) {
-        const match = values.findLastIndex((value) =>
-          isEqual(value, preset[key]),
-        );
-        if (match < 0) continue;
-        seeded.current = { ...seeded.current, [key]: preset[key] };
-        // A later retry may still be outstanding.
-        values.splice(0, match + 1);
-        if (!values.length) unconfirmed.current.delete(key);
-      }
-      return;
-    }
+    if (preset.id === seeded.current?.id) return;
     resetBaseline(preset);
     latestSeed.current(preset, "load");
   }, [preset]);
 
-  // Record the attempt before sending it. A refetch can finish before
-  // the error callback, and a failed retry need not replace the first write.
-  function rememberSave(data: LibraryAgentPresetUpdatable) {
-    for (const key of formFields) {
-      const value = data[key];
-      if (value === undefined) continue;
-      const values = unconfirmed.current.get(key) ?? [];
-      if (!isEqual(values.at(-1), value)) values.push(value);
-      unconfirmed.current.set(key, values);
+  // A rejected request did not write anything. A lost response might have,
+  // so keep the submitted fields until a save succeeds or the form reloads.
+  function onSaveError(
+    error: unknown,
+    { presetId, data }: { presetId: string; data: LibraryAgentPresetUpdatable },
+  ) {
+    if (presetId !== seeded.current?.id) return;
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500)
+      return;
+    for (const key of [
+      "name",
+      "description",
+      "inputs",
+      "credentials",
+    ] as const) {
+      if (data[key] !== undefined) unconfirmed.current.add(key);
     }
+  }
+
+  // A stale read can match the form even when an undo never reached the server.
+  function needsRetry(key: FormField) {
+    return unconfirmed.current.has(key);
   }
 
   // Stores a save's response at once, so the next save compares against it;
@@ -109,7 +106,8 @@ export function useSeedPresetForm({
 
   return {
     applySaved,
-    rememberSave,
+    onSaveError,
+    needsRetry,
     resetBaseline,
     seededPreset: () => seeded.current,
   };

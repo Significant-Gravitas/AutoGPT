@@ -183,8 +183,7 @@ describe.each(VIEWS)("the $name view", ({ name, useView }) => {
         ),
       );
 
-      // Another tab renamed the preset. Only our submitted fields should
-      // become the new baseline, leaving that rename alone.
+      // Another tab renamed the preset. The retry must leave that alone.
       const saved = stored;
       // A stale read includes the rename but predates the save.
       stored = { webhook_id: "hook-1", name: "Remote rename" };
@@ -200,15 +199,17 @@ describe.each(VIEWS)("the $name view", ({ name, useView }) => {
       act(() => result.current.setDescription(""));
       act(() => result.current.handleSaveChanges());
       await waitFor(() => expect(sent).toHaveLength(2));
-      if (committed) {
-        expect(sent[1]).toEqual({ description: "" });
-      } else {
-        expect(sent[1]).toEqual({ inputs: sent[0].inputs, credentials: {} });
-      }
+      // The reads cannot establish which write committed. Retry only the
+      // submitted fields (inputs and credentials are stored as a pair).
+      expect(sent[1]).toEqual({
+        description: "",
+        inputs: sent[0].inputs,
+        credentials: {},
+      });
     },
   );
 
-  test.each(["early read", "failed retry"])(
+  test.each(["immediate undo", "early read", "failed retry", "repeat undo"])(
     "sends an undo after a lost save response (%s)",
     async (scenario) => {
       let stored: Record<string, unknown> = { webhook_id: "hook-1" };
@@ -268,8 +269,47 @@ describe.each(VIEWS)("the $name view", ({ name, useView }) => {
       saveDescription("");
       await waitForFailure();
       expect(sent.at(-1)).toEqual({ description: "" });
+      if (scenario === "repeat undo") {
+        // The old read still matches the form, but the undo also failed.
+        saveDescription("");
+        await waitForFailure();
+        expect(sent.at(-1)).toEqual({ description: "" });
+      }
     },
   );
+
+  test("does not retry a rejected edit when another tab saves the same value", async () => {
+    let stored: Record<string, unknown> = { webhook_id: "hook-1" };
+    const sent: Record<string, unknown>[] = [];
+    respondWithPresets({ stored: () => stored });
+    server.use(
+      http.patch(PRESET_PATH, async ({ request }) => {
+        sent.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ detail: "Invalid preset" }, { status: 422 });
+      }),
+    );
+    const { result, client } = renderView(useView, { presetId: "preset-1" });
+    await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+    act(() => result.current.setDescription("Rejected"));
+    act(() => result.current.handleSaveChanges());
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ variant: "destructive" }),
+      ),
+    );
+    stored = { ...stored, description: "Rejected" };
+    await act(() => client.refetchQueries());
+    await waitFor(() =>
+      expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:02.000Z"),
+    );
+    act(() => {
+      result.current.setDescription("");
+      result.current.setName("Renamed");
+    });
+    act(() => result.current.handleSaveChanges());
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual({ name: "Renamed" });
+  });
 
   test("sends a name changed back before the refetch on the next save", async () => {
     const { sent } = storeSavedNames();
