@@ -1047,11 +1047,11 @@
   {
     "name": "mcp_detrack",
     "display_name": "Detrack",
-    "description": "Look up and count deliveries, check job statuses, drivers and vehicles in Detrack, and add jobs if Detrack has turned on changes for your account.",
+    "description": "Look up and count deliveries, check job statuses, drivers and vehicles in Detrack, and change job, delivery and PDF settings or the company logo if Detrack has turned on changes for your account.",
     "mcp_server": {
       "server_url": "https://mcp.detrack.com",
       "documentation_url": "https://help.detrack.com/en/articles/15250132-how-to-connect-to-the-detrack-mcp-on-claude",
-      "setup_instructions": "You need a Detrack account on the Advanced plan. This connection is in beta, so ask Detrack support to enable it for your account if you can't connect. By default it can only look things up, for up to 30 days of jobs at a time. Detrack support can turn on changes, such as adding jobs, or allow a longer period; disconnect and reconnect after they do.",
+      "setup_instructions": "You need a Detrack account on the Advanced plan. This connection is in beta, so ask Detrack support to enable it for your account if you can't connect. By default it can only look things up, for up to 30 days of jobs at a time. Detrack support can turn on changes to settings and the company logo, or allow a longer period; disconnect and reconnect after they do.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"

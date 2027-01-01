@@ -1041,14 +1041,14 @@ def test_buddy_punch_sign_in_requests_the_published_scopes_except_webhooks():
     locations:write departmentcodes:read departmentcodes:write positions:read
     positions:write payperiods:read payperiods:write timecards:read timecards:write
     groups:read groups:write geofences:read geofences:write pto:read pto:write
-    timeentries:read timeentries:write shifts:read shifts:write
-    compliancerules:read compliancerules:write
+    webhooks:read webhooks:write timeentries:read timeentries:write shifts:read
+    shifts:write compliancerules:read compliancerules:write
     """.split()
+    left_out = {"webhooks:read", "webhooks:write"}
     entry = next((e for e in get_mcp_catalog() if e.name == "mcp_buddy_punch"), None)
     assert entry is not None, "mcp_buddy_punch is missing from the catalog"
     scopes = set(entry.mcp_server.oauth_scopes or [])
-    assert scopes == {*published, "offline_access"}
-    assert not {s for s in scopes if s.startswith("webhooks:")}
+    assert scopes == (set(published) - left_out) | {"offline_access"}
 
 
 @pytest.mark.parametrize(
