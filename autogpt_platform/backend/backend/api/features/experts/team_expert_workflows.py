@@ -11,13 +11,19 @@ from backend.api.features.experts.team_expert_writes import (
     TeamExpertChange,
     changing_team_experts,
 )
-from backend.api.features.experts.workflow_once import Attached, find_workflow
+from backend.api.features.experts.workflow_once import (
+    CHANGED_MEANWHILE,
+    Attached,
+    entry_to_attach,
+    find_workflow,
+    there_already,
+)
 from backend.api.features.library import shared_entries
 from backend.api.features.library._add_to_library import (
     resolve_store_version_for_library,
 )
 from backend.data.tenancy import lock_agent_graph_shared
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError
 
 
 async def add_marketplace_workflow(
@@ -45,7 +51,7 @@ async def add_marketplace_workflow(
             where={"id": store_listing_version_id}
         )
         # Before whether it may be installed: its listing may have been withdrawn since.
-        if asked and (there := await _there(change, expert_id, asked)):
+        if asked and (there := await there_already(change.tx, expert_id, asked)):
             return there
         listing = await resolve_store_version_for_library(
             store_listing_version_id, admin=False, tx=change.tx
@@ -90,7 +96,9 @@ async def add_team_workflow(
                 "Workflow not found. Only a workflow the team owns can be added."
             )
         await lock_agent_graph_shared(change.tx, entry.agentGraphId)
-        if there := await _there(change, expert_id, entry):
+        if there := await find_workflow(
+            change.tx, expert_id, entry.agentGraphId, entry.agentGraphVersion
+        ):
             return there
         return await _install(change, expert_id, entry)
 
@@ -121,16 +129,6 @@ async def remove_workflow(
         )
 
 
-async def _there(
-    change: TeamExpertChange,
-    expert_id: str,
-    workflow: prisma.models.StoreListingVersion | prisma.models.LibraryAgent,
-) -> Attached | None:
-    return await find_workflow(
-        change.tx, expert_id, workflow.agentGraphId, workflow.agentGraphVersion
-    )
-
-
 async def _install(
     change: TeamExpertChange,
     expert_id: str,
@@ -140,7 +138,14 @@ async def _install(
     schedule_cron: str | None = None,
 ) -> Attached:
     """Record *entry* on the expert. The caller holds the team's expert lock, and
-    found that the expert doesn't have the workflow."""
+    found that the expert doesn't have the workflow.
+
+    Raises:
+        ConflictError: the entry was deleted meanwhile, or gave way to another.
+    """
+    current = await entry_to_attach(change.tx, entry.id)
+    if current is None:
+        raise ConflictError(CHANGED_MEANWHILE)
     if store_listing_version_id is not None:
         # An install of this listing whose entry is gone names no workflow,
         # and its key would refuse the new one.
@@ -153,7 +158,7 @@ async def _install(
     installed = await change.tx.expertworkflow.create(
         data={
             "expertId": expert_id,
-            "libraryAgentId": entry.id,
+            "libraryAgentId": current.id,
             "storeListingVersionId": store_listing_version_id,
             "scheduleCron": schedule_cron,
         }
@@ -163,6 +168,6 @@ async def _install(
     )
     return Attached(
         row=installed,
-        graph_id=entry.agentGraphId,
-        graph_version=entry.agentGraphVersion,
+        graph_id=current.agentGraphId,
+        graph_version=current.agentGraphVersion,
     )

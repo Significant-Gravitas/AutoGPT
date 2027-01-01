@@ -2,7 +2,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";

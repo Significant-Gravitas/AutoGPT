@@ -157,8 +157,8 @@ class InstallExpertWorkflowTool(BaseTool):
         elif ref.already_there == "older_version":
             done = (
                 f"Expert {target} has '{name}' already, in an older version, so nothing "
-                "was installed. Updating the workflow in the library moves the expert "
-                "to the newer one."
+                "was installed. Before you run it, offer the user the newer one: "
+                "updating the workflow in the library moves the expert to it."
             )
         else:
             done = (
@@ -172,7 +172,8 @@ class InstallExpertWorkflowTool(BaseTool):
             graph_id=ref.graph_id,
             name=ref.name,
             message=(
-                f"{done} Run it with run_agent using library_agent_id='{ref.library_agent_id}'."
+                f"{done} Run {'it' if ref.already_there != 'older_version' else 'the one it has'} "
+                f"with run_agent using library_agent_id='{ref.library_agent_id}'."
             ),
             session_id=session_id,
         )

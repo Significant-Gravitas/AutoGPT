@@ -1,7 +1,8 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
-import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   Calendar03Icon,
@@ -51,6 +52,7 @@ export function ExpertWorkflowsSection({
   onInstallWorkflow,
   onAskWorkflow,
 }: Props) {
+  const { offReason } = useOrgWork();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<WorkflowFilter>("all");
   const { view, setView } = useExpertWorkflowsView();
@@ -65,7 +67,8 @@ export function ExpertWorkflowsSection({
         </Text>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {onInstallWorkflow ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="secondary"
               size="small"
               textSize="body-md"
@@ -73,7 +76,7 @@ export function ExpertWorkflowsSection({
               onClick={onInstallWorkflow}
             >
               Install workflow
-            </Button>
+            </WorkButton>
           ) : null}
           <ToolbarSearch
             textSize="body-md"
@@ -113,7 +116,8 @@ export function ExpertWorkflowsSection({
           }
         >
           {onInstallWorkflow ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="primary"
               size="small"
               textSize="body-md"
@@ -121,7 +125,7 @@ export function ExpertWorkflowsSection({
               onClick={onInstallWorkflow}
             >
               Install workflow
-            </Button>
+            </WorkButton>
           ) : null}
         </SectionEmptyState>
       ) : visible.length === 0 ? (

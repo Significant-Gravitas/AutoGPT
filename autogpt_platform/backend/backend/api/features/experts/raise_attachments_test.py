@@ -1,4 +1,3 @@
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,108 +10,32 @@ from backend.api.features.experts.models import RaiseAttachment
 from backend.util.exceptions import NotFoundError
 
 
-def _transaction_losing_the_insert():
-    tx = SimpleNamespace(
-        execute_raw=AsyncMock(),
-        expert=SimpleNamespace(
-            find_first=AsyncMock(
-                return_value=SimpleNamespace(
-                    id="expert-1", organizationId="business-org", teamId="default-team"
-                )
-            )
-        ),
-        expertworkflow=SimpleNamespace(
-            find_first=AsyncMock(return_value=None),
-            create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-        ),
-    )
-
-    @asynccontextmanager
-    async def fake_transaction(*args, **kwargs):
-        yield tx
-
-    return fake_transaction
-
-
-@asynccontextmanager
-async def _marketplace_install_race(existing: object | None):
-    """Marketplace install where a concurrent raise already made the row."""
-    workflow_client = SimpleNamespace(find_first=AsyncMock(return_value=existing))
-    version_client = SimpleNamespace(
-        find_unique=AsyncMock(
-            return_value=SimpleNamespace(
-                id="slv-1", agentGraphId="agent-graph-1", agentGraphVersion=1
-            )
+@pytest.mark.parametrize("attached", [True, False])
+async def test_a_row_that_isnt_seen_and_holds_the_key_counts_as_installed(
+    attached: bool,
+):
+    """Its library entry was deleted. Without a row there, the violation is another."""
+    workflows = SimpleNamespace(
+        find_first=AsyncMock(
+            return_value=SimpleNamespace(id="workflow-1") if attached else None
         )
     )
-
-    @asynccontextmanager
-    async def allow_attachment(*_args, **_kwargs):
-        yield
-
     with (
-        patch.object(raise_attachments, "resolve_skill_registry_scope", AsyncMock()),
-        patch.object(raise_attachments, "lock_agent_graph_rows", AsyncMock()),
-        patch.object(
-            raise_attachments, "transaction", _transaction_losing_the_insert()
-        ),
-        patch.object(
-            raise_attachments.library_db,
-            "is_store_listing_version_available_for_install",
-            new_callable=AsyncMock,
-            return_value=True,
-        ),
-        patch.object(
-            raise_attachments.library_db,
-            "add_store_agent_to_library_in_transaction",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(id="library-agent-1"),
-        ) as add_to_library,
-        patch.object(
-            prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-        ),
-        patch.object(
-            prisma.models.StoreListingVersion,
-            "prisma",
-            return_value=version_client,
-        ),
         patch.object(
             raise_attachments,
-            "agent_graph_attachment_barrier",
-            allow_attachment,
+            "_install_marketplace_workflow_once",
+            AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
         ),
+        patch.object(prisma.models.ExpertWorkflow, "prisma", return_value=workflows),
     ):
-        yield workflow_client, add_to_library
-
-
-async def test_install_marketplace_workflow_accepts_concurrent_winner():
-    winner = SimpleNamespace(id="workflow-1")
-
-    async with _marketplace_install_race(winner) as (workflow_client, add):
-        await raise_attachments.install_marketplace_workflow(
+        install = raise_attachments.install_marketplace_workflow(
             "user-1", "expert-1", "slv-1"
         )
-
-    workflow_client.find_first.assert_awaited_once()
-    # The workflow is installed in the expert's own organization and team, read
-    # in the install's transaction, and handed in.
-    assert (
-        add.await_args.kwargs["organization_id"],
-        add.await_args.kwargs["team_id"],
-    ) == (
-        "business-org",
-        "default-team",
-    )
-
-
-async def test_install_marketplace_workflow_reraises_race_without_winner():
-    async with _marketplace_install_race(None) as (workflow_client, _):
-        with pytest.raises(prisma.errors.UniqueViolationError):
-            await raise_attachments.install_marketplace_workflow(
-                "user-1", "expert-1", "slv-1"
-            )
-
-    workflow_client.find_first.assert_awaited_once()
+        if attached:
+            await install
+        else:
+            with pytest.raises(prisma.errors.UniqueViolationError):
+                await install
 
 
 def _hub_skill(slug: str) -> raise_attachments.ResolvedSkill:

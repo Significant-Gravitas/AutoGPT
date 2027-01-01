@@ -286,6 +286,7 @@ export const MessageRow = memo(function MessageRow({
           readOnly={readOnly}
           copyText={copyText}
           sessionID={sessionID}
+          organizationID={organizationId ?? null}
           savedMessageId={turnStat?.savedMessageId}
         />
       )}

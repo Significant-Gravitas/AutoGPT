@@ -85,6 +85,7 @@ from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
 from backend.util.test import SpinTestServer, join_test_org
+from backend.util.testing import cancel_left_running
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -947,7 +948,7 @@ async def test_hire_setup_installs_everything_once_and_reruns_as_a_no_op(
     # Kills: dropping any of the three "already installed" filters.
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
     ) as add_agent:
         await experts_db._run_hire_setup(test_user.id, hired.expert.id, template.id)
@@ -1281,13 +1282,11 @@ async def test_raise_expert_restores_existing_first_job_library_agent(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_first_job_install_rolls_back_library_agent_on_link_race(
+async def test_first_job_install_lets_a_link_without_an_entry_stand(
     server: SpinTestServer,
 ):
-    """A concurrent raise already attached this listing, so the link insert
-    loses the unique constraint: the transaction — including the library agent
-    it created — rolls back, and the caller still sees success because the
-    workflow is attached."""
+    """It names no workflow that is there, and holds the listing's unique key. The caller
+    still sees success because the listing is attached."""
     owner = await _create_seed_user()
     slv_id = await _seed_store_listing(server)
     # Raised in its owner's personal workspace, where its workflows install.
@@ -1311,20 +1310,11 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
 
     await experts_db._install_first_job(owner.id, expert.id, slv_id)
 
-    listing = await prisma.models.StoreListingVersion.prisma().find_unique(
-        where={"id": slv_id}, include={"AgentGraph": True}
-    )
-    assert listing is not None
-    assert listing.AgentGraph is not None
     assert (
-        await prisma.models.LibraryAgent.prisma().count(
-            where={
-                "userId": owner.id,
-                "agentGraphId": listing.AgentGraph.id,
-                "agentGraphVersion": listing.AgentGraph.version,
-            }
+        await prisma.models.ExpertWorkflow.prisma().count(
+            where={"expertId": expert.id, "storeListingVersionId": slv_id}
         )
-        == 0
+        == 1
     )
 
 
@@ -1334,7 +1324,7 @@ async def test_raise_expert_reports_failed_first_job(server: SpinTestServer):
     slv_id = await _seed_store_listing(server)
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -1356,7 +1346,7 @@ async def test_raise_expert_reports_vanished_graph_as_unavailable(
     slv_id = await _seed_store_listing(server)
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=NotFoundError("Graph #x v1 not found or accessible"),
     ):
@@ -2430,7 +2420,7 @@ async def test_hire_reports_failed_preload_without_sinking_hire(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7294,7 +7284,7 @@ async def test_expert_hired_reports_failed_preloads_count(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7350,7 +7340,7 @@ async def test_a_setup_that_only_raised_reports_the_preloads_it_lacks(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7411,7 +7401,7 @@ async def test_reviving_a_failed_setup_counts_the_hire_once_setup_settles(
     template = await _seed_template(name="Maria", preload_listings=[slv_id])
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -7574,7 +7564,7 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
         """Each has looked before the other installs, if nothing holds one back."""
         found = await find(*asked)
         try:
-            await asyncio.wait_for(both.wait(), 2)
+            await asyncio.wait_for(both.wait(), 10)
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
         return found
@@ -7583,14 +7573,18 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
         patch.object(workflow_once, "find_workflow", together),
         patch.object(experts_db, "emit_funnel_event") as emit,
     ):
-        one, other = await asyncio.gather(
-            *(
+        installs = [
+            asyncio.create_task(
                 experts_db.install_workflow(
                     test_user.id, hired.expert.id, store_listing_version_id=slv_id
                 )
-                for _ in range(2)
             )
-        )
+            for _ in range(2)
+        ]
+        try:
+            one, other = await asyncio.gather(*installs)
+        finally:
+            await cancel_left_running(*installs)
 
     assert one.id == other.id
     assert {one.already_there, other.already_there} == {None, "this_version"}
