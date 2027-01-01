@@ -22,6 +22,7 @@ from backend.api.features.integrations.router import (
 from backend.api.features.mcp.oauth_registration import (
     MCPClientRegistration,
     check_preregistered_endpoints,
+    preregistered_app_revokes_tokens,
     preregistered_client,
     preregistered_revocation_endpoint,
     requested_scopes,
@@ -485,7 +486,9 @@ async def mcp_oauth_login(
                 "Ignoring off-host revocation endpoint advertised by %s",
                 server_host(server_url),
             )
-        revoke_url = trusted_revoke_url
+        revoke_url = (
+            trusted_revoke_url if preregistered_app_revokes_tokens(server_url) else None
+        )
         try:
             token_endpoint_auth_method = select_client_auth_method(metadata)
         except ValueError as e:

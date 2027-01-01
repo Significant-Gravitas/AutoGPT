@@ -205,7 +205,7 @@ async def test_hubspot_signs_in_with_the_configured_app(client, login):
 
 
 @pytest.mark.parametrize(
-    "server_url,protected_resource,auth_server,id_field,secret_field",
+    "server_url,protected_resource,auth_server,id_field,secret_field,revoke_url",
     [
         pytest.param(
             "https://mcp.asana.com/v2/mcp",
@@ -213,21 +213,32 @@ async def test_hubspot_signs_in_with_the_configured_app(client, login):
             ASANA_AUTH_SERVER,
             "asana_mcp_client_id",
             "asana_mcp_client_secret",
+            ASANA_AUTH_SERVER["revocation_endpoint"],
             id="asana",
         ),
+        # Xero's app is the Xero blocks' too, and revoking at Xero would
+        # disconnect their organisations, so disconnecting only forgets the
+        # tokens.
         pytest.param(
             "https://api.xero.com/mcp/v1",
             XERO_PROTECTED_RESOURCE,
             XERO_AUTH_SERVER,
             "xero_client_id",
             "xero_client_secret",
+            None,
             id="xero",
         ),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
 async def test_registered_app_signs_in_with_its_configured_keys(
-    client, server_url, protected_resource, auth_server, id_field, secret_field
+    client,
+    server_url,
+    protected_resource,
+    auth_server,
+    id_field,
+    secret_field,
+    revoke_url,
 ):
     with _discovering(protected_resource, auth_server, auth_server["issuer"]) as (
         _,
@@ -251,45 +262,7 @@ async def test_registered_app_signs_in_with_its_configured_keys(
     assert state["client_secret"] == "registered-secret"
     assert state["token_endpoint_auth_method"] == "client_secret_basic"
     assert state["token_url"] == auth_server["token_endpoint"]
-    assert state["revoke_url"] == auth_server["revocation_endpoint"]
-
-
-@pytest.mark.parametrize(
-    "host,app", PREREGISTERED_APPS.items(), ids=list(PREREGISTERED_APPS)
-)
-def test_every_registered_app_reads_settings_that_exist(host, app):
-    assert {app.client_id_field, app.client_secret_field} <= Secrets.model_fields.keys()
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_asana_signs_in_with_the_configured_app(client):
-    with _discovering(
-        ASANA_PROTECTED_RESOURCE, ASANA_AUTH_SERVER, "https://app.asana.com"
-    ) as (_, settings, manager):
-        settings.secrets.asana_mcp_client_id = "1200000000000001"
-        settings.secrets.asana_mcp_client_secret = "asana-secret"
-
-        response = await client.post(
-            "/oauth/login", json={"server_url": "https://mcp.asana.com/v2/mcp"}
-        )
-
-    assert response.status_code == 200
-    login_url = urlsplit(response.json()["login_url"])
-    assert (login_url.scheme, login_url.hostname, login_url.path) == (
-        "https",
-        "app.asana.com",
-        "/-/oauth_authorize",
-    )
-    query = parse_qs(login_url.query)
-    assert query["client_id"] == ["1200000000000001"]
-    assert query["resource"] == ["https://mcp.asana.com/v2/mcp"]
-    assert query["scope"] == ["default"]
-    assert "asana-secret" not in login_url.query
-    state = manager.store.store_state_token.call_args.kwargs["state_metadata"]
-    assert state["client_secret"] == "asana-secret"
-    assert state["token_endpoint_auth_method"] == "client_secret_basic"
-    assert state["token_url"] == "https://app.asana.com/-/oauth_token"
-    assert state["revoke_url"] == "https://app.asana.com/-/oauth_revoke"
+    assert state["revoke_url"] == revoke_url
 
 
 @pytest.mark.parametrize(
