@@ -196,11 +196,11 @@ test.each([
   },
 );
 
-test("a run of the person's own workflow can start without the credential, as before", async () => {
-  openRunDialog({ organizationId: null, teamId: null });
+test("a schedule of the person's own workflow can start without the credential, as before", async () => {
+  openRunDialog({ organizationId: null, teamId: null, purpose: "schedule" });
   await screen.findByText("Credentials");
   await screen.findByRole("button", { name: /^(Add|Connect)/ });
-  expect(isOff("Manual Run")).toBe(false);
+  expect(isOff("Schedule Run")).toBe(false);
 });
 
 test("a run of the person's own workflow keeps to their own credentials", async () => {
