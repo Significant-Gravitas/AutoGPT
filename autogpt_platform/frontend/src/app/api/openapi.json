@@ -11231,6 +11231,7 @@
       "post": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Install Expert Workflow",
+        "description": "Put a workflow on the expert. One that it has already, in whichever version,\nstays as it is (`already_there`).",
         "operationId": "install_expert_workflow",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -11256,7 +11257,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/ExpertWorkflowRef" }
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledExpertWorkflow"
+                }
               }
             }
           },
@@ -20468,7 +20471,7 @@
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Add a workflow to a team's expert",
-        "description": "Add a marketplace workflow, or one the team owns.",
+        "description": "Add a marketplace workflow, or one the team owns. One that the expert has\nalready, in whichever version, stays as it is (`already_there`).",
         "operationId": "add_team_expert_workflow",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -20506,7 +20509,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertWorkflowAdded"
+                }
               }
             }
           },
@@ -38263,6 +38268,82 @@
         "title": "InstallWorkflowRequest",
         "description": "One workflow source: a marketplace listing, or the caller's own agent."
       },
+      "InstalledExpertWorkflow": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "store_listing_version_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Store Listing Version Id"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
+          },
+          "graph_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Id"
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Description"
+          },
+          "schedule_cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Schedule Cron"
+          },
+          "schedule_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Schedule Id"
+          },
+          "chain": {
+            "items": { "$ref": "#/components/schemas/ExpertWorkflowChainItem" },
+            "type": "array",
+            "title": "Chain"
+          },
+          "integration_providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Integration Providers"
+          },
+          "integration_scopes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": { "type": "string" },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              { "type": "null" }
+            ],
+            "title": "Integration Scopes",
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow and of the workflows it runs. A provider is left out when any connection to it will do. Null when it wasn't read, which says nothing about what is needed: only a team's experts have it."
+          },
+          "already_there": {
+            "anyOf": [
+              { "type": "string", "enum": ["this_version", "another_version"] },
+              { "type": "null" }
+            ],
+            "title": "Already There",
+            "description": "The expert had this workflow already, in this version or in another, and nothing was added: this is the one it has. Its update in the library moves the expert to a newer version."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "store_listing_version_id",
+          "library_agent_id",
+          "graph_id",
+          "name",
+          "description",
+          "already_there"
+        ],
+        "title": "InstalledExpertWorkflow"
+      },
       "InstalledSkill": {
         "properties": {
           "name": {
@@ -50211,6 +50292,43 @@
         "type": "object",
         "required": ["runs", "has_more", "next_before"],
         "title": "TeamExpertRunList"
+      },
+      "TeamExpertWorkflowAdded": {
+        "properties": {
+          "expert": { "$ref": "#/components/schemas/TeamExpert" },
+          "limits_used": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertLimitsUsed" },
+              { "type": "null" }
+            ],
+            "description": "Null, as its limits are, for someone who only looks at the team."
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          },
+          "waits_for_spend_approval": {
+            "type": "boolean",
+            "title": "Waits For Spend Approval",
+            "description": "It reached the approval threshold: its paid work is refused until someone who manages the team's experts approves more.",
+            "default": false
+          },
+          "workflow_id": {
+            "type": "string",
+            "title": "Workflow Id",
+            "description": "Of the expert's workflows, the one that was added or was there."
+          },
+          "already_there": {
+            "anyOf": [
+              { "type": "string", "enum": ["this_version", "another_version"] },
+              { "type": "null" }
+            ],
+            "title": "Already There",
+            "description": "The expert had this workflow already, in this version or in another, and nothing was added. Its update in the library moves the expert to a newer version."
+          }
+        },
+        "type": "object",
+        "required": ["expert", "permissions", "workflow_id", "already_there"],
+        "title": "TeamExpertWorkflowAdded"
       },
       "TeamMemberResponse": {
         "properties": {

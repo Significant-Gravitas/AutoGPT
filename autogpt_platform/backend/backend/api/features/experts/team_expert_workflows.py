@@ -11,6 +11,7 @@ from backend.api.features.experts.team_expert_writes import (
     TeamExpertChange,
     changing_team_experts,
 )
+from backend.api.features.experts.workflow_once import Attached, find_workflow
 from backend.api.features.library import shared_entries
 from backend.api.features.library._add_to_library import (
     resolve_store_version_for_library,
@@ -27,10 +28,11 @@ async def add_marketplace_workflow(
     store_listing_version_id: str,
     *,
     schedule_cron: str | None = None,
-) -> None:
+) -> Attached:
     """Install a marketplace workflow on the team's expert, with the roster's
-    cadence for it, if any, kept but not scheduled. One it already has stays
-    as it is.
+    cadence for it, if any, kept but not scheduled. One it already has, in
+    whichever version, stays as it is and is returned, and the team gets no
+    second entry for it.
 
     Raises:
         NotFoundError: no such team, expert or installable listing.
@@ -43,10 +45,12 @@ async def add_marketplace_workflow(
             store_listing_version_id, admin=False, tx=change.tx
         )
         await lock_agent_graph_shared(change.tx, listing.agentGraphId)
+        if there := await _there(change, expert_id, listing):
+            return there
         entry = await shared_entries.keep_listing_for_team(
             change.tx, listing, organization_id=organization_id, team_id=team_id
         )
-        await _install(
+        return await _install(
             change,
             expert_id,
             entry,
@@ -61,9 +65,10 @@ async def add_team_workflow(
     team_id: str,
     expert_id: str,
     library_agent_id: str,
-) -> None:
+) -> Attached:
     """Install one of the team's own workflows on its expert, by its library
-    entry. A member's own workflow is not found: it would go with them.
+    entry; or return the one that is there. A member's own workflow is not found:
+    it would go with them.
 
     Raises:
         NotFoundError: no such team or expert, or no such workflow the team
@@ -81,7 +86,9 @@ async def add_team_workflow(
                 "Workflow not found. Only a workflow the team owns can be added."
             )
         await lock_agent_graph_shared(change.tx, entry.agentGraphId)
-        await _install(change, expert_id, entry)
+        if there := await _there(change, expert_id, entry):
+            return there
+        return await _install(change, expert_id, entry)
 
 
 async def remove_workflow(
@@ -110,6 +117,16 @@ async def remove_workflow(
         )
 
 
+async def _there(
+    change: TeamExpertChange,
+    expert_id: str,
+    workflow: prisma.models.StoreListingVersion | prisma.models.LibraryAgent,
+) -> Attached | None:
+    return await find_workflow(
+        change.tx, expert_id, workflow.agentGraphId, workflow.agentGraphVersion
+    )
+
+
 async def _install(
     change: TeamExpertChange,
     expert_id: str,
@@ -117,14 +134,9 @@ async def _install(
     *,
     store_listing_version_id: str | None = None,
     schedule_cron: str | None = None,
-) -> None:
-    """Record *entry* on the expert, once. The caller holds the team's expert
-    lock."""
-    held = await change.tx.expertworkflow.find_first(
-        where={"expertId": expert_id, "libraryAgentId": entry.id}
-    )
-    if held is not None:
-        return
+) -> Attached:
+    """Record *entry* on the expert. The caller holds the team's expert lock, and
+    found that the expert doesn't have the workflow."""
     if store_listing_version_id is not None:
         # An install of this listing whose entry is gone names no workflow,
         # and its key would refuse the new one.
@@ -144,4 +156,9 @@ async def _install(
     )
     await change.record(
         "TEAM_EXPERT_WORKFLOW_ADDED", expert_id, workflowId=installed.id
+    )
+    return Attached(
+        row=installed,
+        graph_id=entry.agentGraphId,
+        graph_version=entry.agentGraphVersion,
     )

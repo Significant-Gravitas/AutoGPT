@@ -15,6 +15,11 @@ from backend.api.features.experts.models import (
     RaiseAttachmentKind,
     RaiseAttachmentSource,
 )
+from backend.api.features.experts.workflow_once import (
+    attach_library_workflow,
+    find_workflow,
+    hold_workflows,
+)
 from backend.api.features.library import db as library_db
 from backend.api.features.store import skill_db
 from backend.copilot.tools.skills import (
@@ -262,6 +267,14 @@ async def _install_marketplace_workflow_once_locked(
         )
         if expert is None or expert.organizationId is None:
             raise ExpertNotFoundError(expert_id)
+        await hold_workflows(tx, expert_id)
+        listing = await tx.storelistingversion.find_unique(
+            where={"id": store_listing_version_id}
+        )
+        if listing is not None and await find_workflow(
+            tx, expert_id, listing.agentGraphId, listing.agentGraphVersion
+        ):
+            return
         library_agent = await library_db.add_store_agent_to_library_in_transaction(
             store_listing_version_id,
             user_id,
@@ -363,24 +376,7 @@ async def _link_library_workflow(
             raise RaiseAttachmentUnavailableError(
                 "workflow", "library", library_agent_id
             )
-        await _link_library_workflow_locked(expert_id, library_agent_id)
-
-
-async def _link_library_workflow_locked(
-    expert_id: str,
-    library_agent_id: str,
-) -> None:
-    existing = await _existing_library_workflow(expert_id, library_agent_id)
-    if existing is not None:
-        return
-    try:
-        await prisma.models.ExpertWorkflow.prisma().create(
-            data={"expertId": expert_id, "libraryAgentId": library_agent_id}
-        )
-    except prisma.errors.UniqueViolationError:
-        raced = await _existing_library_workflow(expert_id, library_agent_id)
-        if raced is None:
-            raise
+        await attach_library_workflow(expert_id, current)
 
 
 async def _library_agent_row(
@@ -397,16 +393,6 @@ async def _library_agent_row(
     if row is None:
         raise RaiseAttachmentUnavailableError("workflow", "library", library_agent_id)
     return row
-
-
-async def _existing_library_workflow(
-    expert_id: str,
-    library_agent_id: str,
-) -> prisma.models.ExpertWorkflow | None:
-    return await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"expertId": expert_id, "libraryAgentId": library_agent_id},
-        include=_WORKFLOW_ROW_INCLUDE,
-    )
 
 
 async def _existing_listing_workflow(

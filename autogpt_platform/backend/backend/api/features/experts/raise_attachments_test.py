@@ -13,6 +13,8 @@ from backend.util.exceptions import NotFoundError
 
 def _transaction_losing_the_insert():
     tx = SimpleNamespace(
+        execute_raw=AsyncMock(),
+        storelistingversion=SimpleNamespace(find_unique=AsyncMock(return_value=None)),
         expert=SimpleNamespace(
             find_first=AsyncMock(
                 return_value=SimpleNamespace(

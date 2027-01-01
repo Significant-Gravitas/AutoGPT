@@ -1315,6 +1315,7 @@ describe("ExpertDetailPage", () => {
           graph_id: "graph-private",
           name: "My Private Agent",
           description: null,
+          already_there: null,
         };
       }),
     );

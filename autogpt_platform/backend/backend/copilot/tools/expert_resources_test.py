@@ -3,7 +3,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
+from backend.api.features.experts.models import (
+    AlreadyThere,
+    ExpertCredentialRef,
+    ExpertWorkflowRef,
+    InstalledExpertWorkflow,
+)
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.model import PENDING_QUESTION_MAX_LENGTH, ChatSession
 from backend.copilot.tools.expert_resources import (
@@ -35,6 +40,10 @@ def _ref():
     )
 
 
+def _installed(already_there: AlreadyThere | None = None):
+    return InstalledExpertWorkflow(**dict(_ref()), already_there=already_there)
+
+
 def _cred():
     return ExpertCredentialRef(
         credential_id="cred-1", provider="github", title="GH", type="api_key"
@@ -51,7 +60,7 @@ def experts():
             else None
         )
     )
-    db.install_workflow = AsyncMock(return_value=_ref())
+    db.install_workflow = AsyncMock(return_value=_installed())
     db.settle_credential_seed = AsyncMock()
     db.remove_workflow = AsyncMock(return_value=[])
     db.grant_expert_credentials = AsyncMock(return_value=[_cred()])
@@ -87,6 +96,28 @@ async def test_expert_installs_out_of_the_accounts_library_onto_itself(experts):
     experts.install_workflow.assert_awaited_once_with(
         "user-1", "expert-a", library_agent_id="lib-1", store_listing_version_id=None
     )
+
+
+@pytest.mark.parametrize(
+    "already_there, says",
+    [
+        (None, "Installed 'Digest'"),
+        ("this_version", "had 'Digest' already, so nothing was installed"),
+        ("another_version", "in another version, so nothing was installed"),
+    ],
+)
+async def test_the_answer_says_whether_something_was_installed(
+    experts, already_there: AlreadyThere | None, says: str
+):
+    experts.install_workflow.return_value = _installed(already_there)
+
+    result = await InstallExpertWorkflowTool()._execute(
+        "user-1", _session("expert-a"), library_agent_id="lib-1"
+    )
+
+    assert isinstance(result, ExpertWorkflowResponse)
+    assert says in result.message
+    assert "library_agent_id='lib-1'" in result.message
 
 
 async def test_expert_installs_a_marketplace_agent_onto_itself(experts):
@@ -395,7 +426,7 @@ async def test_expert_install_settles_its_grants_before_the_workflow_lands(exper
     order: list[str] = []
     experts.settle_credential_seed.side_effect = lambda *_: order.append("settle")
     experts.install_workflow.side_effect = lambda *_, **__: (
-        order.append("install") or _ref()
+        order.append("install") or _installed()
     )
     # The library path, because that is the one an expert can aim at any
     # credential the owner holds: the seed must be stamped before it lands.
@@ -423,7 +454,7 @@ async def test_an_install_from_a_chat_nobody_types_in_settles_the_grants_first(
     order: list[str] = []
     experts.settle_credential_seed.side_effect = lambda *_: order.append("settle")
     experts.install_workflow.side_effect = lambda *_, **__: (
-        order.append("install") or _ref()
+        order.append("install") or _installed()
     )
     session = _session(None)
     session.metadata.origin = origin

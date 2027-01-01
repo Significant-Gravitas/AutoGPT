@@ -158,6 +158,17 @@ class ExpertWorkflowRef(BaseModel):
     )
 
 
+AlreadyThere = Literal["this_version", "another_version"]
+
+
+class InstalledExpertWorkflow(ExpertWorkflowRef):
+    already_there: AlreadyThere | None = Field(
+        description="The expert had this workflow already, in this version or in "
+        "another, and nothing was added: this is the one it has. Its update in the "
+        "library moves the expert to a newer version.",
+    )
+
+
 class ExpertWorkflowLabel(BaseModel):
     """What names an installed workflow on an approval card."""
 

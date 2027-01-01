@@ -24,6 +24,7 @@ from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
     MAX_ROUTINE_CRONS,
     WEEKLY_BUDGET_MAX_CREDITS,
+    AlreadyThere,
     ExpertBudgetUpdate,
     ExpertSetupStatus,
     ExpertSoulUpdate,
@@ -351,6 +352,17 @@ class TeamExpertDetail(BaseModel):
         default=False,
         description="It reached the approval threshold: its paid work is refused "
         "until someone who manages the team's experts approves more.",
+    )
+
+
+class TeamExpertWorkflowAdded(TeamExpertDetail):
+    workflow_id: str = Field(
+        description="Of the expert's workflows, the one that was added or was there."
+    )
+    already_there: AlreadyThere | None = Field(
+        description="The expert had this workflow already, in this version or in "
+        "another, and nothing was added. Its update in the library moves the expert "
+        "to a newer version.",
     )
 
 
