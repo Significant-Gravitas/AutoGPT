@@ -28,6 +28,10 @@ export function AttentionRowActions({
     return (
       <TeamExpertActions
         item={item}
+        expertName={item.expert?.name ?? "The expert"}
+        // Asked for only after a person's pause, and that is then the sentence.
+        whoPausedIt={item.description}
+        surface="home"
         action={item.team_expert}
         offReason={offReason}
       />

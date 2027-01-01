@@ -25,5 +25,7 @@ export function useDraft(now: string) {
       setDraft((before) => ({ text, basedOn: before?.basedOn ?? now })),
     isNew,
     isBehind,
+    /** Whatever it has by now, maybe just that from somebody else. */
+    isTyped: draft !== null && draft.text.trim() !== draft.basedOn.trim(),
   };
 }

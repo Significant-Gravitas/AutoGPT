@@ -65,6 +65,8 @@ const work = vi.hoisted(() => ({
 vi.mock("@/services/org-team/useOrgWork", () => ({ useOrgWork: () => work }));
 
 let routines: TeamExpertRoutine[];
+/** Whether the served version also changes with the switch. */
+let isSwitchInVersion = false;
 /** What the server did, and what it was asked for. */
 let sent: { what: string; body: unknown }[];
 
@@ -86,10 +88,16 @@ async function read(request: Request): Promise<Partial<TeamExpertRoutine>> {
   return text ? JSON.parse(text) : {};
 }
 
+function asServed(one: TeamExpertRoutine | undefined) {
+  return one && isSwitchInVersion
+    ? { ...one, version: `${one.version}-${one.enabled ? "on" : "off"}` }
+    : one;
+}
+
 /** The server's answer to what was decided on another version, or about one that
  *  is gone. */
 function refuse(id: unknown, version: unknown) {
-  const now = routines.find((one) => one.id === id);
+  const now = asServed(routines.find((one) => one.id === id));
   if (!now) {
     return HttpResponse.json({ detail: "Routine not found" }, { status: 404 });
   }
@@ -133,6 +141,7 @@ beforeEach(() => {
   work.offReason = null;
   work.stoppedPlan = null;
   routines = [];
+  isSwitchInVersion = false;
   sent = [];
   serveExpert();
   serveTeam();
@@ -148,7 +157,10 @@ beforeEach(() => {
       permissions: MANAGER,
     }),
     http.get(ROUTINES_URL, () =>
-      HttpResponse.json({ routines, permissions: MANAGER }),
+      HttpResponse.json({
+        routines: routines.map(asServed),
+        permissions: MANAGER,
+      }),
     ),
     http.post(ROUTINES_URL, async ({ request }) => {
       const wanted = await read(request);
@@ -158,21 +170,26 @@ beforeEach(() => {
       return HttpResponse.json(added);
     }),
     http.post(`${ROUTINES_URL}/:id/enable`, async ({ request, params }) => {
-      sent.push({ what: "on", body: await read(request) });
+      const body = await read(request);
+      const refused = refuse(params.id, body.version);
+      if (refused) return refused;
+      sent.push({ what: "on", body });
       const on = put(params.id, {
         enabled: true,
         stopped_by: null,
         responsible_user_id: "user-lee",
       });
       return HttpResponse.json({
-        routine: on,
+        routine: asServed(on),
         notice: "It runs on your usage in Acme. It may use Acme site (github).",
       });
     }),
     http.post(`${ROUTINES_URL}/:id/disable`, async ({ request, params }) => {
+      const refused = refuse(params.id, null);
+      if (refused) return refused;
       sent.push({ what: "off", body: await read(request) });
       return HttpResponse.json(
-        put(params.id, { enabled: false, responsible_user_id: null }),
+        asServed(put(params.id, { enabled: false, responsible_user_id: null })),
       );
     }),
     http.patch(`${ROUTINES_URL}/:id`, async ({ request, params }) => {
@@ -190,7 +207,7 @@ beforeEach(() => {
         ...(isTheirs ? { responsible_user_id: "user-lee" } : {}),
       });
       return HttpResponse.json({
-        routine: changed,
+        routine: asServed(changed),
         notice: isTheirs ? "It runs on your usage from now on." : null,
       });
     }),
@@ -822,39 +839,84 @@ describe("Managing the routines of a team's expert", () => {
       );
     });
 
-    it.each([
-      {
-        how: "just now",
-        status: 409,
-        answer: { detail: MEANWHILE, code: "routine_changed", routine: null },
-      },
-      {
-        how: "before",
-        status: 404,
-        answer: { detail: "Routine not found" },
-      },
-    ])(
-      "keeps what was typed when it was removed $how",
-      async ({ status, answer }) => {
-        const { readAgain, form, prompt, save, isSaving } = await openForm();
+    const GONE =
+      "It has been removed since you opened this, so your changes can't be saved. Copy anything you want to keep.";
+
+    it.each(["found out by saving", "seen by the page", "at the last moment"])(
+      "keeps what was typed over one that was removed: %s",
+      async (how) => {
+        const { readAgain, form, prompt, save } = await openForm();
         await retype(prompt, "Follow the links on the site.");
-        routines = [];
-        server.use(
-          http.patch(`${ROUTINES_URL}/:id`, () =>
-            HttpResponse.json(answer, { status }),
-          ),
-        );
-        await save();
-        expect(await screen.findByText(answer.detail)).toBeDefined();
-        await waitFor(() => expect(isSaving()).toBe(false));
-        await readAgain();
-        expect(await screen.findByText("No routines yet")).toBeDefined();
-        expect(await findDialog("Change “Links”")).toBeDefined();
+        if (how === "at the last moment") {
+          server.use(
+            http.patch(`${ROUTINES_URL}/:id`, () => {
+              routines = [];
+              return HttpResponse.json(
+                { detail: MEANWHILE, code: "routine_changed", routine: null },
+                { status: 409 },
+              );
+            }),
+          );
+        } else {
+          routines = [];
+        }
+        if (how === "seen by the page") await readAgain();
+        else await save();
+        const line = await form.findByText(GONE);
+        if (how !== "seen by the page") {
+          await waitFor(() =>
+            expect(document.activeElement?.contains(line)).toBe(true),
+          );
+        }
         expect(prompt).toHaveProperty("value", "Follow the links on the site.");
-        await userEvent.click(form.getByRole("button", { name: "Cancel" }));
+        for (const name of ["Save changes", "Change the time"]) {
+          expect(form.queryByRole("button", { name })).toBeNull();
+        }
+        expect(form.queryByText("Saving makes you responsible for it.")).toBe(
+          null,
+        );
+        const [close] = form
+          .getAllByRole("button", { name: "Close" })
+          .toReversed();
+        await userEvent.click(close);
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        // The line has said it, so no message does.
+        expect(screen.queryByText(/was removed/)).toBeNull();
+        expect(screen.queryByText("That didn't work")).toBeNull();
+        expect(sent).toEqual([]);
       },
     );
+
+    it("keeps what was typed also when a colleague saved the same before", async () => {
+      const { readAgain, form, prompt } = await openForm();
+      await retype(prompt, "Follow the links on the site.");
+      put("Links", { prompt: "Follow the links on the site.", version: "v2" });
+      await readAgain();
+      expect(
+        await form.findByText(`${CHANGED} Here is how it is now.`),
+      ).toBeDefined();
+      routines = [];
+      await readAgain();
+      expect(await form.findByText(GONE)).toBeDefined();
+      expect(prompt).toHaveProperty("value", "Follow the links on the site.");
+      // It stays until they close it, and says nothing else meanwhile.
+      const [close] = form
+        .getAllByRole("button", { name: "Close" })
+        .toReversed();
+      await userEvent.click(close);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.queryByText(/was removed/)).toBeNull();
+    });
+
+    it("closes over one that was removed when nothing was typed", async () => {
+      const { readAgain } = await openForm();
+      routines = [];
+      await readAgain();
+      expect(
+        await screen.findByText("“Links” was removed while you had it open"),
+      ).toBeDefined();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
 
     it("says so for a time that both changed", async () => {
       const { readAgain, form, save } = await openForm();
@@ -1007,6 +1069,34 @@ describe("Managing the routines of a team's expert", () => {
       expect(
         within(note).getByText("It may use Acme site (github)."),
       ).toBeDefined();
+    });
+
+    it("keeps the note of one routine when another is removed", async () => {
+      const arrive = holdEnable();
+      routines = [off("Report"), routine("Links")];
+      const readAgain = renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const question = within(await findDialog("Switch on “Report”?"));
+      await userEvent.click(
+        await question.findByRole("checkbox", { name: "GitHub, Acme site" }),
+      );
+      await userEvent.click(
+        question.getByRole("button", { name: "Switch it on" }),
+      );
+      await userEvent.click(question.getByRole("button", { name: "Not now" }));
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Links/ }),
+      );
+      await findDialog("Links");
+      arrive();
+      await findDialog("“Report” is on");
+
+      routines = routines.filter(({ id }) => id !== "Links");
+      await readAgain();
+      expect(
+        await screen.findByText("“Links” was removed while you had it open"),
+      ).toBeDefined();
+      expect(await findDialog("“Report” is on")).toBeDefined();
     });
 
     it("shows the note on another tab of the page too", async () => {
@@ -1495,6 +1585,42 @@ describe("Managing the routines of a team's expert", () => {
     await waitFor(() => expect(posts.hasAttribute("disabled")).toBe(false));
   });
 
+  it("keeps both answers when two are switched and the list can't be read again", async () => {
+    let arrive = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    onTestFinished(() => arrive());
+    routines = [routine("Posts check"), routine("Links")];
+    renderPage();
+    const switches = [
+      await findSwitch("Posts check"),
+      await findSwitch("Links"),
+    ];
+    server.use(
+      http.post(`${ROUTINES_URL}/:id/disable`, async ({ params }) => {
+        await isHeld;
+        return HttpResponse.json(
+          put(params.id, {
+            enabled: false,
+            responsible_user_id: null,
+            version: "v2",
+          }),
+        );
+      }),
+      http.get(ROUTINES_URL, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    for (const one of switches) await userEvent.click(one);
+    arrive();
+    for (const one of switches) {
+      await waitFor(() =>
+        expect(one.getAttribute("aria-checked")).toBe("false"),
+      );
+    }
+  });
+
   it("has no empty list where the server sends no note", async () => {
     routines = [
       routine("Links", { responsible_user_id: "nadia", notice: null }),
@@ -1541,28 +1667,357 @@ describe("Managing the routines of a team's expert", () => {
     expect(await findSwitch("Two")).toBeDefined();
   });
 
-  it("removes only the one that was shown, and says so when it has changed", async () => {
-    routines = [routine("Links")];
-    renderPage("?tab=routines&routine=Links");
-    await userEvent.click(
-      within(await findDialog("Links")).getByRole("button", { name: "Remove" }),
-    );
-    const dialog = within(await findDialog("Remove “Links”?"));
-    put("Links", { version: "v2" });
-    await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
-    expect(await screen.findByText(MEANWHILE)).toBeDefined();
-    expect(sent).toEqual([]);
-    expect(await findDialog("Remove “Links”?")).toBeDefined();
+  describe("when a colleague changes the routine before it is removed", () => {
+    async function openRemove(over: Partial<TeamExpertRoutine> = {}) {
+      routines = [routine("Links", over), routine("Two")];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      await userEvent.click(
+        within(await findDialog("Links")).getByRole("button", {
+          name: "Remove",
+        }),
+      );
+      const dialog = within(await findDialog("Remove “Links”?"));
+      return {
+        readAgain,
+        dialog,
+        remove: async () => {
+          const button = dialog.getByRole("button", { name: "Remove" });
+          await waitFor(() =>
+            expect(button.hasAttribute("disabled")).toBe(false),
+          );
+          await userEvent.click(button);
+        },
+      };
+    }
+    const LINE = "It has changed since you opened this. Here is how it is now.";
 
-    // By now the page has read it again.
-    await waitFor(() =>
+    it("shows it as it is now, and removes just that with the next press", async () => {
+      const { dialog, remove } = await openRemove();
+      expect(dialog.queryByText(LINE)).toBeNull();
+      put("Links", {
+        title: "Broken links",
+        prompt: "Only the blog.",
+        responsible_user_id: "nadia",
+        version: "v2",
+      });
+      await remove();
+      const line = await dialog.findByText(LINE);
+      await waitFor(() =>
+        expect(document.activeElement?.contains(line)).toBe(true),
+      );
+      expect(await findDialog("Remove “Broken links”?")).toBeDefined();
+      expect(dialog.getByText("Broken links")).toBeDefined();
+      expect(dialog.getByText(/is responsible$/)).toBeDefined();
+      expect(dialog.getByText("On")).toBeDefined();
+      expect(dialog.getByText("Only the blog.")).toBeDefined();
+      expect(sent).toEqual([]);
+
+      // Another change starts it anew.
+      put("Links", { crons: ["0 16 * * 5"], version: "v3" });
+      await remove();
+      expect(await dialog.findByText(/^Fridays at 4:00 PM/)).toBeDefined();
+      expect(sent).toEqual([]);
+
+      await remove();
       expect(
-        dialog.getByRole("button", { name: "Remove" }).hasAttribute("disabled"),
-      ).toBe(false),
+        await screen.findByText("“Broken links” was removed"),
+      ).toBeDefined();
+      expect(sent).toEqual([{ what: "remove", body: { version: "v3" } }]);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("keeps the first press back also when only its switch has changed", async () => {
+      const { readAgain, dialog, remove } = await openRemove();
+      // The version says nothing about that.
+      put("Links", { enabled: false });
+      await readAgain();
+      const line = await dialog.findByText(LINE);
+      expect(dialog.getByText("Off")).toBeDefined();
+      expect(dialog.queryByText("What it does")).toBeNull();
+      await remove();
+      // The press has led to the line, and to nothing else.
+      await waitFor(() =>
+        expect(document.activeElement?.contains(line)).toBe(true),
+      );
+      expect(sent).toEqual([]);
+      await remove();
+      expect(await screen.findByText("“Links” was removed")).toBeDefined();
+      expect(sent).toEqual([{ what: "remove", body: { version: "v1" } }]);
+    });
+
+    it("doesn't tell them of their own removal when the page sees it first", async () => {
+      let arrive = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      onTestFinished(() => arrive());
+      const { readAgain, remove } = await openRemove();
+      server.use(
+        http.delete(`${ROUTINES_URL}/:id`, async () => {
+          routines = routines.slice(1);
+          await isHeld;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      await remove();
+      await waitFor(() => expect(routines).toHaveLength(1));
+      await readAgain();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.queryByText(/was removed/)).toBeNull();
+      arrive();
+      expect(await screen.findByText("“Links” was removed")).toBeDefined();
+    });
+
+    it("is as they wanted it when it is gone already", async () => {
+      const { remove } = await openRemove();
+      routines = routines.slice(1);
+      await remove();
+      expect(await screen.findByText("“Links” was removed")).toBeDefined();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.queryByText("That didn't work")).toBeNull();
+      expect(screen.queryByText(/while you had it open/)).toBeNull();
+    });
+  });
+
+  describe.each([
+    { server: "today's server", isInVersion: false },
+    { server: "one whose version says whether it is on", isInVersion: true },
+  ])("with $server", ({ isInVersion }) => {
+    const LINE = "It has changed since you opened this. Here is how it is now.";
+    const v1 = (state: string) => (isInVersion ? `v1-${state}` : "v1");
+
+    async function openFromSheet(what: string) {
+      const sheet = within(await findDialog("Links"));
+      const button = sheet.getByRole("button", { name: what });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(button);
+      return within(await findDialog(`${what} “Links”${END[what]}`));
+    }
+    const END: Record<string, string> = { Change: "", Remove: "?" };
+    let readAgain: () => Promise<void>;
+    async function openSwitchOn() {
+      routines = [off("Report", { connection_ids: ["c1"] })];
+      readAgain = renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const dialog = within(await findDialog("Switch on “Report”?"));
+      await dialog.findByRole("checkbox", { name: "GitHub, Acme site" });
+      return {
+        dialog,
+        press: async (name: string) => {
+          const button = dialog.getByRole("button", { name });
+          await waitFor(() =>
+            expect(button.hasAttribute("disabled")).toBe(false),
+          );
+          await userEvent.click(button);
+        },
+      };
+    }
+    /** Today only the list tells; the other server refuses too. */
+    const learn = (readAgain: () => Promise<void>) =>
+      isInVersion ? Promise.resolve() : readAgain();
+
+    beforeEach(() => {
+      isSwitchInVersion = isInVersion;
+    });
+
+    it("says in the form that a colleague has only switched it on", async () => {
+      routines = [off("Links")];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      const form = await openFromSheet("Change");
+      await userEvent.type(
+        form.getByLabelText("What should Maria do?"),
+        " Twice.",
+      );
+      put("Links", { enabled: true, responsible_user_id: "nadia" });
+      await learn(readAgain);
+      const save = form.getByRole("button", { name: "Save changes" });
+      await userEvent.click(save);
+      expect(await form.findByText(LINE)).toBeDefined();
+      expect(form.getByText("On")).toBeDefined();
+      expect(form.getByText(/is responsible$/)).toBeDefined();
+      expect(sent).toEqual([]);
+
+      await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(save);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "change",
+            body: { version: v1("on"), prompt: "Do the links. Twice." },
+          },
+        ]),
+      );
+    });
+
+    it("says before removing that a colleague has only switched it off", async () => {
+      routines = [routine("Links")];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      const dialog = await openFromSheet("Remove");
+      put("Links", { enabled: false, responsible_user_id: null });
+      await learn(readAgain);
+      const remove = dialog.getByRole("button", { name: "Remove" });
+      await userEvent.click(remove);
+      expect(await dialog.findByText(LINE)).toBeDefined();
+      expect(dialog.getByText("Off")).toBeDefined();
+      expect(sent).toEqual([]);
+
+      await waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(remove);
+      expect(await screen.findByText("“Links” was removed")).toBeDefined();
+      expect(sent).toEqual([{ what: "remove", body: { version: v1("off") } }]);
+    });
+
+    it("takes it over from a colleague who was faster", async () => {
+      const shownLines: (string | null)[] = [];
+      HTMLElement.prototype.scrollIntoView = function (this: Element) {
+        shownLines.push(this.textContent);
+      };
+      onTestFinished(() => {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      });
+      const { dialog, press } = await openSwitchOn();
+      await userEvent.click(
+        dialog.getByRole("checkbox", { name: "GitHub, Acme site" }),
+      );
+      put("Report", { enabled: true, responsible_user_id: "nadia" });
+      if (isInVersion) await press("Switch it on");
+      else await readAgain();
+      expect(await findDialog("Take over “Report”?")).toBeDefined();
+      expect(await dialog.findByText(LINE)).toBeDefined();
+      // The press was at the foot, and the line is at the top.
+      await waitFor(() =>
+        expect(shownLines).toEqual(isInVersion ? [LINE] : []),
+      );
+      expect(dialog.getByText("On")).toBeDefined();
+      expect(dialog.getByText(/is responsible$/)).toBeDefined();
+      expect(dialog.queryByRole("button", { name: "Switch it on" })).toBeNull();
+      expect(sent).toEqual([]);
+
+      await press("Take it over");
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "on",
+            body: { version: v1("on"), connection_ids: ["c1", "c2"] },
+          },
+        ]),
+      );
+    });
+
+    it("leaves nothing to do once they have switched it on elsewhere", async () => {
+      const { dialog, press } = await openSwitchOn();
+      put("Report", { enabled: true, responsible_user_id: "user-lee" });
+      if (isInVersion) await press("Switch it on");
+      else await readAgain();
+      expect(
+        await dialog.findByText("You're responsible", { exact: false }),
+      ).toBeDefined();
+      await waitFor(() =>
+        expect(dialog.queryByText("What you take on")).toBeNull(),
+      );
+      expect(await findDialog("“Report” is on")).toBeDefined();
+      for (const name of ["Switch it on", "Take it over", "Not now"]) {
+        expect(dialog.queryByRole("button", { name })).toBeNull();
+      }
+      const [close] = dialog
+        .getAllByRole("button", { name: "Close" })
+        .toReversed();
+      await userEvent.click(close);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sent).toEqual([]);
+    });
+
+    it.each(["", ", also when the list can't be read again"])(
+      "holds back nothing after they switched it themselves%s",
+      async (unread) => {
+        routines = [routine("Links")];
+        renderPage("?tab=routines&routine=Links");
+        const sheet = within(await findDialog("Links"));
+        if (unread) {
+          server.use(
+            http.get(ROUTINES_URL, () =>
+              HttpResponse.json({ detail: "Down" }, { status: 500 }),
+            ),
+          );
+        }
+        await userEvent.click(sheet.getByRole("switch"));
+        expect(await screen.findByText("“Links” is off")).toBeDefined();
+
+        const form = await openFromSheet("Change");
+        await userEvent.type(form.getByLabelText("Name"), " check");
+        expect(form.queryByText(LINE)).toBeNull();
+        await userEvent.click(
+          form.getByRole("button", { name: "Save changes" }),
+        );
+        expect(await screen.findByText("Saved")).toBeDefined();
+        expect(sent).toEqual([
+          { what: "off", body: {} },
+          {
+            what: "change",
+            body: { version: v1("off"), title: "Links check" },
+          },
+        ]);
+
+        const renamed = within(await findDialog("Links check"));
+        await userEvent.click(renamed.getByRole("button", { name: "Remove" }));
+        const dialog = within(await findDialog("Remove “Links check”?"));
+        await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
+        expect(
+          await screen.findByText("“Links check” was removed"),
+        ).toBeDefined();
+        expect(sent).toHaveLength(3);
+      },
     );
-    await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
+  });
+
+  it.each(["Remove “Links”?", "Links"])(
+    "closes “%s” when the routine is removed meanwhile, and says so once",
+    async (name) => {
+      routines = [routine("Links"), routine("Two")];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      const sheet = await findDialog("Links");
+      if (name !== "Links") {
+        await userEvent.click(
+          within(sheet).getByRole("button", { name: "Remove" }),
+        );
+        await findDialog(name);
+      }
+      routines = routines.slice(1);
+      await readAgain();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await screen.findByText(/was removed/);
+      expect(
+        screen
+          .getAllByText(/was removed/)
+          .map(({ textContent }) => textContent),
+      ).toEqual(["“Links” was removed while you had it open"]);
+    },
+  );
+
+  it("says so when one that was removed is switched on", async () => {
+    routines = [off("Report"), routine("Two")];
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = within(await findDialog("Switch on “Report”?"));
+    const button = dialog.getByRole("button", { name: "Switch it on" });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    routines = routines.slice(1);
+    await userEvent.click(button);
+    expect(
+      await screen.findByText("“Report” was removed while you had it open"),
+    ).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("That didn't work")).toBeNull();
+  });
+
+  it("says so when one that was removed is switched off in its row", async () => {
+    routines = [routine("Links"), routine("Two")];
+    renderPage();
+    const links = await findSwitch("Links");
+    routines = routines.slice(1);
+    await userEvent.click(links);
     expect(await screen.findByText("“Links” was removed")).toBeDefined();
-    expect(sent).toEqual([{ what: "remove", body: { version: "v2" } }]);
+    expect(screen.queryByText("That didn't work")).toBeNull();
   });
 
   it("switches off, but starts nothing once the plan has stopped, and says why", async () => {

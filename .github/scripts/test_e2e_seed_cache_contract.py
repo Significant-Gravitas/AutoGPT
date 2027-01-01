@@ -608,6 +608,41 @@ class E2ECoverageContractTests(unittest.TestCase):
         steps = _e2e_step_names(workflow)
         self.assertLess(steps.index(INVENTORY_STEP), steps.index(STACK_WAIT_STEP))
 
+    def test_a_suite_that_hangs_ends_before_its_step_and_the_step_before_the_job(
+        self,
+    ):
+        workflow = (
+            Path(__file__).resolve().parents[1] / "workflows/platform-fullstack-ci.yml"
+        ).read_text(encoding="utf-8")
+        run = _step(workflow, PLAYWRIGHT_STEP)
+        repeated = "matrix.suite == 'journeys' && inputs.journeys_repeat_each > 1"
+        step_limit = re.search(
+            rf"timeout-minutes: \${{{{ {re.escape(repeated)} && (\d+)"
+            r" \|\| matrix\.step_minutes }}\n",
+            run,
+        )
+        job_limit = re.search(
+            rf"\n    timeout-minutes: \${{{{ {re.escape(repeated)} && (\d+)"
+            r" \|\| (\d+) }}\n",
+            workflow.split("\n  e2e_test:\n", 1)[1].split("\n    steps:\n", 1)[0],
+        )
+        assert step_limit and job_limit
+        self.assertLess(int(step_limit[1]), int(job_limit[1]))
+        for suite in ("smoke", "journeys"):
+            for leg in _matrix_legs(workflow, suite):
+                with self.subTest(suite=suite, shard=leg.get("shard_index")):
+                    self.assertLess(int(leg["test_minutes"]), int(leg["step_minutes"]))
+                    self.assertLess(int(leg["step_minutes"]), int(job_limit[2]))
+        self.assertIn(
+            '--global-timeout="$((E2E_TEST_MINUTES * E2E_REPEAT_EACH * 60000))"', run
+        )
+        self.assertIn("E2E_TEST_MINUTES: ${{ matrix.test_minutes }}\n", run)
+        self.assertIn(
+            "E2E_REPEAT_EACH: ${{ matrix.suite == 'journeys' && "
+            "inputs.journeys_repeat_each || 1 }}\n",
+            run,
+        )
+
     def test_codecov_requires_validated_coverage(self):
         workflow = (
             Path(__file__).resolve().parents[1] / "workflows/platform-fullstack-ci.yml"

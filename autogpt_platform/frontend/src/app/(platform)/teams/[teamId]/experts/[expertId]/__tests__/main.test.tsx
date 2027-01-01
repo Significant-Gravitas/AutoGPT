@@ -238,6 +238,9 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
+// On the card over the tabs, which names what it is for.
+const RESUME = "Resume: Maria is paused";
+
 describe("A team's expert's page", () => {
   it("says whose expert it is and what it may spend", async () => {
     renderPage();
@@ -827,9 +830,10 @@ describe("A team's expert's page", () => {
     );
     renderPage();
     await userEvent.click(await screen.findByRole("button", { name: "Pause" }));
-    expect(await screen.findByText("Maria is paused")).toBeDefined();
-    expect(screen.getByText("Work already running goes on.")).toBeDefined();
-    expect(await screen.findByRole("button", { name: "Resume" })).toBeDefined();
+    expect(
+      await screen.findByText("Work already running goes on."),
+    ).toBeDefined();
+    expect(await screen.findByRole("button", { name: RESUME })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   });
 
@@ -948,7 +952,7 @@ describe("A team's expert's page", () => {
     await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(true));
 
     answer();
-    expect(await screen.findByRole("button", { name: "Resume" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: RESUME })).toBeDefined();
     await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(false));
   });
 
@@ -1064,8 +1068,12 @@ describe("A team's expert's page", () => {
       }),
     );
     renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: RESUME }));
+    // Nobody knows that its budget did it, so it asks first.
     await userEvent.click(
-      await screen.findByRole("button", { name: "Resume" }),
+      within(
+        await screen.findByRole("dialog", { name: "Resume Maria?" }),
+      ).getByRole("button", { name: "Resume" }),
     );
     expect(await screen.findByRole("button", { name: "Pause" })).toBeDefined();
     expect(screen.queryByText("Paused")).toBeNull();
@@ -1194,7 +1202,7 @@ describe("A team's expert's page", () => {
       expect(screen.queryAllByRole("button", { name: "Pause" })).toHaveLength(
         canStop && !paused_at ? 1 : 0,
       );
-      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Resume/ })).toBeNull();
     },
   );
 
@@ -1339,7 +1347,7 @@ describe("A team's expert's page once the plan has stopped", () => {
       expect(
         await screen.findByRole("button", { name: /^Ask / }),
       ).toBeDefined();
-      const resume = screen.getByRole("button", { name: "Resume" });
+      const resume = screen.getByRole("button", { name: RESUME });
       expect(resume).toHaveProperty("disabled", true);
       await userEvent.hover(screen.getByTestId("read-only-reason"));
       expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);

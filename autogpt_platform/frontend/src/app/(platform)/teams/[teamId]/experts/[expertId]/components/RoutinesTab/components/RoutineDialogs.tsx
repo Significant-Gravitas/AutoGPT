@@ -1,7 +1,6 @@
-import { useState } from "react";
-
 import type { RoutineManaging } from "../useRoutineManaging";
-import type { ShownRoutine, useRoutinesTab } from "../useRoutinesTab";
+import type { useRoutinesTab } from "../useRoutinesTab";
+import type { GoneRoutine } from "../useGoneRoutine";
 import { RemoveDialog } from "./RemoveDialog";
 import { RoutineForm } from "./RoutineForm";
 import { SwitchOnDialog } from "./SwitchOnDialog";
@@ -9,6 +8,7 @@ import { SwitchOnDialog } from "./SwitchOnDialog";
 interface Props {
   tab: ReturnType<typeof useRoutinesTab>;
   managing: RoutineManaging;
+  gone: GoneRoutine;
   expertName: string;
   offReason: string | null;
 }
@@ -17,29 +17,29 @@ interface Props {
 export function RoutineDialogs({
   tab,
   managing,
+  gone,
   expertName,
   offReason,
 }: Props) {
   const { dialog, requests } = managing;
-  const found = dialog && "id" in dialog ? tab.find(dialog.id) : null;
-  const [last, setLast] = useState<ShownRoutine | null>(null);
-  if (found && found.routine !== last?.routine) setLast(found);
   if (!dialog || dialog.kind === "new-notice") return null;
   const close = () => managing.closeDialog(dialog);
-  // What was typed over one stays, also once somebody else has removed it.
-  const isKept = dialog.kind === "change" && last?.routine.id === dialog.id;
-  const shown = found ?? (isKept ? last : null);
+  const isGone = dialog.kind !== "add" && gone.shown?.routine.id === dialog.id;
+  const shown =
+    dialog.kind === "add" ? null : isGone ? gone.shown : tab.find(dialog.id);
 
   if (dialog.kind === "add" || (dialog.kind === "change" && shown)) {
     return (
       <RoutineForm
         key={shown?.routine.id}
         shown={shown}
+        isGone={isGone}
         expertName={expertName}
         zone={tab.zone}
         offReason={offReason}
         requests={requests}
-        onClose={close}
+        onClose={isGone ? gone.leave : close}
+        onGone={gone.sayAndLeave}
         onAdded={(routine) => managing.askAfterAdding(dialog, routine)}
         onNewNotice={(routine, notice) =>
           managing.showNewNotice(dialog, routine, notice)
@@ -47,12 +47,11 @@ export function RoutineDialogs({
       />
     );
   }
-  // Somebody else removed it meanwhile.
   if (!shown) return null;
   if (dialog.kind === "remove") {
     return (
       <RemoveDialog
-        routine={shown.routine}
+        shown={shown}
         expertName={expertName}
         requests={requests}
         onClose={close}
