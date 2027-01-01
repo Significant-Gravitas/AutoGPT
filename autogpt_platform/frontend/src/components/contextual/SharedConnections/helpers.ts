@@ -38,9 +38,10 @@ export function accountLine(
     : null;
   const account = connection.username || title;
   switch (kindOf(connection)) {
-    case "untold":
-      return account ?? serviceName(connection);
     case "sign-in":
+      // Its name is the server's, not an account's.
+      if (connection.provider === "mcp" && !connection.username)
+        return [title, "a sign-in"].filter(Boolean).join(" · ");
       return `${account ? `Signs in as ${account}` : "A sign-in"}${withoutWhat(connection, workflows)}`;
     case "login":
       return [title ?? connection.username, "a username and password"]

@@ -6,11 +6,12 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 /** What the person may do to an organization's teams: its owner and admins
- *  change every team, a team's admins their own. */
+ *  change every team, a team's admins their own. Asks nothing for "", where
+ *  no organization is open. */
 export function useTeamRights(orgID: string) {
   const { user } = useAuth();
   const { data: members, isLoading } = useGetV2ListOrganizationMembers(orgID, {
-    query: { select: okData },
+    query: { select: okData, enabled: orgID !== "" },
   });
   const me = members?.find((member) => member.user_id === user?.id);
   const owner = members?.find((member) => member.is_owner) ?? null;
