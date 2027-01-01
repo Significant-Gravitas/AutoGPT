@@ -73,12 +73,12 @@ const theLine = () =>
   screen.queryAllByRole("button", { name: /^Ask Nicholas/ });
 
 /** Opens it and waits until everything it asks for is answered. */
-async function openSettled() {
+async function openSettled(row = "More for Team wiki") {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(<IntegrationsPanel />, { queryClient });
-  await screen.findByRole("button", { name: "Delete Team wiki" });
+  await screen.findByRole("button", { name: row });
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 }
 
@@ -125,11 +125,14 @@ describe("Integrations once the organization's plan has stopped", () => {
     await userEvent.hover(screen.getAllByTestId("read-only-reason")[0]);
     expect((await screen.findByRole("tooltip")).textContent).toContain(reason);
 
-    // What is there can still be removed.
-    const remove = await screen.findByRole("button", {
-      name: "Delete Team wiki",
-    });
-    expect(isDisabled(remove)).toBe(false);
+    // What is there can still be given away or removed.
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More for Team wiki" }),
+    );
+    for (const name of ["Give to a team…", "Remove"]) {
+      const action = await screen.findByRole("menuitem", { name });
+      expect(action.getAttribute("aria-disabled")).toBeNull();
+    }
   });
 
   it.each(RUNNING)(
@@ -152,7 +155,7 @@ describe("Integrations once the organization's plan has stopped", () => {
       orgs: orgs.map((org) => ({ ...org, isPersonal: true })),
     }));
     const asked = servePlan("none");
-    await openSettled();
+    await openSettled("Delete Team wiki");
     expect(asked).not.toHaveBeenCalled();
     const chatGPT = await screen.findByRole("button", { name: /^ChatGPT/ });
     expect(isDisabled(chatGPT)).toBe(false);

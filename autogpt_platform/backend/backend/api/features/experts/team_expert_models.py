@@ -24,6 +24,7 @@ from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
     MAX_ROUTINE_CRONS,
     WEEKLY_BUDGET_MAX_CREDITS,
+    AlreadyThere,
     ExpertBudgetUpdate,
     ExpertSetupStatus,
     ExpertSoulUpdate,
@@ -354,6 +355,17 @@ class TeamExpertDetail(BaseModel):
     )
 
 
+class TeamExpertWorkflowAdded(TeamExpertDetail):
+    workflow_id: str = Field(
+        description="Of the expert's workflows, the one that was added or was there."
+    )
+    already_there: AlreadyThere | None = Field(
+        description="The expert had this workflow already, and nothing was added. It "
+        "has the version that was asked for, an older or a newer one. Its update in the "
+        "library moves the expert to another version.",
+    )
+
+
 class TeamExpertList(BaseModel):
     experts: list[TeamExpert]
     permissions: TeamExpertPermissions
@@ -455,7 +467,8 @@ class TeamExpertRoutine(BaseModel):
     )
     version: str = Field(
         description="Stands for what it does, when, with which accounts and for whom. "
-        "Sent along when switching it on, it is refused if any of that has changed."
+        "Sent along when switching it on, changing or removing it, that is refused if "
+        "any of it has changed."
     )
     notice: str | None = Field(
         default=None,
@@ -533,6 +546,18 @@ class TeamExpertRoutineSwitchedOn(BaseModel):
     )
 
 
+class TeamExpertRoutineRefusal(BaseModel):
+    """Why nothing was done to the routine."""
+
+    detail: str
+    code: Literal["routine_changed"] | None = Field(
+        default=None, description="Set when it isn't the `version` that was sent."
+    )
+    routine: TeamExpertRoutine | None = Field(
+        default=None, description="With that code, the routine as it is now."
+    )
+
+
 class SwitchTeamExpertRoutineOnRequest(BaseModel):
     connection_ids: (
         list[Annotated[str, StringConstraints(min_length=1, max_length=128)]] | None
@@ -594,6 +619,12 @@ class ChangeTeamExpertRoutineRequest(_RoutineRequest):
 
     title: RoutineTitle | None = None
     prompt: RoutinePrompt | None = None
+    version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The routine's version as this change was written. It is refused "
+        "with 409 if the routine has changed since.",
+    )
 
     @property
     def changed(self) -> list[str]:

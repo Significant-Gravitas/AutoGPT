@@ -1,6 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import {
   BlockIOCredentialsSubSchema,
@@ -9,9 +10,13 @@ import {
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
-import { useState } from "react";
+import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import { useContext, useState } from "react";
 import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectButton";
 import { getCredentialDisplayName } from "../../helpers";
+import { ConnectionPicker } from "../../run-place/ConnectionPicker";
+import { whoseIs, whoseLabel } from "../../run-place/helpers";
+import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { CredentialRow } from "../CredentialRow/CredentialRow";
 import { CredentialsSelect } from "../CredentialsSelect/CredentialsSelect";
 
@@ -23,6 +28,9 @@ type Credential = {
   provider: string;
   is_managed?: boolean;
   is_system?: boolean;
+  owner_type?: "TEAM" | "ORG";
+  scopes?: string[];
+  mcp_auth_scheme?: "basic" | "bearer" | null;
 };
 
 function ProviderConnectRow({
@@ -123,18 +131,22 @@ export function CredentialsFlatView({
   onAddCredential,
   onDeleteCredential,
 }: Props) {
+  const place = useRunPlace();
+  const allProviders = useContext(CredentialsProvidersContext);
   // A run's read-only view shows the credential it used, or a deleted marker,
   // never the other keys saved for the provider.
+  const used = [...credentials, ...allProviderCredentials].find(
+    ({ id }) => id === selectedCredential?.id,
+  );
+  // It may be a team's, whose list couldn't be read.
+  const isDeleted = !used && !allProviders?.[provider]?.hasUnreadShared;
   const shownCredentials: Credential[] =
     readOnly && selectedCredential
       ? [
-          credentials.find(({ id }) => id === selectedCredential.id) ??
-            allProviderCredentials.find(
-              ({ id }) => id === selectedCredential.id,
-            ) ?? {
-              ...selectedCredential,
-              title: `${getCredentialDisplayName(selectedCredential, displayName)} (deleted)`,
-            },
+          used ?? {
+            ...selectedCredential,
+            title: `${getCredentialDisplayName(selectedCredential, displayName)}${isDeleted ? " (deleted)" : ""}`,
+          },
         ]
       : credentials;
   const hasCredentials = shownCredentials.length > 0;
@@ -145,6 +157,23 @@ export function CredentialsFlatView({
   const isManagedOnlyProvider = provider === "ayrshare";
   const showAddAction = !readOnly && !isManagedOnlyProvider;
   const showAyrshareConnect = isManagedOnlyProvider && !readOnly;
+
+  if (place && showAddAction && variant === "default")
+    return (
+      <ConnectionPicker
+        place={place}
+        provider={provider}
+        serviceName={serviceLabelFromIcon(provider)}
+        connections={credentials}
+        allConnections={allProviderCredentials}
+        scopes={schema.credentials_scopes}
+        selected={selectedCredential}
+        isOptional={isOptional}
+        onSelect={onSelectCredential}
+        onClear={onClearCredential}
+        onAdd={onAddCredential}
+      />
+    );
 
   return (
     <>
@@ -192,7 +221,14 @@ export function CredentialsFlatView({
               {shownCredentials.map((credential) => (
                 <CredentialRow
                   key={credential.id}
-                  credential={credential}
+                  credential={
+                    place && readOnly && used
+                      ? {
+                          ...credential,
+                          title: `${whoseLabel(whoseIs(credential), place)} · ${getCredentialDisplayName(credential, displayName)}`,
+                        }
+                      : credential
+                  }
                   provider={provider}
                   displayName={displayName}
                   onSelect={() => onSelectCredential(credential.id)}
@@ -200,6 +236,7 @@ export function CredentialsFlatView({
                     // The platform's own keys can't be deleted, only replaced.
                     onDeleteCredential &&
                     !credential.is_managed &&
+                    !credential.owner_type &&
                     !credential.is_system
                       ? () =>
                           onDeleteCredential({

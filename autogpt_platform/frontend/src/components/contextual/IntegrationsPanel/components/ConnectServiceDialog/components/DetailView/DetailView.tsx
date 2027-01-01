@@ -129,6 +129,7 @@ export function DetailView({
         </>
       ) : provider.mcpServer && !showNative ? (
         <McpFirstPanel
+          serviceName={provider.name}
           server={provider.mcpServer}
           nativeMethods={tabs}
           onUseNative={() => setShowNative(true)}

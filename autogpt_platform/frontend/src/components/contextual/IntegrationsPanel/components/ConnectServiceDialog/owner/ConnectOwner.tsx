@@ -41,10 +41,10 @@ interface ConnectOwnerChoice
   setIsAsking: (isAsking: boolean) => void;
   /** Something is being connected, for whoever was chosen when it began. */
   isSettled: boolean;
-  setRunning: Dispatch<SetStateAction<number>>;
   ownListRead: () => Promise<void>;
   /** "Just you" is no answer. */
   isForOthers: boolean;
+  orgID: string;
 }
 
 /** Has a dialog ask whose a new connection is going to be. */
@@ -58,13 +58,18 @@ export interface AskWhose {
 
 const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
 
+// Apart from the question: what begins before somebody asks is counted too, so
+// that the choice stays shut until it has ended.
+const RunningContext = createContext<
+  Dispatch<SetStateAction<number>> | undefined
+>(undefined);
+
 interface Props {
-  orgID: string;
+  /** Undefined where nobody asks. That can change while a form is open: the
+   *  company opens late. */
+  askWhose: AskWhose | undefined;
   owner: ConnectOwner;
   setOwner: (owner: ConnectOwner) => void;
-  /** Nothing is chosen yet, as on a page that is about no team. */
-  isAskedFirst: boolean;
-  isForOthers: boolean;
   /** How many connections are being made. The dialog counts them, because a
    *  form can be gone before what it sent is answered. */
   running: number;
@@ -73,39 +78,42 @@ interface Props {
   children: ReactNode;
 }
 
-/** Asks whose a new connection is going to be, in every form inside. */
+/** Asks whose a new connection is going to be, in every form inside. It stands
+ *  around them also where nobody asks, so that a form keeps what was typed when
+ *  somebody begins to. */
 export function ConnectOwnerProvider({
-  orgID,
+  askWhose,
   owner,
   setOwner,
-  isAskedFirst,
-  isForOthers,
   running,
   setRunning,
   ownListRead,
   children,
 }: Props) {
+  const orgID = askWhose?.orgID ?? "";
   const owners = useConnectOwners(orgID);
   const asks = useSignInAsks(orgID, owner);
-  const [isAsking, setIsAsking] = useState(isAskedFirst);
+  const [opened, setOpened] = useState<boolean | null>(null);
+  const choice = askWhose && {
+    ...owners,
+    ...asks,
+    owner,
+    setOwner,
+    // Nothing is chosen yet on a page that is about no team.
+    isAsking: opened ?? askWhose.preset === null,
+    setIsAsking: setOpened,
+    isForOthers: askWhose.isForOthers ?? false,
+    isSettled: running > 0,
+    ownListRead,
+    orgID,
+  };
 
   return (
-    <ConnectOwnerContext.Provider
-      value={{
-        ...owners,
-        ...asks,
-        owner,
-        setOwner,
-        isAsking,
-        setIsAsking,
-        isForOthers,
-        isSettled: running > 0,
-        setRunning,
-        ownListRead,
-      }}
-    >
-      {children}
-    </ConnectOwnerContext.Provider>
+    <RunningContext.Provider value={setRunning}>
+      <ConnectOwnerContext.Provider value={choice ?? null}>
+        {children}
+      </ConnectOwnerContext.Provider>
+    </RunningContext.Provider>
   );
 }
 
@@ -133,10 +141,11 @@ export function useIsForOthers() {
  *  when the form is gone by then. */
 export function useConnectingFor() {
   const choice = useConnectOwner();
+  const setRunning = useContext(RunningContext);
   const isForOthers = useIsForOthers();
   return {
     isForOthers,
-    hold: () => holdChoice(choice?.setRunning),
+    hold: () => holdChoice(setRunning),
     /** What to ask the service for, when it is for others. */
     scopesToAsk: async (provider: string) => choice?.scopesToAsk(provider),
     /** To wait for before the server makes the connection. */
@@ -148,7 +157,7 @@ export function useConnectingFor() {
 
 /** The same, for a wait that ends with the form. */
 export function useHoldWhile(isWaiting: boolean) {
-  const setRunning = useConnectOwner()?.setRunning;
+  const setRunning = useContext(RunningContext);
   useEffect(() => {
     if (isWaiting) return holdChoice(setRunning);
   }, [isWaiting, setRunning]);

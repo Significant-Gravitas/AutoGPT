@@ -132,7 +132,7 @@ export default function TeamPage() {
           }
         />
 
-        {offReason ? <PlanLine /> : null}
+        {offReason ? <PlanLine startsOnSaved /> : null}
 
         {isError ? (
           <ErrorCard

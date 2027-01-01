@@ -1,6 +1,8 @@
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { getGetV2ListSessionsQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
@@ -14,6 +16,7 @@ import {
   PERSONAL,
   PlanStateProbe,
   planStatus,
+  TODAY,
   workInAcme as openAcme,
 } from "@/tests/integrations/org-plan-status";
 import {
@@ -432,6 +435,35 @@ describe("a plan that ends within two weeks", () => {
 });
 
 describe("a plan that has ended", () => {
+  it("says so at the end date on a Home left open, without a reload", async () => {
+    const endsSoon = new Date(TODAY.getTime() + 60_000);
+    const facts = {
+      ends_at: endsSoon,
+      full_access_until: endsSoon,
+      can_renew: true,
+    };
+    const asked = vi.fn(() =>
+      planStatus({
+        ...facts,
+        state: new Date() < endsSoon ? "ending" : "ended",
+      }),
+    );
+    workInAcme(planStatus({ ...facts, state: "ending" }), { fakeTimers: true });
+    server.use(getGetV2GetOrganizationPlanStatusMockHandler(asked));
+    openHome();
+    await planStateIs("ending");
+    expect(messageBox().disabled).toBe(false);
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(62_000));
+
+    expect(
+      await screen.findByRole("region", { name: /^Acme's plan ended/ }),
+    ).toBeDefined();
+    expect(messageBox().disabled).toBe(true);
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
   it("tells those who can renew it how, and turns the message box off", async () => {
     workInAcme(planStatus({ state: "ended", can_renew: true }));
     openHome();
@@ -959,13 +991,20 @@ describe("the grace days of a plan that has ended", () => {
   });
 });
 
-it("says nothing in the person's own organization", async () => {
-  workInAcme(planStatus({ state: "ended", can_renew: true }), {
-    active: PERSONAL,
-  });
+it.each([
+  { where: "in the person's own organization", active: PERSONAL, pays: true },
+  { where: "with payments off", active: ACME, pays: false },
+])("asks and says nothing $where", async ({ active, pays }) => {
+  const asked = vi.fn(() => planStatus({ state: "ended", can_renew: true }));
+  workInAcme(planStatus({ state: "ended", can_renew: true }), { active });
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: pays }),
+    getGetV2GetOrganizationPlanStatusMockHandler(asked),
+  );
   openHome();
   await planStateIs("none");
 
+  expect(asked).not.toHaveBeenCalled();
   expect(screen.queryByText(/plan ended/)).toBeNull();
   expect(messageBox().disabled).toBe(false);
 });

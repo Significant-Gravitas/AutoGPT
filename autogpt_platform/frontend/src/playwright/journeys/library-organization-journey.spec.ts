@@ -20,6 +20,8 @@ import {
   observe,
   openFolder,
   openLibrary,
+  openLibraryList,
+  reloadLibraryList,
   orderBy,
   readEntry,
   readFavoritesCount,
@@ -54,7 +56,7 @@ test.describe("Library organization journey", () => {
       "Gamma",
     ]);
     const [alpha, beta, gamma] = workflows;
-    await openLibrary(page);
+    await openLibraryList(page);
     await expectListed(
       page,
       workflows,
@@ -169,7 +171,7 @@ test.describe("Library organization journey", () => {
       ).toBeNull();
     }
     expect((await readFolder(page, folder.id)).status).toBe(404);
-    await page.reload();
+    await reloadLibraryList(page);
     await expectListed(
       page,
       workflows,
@@ -203,7 +205,7 @@ test.describe("Library organization journey", () => {
     await runToEnd(page, alpha);
     const favoritesBefore = await readFavoritesCount(page);
 
-    await openLibrary(page);
+    await openLibraryList(page);
     await expectListed(
       page,
       workflows,
@@ -308,7 +310,7 @@ test.describe("Library organization journey", () => {
 
     // The sort is in the URL, so a reload keeps the order. Text typed before
     // the page hydrates never reaches the search, so wait for a card first.
-    await page.reload();
+    await reloadLibraryList(page);
     await expect(workflowCard(page, alpha)).toBeVisible();
     await search(page, stamp);
     await expect
@@ -339,7 +341,7 @@ test.describe("Library organization journey", () => {
     await moveWorkflows(page, [alpha], parent.id);
     await moveWorkflows(page, [beta], child.id);
 
-    await openLibrary(page);
+    await openLibraryList(page);
     await expect(folderCard(page, parent.id)).toBeVisible();
     await expect(
       folderCard(page, child.id),
@@ -392,7 +394,7 @@ test.describe("Library organization journey", () => {
     expect((await readEntry(page, beta)).folder_id).toBeNull();
 
     await moveWorkflows(page, [beta], child.id);
-    await openLibrary(page);
+    await openLibraryList(page);
     await expectListed(
       page,
       workflows,

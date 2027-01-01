@@ -1,6 +1,10 @@
 import { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { getHostFromUrl } from "@/lib/utils/url";
-import { filterSystemCredentials, getSystemCredentials } from "../../helpers";
+import {
+  filterSystemCredentials,
+  getSystemCredentials,
+  ownBeforeShared,
+} from "../../helpers";
 
 export type CredentialField = [string, any];
 
@@ -10,6 +14,7 @@ type SavedCredential = {
   type: string;
   title?: string | null;
   username?: string | null;
+  owner_type?: string;
 };
 
 export function hasRequiredScopes(
@@ -227,12 +232,10 @@ export function findSavedCredentialByProviderAndType(
       }
     }
 
-    if (matchingCredentials.length === 1) {
-      return matchingCredentials[0];
-    }
-    if (matchingCredentials.length > 1) {
-      return undefined;
-    }
+    // The team's only where none of the person's own fits.
+    const candidates = ownBeforeShared(matchingCredentials);
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return undefined;
   }
 
   return undefined;
@@ -272,12 +275,10 @@ export function findSavedUserCredentialByProviderAndType(
       matchingCredentials.push(credential as SavedCredential);
     }
 
-    if (matchingCredentials.length === 1) {
-      return matchingCredentials[0];
-    }
-    if (matchingCredentials.length > 1) {
-      return undefined;
-    }
+    // The team's only where none of the person's own fits.
+    const candidates = ownBeforeShared(matchingCredentials);
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return undefined;
   }
 
   return undefined;

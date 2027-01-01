@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Button } from "@/components/atoms/Button/Button";
 import {
   Tooltip,
@@ -17,6 +19,19 @@ interface Props {
 export function UploadSkillButton({ onUploaded }: Props) {
   const { fileInputRef, isUploading, openFilePicker, handleFileChange } =
     useUploadSkillButton({ onUploaded });
+  const { offReason } = useOrgWork();
+  if (offReason) {
+    return (
+      <WorkButton
+        offReason={offReason}
+        variant="secondary"
+        size="small"
+        leadingIcon={Upload03Icon}
+      >
+        Upload skill
+      </WorkButton>
+    );
+  }
 
   return (
     <>

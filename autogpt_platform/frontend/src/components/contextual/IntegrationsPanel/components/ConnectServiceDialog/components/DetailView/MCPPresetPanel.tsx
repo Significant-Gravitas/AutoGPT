@@ -27,13 +27,19 @@ const METHOD_LABELS: Record<AuthMethod, string> = {
 };
 
 interface Props {
+  serviceName: string;
   server: NonNullable<ProviderMetadata["mcp_server"]>;
   onSuccess: (credential?: CredentialsMetaResponse) => void;
   /** Extra buttons for the row that holds Connect. */
   actions?: ReactNode;
 }
 
-export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
+export function MCPPresetPanel({
+  serviceName,
+  server,
+  onSuccess,
+  actions,
+}: Props) {
   const methods = server.auth_methods;
   const isSettled = useConnectOwner()?.isSettled ?? false;
   return (
@@ -46,6 +52,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
       </Link>
       {methods.length === 1 ? (
         <PresetMethod
+          serviceName={serviceName}
           server={server}
           onSuccess={onSuccess}
           method={methods[0]}
@@ -63,6 +70,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
           {methods.map((method) => (
             <TabsLineContent key={method} value={method}>
               <PresetMethod
+                serviceName={serviceName}
                 server={server}
                 onSuccess={onSuccess}
                 method={method}
@@ -77,6 +85,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
 }
 
 function PresetMethod({
+  serviceName,
   server,
   onSuccess,
   method,
@@ -89,6 +98,7 @@ function PresetMethod({
   }
   return (
     <McpConnectPanel
+      serviceName={serviceName}
       onSuccess={onSuccess}
       initialServerURL={
         (method === "oauth" ? server.oauth_server_url : null) ??

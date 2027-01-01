@@ -1,7 +1,22 @@
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
+import {
+  servePlan,
+  untilPlanDrawn,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import {
@@ -19,6 +34,7 @@ import {
   getListSkillLearningHistoryMockHandler200,
   getRestoreLearnedSkillVersionMockHandler200,
 } from "@/app/api/__generated__/endpoints/skill-learning/skill-learning.msw";
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { SkillLearningDetail } from "@/app/api/__generated__/models/skillLearningDetail";
 import { within } from "@testing-library/react";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
@@ -193,6 +209,52 @@ it("keeps memory available when skill learning is disabled", () => {
   expect(screen.getByRole("heading", { name: "Memory" })).toBeDefined();
 });
 
+function recordDecisions() {
+  const decide = vi.fn();
+  server.use(
+    getDecideSkillLearningProposalMockHandler200(
+      async ({ request, params }) => {
+        decide({ params, body: await request.json() });
+        return {
+          status: "applied",
+          status_label: "Applied",
+          reason: "kept current",
+          version: null,
+          pattern_class: null,
+          blocked_step: null,
+        };
+      },
+    ),
+  );
+  return decide;
+}
+
+/** A skill with a proposal for it, opened by link in its drawer at `version`. */
+function openInDrawer(version: string) {
+  const own = { ...proposal, expert_id: null };
+  const ready = { ...own, state: "ready", state_label: "Ready to use" };
+  const current = { ...ready, id: "ver-3", version: 3 };
+  const old = { ...ready, id: "ver-2", version: 2 };
+  server.use(
+    getGetSkillLearningDetailMockHandler200({
+      skill_name: "csv-import-checks",
+      expert_id: null,
+      state: "needs_decision",
+      state_label: "Needs your decision",
+      current_version: current,
+      open_decision: own,
+      versions: [own, current, old],
+      policy: {},
+      use: proposal.use!,
+    }),
+  );
+  window.history.replaceState(
+    {},
+    "",
+    `/settings/memory?skill=csv-import-checks&version=${version}`,
+  );
+}
+
 describe("Settings memory page — learning", () => {
   it("shows learning history with plain explanations and honest skips", async () => {
     render(<SettingsMemoryPage />);
@@ -214,22 +276,7 @@ describe("Settings memory page — learning", () => {
   });
 
   it("lists open decisions and records a keep-current decision", async () => {
-    const decide = vi.fn();
-    server.use(
-      getDecideSkillLearningProposalMockHandler200(
-        async ({ request, params }) => {
-          decide({ params, body: await request.json() });
-          return {
-            status: "applied",
-            status_label: "Applied",
-            reason: "kept current",
-            version: null,
-            pattern_class: null,
-            blocked_step: null,
-          };
-        },
-      ),
-    );
+    const decide = recordDecisions();
     render(<SettingsMemoryPage />);
 
     expect(await screen.findByText("Needs your decision")).toBeDefined();
@@ -268,11 +315,153 @@ describe("Settings memory page — learning", () => {
       name: "csv-import-checks",
     });
     // Nothing is laid out here: what takes it out of the page's column is the
-    // frame around it, and the page under that frame can still be clicked.
+    // frame around it. That lets clicks through to the page, but not the
+    // drawer's own.
     const frame = drawer.parentElement!;
     expect(frame.className.split(" ")).toEqual(
-      expect.arrayContaining(["fixed", "inset-0", "pointer-events-none"]),
+      expect.arrayContaining([
+        "fixed",
+        "inset-0",
+        "pointer-events-none",
+        "*:pointer-events-auto",
+      ]),
     );
+  });
+
+  async function openInCompany(...plan: Parameters<typeof servePlan>) {
+    openCompany();
+    onTestFinished(leaveCompany);
+    const queryClient = new QueryClient();
+    server.use(getGetV2ListOrganizationMembersMockHandler([]));
+    const asked = servePlan(...plan);
+    render(<SettingsMemoryPage />, { queryClient });
+    await screen.findAllByRole("button", { name: "Apply change" });
+    await untilPlanDrawn(asked, queryClient);
+  }
+
+  it("applies no change and starts no chat once the organization's plan has ended, and says so once", async () => {
+    await openInCompany("ended");
+    expect(whatIsOff()).toEqual([
+      "View my summary",
+      "Forget a topic…",
+      "Apply change",
+    ]);
+    expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
+  });
+
+  it("says once that no change can be applied where graph memory is off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_GRAPH_MEMORY", "disabled");
+    await openInCompany("canceled");
+    expect(whatIsOff()).toEqual(["Apply change"]);
+    expect(
+      screen.getAllByText(
+        /^Acme's plan was canceled\. Skills can be changed again with a new plan\./,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("switches nothing off while the plan runs", async () => {
+    await openInCompany("active");
+    expect(whatIsOff()).toEqual([]);
+    expect(screen.queryByText(/^Acme/)).toBeNull();
+  });
+
+  it("opens a decision on a skill of Otto's own from its name", async () => {
+    const own = { ...proposal, expert_id: null };
+    server.use(
+      getListSkillLearningDecisionsMockHandler200({ items: [own] }),
+      getGetSkillLearningDetailMockHandler200({
+        skill_name: "csv-import-checks",
+        expert_id: null,
+        state: "needs_decision",
+        state_label: "Needs your decision",
+        current_version: null,
+        open_decision: own,
+        versions: [own],
+        policy: {},
+        use: proposal.use!,
+      }),
+    );
+    render(<SettingsMemoryPage />);
+
+    const card = await screen.findByTestId("open-decisions-card");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "csv-import-checks" }),
+    );
+    const drawer = await screen.findByRole("complementary", {
+      name: "csv-import-checks",
+    });
+    expect((await within(drawer).findAllByText(/^v4/)).length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("says in a skill's drawer, on every tab, that skills can't be changed, and lets nobody try", async () => {
+    openInDrawer("ver-2");
+    await openInCompany("canceled");
+
+    const drawer = within(
+      await screen.findByRole("complementary", { name: "csv-import-checks" }),
+    );
+    for (const [name, off] of [
+      [
+        "Summary",
+        [
+          "Apply change",
+          "Apply edited alternative",
+          "Edit skill",
+          "Restore v2",
+        ],
+      ],
+      ["Changes", ["Restore v2"]],
+      ["Sources", ["Restore v2"]],
+      ["History", ["Restore v4", "Restore v2", "Restore v2"]],
+    ] as const) {
+      await userEvent.click(drawer.getByRole("tab", { name }));
+      expect(whatIsOff([], drawer)).toEqual(off);
+      expect(
+        drawer.getAllByText(/^Acme's plan was canceled\. Skills can be added/),
+      ).toHaveLength(1);
+    }
+  });
+
+  it.each(
+    (["ended", "canceled", "none"] as const).flatMap((plan) => [
+      { plan, place: "on the page" },
+      { plan, place: "in the skill's drawer" },
+    ]),
+  )(
+    "keeps a skill as it is $place, with plan: $plan",
+    async ({ plan, place }) => {
+      const decide = recordDecisions();
+      openInDrawer("ver-9");
+      await openInCompany(plan);
+      const where =
+        place === "on the page"
+          ? screen.getByTestId("open-decisions-card")
+          : await screen.findByRole("complementary", {
+              name: "csv-import-checks",
+            });
+
+      await userEvent.click(
+        await within(where).findByRole("button", { name: "Keep current" }),
+      );
+
+      await waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
+      expect(decide.mock.calls[0][0].body).toMatchObject({
+        action: "keep_current",
+      });
+    },
+  );
+
+  it("starts a chat on the person's own AI connection without a plan, and applies no change", async () => {
+    await openInCompany("none", { hasOwnConnection: true });
+    expect(
+      screen.getByText(
+        /^Acme has no plan yet\. Skills can be changed when it has one\./,
+      ),
+    ).toBeDefined();
+    expect(whatIsOff()).toEqual(["Apply change"]);
   });
 
   it("opens a personal skill's exact version from history and restores it without an expert id", async () => {

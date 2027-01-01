@@ -76,6 +76,7 @@ from backend.api.features.experts.models import (
     HireResult,
     HireSurface,
     HireVia,
+    InstalledExpertWorkflow,
     RaiseAttachment,
     RaiseResult,
     decode_day_one,
@@ -111,8 +112,12 @@ from backend.api.features.experts.workflow_chain import (
     build_workflow_chain,
     integration_providers,
 )
+from backend.api.features.experts.workflow_once import (
+    Attached,
+    attach_library_workflow,
+    attach_marketplace_workflow,
+)
 from backend.api.features.library import db as library_db
-from backend.api.features.library import model as library_model
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.store import skill_db
 from backend.api.features.store.categories import category_match_values
@@ -159,7 +164,6 @@ from backend.data.expert_spend import (
 from backend.data.onboarding import complete_onboarding_step
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.tenancy import (
-    agent_graph_attachment_barrier,
     has_live_resource_access,
 )
 from backend.data.user import get_user_by_id
@@ -1515,16 +1519,36 @@ async def _uninstalled_preloads(expert_id: str, template_id: str) -> list[str]:
     template = await prisma.models.Expert.prisma().find_unique(
         where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
-    installed = {
-        w.storeListingVersionId
-        for w in await prisma.models.ExpertWorkflow.prisma().find_many(
-            where={"expertId": expert_id}
-        )
-    }
+    has = await prisma.models.ExpertWorkflow.prisma().find_many(
+        where={"expertId": expert_id}, include={"LibraryAgent": True}
+    )
     return [
         w.StoreListingVersion.name if w.StoreListingVersion else w.storeListingVersionId
-        for w in (template.Workflows if template else None) or []
-        if w.storeListingVersionId and w.storeListingVersionId not in installed
+        for w in _lacking((template.Workflows if template else None) or [], has)
+        if w.storeListingVersionId
+    ]
+
+
+def _lacking(
+    preloads: list[prisma.models.ExpertWorkflow],
+    has: list[prisma.models.ExpertWorkflow],
+) -> list[prisma.models.ExpertWorkflow]:
+    """Which of a template's *preloads* a hire that *has* these lacks. A roster that
+    moved on to a newer version of one brings no second workflow."""
+    versions = {w.storeListingVersionId for w in has}
+    workflows = {
+        w.LibraryAgent.agentGraphId
+        for w in has
+        if w.LibraryAgent and not w.LibraryAgent.isDeleted
+    }
+    return [
+        w
+        for w in preloads
+        if w.storeListingVersionId not in versions
+        and (
+            w.StoreListingVersion is None
+            or w.StoreListingVersion.agentGraphId not in workflows
+        )
     ]
 
 
@@ -1538,20 +1562,18 @@ async def _install_hire_contents(
     )
     expert = await prisma.models.Expert.prisma().find_unique(
         where={"id": expert_id},
-        include={"Workflows": True, "Routines": True},
+        include={
+            "Workflows": {"include": {"LibraryAgent": True}},
+            "Routines": True,
+        },
     )
     if template is None or expert is None:
         raise ExpertNotFoundError(expert_id)
-    installed_listings = {w.storeListingVersionId for w in expert.Workflows or []}
     installed_routines = {r.key for r in expert.Routines or []}
     failed_preloads = await _install_preloads(
         expert_id,
         user_id,
-        [
-            w
-            for w in template.Workflows or []
-            if w.storeListingVersionId not in installed_listings
-        ],
+        _lacking(template.Workflows or [], expert.Workflows or []),
     )
     failed = await _install_bundled_skills(
         user_id, expert_id, template_id, installed=set(expert.skills or [])
@@ -2041,11 +2063,7 @@ async def update_skills(
         for name in marketplace:
             if name.lower() not in {r.lower() for r in resolved}:
                 resolved.append(name)
-        for dropped in [n for n in current.values() if skill_name_key(n) in removed]:
-            # delete_user_skill drops the row name itself — except for a built-in,
-            # where it raises first and _detach_expert_skill swallows that.
-            await _detach_expert_skill(user_id, expert_id, dropped)
-            await remove_expert_skill_name(user_id, expert_id, dropped)
+        await _take_off(user_id, expert_id, row.skills or [], removed)
         # Per-name writes that each re-read the row, not one set computed up front:
         # the expert can append to its own row with store_skill while the copies
         # above run, and an overwrite from the pre-copy read would silently drop it.
@@ -2060,6 +2078,42 @@ async def update_skills(
     if expert is None:
         raise ExpertNotFoundError(expert_id)
     return expert
+
+
+async def remove_skills(
+    user_id: str, expert_id: str, names: list[str], *, keep: list[str]
+) -> Expert | None:
+    """Remove ``names`` from an expert. It can't add a skill, also when another
+    request changes the expert meanwhile, so it needs no plan.
+
+    Returns None and removes nothing if the expert doesn't carry every name in
+    ``keep``: the caller asks for more than a removal then."""
+    row = await _owned_active_expert(user_id, expert_id)
+    if row is None:
+        raise ExpertNotFoundError(expert_id)
+    carried = {skill_name_key(name) for name in row.skills or []}
+    if any(skill_name_key(name) not in carried for name in keep):
+        return None
+    try:
+        await _take_off(
+            user_id, expert_id, row.skills or [], {skill_name_key(n) for n in names}
+        )
+    finally:
+        await invalidate_skills_index_cache(user_id, expert_id)
+    expert = await get_expert(user_id, expert_id)
+    if expert is None:
+        raise ExpertNotFoundError(expert_id)
+    return expert
+
+
+async def _take_off(
+    user_id: str, expert_id: str, carried: list[str], removed: set[str]
+) -> None:
+    for name in [n for n in carried if skill_name_key(n) in removed]:
+        # delete_user_skill drops the row name itself — except for a built-in,
+        # where it raises first and _detach_expert_skill swallows that.
+        await _detach_expert_skill(user_id, expert_id, name)
+        await remove_expert_skill_name(user_id, expert_id, name)
 
 
 async def _resolve_marketplace_skill_name(store_listing_version_id: str) -> str:
@@ -2612,33 +2666,19 @@ async def _install_preloads(
     # Rows first, schedules second: creating a schedule resolves credentials
     # scoped to the expert, which seeds its allow-list from the workflows
     # installed so far. Interleaving would freeze that list after the first one.
-    installed: list[
-        tuple[
-            prisma.models.ExpertWorkflow,
-            prisma.models.ExpertWorkflow,
-            library_model.LibraryAgent,
-        ]
-    ] = []
+    installed: list[tuple[Attached, prisma.models.ExpertWorkflow]] = []
     for preload in preloads:
         if preload.storeListingVersionId is None:
             continue
         try:
-            library_agent = await library_db.add_store_agent_to_library(
-                preload.storeListingVersionId,
+            attached = await attach_marketplace_workflow(
                 user_id,
-                track_listing_added=False,
+                expert_id,
+                preload.storeListingVersionId,
                 organization_id=organization_id,
                 team_id=team_id,
+                schedule_cron=preload.scheduleCron,
             )
-            async with agent_graph_attachment_barrier(library_agent.graph_id):
-                row = await prisma.models.ExpertWorkflow.prisma().create(
-                    data={
-                        "expertId": expert_id,
-                        "storeListingVersionId": preload.storeListingVersionId,
-                        "libraryAgentId": library_agent.id,
-                        "scheduleCron": preload.scheduleCron,
-                    }
-                )
         except Exception:
             logger.exception(
                 f"Failed to install preload {preload.storeListingVersionId} "
@@ -2650,18 +2690,19 @@ async def _install_preloads(
                 else preload.storeListingVersionId
             )
             continue
-        installed.append((row, preload, library_agent))
-    for row, preload, library_agent in installed:
+        if attached.already_there is None:
+            installed.append((attached, preload))
+    for attached, preload in installed:
         if not preload.scheduleCron:
             continue
         listing = preload.StoreListingVersion
         await scheduling.create_workflow_schedule(
-            workflow_row_id=row.id,
+            workflow_row_id=attached.row.id,
             expert_id=expert_id,
             user_id=user_id,
             cron=preload.scheduleCron,
-            graph_id=library_agent.graph_id,
-            graph_version=library_agent.graph_version,
+            graph_id=attached.graph_id,
+            graph_version=attached.graph_version,
             name=listing.name if listing else "Expert workflow",
             user_timezone=user_timezone or "UTC",
         )
@@ -2716,12 +2757,13 @@ async def install_workflow(
     *,
     store_listing_version_id: str | None = None,
     library_agent_id: str | None = None,
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
     """Attach a workflow to a hired expert.
 
     Exactly one source: a marketplace listing version, or one of the caller's
     own library agents. The library path records no listing version, so an
-    agent that was never published is installable.
+    agent that was never published is installable. One workflow stands once on an
+    expert: another version of one that it has installs nothing, and the answer says so.
     """
     if bool(store_listing_version_id) == bool(library_agent_id):
         raise ValueError(
@@ -2749,7 +2791,7 @@ async def install_workflow(
 
 async def _install_library_workflow(
     user_id: str, expert_id: str, library_agent_id: str
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
     organization_id, team_id = await resolve_private_expert_tenancy(user_id, expert_id)
     library_agent = await prisma.models.LibraryAgent.prisma().find_first(
         where={
@@ -2763,19 +2805,9 @@ async def _install_library_workflow(
     if library_agent is None:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
 
-    # No listing version means the (expertId, storeListingVersionId) unique
-    # index cannot dedupe these rows — Postgres treats each NULL as distinct.
-    existing = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"expertId": expert_id, "libraryAgentId": library_agent_id},
-        include=_WORKFLOW_ROW_INCLUDE,
-    )
-    if existing is not None:
-        return _to_workflow_ref(existing)
-
-    row = await prisma.models.ExpertWorkflow.prisma().create(
-        data={"expertId": expert_id, "libraryAgentId": library_agent_id},
-        include=_WORKFLOW_ROW_INCLUDE,
-    )
+    attached = await attach_library_workflow(expert_id, library_agent)
+    if attached.already_there is not None:
+        return await _installed(attached)
     emit_funnel_event(
         user_id,
         PostHogEvent.WORKFLOW_INSTALLED_ON_EXPERT,
@@ -2785,64 +2817,55 @@ async def _install_library_workflow(
             "library_agent_id": library_agent_id,
         },
     )
-    return _to_workflow_ref(row)
+    return await _installed(attached)
 
 
 async def _install_marketplace_workflow(
     user_id: str, expert_id: str, store_listing_version_id: str
-) -> ExpertWorkflowRef:
-    existing = await prisma.models.ExpertWorkflow.prisma().find_first(
+) -> InstalledExpertWorkflow:
+    stale = await prisma.models.ExpertWorkflow.prisma().find_first(
         where={
             "expertId": expert_id,
             "storeListingVersionId": store_listing_version_id,
         },
-        include=_WORKFLOW_ROW_INCLUDE,
+        include={"LibraryAgent": True},
     )
-    if existing is not None:
-        if existing.LibraryAgent is not None and not existing.LibraryAgent.isDeleted:
-            return _to_workflow_ref(existing)
+    if stale is not None and (
+        stale.LibraryAgent is None or stale.LibraryAgent.isDeleted
+    ):
         # Its library copy was deleted: drop the stale row and its job, install afresh.
-        await remove_workflow(user_id, expert_id, existing.id)
+        await remove_workflow(user_id, expert_id, stale.id)
 
     organization_id, team_id = await resolve_private_expert_tenancy(user_id, expert_id)
-    library_agent = await library_db.add_store_agent_to_library(
-        store_listing_version_id,
+    attached = await attach_marketplace_workflow(
         user_id,
-        track_listing_added=False,
+        expert_id,
+        store_listing_version_id,
         organization_id=organization_id,
         team_id=team_id,
     )
-    async with agent_graph_attachment_barrier(library_agent.graph_id):
-        try:
-            row = await prisma.models.ExpertWorkflow.prisma().create(
-                data={
-                    "expertId": expert_id,
-                    "storeListingVersionId": store_listing_version_id,
-                    "libraryAgentId": library_agent.id,
-                },
-                include=_WORKFLOW_ROW_INCLUDE,
-            )
-        except prisma.errors.UniqueViolationError:
-            raced = await prisma.models.ExpertWorkflow.prisma().find_first(
-                where={
-                    "expertId": expert_id,
-                    "storeListingVersionId": store_listing_version_id,
-                },
-                include=_WORKFLOW_ROW_INCLUDE,
-            )
-            if raced is None:
-                raise
-            return _to_workflow_ref(raced)
-    emit_funnel_event(
-        user_id,
-        PostHogEvent.WORKFLOW_INSTALLED_ON_EXPERT,
-        {
-            "expert_id": expert_id,
-            "workflow_source": "marketplace",
-            "store_listing_version_id": store_listing_version_id,
-        },
+    if attached.already_there is None:
+        emit_funnel_event(
+            user_id,
+            PostHogEvent.WORKFLOW_INSTALLED_ON_EXPERT,
+            {
+                "expert_id": expert_id,
+                "workflow_source": "marketplace",
+                "store_listing_version_id": store_listing_version_id,
+            },
+        )
+    return await _installed(attached)
+
+
+async def _installed(attached: Attached) -> InstalledExpertWorkflow:
+    row = await prisma.models.ExpertWorkflow.prisma().find_unique(
+        where={"id": attached.row.id}, include=_WORKFLOW_ROW_INCLUDE
     )
-    return _to_workflow_ref(row)
+    if row is None:
+        raise NotFoundError("The workflow was removed from the expert meanwhile")
+    return InstalledExpertWorkflow(
+        **dict(_to_workflow_ref(row)), already_there=attached.already_there
+    )
 
 
 async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> list[str]:

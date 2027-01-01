@@ -39,9 +39,9 @@ from backend.api.features.experts.models import (
     ExpertSkillsUpdate,
     ExpertSoulUpdate,
     ExpertTemplate,
-    ExpertWorkflowRef,
     HireResult,
     HireSurface,
+    InstalledExpertWorkflow,
     RaiseAttachment,
     RaisedExpertProfile,
     RaiseResult,
@@ -595,7 +595,10 @@ async def update_expert_soul(
     "/{expert_id}/skills",
     operation_id="update_expert_skills",
     responses={
-        402: {"description": "The plan of the organization the expert is in"},
+        402: {
+            "description": "The plan of the organization the expert is in. "
+            "Only removing needs none"
+        },
         400: {"description": "A marketplace skill is both attached and removed"},
         404: {"description": "Expert or skill not found"},
     },
@@ -606,8 +609,14 @@ async def update_expert_skills(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
 ) -> Expert:
-    await expert_paid_for(user_id, expert_id, ctx)
     try:
+        if request.remove and not request.marketplace_listing_ids:
+            expert = await experts_db.remove_skills(
+                user_id, expert_id, request.remove, keep=request.skills
+            )
+            if expert is not None:
+                return expert
+        await expert_paid_for(user_id, expert_id, ctx)
         return await experts_db.update_skills(
             user_id,
             expert_id,
@@ -745,7 +754,9 @@ async def install_expert_workflow(
     request: InstallWorkflowRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
+    """Put a workflow on the expert. One that it has already, in whichever version,
+    stays as it is (`already_there`)."""
     await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await experts_db.install_workflow(

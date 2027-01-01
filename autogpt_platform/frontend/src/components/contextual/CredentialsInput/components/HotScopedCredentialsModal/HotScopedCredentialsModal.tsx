@@ -114,8 +114,10 @@ export function HostScopedCredentialsModal({
   // Use the unfiltered credential list from the provider context for deduplication.
   // The hook's savedCredentials is pre-filtered by discriminatorValue, which may be
   // empty when no URL is entered yet — causing deduplication to miss existing creds.
-  const allProviderCredentials =
-    allProviders?.[provider]?.savedCredentials ?? [];
+  // Only the person's own: what is saved here takes the place of those.
+  const allProviderCredentials = (
+    allProviders?.[provider]?.savedCredentials ?? []
+  ).filter((credential) => !credential.owner_type);
 
   const hasExistingForHost = hasExistingHostCredential(
     allProviderCredentials,

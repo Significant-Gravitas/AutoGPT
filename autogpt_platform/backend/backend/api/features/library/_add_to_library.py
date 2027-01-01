@@ -79,7 +79,6 @@ async def resolve_graph_model_for_library(
     user_id: str,
     *,
     admin: bool,
-    tx: prisma.Prisma | None = None,
 ) -> GraphModel:
     """Resolve the graph for an already-validated marketplace version.
 
@@ -90,17 +89,15 @@ async def resolve_graph_model_for_library(
 
     if admin:
         graph_model = await graph_db.get_graph_as_admin(
-            graph_id=ag.id, version=ag.version, user_id=user_id, client=tx
+            graph_id=ag.id, version=ag.version, user_id=user_id
         )
-    elif tx is None:
+    else:
         graph_model = await graph_db.get_graph(
             graph_id=ag.id,
             version=ag.version,
             user_id=user_id,
             skip_access_check=True,
         )
-    else:
-        graph_model = await graph_db.get_graph_at_version(ag.id, ag.version, client=tx)
     if not graph_model:
         raise NotFoundError(f"Graph #{ag.id} v{ag.version} not found or accessible")
     return graph_model
@@ -223,17 +220,10 @@ async def add_graph_to_library(
     user_id: str,
     store_listing_version: prisma.models.StoreListingVersion,
     *,
-    tx: prisma.Prisma | None = None,
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> library_model.LibraryAgent:
-    """Check existing / restore soft-deleted / create new LibraryAgent.
-
-    The standalone path preserves the established create-then-update behavior.
-    When a transaction client is supplied, an upsert keeps the library write
-    atomic with the caller's other writes; catching a uniqueness error inside
-    PostgreSQL's transaction would leave that transaction aborted.
-    """
+    """Check existing / restore soft-deleted / create new LibraryAgent."""
     settings_json = SafeJson(GraphSettings().model_dump())
     _include = library_agent_include(
         user_id, include_nodes=False, include_executions=False
@@ -242,16 +232,9 @@ async def add_graph_to_library(
     # Only an explicit tenancy re-tags an existing entry; the default one
     # merely picks the scope to add to.
     explicit_tenancy = organization_id is not None
-    # A transactional caller resolves the tenancy before its transaction.
-    if tx is None:
-        organization_id, team_id = await tenancy_for_new_row(
-            user_id, organization_id, team_id
-        )
-    elif organization_id is None:
-        raise ValueError(
-            "A library entry added in a transaction needs its organization "
-            "resolved before the transaction"
-        )
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     create_data, update_data = await _library_agent_payloads(
         graph_model,
         user_id,
@@ -262,14 +245,9 @@ async def add_graph_to_library(
         retag=explicit_tenancy,
     )
 
-    if tx is not None:
-        added_agent = await _upsert_library_agent(
-            tx, graph_model, user_id, create_data, update_data, _include
-        )
-    else:
-        added_agent = await _create_or_restore_library_agent(
-            graph_model, user_id, create_data, update_data, _include
-        )
+    added_agent = await _create_or_restore_library_agent(
+        graph_model, user_id, create_data, update_data, _include
+    )
 
     logger.debug(
         f"Added graph #{graph_model.id} v{graph_model.version} "
@@ -297,10 +275,8 @@ async def _library_agent_payloads(
 ) -> tuple[dict, dict]:
     """Create/update payloads for the entry in the given organization/team.
 
-    The tenancy is resolved by the caller (``add_graph_to_library`` for its
-    non-transactional path, the transaction's owner otherwise), so nothing
-    here reads outside a caller's transaction. ``retag`` also writes it onto
-    an existing entry.
+    The tenancy is resolved by the caller. ``retag`` also writes it onto an
+    existing entry.
     """
     create_data = {
         "User": {"connect": {"id": user_id}},
@@ -342,21 +318,6 @@ def _library_agent_where(graph_model: GraphModel, user_id: str, scope_key: str) 
             "scopeKey": scope_key,
         }
     }
-
-
-async def _upsert_library_agent(
-    tx: prisma.Prisma,
-    graph_model: GraphModel,
-    user_id: str,
-    create_data: dict,
-    update_data: dict,
-    include: dict,
-) -> prisma.models.LibraryAgent:
-    return await prisma.models.LibraryAgent.prisma(tx).upsert(
-        where=_library_agent_where(graph_model, user_id, create_data["scopeKey"]),
-        data={"create": create_data, "update": update_data},
-        include=include,
-    )
 
 
 async def _create_or_restore_library_agent(
