@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -25,6 +27,7 @@ interface Props {
 
 export function ExpertBudgetSection({ expert, color, className }: Props) {
   const weeklySpend = getWeeklySpend(expert);
+  const { offReason } = useOrgWork();
   const [isEditOpen, setIsEditOpen] = useState(false);
   const { reset: resetWeek, isPending: isResettingWeek } = useResetBudgetWindow(
     expert,
@@ -78,7 +81,8 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
               into a new week or past a reset whose resume failed, and this
               Reset is what lifts it. */}
           {weeklySpend ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               type="button"
               variant="ghost"
               size="small"
@@ -88,7 +92,7 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
               onClick={resetWeek}
             >
               Reset
-            </Button>
+            </WorkButton>
           ) : null}
         </div>
       </div>
