@@ -949,7 +949,7 @@ describe("A team's expert's page", () => {
 
   describe("a Soul that somebody else saves meanwhile", () => {
     const CHANGED =
-      "Maria's Soul has changed since you wrote this. Save Soul puts your text in its place. Cancel throws your text away.";
+      "Maria's Soul has changed since you wrote this. Save Soul replaces the newer text with yours. Cancel throws your text away.";
     const voice = () => screen.getByLabelText<HTMLTextAreaElement>("Voice");
     const press = async (name: string | RegExp) =>
       userEvent.click(await screen.findByRole("button", { name }));
