@@ -21,6 +21,8 @@ interface Props {
   // The active organization unless given, such as the one a workflow is in.
   organizationID?: string | null;
   place?: PlanLinePlace;
+  // Chats here start on the person's saved connection (`useChatWork`).
+  startsOnSaved?: boolean;
   // The top of a box that is off, in place of a line under a control.
   isJoined?: boolean;
   // Joined to a box that draws its own top strip.
@@ -49,6 +51,7 @@ function StoppedLine({
   orgName,
   organizationID,
   place = "page",
+  startsOnSaved = false,
   isJoined = false,
   isFrameless = false,
   className,
@@ -56,6 +59,7 @@ function StoppedLine({
 }: StoppedLineProps) {
   const chats = useChatWork(organizationID, {
     enabled: dependsOnConnection(place),
+    startsOnSaved,
   });
   // The link to the owner waits for the members, and the sentence with it, but
   // not through one failed try after another.

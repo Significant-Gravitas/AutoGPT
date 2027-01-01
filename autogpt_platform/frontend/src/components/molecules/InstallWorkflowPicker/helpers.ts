@@ -21,8 +21,7 @@ export function nameOnLabel(teamName: string) {
   return fitsOnButton(teamName) ? teamName : "the team";
 }
 
-/** Whether an expert has a workflow, an earlier one of its versions included: the
- *  server would add another beside it. */
+/** Whether an expert has a workflow, in whichever version: it has it once. */
 export function isOn(workflows: ExpertWorkflowRef[], graphID: string) {
   return workflows.some((workflow) => workflow.graph_id === graphID);
 }

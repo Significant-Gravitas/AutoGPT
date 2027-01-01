@@ -191,7 +191,7 @@ const PLACES: Place[] = [
   },
   {
     name: "an expert's chat in the drawer",
-    hasLine: false,
+    hasLine: true,
     open() {
       serveChat({ expertID: EXPERT_ID });
       server.use(
