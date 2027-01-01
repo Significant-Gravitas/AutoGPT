@@ -44,7 +44,9 @@ from backend.blocks.mcp.helpers import (
 from backend.blocks.mcp.oauth import MCPOAuthHandler, MCPTokenEndpointAuthMethod
 from backend.blocks.mcp.resource_metadata import (
     first_authorization_server,
+    is_as_secure_as,
     is_http_url,
+    keeps_https,
     url_origin,
 )
 from backend.data.entitlement import enforce_payment_paywall
@@ -81,6 +83,9 @@ _PROBE_TIMEOUT_SECONDS = 10
 _PROBE_CLOSE_TIMEOUT_SECONDS = 5
 # Bound on finding out how to sign in to a server, every lookup included.
 _DISCOVERY_TIMEOUT_SECONDS = 20
+# Bound within it on the authorization server a link leads to, so that a slow
+# one leaves time for the details at the server's well-known URLs.
+_LINKED_DETAILS_TIMEOUT_SECONDS = 5
 
 # `/oauth/login` answers 400 for eight different reasons, and only one of them
 # means "there is no OAuth here, use an API token". The connect panel has to
@@ -388,54 +393,41 @@ async def mcp_oauth_login(
     client_secret = ""
     token_endpoint_auth_method: MCPTokenEndpointAuthMethod = "none"
     if registration_endpoint:
+        requested_auth_method = await _checked_registration(metadata, server_url)
+        reg_result = await _register_mcp_client(
+            registration_endpoint,
+            redirect_uri,
+            server_url,
+            requested_auth_method,
+            scopes=scopes,
+            supports_refresh_token="refresh_token"
+            in (metadata.get("grant_types_supported") or []),
+        )
+        if not reg_result:
+            raise fastapi.HTTPException(
+                status_code=400,
+                detail="Could not register an OAuth client with this MCP server. "
+                "Use a manual auth credential if supported.",
+            )
         try:
-            requested_auth_method = select_client_auth_method(metadata)
-        except ValueError as e:
-            raise fastapi.HTTPException(status_code=400, detail=str(e))
-        # Validate the registration endpoint from metadata to prevent SSRF.
-        try:
-            await validate_url_host(registration_endpoint)
+            registration = MCPClientRegistration.model_validate(
+                {
+                    **reg_result,
+                    "token_endpoint_auth_method": reg_result.get(
+                        "token_endpoint_auth_method", requested_auth_method
+                    ),
+                }
+            )
         except ValueError:
             raise fastapi.HTTPException(
                 status_code=400,
-                detail="Could not register an OAuth client because the MCP server's "
-                "registration URL is invalid. Use a manual auth credential if supported.",
+                detail="The MCP server returned an invalid registered client, "
+                "unsupported authentication method, or missing client secret. "
+                "Use a manual auth credential if supported.",
             )
-        else:
-            reg_result = await _register_mcp_client(
-                registration_endpoint,
-                redirect_uri,
-                server_url,
-                requested_auth_method,
-                scopes=scopes,
-                supports_refresh_token="refresh_token"
-                in (metadata.get("grant_types_supported") or []),
-            )
-            if not reg_result:
-                raise fastapi.HTTPException(
-                    status_code=400,
-                    detail="Could not register an OAuth client with this MCP server. "
-                    "Use a manual auth credential if supported.",
-                )
-            try:
-                registration = MCPClientRegistration.model_validate(
-                    {
-                        **reg_result,
-                        "token_endpoint_auth_method": reg_result.get(
-                            "token_endpoint_auth_method", requested_auth_method
-                        ),
-                    }
-                )
-            except ValueError:
-                raise fastapi.HTTPException(
-                    status_code=400,
-                    detail="The MCP server returned an invalid registered client, "
-                    "unsupported authentication method, or missing client secret. "
-                    "Use a manual auth credential if supported.",
-                )
-            client_id = registration.client_id
-            client_secret = registration.client_secret.get_secret_value()
-            token_endpoint_auth_method = registration.token_endpoint_auth_method
+        client_id = registration.client_id
+        client_secret = registration.client_secret.get_secret_value()
+        token_endpoint_auth_method = registration.token_endpoint_auth_method
     elif (
         preregistered := preregistered_client(server_url, settings.secrets)
     ) is not None:
@@ -886,11 +878,12 @@ async def _discover_sign_in(server_url: str) -> _SignInDetails | None:
     """The server's sign-in details, or ``None`` when it publishes none.
 
     Following the server's link never costs a sign-in that works without it:
-    when the linked details are refused, or offer no way to register a client,
-    the ones at its well-known URLs are used if sign-in accepts those.
+    when the linked details are refused or slow, or offer no way to register a
+    client, the ones at its well-known URLs are used if sign-in accepts those.
 
     Raises ``ValueError`` for an authorization server that may not be reached,
-    and the 400 to answer with for metadata that is refused.
+    ``TimeoutError`` for a slow one, and the 400 to answer with for metadata
+    that is refused.
     """
     client = MCPClient(server_url)
     resource, linked = await client.discover_auth()
@@ -899,11 +892,13 @@ async def _discover_sign_in(server_url: str) -> _SignInDetails | None:
 
     details, refusal = None, None
     try:
-        details = await _sign_in_details(client, server_url, resource)
-    except (ValueError, fastapi.HTTPException) as e:
+        async with asyncio.timeout(_LINKED_DETAILS_TIMEOUT_SECONDS):
+            details = await _sign_in_details(client, server_url, resource)
+            if details and details.metadata.get("registration_endpoint"):
+                await _checked_registration(details.metadata, server_url)
+                return details
+    except (TimeoutError, ValueError, fastapi.HTTPException) as e:
         refusal = e
-    if details and details.metadata.get("registration_endpoint"):
-        return details
 
     try:
         resource, _ = await client.discover_auth(follow_link=False)
@@ -948,13 +943,40 @@ async def _sign_in_details(
         resource=resource,
         resource_url=resource_url,
         metadata=metadata,
-        issuer=_checked_issuer(metadata, expected_issuer),
+        issuer=_checked_issuer(metadata, expected_issuer, server_url),
     )
 
 
-def _checked_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:
-    """The issuer ``_validated_issuer`` vouches for, once the sign-in page has
-    been checked too. Raises the 400 to answer with when either is refused."""
+async def _checked_registration(
+    metadata: dict[str, Any], server_url: str
+) -> MCPTokenEndpointAuthMethod:
+    """How to authenticate the client that the metadata's registration endpoint
+    would give us. Raises the 400 to answer with when we can't register there."""
+    try:
+        auth_method = select_client_auth_method(metadata)
+    except ValueError as e:
+        raise fastapi.HTTPException(status_code=400, detail=str(e))
+    registration_endpoint = metadata["registration_endpoint"]
+    try:
+        if not is_as_secure_as(registration_endpoint, server_url):
+            raise ValueError("The registration URL must use https")
+        # Validate the registration endpoint from metadata to prevent SSRF.
+        await validate_url_host(registration_endpoint)
+    except ValueError:
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail="Could not register an OAuth client because the MCP server's "
+            "registration URL is invalid. Use a manual auth credential if supported.",
+        )
+    return auth_method
+
+
+def _checked_issuer(
+    metadata: dict[str, Any], expected_issuer: str, server_url: str
+) -> str:
+    """The issuer ``_validated_issuer`` vouches for, once the endpoints sign-in
+    needs have been checked too. Raises the 400 to answer with when any is
+    refused."""
     # The only endpoint we hand to the browser instead of fetching ourselves,
     # so nothing downstream vets its scheme.
     if not is_http_url(metadata["authorization_endpoint"]):
@@ -967,6 +989,17 @@ def _checked_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:
             detail="This MCP server's authorization server metadata names a "
             "sign-in page that is not an http(s) URL. Sign-in was stopped.",
         )
+    for name in ("authorization_endpoint", "token_endpoint"):
+        if not is_as_secure_as(metadata[name], server_url):
+            logger.warning(
+                f"Rejecting metadata from {server_host(expected_issuer)}: its "
+                f"{name} is not an https URL"
+            )
+            raise fastapi.HTTPException(
+                status_code=400,
+                detail="This MCP server's authorization server metadata names a "
+                f"{name} that is not an https URL. Sign-in was stopped.",
+            )
     return _validated_issuer(metadata, expected_issuer)
 
 
@@ -1068,7 +1101,10 @@ async def _register_mcp_client(
         }
         if scopes:
             payload["scope"] = " ".join(scopes)
-        response = await Requests(raise_for_status=True).post(
+        response = await Requests(
+            raise_for_status=True,
+            extra_url_validator=keeps_https(registration_endpoint),
+        ).post(
             registration_endpoint,
             json=payload,
         )

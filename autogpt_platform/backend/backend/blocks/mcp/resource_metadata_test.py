@@ -3,7 +3,7 @@ import pytest
 from backend.blocks.mcp.resource_metadata import (
     describes_server,
     first_authorization_server,
-    is_safe_metadata_url,
+    is_as_secure_as,
     resource_metadata_url,
 )
 
@@ -105,12 +105,13 @@ def test_finds_no_link_in_a_header_that_names_none(header: str):
         ("mcp.example.com/prm", SERVER, False),
         ("https://", SERVER, False),
         ("https://[::1/prm", SERVER, False),
+        (None, SERVER, False),
     ],
 )
-def test_only_an_absolute_link_as_secure_as_the_server_is_fetched(
-    url: str, server_url: str, safe: bool
+def test_only_an_absolute_url_as_secure_as_the_server_is_used(
+    url: str | None, server_url: str, safe: bool
 ):
-    assert is_safe_metadata_url(url, server_url) is safe
+    assert is_as_secure_as(url, server_url) is safe
 
 
 @pytest.mark.parametrize(

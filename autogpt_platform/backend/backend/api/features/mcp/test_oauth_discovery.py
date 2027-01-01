@@ -251,6 +251,14 @@ async def test_a_well_known_url_naming_a_private_address_does_not_count_as_found
         ),
         pytest.param((ISSUER, {"issuer": "https://other.example"}), id="wrong-issuer"),
         pytest.param((ISSUER, {"registration_endpoint": None}), id="no-registration"),
+        pytest.param(
+            (ISSUER, {"registration_endpoint": "https://10.0.0.5/register"}),
+            id="private-registration",
+        ),
+        pytest.param(
+            (ISSUER, {"token_endpoint_auth_methods_supported": ["private_key_jwt"]}),
+            id="unsupported-client-authentication",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -271,6 +279,47 @@ async def test_a_server_that_signs_in_without_its_link_signs_in_the_same_way(
     assert _query(response)["client_id"] == ["registered"]
     assert "resource" not in _query(response)
     assert urlsplit(response.json()["login_url"]).path == "/own/authorize"
+
+
+@pytest.mark.asyncio
+async def test_a_linked_authorization_server_that_stalls_leaves_time_for_the_others(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(routes_module, "_LINKED_DETAILS_TIMEOUT_SECONDS", 0.05)
+    server.documents[OWN_ISSUER] = {
+        **server.documents[ISSUER],
+        "issuer": server.url,
+        "authorization_endpoint": f"{server.url}/own/authorize",
+    }
+    server.stalled_path = ISSUER
+
+    response = await _login(f"{server.url}/mcp")
+
+    assert _query(response)["client_id"] == ["registered"]
+    assert urlsplit(response.json()["login_url"]).path == "/own/authorize"
+
+
+@pytest.mark.asyncio
+async def test_a_linked_authorization_server_that_stalls_alone_offers_the_manual_form(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(routes_module, "_LINKED_DETAILS_TIMEOUT_SECONDS", 0.05)
+    server.stalled_path = ISSUER
+
+    response = await _login(f"{server.url}/mcp")
+
+    _assert_offered_the_manual_form(response)
+    assert "took too long" in response.json()["detail"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_linked_registration_that_cannot_be_used_is_refused(server: Server):
+    server.documents[ISSUER]["registration_endpoint"] = "https://10.0.0.5/register"
+
+    response = await _login(f"{server.url}/mcp")
+
+    assert response.status_code == 400
+    assert "registration URL is invalid" in response.json()["detail"]
 
 
 @pytest.mark.asyncio

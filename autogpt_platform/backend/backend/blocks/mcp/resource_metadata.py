@@ -32,17 +32,14 @@ def resource_metadata_url(headers: Iterable[str]) -> str | None:
     return None
 
 
-def is_safe_metadata_url(url: str, server_url: str) -> bool:
-    """Whether *url* may be fetched for *server_url*: an absolute https URL, or
-    an http one when the server itself is reached over http. Which addresses
-    it may resolve to is up to ``Requests``."""
-    try:
-        parsed = urlparse(url)
-        has_host = bool(parsed.hostname)
-    except ValueError:
+def is_as_secure_as(url: Any, server_url: str) -> bool:
+    """Whether *url*, named by *server_url* or its authorization server, may be
+    used for it: an https URL, or an http one when the server itself is reached
+    over http. Which addresses it may resolve to is up to ``Requests``."""
+    if not is_http_url(url):
         return False
     schemes = {"https", urlparse(server_url).scheme.lower()}
-    return has_host and parsed.scheme.lower() in schemes
+    return urlparse(url).scheme.lower() in schemes
 
 
 def keeps_https(url: str) -> Callable[[ParseResult], ParseResult] | None:

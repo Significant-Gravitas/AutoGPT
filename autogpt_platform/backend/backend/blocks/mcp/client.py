@@ -59,7 +59,7 @@ from backend.blocks.mcp.protocol import (
 )
 from backend.blocks.mcp.resource_metadata import (
     describes_server,
-    is_safe_metadata_url,
+    is_as_secure_as,
     keeps_https,
     resource_metadata_url,
 )
@@ -889,7 +889,7 @@ class MCPClient:
         if response.status != 401:
             return None
         url = resource_metadata_url(response.headers.getall("WWW-Authenticate", []))
-        return url if url and is_safe_metadata_url(url, self.server_url) else None
+        return url if url and is_as_secure_as(url, self.server_url) else None
 
     async def _close_within(self, seconds: float) -> None:
         try:

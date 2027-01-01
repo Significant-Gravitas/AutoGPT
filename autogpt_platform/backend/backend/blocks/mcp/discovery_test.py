@@ -288,8 +288,8 @@ async def test_a_session_on_a_stream_held_open_is_closed(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """The stream ends only when the session is deleted, so waiting for the
-    whole body would spend the time limit and lose the session id."""
-    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 1)
+    whole body would wait until the watchdog gives up."""
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 60)
     closed = asyncio.Event()
 
     async def hold_open(request: web.Request) -> web.StreamResponse:
@@ -312,7 +312,8 @@ async def test_a_session_on_a_stream_held_open_is_closed(
     runner, url = await serve(app)
     trust_endpoints(monkeypatch, url)
     try:
-        assert await MCPClient(f"{url}/mcp").discover_auth() == (None, False)
+        found = await asyncio.wait_for(MCPClient(f"{url}/mcp").discover_auth(), 15)
+        assert found == (None, False)
         assert closed.is_set()
     finally:
         closed.set()
