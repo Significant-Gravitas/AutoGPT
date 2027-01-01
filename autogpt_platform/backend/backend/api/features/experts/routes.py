@@ -611,11 +611,11 @@ async def update_expert_skills(
 ) -> Expert:
     try:
         if request.remove and not request.marketplace_listing_ids:
-            removed = await experts_db.remove_skills(
+            expert = await experts_db.remove_skills(
                 user_id, expert_id, request.remove, keep=request.skills
             )
-            if removed is not None:
-                return removed
+            if expert is not None:
+                return expert
         await expert_paid_for(user_id, expert_id, ctx)
         return await experts_db.update_skills(
             user_id,

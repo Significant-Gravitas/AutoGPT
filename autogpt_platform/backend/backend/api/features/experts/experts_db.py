@@ -2083,14 +2083,16 @@ async def update_skills(
 async def remove_skills(
     user_id: str, expert_id: str, names: list[str], *, keep: list[str]
 ) -> Expert | None:
-    """Remove ``names`` from an expert and never add anything, whatever else is
-    written meanwhile, so it takes no plan. None, with nothing removed, when
-    ``keep`` has a name the expert doesn't carry: that would be adding one."""
+    """Remove ``names`` from an expert. It can't add a skill, also when another
+    request changes the expert meanwhile, so it needs no plan.
+
+    Returns None and removes nothing if the expert doesn't carry every name in
+    ``keep``: the caller asks for more than a removal then."""
     row = await _owned_active_expert(user_id, expert_id)
     if row is None:
         raise ExpertNotFoundError(expert_id)
-    carried = {name.lower() for name in row.skills or []}
-    if any(name.lower() not in carried for name in keep):
+    carried = {skill_name_key(name) for name in row.skills or []}
+    if any(skill_name_key(name) not in carried for name in keep):
         return None
     try:
         await _take_off(

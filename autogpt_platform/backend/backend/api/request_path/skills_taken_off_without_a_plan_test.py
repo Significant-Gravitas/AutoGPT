@@ -46,7 +46,7 @@ def plans_count(
 @pytest_asyncio.fixture(loop_scope="session")
 async def scene(accounts: Accounts, plans_count: None) -> AsyncIterator[Scene]:
     """An organization whose plan has ended, and its owner's own expert, which has the
-    skills "first" and "second"."""
+    skills "first" and "second-one"."""
     owner = await accounts.personal()
     org_id, general = await accounts.team_org(owner)
     await _plan(org_id, days=30)
@@ -60,7 +60,7 @@ async def scene(accounts: Accounts, plans_count: None) -> AsyncIterator[Scene]:
             "teamId": general,
         }
     )
-    for name in ("first", "second"):
+    for name in ("first", "second-one"):
         await store_user_skill(
             owner.user_id,
             name=name,
@@ -78,10 +78,11 @@ async def scene(accounts: Accounts, plans_count: None) -> AsyncIterator[Scene]:
 @pytest.mark.parametrize(
     "asked, left",
     [
-        ({"remove": ["first"]}, ["second"]),
-        ({"remove": ["First"], "skills": ["second"]}, ["second"]),
-        ({"remove": ["first", "second"]}, []),
-        ({"remove": ["long gone"]}, ["first", "second"]),
+        ({"remove": ["first"]}, ["second-one"]),
+        ({"remove": ["First"], "skills": ["second-one"]}, ["second-one"]),
+        ({"remove": ["first"], "skills": ["Second One"]}, ["second-one"]),
+        ({"remove": ["first", "second-one"]}, []),
+        ({"remove": ["long gone"]}, ["first", "second-one"]),
     ],
 )
 async def test_taking_one_off_needs_no_plan(
@@ -104,7 +105,7 @@ async def test_taking_one_off_needs_no_plan(
 @pytest.mark.parametrize(
     "asked",
     [
-        {"remove": ["first"], "skills": ["second", "third"]},
+        {"remove": ["first"], "skills": ["second-one", "third"]},
         {"remove": ["first"], "marketplace_listing_ids": ["a-listing"]},
         {"skills": ["third"]},
         {"skills": ["first"]},
@@ -118,25 +119,43 @@ async def test_whatever_isnt_only_a_removal_needs_a_plan_and_does_nothing(
 
     assert answer.status_code == 402, answer.text
     assert "plan has ended" in answer.json()["detail"]
-    assert await _on_it(scene) == ["first", "second"]
-    assert await _in_its_folder(api, scene) == ["first", "second"]
+    assert await _on_it(scene) == ["first", "second-one"]
+    assert await _in_its_folder(api, scene) == ["first", "second-one"]
+
+
+async def test_with_a_plan_one_request_still_does_both(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _plan(scene.org_id, days=30)
+    await store_user_skill(
+        scene.owner.user_id,
+        name="third",
+        description="What it does",
+        body="Its steps.",
+        organization_id=scene.org_id,
+    )
+
+    answer = await _update(api, scene, {"remove": ["first"], "skills": ["third"]})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["skills"] == ["second-one", "third"]
 
 
 async def test_one_that_went_meanwhile_isnt_put_back(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The request keeps "second". Another one takes it off after this one has looked
+    """The request keeps "second-one". Another one takes it off after this one has looked
     at the expert, and before this one writes."""
     take_off = experts_db._take_off
 
     async def after_another(*args: Any) -> None:
         monkeypatch.setattr(experts_db, "_take_off", take_off)
-        other = await _update(api, scene, {"remove": ["second"]})
+        other = await _update(api, scene, {"remove": ["second-one"]})
         assert other.status_code == 200, other.text
         await take_off(*args)
 
     monkeypatch.setattr(experts_db, "_take_off", after_another)
-    answer = await _update(api, scene, {"remove": ["first"], "skills": ["second"]})
+    answer = await _update(api, scene, {"remove": ["first"], "skills": ["second-one"]})
 
     assert (answer.status_code, answer.json()["skills"]) == (200, [])
     assert await _in_its_folder(api, scene) == []
@@ -151,7 +170,7 @@ async def test_only_ones_own_expert_loses_one(
     answer = await _update(api, scene, {"remove": ["first"]}, colleague)
 
     assert answer.status_code == 404, answer.text
-    assert await _on_it(scene) == ["first", "second"]
+    assert await _on_it(scene) == ["first", "second-one"]
 
 
 async def _update(
@@ -178,7 +197,9 @@ async def _in_its_folder(api: httpx.AsyncClient, scene: Scene) -> list[str]:
     )
     assert listed.status_code == 200, listed.text
     return sorted(
-        skill["name"] for skill in listed.json() if skill["name"] in ("first", "second")
+        skill["name"]
+        for skill in listed.json()
+        if skill["name"] in ("first", "second-one")
     )
 
 
