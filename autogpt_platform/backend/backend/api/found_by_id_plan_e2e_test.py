@@ -180,7 +180,7 @@ ROUTES = {
     "expert idle instruction": Route(
         method="PUT",
         path="/api/experts/{id}/idle-instruction",
-        body={"workflow_id": "no-such-workflow"},
+        body={"workflow_id": "no-such-workflow", "use_connected_services": True},
         finds="expert",
         let_through=(400, "That workflow is not installed on this expert."),
     ),
