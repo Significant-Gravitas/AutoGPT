@@ -13,9 +13,11 @@ import { useCopilotUIStore } from "../../copilot/store";
 // As useOrgWork, but for one case: the server lets a chat on the person's own
 // AI connection through without a plan, though not once the plan has ended. With
 // `enabled` off it doesn't ask for the connection, and answers as useOrgWork.
+// `startsOnSaved` is for a chat that starts on the connection saved as the
+// person's default, as one beside a page does, whatever the chat page has picked.
 export function useChatWork(
   organizationID?: string | null,
-  { enabled = true } = {},
+  { enabled = true, startsOnSaved = false } = {},
 ) {
   const { stoppedPlan, offReason } = useOrgWork(organizationID);
   const isMissing =
@@ -31,7 +33,7 @@ export function useChatWork(
     },
   });
 
-  const next = nextChatConnection(data?.offers, picked);
+  const next = nextChatConnection(data?.offers, startsOnSaved ? null : picked);
   const isOwn = next !== undefined && isLinkedAccount(next);
   // With the plan missing, the person's connection decides. While it isn't known,
   // or can't be read, chats stay on: the server refuses one if it has to. The

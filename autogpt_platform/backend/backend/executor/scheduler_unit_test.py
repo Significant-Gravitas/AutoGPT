@@ -52,6 +52,7 @@ from backend.executor.scheduler import (
     _MAX_CAP_RETRIES,
     _MAX_EXPERT_LOOKUP_RETRIES,
     _MAX_LIMITS_RETRIES,
+    _MAX_PLAN_ENDED_WAITS,
     _MAX_PLAN_LOOKUP_RETRIES,
     _MAX_USAGE_WAITS,
     _RETRY_COUNT_FIELDS,
@@ -4096,6 +4097,42 @@ async def test_a_skipped_run_tells_its_chat_why(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("waited", "reschedules", "told"),
+    [
+        (_MAX_PLAN_ENDED_WAITS - 1, True, False),
+        (_MAX_PLAN_ENDED_WAITS, True, True),
+        # Lost to our own fault long before, so it didn't wait the days.
+        (3, False, False),
+    ],
+    ids=["still-waits", "waited-out", "could-not-be-held"],
+)
+async def test_a_one_shot_that_waited_out_the_renewal_tells_its_chat(
+    owner_gate, post_notice, monkeypatch, waited, reschedules, told
+):
+    _plan_ended(owner_gate)
+    client = AsyncMock()
+    if not reschedules:
+        client.add_copilot_turn_schedule.side_effect = RuntimeError("unreachable")
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.get_scheduler_client", lambda: client)
+    of = AsyncMock(return_value=PlanOrganization(name="Acme"))
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.plan_organization", of)
+
+    await _fire(
+        _args(organization_id="org-1", team_id="team-1", plan_ended_wait_count=waited)
+    )
+
+    assert post_notice.await_count == int(told)
+    assert client.add_copilot_turn_schedule.await_count == int(not told)
+    if told:
+        assert of.await_args.kwargs["run"] == "waited_out"
+        assert post_notice.call_args.args[0].content == (
+            "Skipped: waited 90 days for the plan to be renewed. “check CI” never "
+            "ran. Ask for it again once Acme's plan is renewed."
+        )
+
+
+@pytest.mark.asyncio
 async def test_a_run_skipped_in_an_organization_names_it(
     owner_gate, post_notice, monkeypatch
 ):
@@ -4153,8 +4190,8 @@ async def test_a_run_skipped_by_our_outage_tells_nobody(
 async def test_a_scheduled_chat_in_an_org_whose_plan_ended_pauses_until_renewed(
     owner_gate, post_notice, session_id
 ):
-    """Its organization's banner already says why, so no note piles up in the
-    chat each week; nothing is deleted, and it fires again by itself once an
+    """The chat and the Scheduled page say why while it waits, so no note piles
+    up in the chat each week; nothing is deleted, and it fires again by itself once an
     admin extends the plan."""
     _plan_ended(owner_gate)
 
