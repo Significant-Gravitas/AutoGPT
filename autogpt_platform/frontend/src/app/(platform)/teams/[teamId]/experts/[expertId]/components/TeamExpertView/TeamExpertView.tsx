@@ -10,7 +10,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { notFound, usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
@@ -162,6 +162,10 @@ function Shown({
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
   const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
+  // Not for a later way back to Runs, or a link to it.
+  useEffect(() => {
+    if (tab !== "runs") setIsTabOpenedHere(false);
+  }, [tab]);
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);

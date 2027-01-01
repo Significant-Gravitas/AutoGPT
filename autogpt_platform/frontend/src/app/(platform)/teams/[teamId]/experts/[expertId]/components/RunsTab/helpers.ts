@@ -10,9 +10,10 @@ import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { Named } from "../../useReader";
 import type { Run, RunCount } from "../../useTeamRuns";
 
-/** One that never started. The server has a single entry for it, which is its
- *  start and its end; any other run ends later than it starts, also one whose
- *  chat was deleted since. */
+/** One that never started. No field says so. This relies on how the server logs
+ *  it: with a single entry, the end, whose time then stands for the start too
+ *  (`runs_from_events` in the backend's `run_log.py`). Any other run ends later
+ *  than it starts, also one whose chat was deleted since. */
 export function didNotRun({ status, started_at, ended_at }: Run) {
   return (
     status === "failed" &&
@@ -38,7 +39,7 @@ export function describeRun(run: Run) {
     return "Its record was deleted.";
   }
   if (run.status === "succeeded") {
-    return run.result ? toPlainText(run.result) : "";
+    return run.result ? toPlainText(run.result) : "Done.";
   }
   if (didNotRun(run))
     return ["Didn't run.", run.reason].filter(Boolean).join(" ");
@@ -72,11 +73,13 @@ export const RUN_MARKS = {
   running: { label: "Running", variant: "info" },
 } as const;
 
-/** "took 3 min", or null while it runs. */
+/** "took 3 min", "took under a minute", or null while it runs. */
 export function sayDuration({ started_at, ended_at }: Run) {
   if (!ended_at) return null;
   const ms = new Date(ended_at).getTime() - new Date(started_at).getTime();
-  return `took ${Math.max(1, Math.round(ms / 60_000))} min`;
+  return ms < 60_000
+    ? "took under a minute"
+    : `took ${Math.round(ms / 60_000)} min`;
 }
 
 export function sayUsage(who: Named | null) {

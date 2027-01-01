@@ -41,8 +41,11 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 
 const RESULT = "Two posts went up.\n\n1. One has **no title**.";
 
+// A Wednesday at noon, where the reader is too. The clock stands still on it.
+const NOW = new Date("2026-12-30T12:00:00Z");
+
 function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
-  const started = new Date();
+  const started = NOW;
   return {
     id,
     routine_id: "posts",
@@ -58,11 +61,10 @@ function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
   };
 }
 
-const now = new Date();
 const MISSED = run("missed", {
   // The server has one entry for it, its start and its end.
-  started_at: now,
-  ended_at: now,
+  started_at: NOW,
+  ended_at: NOW,
   status: "failed",
   session_id: null,
   result: null,
@@ -142,15 +144,20 @@ function setScreenWidth(width: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
-function renderPage(search = "?tab=runs") {
-  render(
+function pageAt(search: string) {
+  return (
     <NuqsTestingAdapter searchParams={search} hasMemory>
       <TeamExpertPage />
-    </NuqsTestingAdapter>,
+    </NuqsTestingAdapter>
   );
 }
 
+function renderPage(search = "?tab=runs") {
+  return render(pageAt(search));
+}
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   setScreenWidth(1440);
   openCompany();
   serveExpert(MEMBER);
@@ -197,6 +204,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   leaveCompany();
   setScreenWidth(COMPUTER);
 });
@@ -276,7 +284,7 @@ describe("The Runs tab of a team's expert", () => {
         name: "Result",
       });
       const shown = heading.closest("section")?.textContent ?? "";
-      expect(shown).toMatch(/no title\.$/);
+      expect(shown).toContain("One has no title.");
       expect(shown).not.toContain("Links is done");
       const steps = within(open)
         .getByRole("heading", { name: "What Maria did" })
@@ -379,7 +387,9 @@ describe("The Runs tab of a team's expert", () => {
     onTestFinished(() => observer.disconnect());
     serveUnreadable();
     renderPage();
-    expect(await screen.findByText("Old check")).toBeDefined();
+    expect(
+      await screen.findByRole("article", { name: "Old check" }),
+    ).toBeDefined();
     expect([...said]).toEqual([]);
   });
 
@@ -555,9 +565,10 @@ describe("The Runs tab of a team's expert", () => {
     expect(missed.textContent).toMatch(/^Posts check · didn't run/);
     expect(unknown.textContent).toMatch(/^Posts check · no record/);
     await userEvent.click(failed);
-    expect(
-      await screen.findByText("Failed. It ran out of time."),
-    ).toBeDefined();
+    const title = await screen.findByRole("heading", { name: "Posts check" });
+    expect(title.parentElement?.textContent).toContain(
+      "Failed. It ran out of time.",
+    );
   });
 
   it("doesn't say why where the server doesn't", async () => {
@@ -613,10 +624,10 @@ describe("The Runs tab of a team's expert", () => {
     expect(
       await within(tab).findByRole("article", { name: "Posts check" }),
     ).toBeDefined();
+    // The row of tabs goes to the top, so the run doesn't start low.
+    await waitFor(() => expect(moved).toEqual([screen.getByRole("tablist")]));
     // Before that the page is too short to scroll that far.
     expect(wasDrawn).toBe(true);
-    // The row of tabs goes to the top, so the run doesn't start low.
-    expect(moved).toEqual([screen.getByRole("tablist")]);
     await userEvent.click(
       within(tab).getByRole("button", { name: "All runs" }),
     );
@@ -643,9 +654,65 @@ describe("The Runs tab of a team's expert", () => {
       await userEvent.click(await within(latest).findByRole("button"));
     }
     await screen.findByRole("article", { name: "Posts check" });
-    expect(moved).toEqual(
-      Array.from({ length: times }, () => screen.getByRole("tablist")),
+    await waitFor(() =>
+      expect(moved).toEqual(
+        Array.from({ length: times }, () => screen.getByRole("tablist")),
+      ),
     );
+  });
+
+  it("stays at the top on a way back to a run that was opened here before", async () => {
+    setScreenWidth(390);
+    runs = [run("a")];
+    const moved: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: Element) {
+      moved.push(this);
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    const { rerender } = renderPage("");
+    const latest = await screen.findByRole("region", { name: "Latest runs" });
+    await userEvent.click(await within(latest).findByRole("button"));
+    await waitFor(() => expect(moved).toHaveLength(1));
+
+    rerender(pageAt("?tab=limits"));
+    await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
+    rerender(pageAt("?tab=runs&run=a"));
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    // Drawn whole, so whatever follows its opening has happened.
+    await within(open).findByRole("heading", { name: "Result" });
+    expect(moved).toHaveLength(1);
+  });
+
+  it("says when an open run can't be read, and reads it again", async () => {
+    runs = [run("a")];
+    server.use(http.get(`${EXPERT_URL}/runs/:session/messages`, fail));
+    renderPage();
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    const alert = await within(open).findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't load this run.");
+    expect(within(open).queryByRole("heading", { name: "Result" })).toBeNull();
+
+    serveMessages(MESSAGES);
+    await userEvent.click(within(alert).getByRole("button"));
+    expect(
+      await within(open).findByRole("heading", { name: "Result" }),
+    ).toBeDefined();
+    expect(within(open).queryByRole("alert")).toBeNull();
+  });
+
+  it("has words for a run that found nothing, and for one that was over at once", async () => {
+    runs = [
+      run("a", { result: null, ended_at: new Date(NOW.getTime() + 8_000) }),
+    ];
+    renderPage();
+    const tab = await screen.findByRole("region", { name: "Runs" });
+    const [row] = await within(tab).findAllByRole("listitem");
+    expect(row.textContent).toMatch(/Done\.$/);
+    expect(
+      await within(tab).findByText(/· took under a minute$/),
+    ).toBeDefined();
   });
 
   it("says why a run failed", async () => {
