@@ -56,4 +56,15 @@ describe("proposeNewTime", () => {
   ])("is tomorrow at the old hour, on %s", (now, proposed) => {
     expect(proposeNewTime(new Date(2026, 11, 31, 6, 5), now)).toBe(proposed);
   });
+
+  it("is so by the clock of another time zone", () => {
+    const runAt = new Date("2027-06-30T05:00:00Z");
+    const now = new Date("2027-07-01T23:30:00Z");
+    expect(proposeNewTime(runAt, now, "Europe/London")).toBe(
+      "2027-07-03T06:00",
+    );
+    expect(proposeNewTime(runAt, now, "America/Chicago")).toBe(
+      "2027-07-02T00:00",
+    );
+  });
 });

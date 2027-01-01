@@ -2,9 +2,13 @@ import { RefreshIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
 import { EmailAutoGPT } from "@/components/contextual/PlanContact/EmailAutoGPT";
+import { cn } from "@/lib/utils";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { getCardCopy, type PlanNotice } from "./helpers";
 
@@ -19,7 +23,7 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
   const [check, setCheck] = useState<"checking" | "checked" | null>(null);
   const titleId = useId();
   const { title, description, stillOff } = getCardCopy(notice);
-  const { organizationId, canRenew } = notice;
+  const { canRenew } = notice;
 
   async function checkAgain() {
     setCheck("checking");
@@ -47,7 +51,7 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
       </div>
       {canRenew ? (
         <div className="flex flex-wrap items-center gap-2">
-          <EmailAutoGPT organizationID={organizationId} look="card" />
+          <ContactButton notice={notice} />
           <Button
             variant="ghost"
             size="small"
@@ -61,7 +65,7 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
         </div>
       ) : (
         <div className="flex empty:hidden">
-          <AskOwner organizationID={organizationId} look="card" />
+          <ContactButton notice={notice} />
         </div>
       )}
       <div role="status" className="empty:hidden">
@@ -72,5 +76,30 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
         ) : null}
       </div>
     </section>
+  );
+}
+
+// A shape keeps the button's place until the first answer, good or bad. The
+// button is there from the start and draws itself once it can: mounted only
+// then, it would ask for a failed answer again, and that without end.
+function ContactButton({ notice }: Pick<Props, "notice">) {
+  const { organizationId, canRenew } = notice;
+  const [hasAnswer, setHasAnswer] = useState(false);
+  const { isLoading: isPlanLoading } = useOrgPlan(organizationId);
+  const { isLoading: arePeopleLoading } = useOrgPeople(organizationId);
+  // Only the message to the owner needs to know the members first.
+  const isWaiting = isPlanLoading || (!canRenew && arePeopleLoading);
+  if (!hasAnswer && !isWaiting) setHasAnswer(true);
+  const Contact = canRenew ? EmailAutoGPT : AskOwner;
+  return (
+    <>
+      {hasAnswer ? null : (
+        <Skeleton
+          data-testid="plan-button-loading"
+          className={cn("h-9 rounded-pill", canRenew ? "w-52" : "w-32")}
+        />
+      )}
+      <Contact organizationID={organizationId} look="card" />
+    </>
   );
 }

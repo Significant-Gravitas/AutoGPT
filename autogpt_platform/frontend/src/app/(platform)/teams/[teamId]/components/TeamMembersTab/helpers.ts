@@ -16,6 +16,8 @@ export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
 const MINUTE = 60_000;
+// The most between a team being made and its maker being in it.
+const MAKING = 1_000;
 
 /** You first, then the team admins, then by name. */
 export function sortMembers(
@@ -39,17 +41,21 @@ interface MemberLine {
   ownerOf: string | null;
   // The team was made in the last minutes.
   isNewTeam: boolean;
-  // They were in it first, so they made it.
+  // They joined as the server made the team.
   isMaker: boolean;
   now: number;
 }
 
-/** Who made the team: whoever has been in it longest. */
-export function findMaker(members: TeamMemberResponse[]) {
+/** Who made the team: the server puts them in it as it makes it. Null once
+ *  they have left. */
+export function findMaker(members: TeamMemberResponse[], createdAt: Date) {
   const [first] = [...members].sort(
     (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
   );
-  return first?.user_id ?? null;
+  if (!first) return null;
+  const wait =
+    new Date(first.joined_at).getTime() - new Date(createdAt).getTime();
+  return wait < MAKING ? first.user_id : null;
 }
 
 /** Whether a team was made just now. `now` is up to a minute behind; further

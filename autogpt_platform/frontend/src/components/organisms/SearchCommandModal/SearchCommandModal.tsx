@@ -34,6 +34,8 @@ interface Props {
   searchingEmptyLabel?: ReactNode;
   /** Shown when ``isError`` is true. Replaces the result list entirely. */
   errorLabel?: ReactNode;
+  /** Stands over the results, and in place of them when there are none. */
+  note?: string | null;
   isLoading?: boolean;
   isError?: boolean;
   placeholder?: string;
@@ -52,6 +54,7 @@ export function SearchCommandModal({
   idleEmptyLabel = "No items",
   searchingEmptyLabel = "No results found",
   errorLabel = "Something went wrong. Try again.",
+  note = null,
   isLoading = false,
   isError = false,
   placeholder = "Search…",
@@ -109,7 +112,7 @@ export function SearchCommandModal({
 
   const showResults = !isError && totalCount > 0;
   const showLoading = !isError && totalCount === 0 && isLoading;
-  const showEmptyState = !isError && totalCount === 0 && !isLoading;
+  const showEmptyState = !isError && totalCount === 0 && !isLoading && !note;
 
   return (
     <RXDialog.Root
@@ -185,6 +188,13 @@ export function SearchCommandModal({
                 totalCount === 0 && "max-h-none",
               )}
             >
+              {note ? (
+                <div role="status" className="px-4 py-3">
+                  <Text variant="body" leading="5" tone="muted">
+                    {note}
+                  </Text>
+                </div>
+              ) : null}
               {isError ? (
                 <div className="px-3 py-8">
                   <Text

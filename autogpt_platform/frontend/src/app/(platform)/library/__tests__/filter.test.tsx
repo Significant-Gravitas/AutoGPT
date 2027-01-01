@@ -1,4 +1,6 @@
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, test, vi } from "vitest";
+import { settled } from "@/app/(platform)/teams/__tests__/settled";
 import { LibraryAgentSort } from "@/app/api/__generated__/models/libraryAgentSort";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
@@ -16,6 +18,7 @@ import { getGetV1ListAllExecutionsMockHandler } from "@/app/api/__generated__/en
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentList } from "../components/LibraryAgentList/LibraryAgentList";
 import { FavoriteAnimationProvider } from "../context/FavoriteAnimationContext";
+import { COMPANY_WIDE_TAB } from "../types";
 
 vi.mock("@/services/feature-flags/use-get-flag", async () => {
   const actual = await vi.importActual<
@@ -76,11 +79,22 @@ function setupHandlers(agents: LibraryAgent[], favorites: LibraryAgent[] = []) {
   );
 }
 
+type Tab = "all" | "favorites" | typeof COMPANY_WIDE_TAB;
+
 function renderList(
   statusFilter: "all" | "scheduled" | "idle",
-  activeTab: "all" | "favorites" = "all",
+  activeTab: Tab = "all",
 ) {
-  return render(
+  const queryClient = new QueryClient();
+  const { rerender } = render(listOn(statusFilter, activeTab), { queryClient });
+  return {
+    queryClient,
+    openTab: (tab: Tab) => rerender(listOn(statusFilter, tab)),
+  };
+}
+
+function listOn(statusFilter: "all" | "scheduled" | "idle", activeTab: Tab) {
+  return (
     <FavoriteAnimationProvider onAnimationComplete={() => undefined}>
       <LibraryAgentList
         searchTerm=""
@@ -94,8 +108,43 @@ function renderList(
         statusFilter={statusFilter}
         onStatusFilterChange={() => undefined}
       />
-    </FavoriteAnimationProvider>,
+    </FavoriteAnimationProvider>
   );
+}
+
+/** The list a page at a time: All's pages, and the company's own. Gives back
+ *  the pages of All that were asked for. */
+function servePages(all: LibraryAgent[][], company: LibraryAgent[][]) {
+  const asked: number[] = [];
+  setupHandlers([]);
+  server.use(
+    getGetV2ListLibraryAgentsMockHandler(({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const isCompany = params.get("company_wide") === "true";
+      const pages = isCompany ? company : all;
+      const page = Number(params.get("page") ?? 1);
+      if (!isCompany) asked.push(page);
+      return {
+        agents: pages[page - 1],
+        pagination: {
+          total_items: pages.flat().length,
+          total_pages: pages.length,
+          current_page: page,
+          page_size: 1,
+        },
+      };
+    }),
+  );
+  return asked;
+}
+
+function numbered(name: string, isScheduled = false) {
+  return makeAgent({
+    id: `a-${name}`,
+    graph_id: `g-${name}`,
+    name,
+    is_scheduled: isScheduled,
+  });
 }
 
 describe("LibraryAgentList — Scheduled status filter", () => {
@@ -234,5 +283,33 @@ describe("LibraryAgentList — Scheduled status filter", () => {
       await screen.findByText(/Schedules are temporarily unavailable/),
     ).toBeDefined();
     expect(screen.queryByText("No favorite workflows yet")).toBeNull();
+  });
+
+  test("reads on in Company-wide after All's pages held no match", async () => {
+    const asked = servePages(
+      ["One", "Two", "Three", "Four"].map((name) => [numbered(name)]),
+      [[numbered("Five")], [numbered("Weekly update", true)]],
+    );
+    const { openTab, queryClient } = renderList("scheduled");
+    // It gives up on All after three pages without one.
+    await waitFor(() => expect(asked).toEqual([1, 2, 3]));
+    await settled(queryClient);
+
+    openTab(COMPANY_WIDE_TAB);
+    expect(await screen.findByText("Weekly update")).toBeDefined();
+  });
+
+  test("counts what All holds, whichever tab is open", async () => {
+    servePages(
+      [[numbered("One", true), numbered("Two", true), numbered("Three")]],
+      [[numbered("Weekly update", true)]],
+    );
+    const { openTab } = renderList("scheduled");
+    expect(await screen.findByText("One")).toBeDefined();
+    expect(screen.getByTestId("agents-count").textContent).toBe("2");
+
+    openTab(COMPANY_WIDE_TAB);
+    expect(await screen.findByText("Weekly update")).toBeDefined();
+    expect(screen.getByTestId("agents-count").textContent).toBe("2");
   });
 });

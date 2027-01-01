@@ -59,6 +59,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
         seatCount={seatCount}
         plan={plan}
         orgName={orgName}
+        isOnBilling
         {...writer}
         onNeedChange={openEmail}
         onClose={closeEmail}

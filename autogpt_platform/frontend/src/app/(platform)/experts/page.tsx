@@ -1,6 +1,7 @@
 "use client";
 
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { InstallWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallWorkflowPicker";
@@ -53,7 +54,8 @@ export default function TeamPage() {
     company,
     ownSentence,
     teamSection,
-    isReadOnly,
+    offReason,
+    chatOffReason,
     isRows,
     isSearchShown,
     searchToggle,
@@ -75,7 +77,7 @@ export default function TeamPage() {
     : null;
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
   const empty = isEmpty ? (
-    <EmptyTeamState companyName={companyName} isReadOnly={isReadOnly} />
+    <EmptyTeamState companyName={companyName} offReason={offReason} />
   ) : null;
 
   function renderExpert(expert: Expert) {
@@ -84,7 +86,8 @@ export default function TeamPage() {
         <OwnExpertRow
           key={expert.id}
           expert={expert}
-          isReadOnly={isReadOnly}
+          offReason={offReason}
+          chatOffReason={chatOffReason}
           onChat={openChat}
         />
       );
@@ -95,7 +98,8 @@ export default function TeamPage() {
         expert={expert}
         schedules={schedulesForExpert(expert)}
         isInCompany={company !== null}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
+        chatOffReason={chatOffReason}
         onInstallWorkflow={installWorkflow}
         onEditSoul={openSoul}
         onChat={openChat}
@@ -112,7 +116,7 @@ export default function TeamPage() {
           companyName={companyName}
           actions={
             <TeamHeaderActions
-              isReadOnly={isReadOnly}
+              offReason={offReason}
               onHire={teamSection.chooseHire}
               search={
                 searchToggle && {
@@ -127,6 +131,8 @@ export default function TeamPage() {
             />
           }
         />
+
+        {offReason ? <PlanLine startsOnSaved /> : null}
 
         {isError ? (
           <ErrorCard
@@ -170,7 +176,7 @@ export default function TeamPage() {
             }
             empty={company ? empty : null}
             companyName={companyName}
-            isReadOnly={isReadOnly}
+            chatOffReason={chatOffReason}
             isRows={isRows}
             schedulesForExpert={schedulesForExpert}
             renderExpert={renderExpert}
@@ -186,7 +192,7 @@ export default function TeamPage() {
               isNarrowed={roster.isNarrowed}
               ownOnlyFilter={ownOnlyFilter}
               onEditSoul={(expert) => openSoul(expert.id)}
-              isReadOnly={isReadOnly}
+              offReason={offReason}
               isRows={isRows}
             />
           ) : null}

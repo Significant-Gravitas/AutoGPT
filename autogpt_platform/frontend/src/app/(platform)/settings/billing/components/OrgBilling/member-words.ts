@@ -1,4 +1,3 @@
-import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import {
@@ -6,20 +5,21 @@ import {
   formatPlanDay,
   hasStopped,
 } from "@/services/org-team/plan-status";
+import { itsOwnerAtStart } from "@/components/contextual/PlanContact/message";
 
 import {
   describePlan,
   NEEDS_A_NEW_PLAN,
   type PlanView,
 } from "./components/PlanCard/plan-words";
-import { memberSentence } from "./helpers";
+import { memberSentence, type PlanOwner } from "./helpers";
 
 interface NoticeArgs {
   plan: OrgPlanResponse | undefined;
   // Where the coming last day is: the plan's own answer keeps it from members.
   status: OrgPlanStatus | null;
   orgName: string;
-  ownerName: string | null;
+  owner: PlanOwner | null;
   now: Date;
 }
 
@@ -31,7 +31,7 @@ interface Notice {
 // Beside and under the page's title, for those who can't renew the plan. Once
 // it has stopped, its card says it all.
 export function memberNotice(args: NoticeArgs): Notice {
-  const { plan, status, orgName, ownerName, now } = args;
+  const { plan, status, orgName, owner, now } = args;
   if (plan && hasStopped(plan)) return { badge: null, sentence: null };
   if (plan?.state === "grace") {
     const { badge, message } = describePlan(plan, orgName, now);
@@ -45,13 +45,13 @@ export function memberNotice(args: NoticeArgs): Notice {
       },
       sentence: endingSentence(status, status.ends_at, args),
     };
-  return { badge: null, sentence: memberSentence(orgName, ownerName) };
+  return { badge: null, sentence: memberSentence(orgName, owner) };
 }
 
 function endingSentence(
   status: OrgPlanStatus,
   endsAt: Date,
-  { orgName, ownerName, now }: NoticeArgs,
+  { orgName, owner, now }: NoticeArgs,
 ) {
   const until = status.full_access_until;
   const hasGraceDays = until != null && new Date(until) > new Date(endsAt);
@@ -61,7 +61,7 @@ function endingSentence(
       ? `Everything works until ${formatComingPlanDay(until, now)}.`
       : null,
     "After that it's read-only until renewed. Nothing you make will be deleted.",
-    ownerName ? `${ownerName}, its owner, looks after the plan.` : null,
+    owner ? `${itsOwnerAtStart(owner.name)} looks after the plan.` : null,
   ]
     .filter(Boolean)
     .join(" ");
@@ -96,24 +96,4 @@ export function describeStoppedPlan(
     message:
       "Workflows and chats are read-only until it's renewed. Nothing was deleted, and you don't need a plan of your own.",
   };
-}
-
-// The owner, then the billing managers, then the other admins.
-export function whoCanRenew(members: OrgMemberResponse[]) {
-  return [
-    ...members.filter((member) => member.is_owner),
-    ...members.filter(
-      (member) => member.is_billing_manager && !member.is_owner,
-    ),
-    ...members.filter(
-      (member) =>
-        member.is_admin && !member.is_billing_manager && !member.is_owner,
-    ),
-  ];
-}
-
-export function roleName(member: OrgMemberResponse) {
-  if (member.is_owner) return "Owner";
-  if (!member.is_billing_manager) return "Admin";
-  return member.is_admin ? "Admin & billing" : "Billing manager";
 }

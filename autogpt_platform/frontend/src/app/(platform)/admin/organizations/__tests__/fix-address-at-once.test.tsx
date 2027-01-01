@@ -74,9 +74,7 @@ async function openFixAddress(
 }
 
 function getSentence(dialog: Awaited<ReturnType<typeof findDialog>>) {
-  const said = dialog.queryAllByText(
-    /proved this address|theirs already|asked to delete/,
-  );
+  const said = dialog.queryAllByText(/proved this address|theirs already/);
   expect(said.length).toBeLessThan(2);
   return said[0]?.textContent ?? null;
 }
@@ -193,12 +191,7 @@ describe("what a move to another address gives at once", () => {
     ["no account", {}, undefined, null],
     // The card says why.
     ["a banned account", {}, { banned: true }, null],
-    [
-      "a closed account",
-      {},
-      { closed: true },
-      `The owner of ${NEW} asked to delete that account, so nothing is given while it is closed.`,
-    ],
+    ["a closed account", {}, { closed: true }, null],
     [
       "a setup without credits",
       { credits: null, credit_reference: null },
@@ -209,6 +202,23 @@ describe("what a move to another address gives at once", () => {
     const dialog = await openFixAddress({ ...SETUP, ...more }, account);
     expect(getSentence(dialog)).toBe(sentence);
   });
+
+  it.each([
+    [
+      { banned: true },
+      "This account is banned, so nothing is given while it is.",
+    ],
+    [
+      { closed: true },
+      "The owner of this account asked to delete it, so nothing is given while it is closed.",
+    ],
+  ])(
+    "says on the account's card why it gets nothing: %o",
+    async (account, why) => {
+      const dialog = await openFixAddress(SETUP, account);
+      expect(dialog.getByText(why)).toBeDefined();
+    },
+  );
 
   it.each([
     ["a new one", NEW_ONE],

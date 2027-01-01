@@ -54,13 +54,16 @@ export function AgentSettingsModal({
             variant="ghost"
             size="inline"
             // oxlint-disable-next-line design-system/no-restyle -- a text-link-like trigger; no Button size has 4px side padding at 36px tall
-            className="m-0 h-9 px-1"
+            className="m-0 h-9 px-1 max-md:w-11"
             aria-label="Workflow Settings"
           >
             <span className="contents text-foreground-secondary">
               <Icon icon={Settings01Icon} size={18} />
             </span>
-            <Text variant="small">Workflow Settings</Text>
+            {/* A phone has no room for the words beside the breadcrumb. */}
+            <span className="max-md:hidden">
+              <Text variant="small">Workflow Settings</Text>
+            </span>
           </Button>
         </Dialog.Trigger>
       )}

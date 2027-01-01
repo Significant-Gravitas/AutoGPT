@@ -1,5 +1,7 @@
 import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -8,7 +10,7 @@ import { FireTeamExpertDialog } from "@/app/(platform)/experts/components/TeamSe
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 interface Props {
   expert: TeamExpert;
@@ -30,7 +32,7 @@ export function HeaderActions({
 }: Props) {
   const { can_manage: canManage, can_stop: canStop } = permissions;
   const actions = useTeamExpertActions(expert, { onFired });
-  const { isReadOnly } = useOrgPlanStatus();
+  const { offReason } = useOrgWork(expert.organization_id);
   const isPaused = expert.paused_at !== null;
   const isChatOff = permissions.access !== "view" && !permissions.can_chat;
 
@@ -54,16 +56,18 @@ export function HeaderActions({
             </Button>
           ) : null}
           {canManage && isPaused ? (
-            <Button
-              variant="secondary"
-              size="small"
-              leadingIcon={PlayIcon}
-              loading={actions.isChanging}
-              disabled={isReadOnly || actions.isFiring}
-              onClick={actions.resume}
-            >
-              Resume
-            </Button>
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                variant="secondary"
+                size="small"
+                leadingIcon={PlayIcon}
+                loading={actions.isChanging}
+                disabled={offReason !== null || actions.isFiring}
+                onClick={actions.resume}
+              >
+                Resume
+              </Button>
+            </ReadOnlyReasonTooltip>
           ) : null}
           {canStop ? (
             <Button

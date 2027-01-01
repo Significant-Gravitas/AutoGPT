@@ -3,6 +3,8 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+
 interface Props {
   hasUpdate?: boolean;
   latestVersion?: number;
@@ -11,6 +13,8 @@ interface Props {
   isUpdating?: boolean;
   onUpdate?: () => void;
   onPublish?: () => void;
+  // Why nothing can be published now; the button is then off.
+  publishOffReason?: string | null;
   onViewChanges?: () => void;
 }
 
@@ -21,6 +25,7 @@ export function MarketplaceBanners({
   isUpdating,
   onUpdate,
   onPublish,
+  publishOffReason = null,
 }: Props) {
   const renderUpdateBanner = () => {
     if (hasUpdate && latestVersion) {
@@ -76,9 +81,15 @@ export function MarketplaceBanners({
             </div>
             {onPublish && (
               <div className="flex justify-start">
-                <Button size="small" onClick={onPublish}>
-                  Publish changes
-                </Button>
+                <ReadOnlyReasonTooltip reason={publishOffReason}>
+                  <Button
+                    size="small"
+                    onClick={onPublish}
+                    disabled={publishOffReason !== null}
+                  >
+                    Publish changes
+                  </Button>
+                </ReadOnlyReasonTooltip>
               </div>
             )}
           </div>

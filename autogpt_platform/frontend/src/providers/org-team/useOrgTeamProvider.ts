@@ -6,7 +6,10 @@ import {
   useAuthStore,
 } from "@/lib/auth/hooks/useAuthStore";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
-import { resetScopedQueries } from "@/services/org-team/scoped-queries";
+import {
+  resetQueriesForFirstOrganization,
+  resetScopedQueries,
+} from "@/services/org-team/scoped-queries";
 import {
   type Org,
   type Team,
@@ -34,6 +37,7 @@ import {
   type Lookup,
   type PersonalWorkspace,
   readSavedOrg,
+  sharePersonalWorkspace,
 } from "./workspace-lookup";
 
 interface PersonalScope {
@@ -82,6 +86,9 @@ export function useOrgTeamProvider() {
   const personalScope = useRef<PersonalScope | null>(null);
   // Whose workspace the store holds.
   const openedFor = useRef<string | null>(null);
+  // The page loaded signed in, as the person it still has, and no organization
+  // has been open on it.
+  const isUntouched = useRef(true);
   // The organization the server was asked about on this page, once.
   const askedAbout = useRef<string | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
@@ -96,6 +103,7 @@ export function useOrgTeamProvider() {
 
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
+      const askedAt = Date.now();
       const lookup = { key, answer: fetchPersonalWorkspace() };
       personalLookup.current = lookup;
       // Where a lost organization gives way to: the user's own, as the
@@ -106,6 +114,7 @@ export function useOrgTeamProvider() {
       void lookup.answer.then((workspace) => {
         if (workspace.ok && personalLookup.current === lookup) {
           useOrgTeamStore.getState().setPersonalOrgID(workspace.value.org.id);
+          sharePersonalWorkspace(workspace.value.answer, askedAt);
         }
       });
     }
@@ -132,10 +141,15 @@ export function useOrgTeamProvider() {
   }
 
   useEffect(() => {
+    if (activeOrgID !== null) isUntouched.current = false;
+  }, [activeOrgID]);
+
+  useEffect(() => {
     // While the session is still hydrating, isLoggedIn is transiently false:
     // clearing context then would wipe the query cache mid-flight.
     if (isUserLoading) return;
     if (!isLoggedIn || !userID) {
+      isUntouched.current = false;
       personalScope.current = null;
       if (!isSessionUnknown) {
         // clearContext forgets the personal organization, so the next
@@ -150,6 +164,7 @@ export function useOrgTeamProvider() {
     // Another account took over this tab with no sign-out in between: what is
     // open was the last one's, so it closes before anything is asked.
     if (openedFor.current !== null && openedFor.current !== userID) {
+      isUntouched.current = false;
       personalScope.current = null;
       personalLookup.current = null;
       useOrgTeamStore.getState().dropScope();
@@ -228,6 +243,7 @@ export function useOrgTeamProvider() {
         fallback.covering,
         fallback.personal,
       );
+      const isFirst = isUntouched.current;
       if (target !== current) store.setActiveOrg(target);
       if (last && !list.value.some((org) => org.id === last.id)) {
         tellIfLost(last, last.id === current);
@@ -235,7 +251,8 @@ export function useOrgTeamProvider() {
       if (target === current) return;
       // What loaded before any workspace opened is the personal workspace's.
       if (current === null && !isUnscopedOrg(list.value, target)) {
-        resetScopedQueries();
+        if (isFirst) resetQueriesForFirstOrganization();
+        else resetScopedQueries();
       }
     }
 

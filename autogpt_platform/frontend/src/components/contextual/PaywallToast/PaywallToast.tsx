@@ -1,7 +1,6 @@
 "use client";
 
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
-import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 import { BillingLink } from "@/services/usageExperience/BillingLink";
 import { useBillingOrg } from "@/services/usageExperience/useBillingOrg";
 import { toast as sonnerToast } from "sonner";
@@ -41,15 +40,28 @@ export function PaywallToastDescription({
 interface PlanRequiredProps {
   /** The backend's reason for the refusal, when it gave one. */
   detail?: string;
+  /** The organization that refused; null for the person's own place, and the
+   *  open one when it isn't given. */
+  organizationId?: string | null;
 }
 
-export function PlanRequiredDescription({ detail }: PlanRequiredProps) {
+export function PlanRequiredDescription({
+  detail,
+  organizationId,
+}: PlanRequiredProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { isTeamOrg } = useActiveOrgWallet();
-  if (isTeamOrg) return detail ?? TEAM_ORG_PLAN_REQUIRED;
-  return isBillingEnabled
-    ? "Choose one to continue."
-    : "Ask whoever runs this server to set one up.";
+  const { org, isOpen, isTheirOwn } = useBillingOrg(organizationId);
+  if (org && !org.isPersonal) {
+    const reason = detail ?? TEAM_ORG_PLAN_REQUIRED;
+    // "This organization" would be read as the one that is open.
+    return isOpen
+      ? reason
+      : reason.replace(/^This organization/, () => org.name);
+  }
+  if (!isBillingEnabled) return "Ask whoever runs this server to set one up.";
+  return isTheirOwn && !isOpen
+    ? "Choose one for your personal account to continue."
+    : "Choose one to continue.";
 }
 
 export function MaxRequiredDescription() {

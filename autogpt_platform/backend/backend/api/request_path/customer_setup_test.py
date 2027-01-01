@@ -1036,6 +1036,7 @@ async def test_the_guided_flow_creates_nothing_without_the_plan(
 
     assert refused.status_code == 409
     assert "Reload the page" in refused.json()["detail"]
+    assert refused.json()["code"] == "team_plan_not_ready"
     assert await shop.orgs(buyer) == []
     assert (await shop.create_org(buyer)).status_code == 200
 
@@ -1048,6 +1049,143 @@ async def test_the_guided_flow_starts_the_plan(shop: Shop) -> None:
     assert (await shop.create_org(buyer, for_team_plan=True)).status_code == 200
 
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+
+
+_LAST_DAY = (datetime.now(timezone.utc) + timedelta(days=90)).replace(microsecond=0)
+
+
+@pytest.mark.parametrize("guided", [True, False])
+@pytest.mark.parametrize(
+    "term, changed",
+    [
+        ("tier", "ENTERPRISE"),
+        ("seats", 4),
+        ("credits", 4999),
+        ("ends_at", (_LAST_DAY + timedelta(days=1)).isoformat()),
+        ("ends_at", None),
+    ],
+)
+async def test_a_plan_starts_only_on_the_terms_that_were_shown(
+    shop: Shop, term: str, changed: Any, guided: bool
+) -> None:
+    buyer, terms = shop.buyer(), {
+        "credits": 5000,
+        "credit_reference": f"INV-{uuid.uuid4().hex}",
+        "ends_at": _LAST_DAY.isoformat(),
+    }
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    await shop.sign_in(buyer)
+    asked = {
+        "for_team_plan": guided,
+        "team_plan_version": await _version_shown(shop, buyer),
+    }
+    answer = await shop.change(setup, **{**terms, term: changed})
+    assert answer.status_code == 200, answer.text
+
+    refused = await shop.create_org(buyer, **asked)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "team_plan_changed")
+    assert "Reload the page" in refused.json()["detail"]
+    assert await shop.orgs(buyer) == []
+    # Nothing is used up: they see the new ones, and it starts on those.
+    asked["team_plan_version"] = await _version_shown(shop, buyer)
+    assert (await shop.create_org(buyer, **asked)).status_code == 200
+    assert len(await shop.orgs(buyer)) == 1
+
+
+async def test_what_is_no_term_keeps_the_version(shop: Shop) -> None:
+    """Staff's own note, the text about the company, and a save that changes nothing."""
+    buyer = shop.buyer()
+    terms = {"credits": 5000, "credit_reference": f"INV-{buyer}"}
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    await shop.sign_in(buyer)
+    shown = await _version_shown(shop, buyer)
+
+    for more in ({}, {"note": "Paid by card."}, {"about": "Makes anvils."}):
+        answer = await shop.change(setup, **terms, **more)
+        assert answer.status_code == 200, answer.text
+        assert await _version_shown(shop, buyer) == shown
+
+    started = await shop.create_org(buyer, for_team_plan=True, team_plan_version=shown)
+    assert started.status_code == 200, started.text
+
+
+async def test_with_no_plan_waiting_a_version_stops_nothing(shop: Shop) -> None:
+    """Outside the guided flow: they create an organization, and none waits."""
+    buyer = await _team_owner(shop)
+
+    created = await shop.create_org(buyer, team_plan_version="gone")
+
+    assert created.status_code == 200, created.text
+
+
+@pytest.mark.parametrize("why", ["another name", "one they own", "ended"])
+async def test_a_version_stops_no_organization_the_plan_is_not_for(
+    shop: Shop, why: str
+) -> None:
+    """Its terms aren't about this one, whatever they were when it was opened."""
+    buyer = await _team_owner(shop)
+    before = 0
+    if why == "one they own":
+        acme = (await shop.create_org(buyer)).json()["id"]
+        await shop.saved_not_applied(buyer, organization_id=acme)
+        before = 1
+    else:
+        setup = (await shop.saved(buyer))["pending"]
+        if why == "ended":
+            await _setup_past_its_last_day(shop, buyer)
+        else:
+            await prisma.orgcustomersetup.update(
+                where={"id": setup["id"]}, data={"organizationName": "Other"}
+            )
+
+    created = await shop.create_org(buyer, "Beta", team_plan_version="old")
+
+    assert created.status_code == 200, created.text
+    orgs = await shop.orgs(buyer)
+    assert len(orgs) == before + 1
+    assert _plan(orgs[-1]) != WHOLE
+
+
+async def test_a_change_saved_while_it_starts_is_seen(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staff hold the setup as the person confirms, who then waits and finds the new
+    terms."""
+    buyer = shop.buyer()
+    terms = {"credits": 5000, "credit_reference": f"INV-{buyer}"}
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    await shop.sign_in(buyer)
+    shown = await _version_shown(shop, buyer)
+    held, others = asyncio.Event(), list[asyncio.Task[Any]]()
+    hold = customer_setup_admin.hold_setup
+    waited_for: list[str | None] = []
+
+    async def hold_until_they_wait(tx: Any, setup_id: str) -> Any:
+        found = await hold(tx, setup_id)
+        held.set()
+        waited_for.append(await _until(tx, lambda: bool(others and others[0].done())))
+        return found
+
+    monkeypatch.setattr(customer_setup_admin, "hold_setup", hold_until_they_wait)
+
+    saved, refused = await _one_then_other(
+        shop.change(setup, **{**terms, "seats": 9}),
+        held,
+        lambda: shop.create_org(buyer, for_team_plan=True, team_plan_version=shown),
+        others,
+    )
+
+    assert saved.status_code == 200, saved.text
+    assert waited_for == [await _account_lock(buyer)]
+    assert (refused.status_code, refused.json()["code"]) == (409, "team_plan_changed")
+    assert await shop.orgs(buyer) == []
+
+
+async def _version_shown(shop: Shop, buyer: str) -> str:
+    told = await shop.send(buyer, "GET", "/api/orgs/default")
+    assert told.status_code == 200, told.text
+    return told.json()["team_plan_terms"]["version"]
 
 
 async def test_a_claimed_setup_stays_theirs_without_the_proof(shop: Shop) -> None:

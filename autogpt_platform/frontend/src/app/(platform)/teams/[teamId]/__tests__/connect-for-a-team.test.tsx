@@ -63,6 +63,8 @@ const MINE = {
   title: "Sales pipeline",
 };
 
+const GIVEN = sharedConnection(MINE.id, MINE.provider, { title: MINE.title });
+
 function openTab(
   served: Parameters<typeof serveTeamExperts>[0] = {},
   team = RUN_BY_ME,
@@ -85,14 +87,14 @@ function serveConnecting(canGive: () => boolean = () => true) {
     ),
     http.post("*/api/integrations/:provider/credentials", async () => {
       sent.push("connected");
-      return HttpResponse.json(MINE, { status: 201 });
+      return HttpResponse.json({ ...MINE, made_new: true }, { status: 201 });
     }),
     http.post(
       "*/api/integrations/credentials/:id/give",
       async ({ request, params }) => {
         sent.push([params.id, await request.json()]);
         return canGive()
-          ? HttpResponse.json({ given: true, credential: STRIPE })
+          ? HttpResponse.json({ given: true, credential: GIVEN })
           : HttpResponse.json({ detail: "No" }, { status: 409 });
       },
     ),
@@ -127,6 +129,11 @@ describe("Connecting for a team", () => {
     const dialog = await openForm("Connect for Design");
     expect(dialog.getByText("For Design")).toBeDefined();
     expect(
+      dialog.getByText(
+        "Everyone in Design can use this key, and the experts you choose. It is Design's from then on, and you can't take it back.",
+      ),
+    ).toBeDefined();
+    expect(
       dialog.getByText("Nobody can read the key once it is saved."),
     ).toBeDefined();
     await userEvent.click(
@@ -137,7 +144,8 @@ describe("Connecting for a team", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Design has HubSpot",
-          description: "All 9 members of Design can use it.",
+          description:
+            "All 9 members of Design can use it. Choose which experts do.",
         }),
       ),
     );
@@ -159,7 +167,7 @@ describe("Connecting for a team", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           description:
-            "You're the only one in Design so far. Everyone who joins can use it.",
+            "You're the only one in Design so far. Everyone who joins can use it. Choose which experts do.",
         }),
       ),
     );
@@ -177,7 +185,9 @@ describe("Connecting for a team", () => {
       teams.getAllByRole("radio").map((choice) => choice.textContent),
     ).toEqual([
       expect.stringMatching(/Just you/),
-      expect.stringMatching(/Design9 members\. Everyone in it can use it/),
+      expect.stringMatching(
+        /Design9 members\. Everyone in it can use it, and the experts you choose\./,
+      ),
     ]);
     await userEvent.click(teams.getByRole("radio", { name: /^Just you/ }));
     await userEvent.click(dialog.getByRole("button", { name: "Save API key" }));
@@ -225,8 +235,15 @@ describe("Connecting for a team", () => {
     const dialog = await openForm("Connect for Design");
     await userEvent.click(dialog.getByRole("button", { name: "Change" }));
     const acme = dialog.getByRole("radio", { name: /^Acme/ });
-    expect(acme.textContent).toContain("All 12 members of Acme can use it.");
+    expect(acme.textContent).toContain(
+      "All 12 members of Acme, and any team's expert that is given it.",
+    );
     await userEvent.click(acme);
+    expect(
+      dialog.getByText(
+        "Everyone at Acme can use this key, and any team's expert that is given it. It is Acme's from then on, and you can't take it back.",
+      ),
+    ).toBeDefined();
     expect(
       dialog.getByRole("button", { name: "Connect for Acme" }),
     ).toBeDefined();
@@ -399,6 +416,41 @@ describe("Removing a connection", () => {
     ).toBeDefined();
   });
 
+  it.each([
+    [
+      "says that a pasted token goes on working",
+      { mcp_auth_scheme: "bearer" as const },
+      "The key is deleted here",
+    ],
+    [
+      "says of a sign-in to an MCP server that it may",
+      {},
+      "It may keep working at Tools until someone turns it off there.",
+    ],
+  ])("%s", async (_, fields, line) => {
+    const tools = sharedConnection("mcp-1", "mcp", {
+      type: "oauth2",
+      title: "MCP: tools.test",
+      service_name: "Tools",
+      ...fields,
+    });
+    const { dialog } = await askToRemove(tools, "Tools", gone(null));
+    expect(dialog.getByText(line)).toBeDefined();
+    expect(dialog.queryByText(/is signed out at/)).toBeNull();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Remove for everyone in Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Removed Tools from Design",
+          description: "It may still work at Tools. Take it away there too.",
+          duration: Infinity,
+        }),
+      ),
+    );
+  });
+
   it("says what becomes of a saved login", async () => {
     const mail = sharedConnection("mail-1", "smtp", {
       type: "user_password",
@@ -425,8 +477,12 @@ describe("Removing a connection", () => {
         expect.objectContaining({
           description:
             "We couldn't sign it out at Google. Take away AutoGPT's access there too.",
+          duration: Infinity,
         }),
       ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("listitem", { name: "Google" })).toBeNull(),
     );
   });
 
@@ -457,10 +513,8 @@ describe("Removing a connection", () => {
     await userEvent.click(
       dialog.getByRole("button", { name: "Remove for everyone in Design" }),
     );
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Couldn't remove Google" }),
-      ),
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "Couldn't remove Google. Please try again.",
     );
     expect(dialog.getByRole("button", { name: "Keep it" })).toBeDefined();
   });

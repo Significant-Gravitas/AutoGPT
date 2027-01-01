@@ -20,6 +20,7 @@ import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { ConnectionRow } from "./ConnectionRow";
+import { isSignedOutWhenRemoved, kindOf } from "./connection-kind";
 import { accountLine } from "./helpers";
 import { useRemoveConnectionDialog } from "./useRemoveConnectionDialog";
 
@@ -57,13 +58,14 @@ export function RemoveConnectionDialog({
   onClose,
 }: Props) {
   const service = serviceName(connection);
-  const { isRemoving, isInUse, handleRemove } = useRemoveConnectionDialog({
-    orgID,
-    connection,
-    service,
-    ownerName: owner.name,
-    onClose,
-  });
+  const { isRemoving, isInUse, hasFailed, handleRemove } =
+    useRemoveConnectionDialog({
+      orgID,
+      connection,
+      service,
+      ownerName: owner.name,
+      onClose,
+    });
   const isTeam = owner.kind === "team";
   const name = isTeam ? teamInSentence(owner.name) : owner.name;
 
@@ -125,6 +127,13 @@ export function RemoveConnectionDialog({
               It can&apos;t be put back. To use {service} again, someone
               connects it again.
             </Text>
+            {hasFailed ? (
+              <div role="alert">
+                <Text variant="body" tone="error-strong">
+                  Couldn&apos;t remove {service}. Please try again.
+                </Text>
+              </div>
+            ) : null}
             <div className="flex flex-col gap-2 pt-3 lg:flex-row-reverse">
               <Button
                 variant="destructive"
@@ -210,29 +219,44 @@ function fatesOf({
       text: `It isn't known whether ${ANY_OF.format(unknownUsers)} ${unknownUsers.length === 1 ? "uses" : "use"} it`,
       mark: null,
     });
-  fates.push(
-    connection.type === "oauth2"
-      ? {
-          icon: Logout03Icon,
-          text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
-          mark: null,
-        }
-      : connection.type === "user_password"
-        ? {
-            icon: Key01Icon,
-            text: "The username and password are deleted here",
-            detail: `The password stays the same at ${service} until someone changes it there.`,
-            mark: null,
-          }
-        : {
-            icon: Key01Icon,
-            text: "The key is deleted here",
-            detail: `It keeps working at ${service} until someone turns it off there.`,
-            mark: null,
-          },
-  );
+  fates.push(whatBecomesOfIt(connection, service));
   if (kept) fates.push({ icon: PlugSocketIcon, text: kept, mark: "Kept" });
   return fates;
+}
+
+function whatBecomesOfIt(
+  connection: SharedCredentialMeta,
+  service: string,
+): Fate {
+  switch (kindOf(connection)) {
+    case "sign-in":
+      if (!isSignedOutWhenRemoved(connection))
+        return {
+          icon: Key01Icon,
+          text: "It is deleted here",
+          detail: `It may keep working at ${service} until someone turns it off there.`,
+          mark: null,
+        };
+      return {
+        icon: Logout03Icon,
+        text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
+        mark: null,
+      };
+    case "login":
+      return {
+        icon: Key01Icon,
+        text: "The username and password are deleted here",
+        detail: `The password stays the same at ${service} until someone changes it there.`,
+        mark: null,
+      };
+    default:
+      return {
+        icon: Key01Icon,
+        text: "The key is deleted here",
+        detail: `It keeps working at ${service} until someone turns it off there.`,
+        mark: null,
+      };
+  }
 }
 
 function whoStops({ kind, memberCount }: ConnectionOwner, name: string) {

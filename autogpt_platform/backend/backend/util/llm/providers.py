@@ -126,9 +126,11 @@ ProviderLiteral = Literal[
 ]
 
 # OpenAI-compatible providers that need nothing beyond their own base URL.
+XAI_BASE_URL = "https://api.grok.com/v1"
+
 _PLAIN_OPENAI_COMPAT_URLS = {
     "v0": "https://api.v0.dev/v1",
-    "xai": "https://api.grok.com/v1",
+    "xai": XAI_BASE_URL,
 }
 
 # The least ``reasoning_effort`` each direct xAI model takes, asked for on a
@@ -380,11 +382,16 @@ _ANTHROPIC_FORCED_TOOL_CHOICE_UNSUPPORTED: frozenset[str] = frozenset(
 )
 
 
+def anthropic_api_model_id(model: str) -> str:
+    """*model* as Anthropic's own API names it: ``anthropic/claude-opus-5.5``
+    → ``claude-opus-5-5``. A snapshot date stays, an OpenRouter variant goes."""
+    return strip_anthropic_vendor_prefix(model).split(":", 1)[0].replace(".", "-")
+
+
 def _native_anthropic_slug(model: str) -> str:
     """``anthropic/claude-opus-5.5``, ``claude-opus-5-5`` or a dated snapshot
     of either → ``claude-opus-5-5``."""
-    native = strip_anthropic_vendor_prefix(model).split(":", 1)[0].replace(".", "-")
-    return MODEL_DATE_SUFFIX_RE.sub("", native)
+    return MODEL_DATE_SUFFIX_RE.sub("", anthropic_api_model_id(model))
 
 
 def anthropic_accepts_forced_tool_choice(model: str) -> bool:

@@ -1,5 +1,6 @@
 "use client";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   TabsLine,
@@ -42,6 +43,8 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isLoading,
     isUnavailable,
     isError,
+    readAt,
+    isStale,
     refetch,
     canChange,
     dialog,
@@ -50,6 +53,10 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     within,
   } = useTeamPlaceView({ orgID, teamID });
 
+  const tabTitle = (
+    <OrganizationTabTitle page={team?.name ?? "Team"} plain="Team" />
+  );
+
   if (isUnavailable) {
     return (
       <TeamElsewhere
@@ -57,6 +64,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
         within={within}
         otherwise={
           <main className={MAIN_CLASS}>
+            {tabTitle}
             <TeamUnavailable />
           </main>
         }
@@ -66,6 +74,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
   if (isError) {
     return (
       <main className={MAIN_CLASS}>
+        {tabTitle}
         <ErrorCard
           context="team"
           responseError={{ message: "We couldn't load this team." }}
@@ -77,6 +86,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
   if (isLoading || !team) {
     return (
       <main className={MAIN_CLASS}>
+        {tabTitle}
         <TeamPlaceSkeleton />
       </main>
     );
@@ -84,6 +94,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
 
   return (
     <main className={MAIN_CLASS}>
+      {tabTitle}
       <TeamPlaceHeader
         team={team}
         orgName={orgName}
@@ -135,7 +146,15 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           </TabsLineContent>
         </TabsLine>
       ) : (
-        <NotInTeam orgID={orgID} team={team} />
+        <NotInTeam
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          readAt={readAt}
+          isStale={isStale}
+          onReadAgain={() => void refetch()}
+          onAddPeople={() => setDialog("add-people")}
+        />
       )}
       {dialog === "settings" ? (
         <TeamSettingsDialog

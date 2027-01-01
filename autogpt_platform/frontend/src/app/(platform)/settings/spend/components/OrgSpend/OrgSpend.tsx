@@ -36,7 +36,7 @@ export function OrgSpend() {
   if (spend.isError)
     return (
       <Page sentence={null}>
-        <ErrorCard context="where the credits went" onRetry={spend.retry} />
+        <ErrorCard context="what was spent" onRetry={spend.retry} />
       </Page>
     );
 

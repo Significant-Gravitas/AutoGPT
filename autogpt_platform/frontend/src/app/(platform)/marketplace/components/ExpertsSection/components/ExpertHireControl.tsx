@@ -1,6 +1,7 @@
 "use client";
 
 import { ExpertTemplate } from "@/app/api/__generated__/models/expertTemplate";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -130,16 +131,18 @@ export function ExpertHireControl({ expert, isHired }: Props) {
     );
   } else {
     control = (
-      <Button
-        variant="secondary"
-        size="small"
-        loading={isHiring}
-        disabled={hireFor.isPending || hireFor.isReadOnly}
-        leftIcon={HIRE_ICON}
-        onClick={handleHire}
-      >
-        Hire
-      </Button>
+      <ReadOnlyReasonTooltip reason={hireFor.offReason}>
+        <Button
+          variant="secondary"
+          size="small"
+          loading={isHiring}
+          disabled={hireFor.isPending || hireFor.offReason !== null}
+          leftIcon={HIRE_ICON}
+          onClick={handleHire}
+        >
+          Hire
+        </Button>
+      </ReadOnlyReasonTooltip>
     );
   }
 

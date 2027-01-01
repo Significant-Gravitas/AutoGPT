@@ -1,5 +1,7 @@
 "use client";
 
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -22,9 +24,12 @@ export function EmptyState({ content, compact = false }: Props) {
     fileInputRef,
     isUploading,
     canUpload,
+    uploadOffReason,
     openFilePicker,
     handleFilesSelected,
   } = useNewMenu(content.uploadFolderId);
+
+  const { offReason: chatOffReason } = useChatWork();
 
   if (compact) {
     return (
@@ -79,15 +84,17 @@ export function EmptyState({ content, compact = false }: Props) {
         <div className="flex flex-col items-center gap-3 sm:flex-row">
           {content.showUpload ? (
             <motion.div {...fadeUp(0.44)}>
-              <Button
-                variant="primary"
-                size="large"
-                onClick={openFilePicker}
-                disabled={!canUpload}
-                leftIcon={<Icon icon={Upload03Icon} className="h-4 w-4" />}
-              >
-                {isUploading ? "Uploading…" : "Upload a file"}
-              </Button>
+              <ReadOnlyReasonTooltip reason={uploadOffReason}>
+                <Button
+                  variant="primary"
+                  size="large"
+                  onClick={openFilePicker}
+                  disabled={!canUpload}
+                  leftIcon={<Icon icon={Upload03Icon} className="h-4 w-4" />}
+                >
+                  {isUploading ? "Uploading…" : "Upload a file"}
+                </Button>
+              </ReadOnlyReasonTooltip>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -102,15 +109,28 @@ export function EmptyState({ content, compact = false }: Props) {
           ) : null}
           {content.chatHref ? (
             <motion.div {...fadeUp(0.5)}>
-              <Button
-                as="NextLink"
-                href={content.chatHref}
-                variant={content.showUpload ? "secondary" : "primary"}
-                size="large"
-                leftIcon={<Icon icon={PlusSignIcon} className="h-4 w-4" />}
-              >
-                {content.chatLabel}
-              </Button>
+              {chatOffReason ? (
+                <ReadOnlyReasonTooltip reason={chatOffReason}>
+                  <Button
+                    variant={content.showUpload ? "secondary" : "primary"}
+                    size="large"
+                    disabled
+                    leftIcon={<Icon icon={PlusSignIcon} className="h-4 w-4" />}
+                  >
+                    {content.chatLabel}
+                  </Button>
+                </ReadOnlyReasonTooltip>
+              ) : (
+                <Button
+                  as="NextLink"
+                  href={content.chatHref}
+                  variant={content.showUpload ? "secondary" : "primary"}
+                  size="large"
+                  leftIcon={<Icon icon={PlusSignIcon} className="h-4 w-4" />}
+                >
+                  {content.chatLabel}
+                </Button>
+              )}
             </motion.div>
           ) : null}
         </div>

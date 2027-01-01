@@ -13,9 +13,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { Text } from "@/components/atoms/Text/Text";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
+import { OffFrame } from "../../BuilderActions/components/OffFrame";
 import { ControlPanelButton } from "../ControlPanelButton";
 import { useNewSaveControl } from "./useNewSaveControl";
 import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
@@ -30,6 +32,7 @@ export const NewSaveControl = () => {
     teamSelection,
     isReady,
     savedLine,
+    offReason,
   } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
@@ -45,19 +48,22 @@ export const NewSaveControl = () => {
     >
       <Tooltip delayDuration={100}>
         <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <ControlPanelButton
-              aria-label="Save"
-              data-id="save-control-popover-trigger"
-              data-testid="save-control-save-button"
-              selected={saveControlOpen}
-              className="rounded-none"
-            >
-              <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
-            </ControlPanelButton>
-          </PopoverTrigger>
+          <OffFrame isOff={offReason !== null}>
+            <PopoverTrigger asChild>
+              <ControlPanelButton
+                aria-label="Save"
+                data-id="save-control-popover-trigger"
+                data-testid="save-control-save-button"
+                selected={saveControlOpen}
+                className="w-full rounded-none disabled:pointer-events-none"
+                disabled={offReason !== null}
+              >
+                <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
+              </ControlPanelButton>
+            </PopoverTrigger>
+          </OffFrame>
         </TooltipTrigger>
-        <TooltipContent side="right">Save</TooltipContent>
+        <TooltipContent side="right">{offReason ?? "Save"}</TooltipContent>
       </Tooltip>
       <PopoverContent
         side="right"
@@ -125,7 +131,18 @@ export const NewSaveControl = () => {
               </CardContent>
               {/* TODO: Add a cron schedule button */}
               <CardFooter className="mt-3 flex flex-col items-stretch gap-2 p-0">
-                {teamSelection ? (
+                {offReason ? (
+                  <ReadOnlyReasonTooltip reason={offReason}>
+                    <Button
+                      type="button"
+                      size="small"
+                      className="w-full"
+                      disabled
+                    >
+                      Save workflow
+                    </Button>
+                  </ReadOnlyReasonTooltip>
+                ) : teamSelection ? (
                   <TeamActionButton
                     action="save"
                     selection={teamSelection}

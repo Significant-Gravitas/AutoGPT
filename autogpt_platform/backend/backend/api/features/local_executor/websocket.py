@@ -44,6 +44,8 @@ from backend.copilot.tools.local_pc_relay_protocol import (
 )
 from backend.copilot.tools.local_pc_shim import (
     COMMAND_TIMEOUT_SECONDS,
+    COMMAND_WAIT_CAPABILITY,
+    COMMAND_WAIT_SECONDS,
     MAX_FILE_SIZE_BYTES,
     ShimHello,
     get_shim_manager,
@@ -72,6 +74,7 @@ TOKEN_REFRESH_CAPABILITY = "token_refresh"
 SERVER_SUPPORTED_CAPABILITIES = frozenset(
     {
         TOKEN_REFRESH_CAPABILITY,
+        COMMAND_WAIT_CAPABILITY,
         "shell",
         "files",
         "computer_use",
@@ -692,12 +695,17 @@ async def _receive_hello(
                             if connection_id is not None
                             else {}
                         ),
-                        # Only to a companion that asked for it: an older
+                        # Each only to a companion that asked for it: an older
                         # one refuses a payload field it does not know.
                         **(
                             {"access_token_expires_at": access_expires_at}
                             if access_expires_at is not None
                             and TOKEN_REFRESH_CAPABILITY in granted_capabilities
+                            else {}
+                        ),
+                        **(
+                            {"command_wait_seconds": COMMAND_WAIT_SECONDS}
+                            if COMMAND_WAIT_CAPABILITY in granted_capabilities
                             else {}
                         ),
                     },

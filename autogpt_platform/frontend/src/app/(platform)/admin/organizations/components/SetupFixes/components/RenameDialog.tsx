@@ -69,7 +69,7 @@ export function RenameDialog({ setup, terms, onSaved, onClose }: Props) {
       />
       <Text variant="small" tone="muted">
         {[
-          "Created now, with everything above.",
+          "May be created at once, with everything above.",
           setup.credits
             ? `The ${formatDollars(setup.credits)} can't be taken back here.`
             : null,

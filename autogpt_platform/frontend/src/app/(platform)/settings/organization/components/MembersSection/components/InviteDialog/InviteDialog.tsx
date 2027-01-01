@@ -20,7 +20,7 @@ interface Props {
   teams: TeamResponse[];
   plan: OrgPlanResponse | undefined;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
   isOpen: boolean;
   onClose: () => void;
 }

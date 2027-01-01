@@ -128,7 +128,13 @@ export function useThumbnailImages({
         setSelectedImage(imageUrl);
       }
     } catch (error) {
-      if (toastIfPlanRequired(error, "Uploading images needs an active plan"))
+      if (
+        toastIfPlanRequired(
+          error,
+          "Uploading images needs an active plan",
+          organizationId,
+        )
+      )
         return;
       const detail =
         error instanceof Error ? error.message : "Please try again.";
@@ -162,7 +168,11 @@ export function useThumbnailImages({
       }
     } catch (error) {
       if (
-        toastIfPlanRequired(error, "Generating an image needs an active plan")
+        toastIfPlanRequired(
+          error,
+          "Generating an image needs an active plan",
+          organizationId,
+        )
       )
         return;
       if (error instanceof ApiError && error.status === 429) {

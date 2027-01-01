@@ -4,26 +4,16 @@ import {
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useInstallExpertWorkflow } from "@/services/experts/scoped-mutations";
 import { useListExperts } from "@/services/experts/scoped-queries";
-import {
-  getGetV2ListLibraryAgentsQueryKey,
-  useGetV2ListLibraryAgentsInfinite,
-} from "@/app/api/__generated__/endpoints/library/library";
-import {
-  getV2GetSpecificAgent,
-  useGetV2ListStoreAgents,
-} from "@/app/api/__generated__/endpoints/store/store";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
-import { StoreAgentsResponse } from "@/app/api/__generated__/models/storeAgentsResponse";
-import { toast } from "@/components/molecules/Toast/use-toast";
-import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { okData } from "@/app/api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { InstallWorkflowSource, WorkflowInstallData } from "./helpers";
-
-const SEARCH_DEBOUNCE_MS = 300;
-const RESULTS_PAGE_SIZE = 10;
+import { useState } from "react";
+import { readListingVersion, type WorkflowInstallData } from "./helpers";
+import { sayInstalled } from "./sayInstalled";
+import { sayNotInstalled } from "./sayNotInstalled";
+import { useStillSameOpening } from "./useStillSameOpening";
 
 interface Args {
   mode: "pick-expert" | "pick-workflow";
@@ -41,9 +31,9 @@ export function useInstallWorkflowPicker({
   onClose,
 }: Args) {
   const queryClient = useQueryClient();
-  const [source, setSource] = useState<InstallWorkflowSource>("library");
-  const [searchQuery, setSearchQuery] = useState("");
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+
+  const startAsking = useStillSameOpening(open);
 
   const expertsQuery = useListExperts({
     query: { select: (x) => x.data as Expert[], enabled: open },
@@ -53,132 +43,19 @@ export function useInstallWorkflowPicker({
   );
   const targetExpert = hiredExperts.find((expert) => expert.id === expertId);
 
-  const debouncedSearchQuery = useDebouncedValue(
-    searchQuery,
-    SEARCH_DEBOUNCE_MS,
-  );
-  const isPickingWorkflow = open && mode === "pick-workflow";
-
-  const libraryParams = {
-    search_term: debouncedSearchQuery || undefined,
-    page_size: RESULTS_PAGE_SIZE,
-    is_hidden: false,
-  };
-  const libraryResultsQuery = useGetV2ListLibraryAgentsInfinite(libraryParams, {
-    query: {
-      queryKey: [
-        ...getGetV2ListLibraryAgentsQueryKey(libraryParams),
-        "infinite",
-      ],
-      initialPageParam: 1,
-      getNextPageParam: (last) =>
-        last.status === 200 &&
-        last.data.pagination.current_page < last.data.pagination.total_pages
-          ? last.data.pagination.current_page + 1
-          : undefined,
-      enabled: isPickingWorkflow && source === "library",
-    },
-  });
-
-  const libraryResults = (libraryResultsQuery.data?.pages ?? [])
-    .flatMap((page) => (page.status === 200 ? page.data.agents : []))
-    .filter(
-      (agent) =>
-        !targetExpert?.workflows.some(
-          (workflow) => workflow.library_agent_id === agent.id,
-        ),
-    );
-  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } =
-    libraryResultsQuery;
-  const needsMoreLibraryResults =
-    isPickingWorkflow &&
-    source === "library" &&
-    !expertsQuery.isPending &&
-    libraryResults.length === 0 &&
-    hasNextPage;
-  useEffect(() => {
-    if (needsMoreLibraryResults && !isFetching && !isFetchNextPageError)
-      void fetchNextPage();
-  }, [
-    needsMoreLibraryResults,
-    isFetching,
-    isFetchNextPageError,
-    fetchNextPage,
-  ]);
-
-  const marketplaceResultsQuery = useGetV2ListStoreAgents(
-    {
-      search_query: debouncedSearchQuery || undefined,
-      page_size: RESULTS_PAGE_SIZE,
-    },
-    {
-      query: {
-        select: (x) => (x.data as StoreAgentsResponse).agents,
-        enabled: isPickingWorkflow && source === "marketplace",
-      },
-    },
-  );
-
   const { mutateAsync: installWorkflow } = useInstallExpertWorkflow();
 
-  async function installOnExpert(expert: Expert) {
-    if (!storeListingVersionId) return;
-    setPendingKey(expert.id);
+  async function install(
+    key: string,
+    expert: Expert,
+    readData: () => Promise<WorkflowInstallData>,
+  ) {
+    const isStillOpen = startAsking();
+    setPendingKey(key);
     try {
-      await install(expert, {
-        store_listing_version_id: storeListingVersionId,
-      });
-    } finally {
-      setPendingKey(null);
-    }
-  }
-
-  async function installLibraryAgent(agent: LibraryAgent) {
-    if (!targetExpert) return;
-    setPendingKey(agent.id);
-    try {
-      await install(targetExpert, { library_agent_id: agent.id });
-    } finally {
-      setPendingKey(null);
-    }
-  }
-
-  async function installFromListing(agent: StoreAgent) {
-    if (!targetExpert) return;
-    setPendingKey(agent.agent_graph_id);
-    try {
-      const details = await getV2GetSpecificAgent(
-        agent.creator.toLowerCase(),
-        agent.slug,
+      const installed = okData(
+        await installWorkflow({ expertId: expert.id, data: await readData() }),
       );
-      if (details.status !== 200) {
-        throw new Error("Failed to fetch workflow details");
-      }
-      await install(targetExpert, {
-        store_listing_version_id: details.data.store_listing_version_id,
-      });
-    } catch {
-      toast({
-        title: `Couldn't install on ${targetExpert.name}`,
-        description: "Something went wrong. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setPendingKey(null);
-    }
-  }
-
-  async function install(expert: Expert, data: WorkflowInstallData) {
-    if (isAlreadyInstalled(expert, data)) {
-      toast({
-        title: `Already installed on ${expert.name}`,
-        variant: "success",
-      });
-      onClose();
-      return;
-    }
-    try {
-      await installWorkflow({ expertId: expert.id, data });
       // Both: the picker is opened from the team list and from one expert's
       // own page, whose workflow section reads the single-expert query.
       await Promise.all([
@@ -187,15 +64,38 @@ export function useInstallWorkflowPicker({
           queryKey: getGetExpertQueryKey(expert.id),
         }),
       ]);
-      toast({ title: `Installed on ${expert.name}`, variant: "success" });
-      onClose();
-    } catch {
-      toast({
-        title: `Couldn't install on ${expert.name}`,
-        description: "Something went wrong. Please try again.",
-        variant: "destructive",
+      sayInstalled({
+        expert,
+        workflow: installed,
+        alreadyThere: installed?.already_there ?? null,
       });
+      if (isStillOpen()) onClose();
+    } catch (error: unknown) {
+      sayNotInstalled(expert, error);
+    } finally {
+      setPendingKey(null);
     }
+  }
+
+  async function installOnExpert(expert: Expert) {
+    if (!storeListingVersionId) return;
+    await install(expert.id, expert, async () => ({
+      store_listing_version_id: storeListingVersionId,
+    }));
+  }
+
+  async function installLibraryAgent(agent: LibraryAgent) {
+    if (!targetExpert) return;
+    await install(agent.id, targetExpert, async () => ({
+      library_agent_id: agent.id,
+    }));
+  }
+
+  async function installFromListing(agent: StoreAgent) {
+    if (!targetExpert) return;
+    await install(agent.agent_graph_id, targetExpert, async () => ({
+      store_listing_version_id: await readListingVersion(agent),
+    }));
   }
 
   const title =
@@ -203,35 +103,14 @@ export function useInstallWorkflowPicker({
       ? "Install on an expert"
       : `Install a workflow${targetExpert ? ` on ${targetExpert.name}` : ""}`;
 
-  const resultsQuery =
-    source === "library" ? libraryResultsQuery : marketplaceResultsQuery;
-
   return {
     title,
     hiredExperts,
-    source,
-    setSource,
-    searchQuery,
-    setSearchQuery,
-    libraryResults,
-    hasMoreLibraryResults: hasNextPage,
-    loadMoreLibraryResults: fetchNextPage,
-    isLoadingMore: libraryResultsQuery.isFetchingNextPage,
-    marketplaceResults: marketplaceResultsQuery.data ?? [],
-    isSearching:
-      resultsQuery.isLoading ||
-      (needsMoreLibraryResults && !isFetchNextPageError),
+    targetExpert,
+    isLoadingExperts: expertsQuery.isPending,
     pendingKey,
     installOnExpert,
     installLibraryAgent,
     installFromListing,
   };
-}
-
-function isAlreadyInstalled(expert: Expert, data: WorkflowInstallData) {
-  return expert.workflows.some((workflow) =>
-    "library_agent_id" in data
-      ? workflow.library_agent_id === data.library_agent_id
-      : workflow.store_listing_version_id === data.store_listing_version_id,
-  );
 }

@@ -33,7 +33,10 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 
 const connecting = vi.hoisted(() => ({
   isForOthers: false,
+  scopesToAsk: (): Promise<string[] | undefined> =>
+    Promise.resolve(["wallet", "profile"]),
   hold: () => () => {},
+  readyToMake: () => Promise.resolve(),
 }));
 vi.mock(
   "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner",
@@ -77,9 +80,9 @@ function makeWrapper() {
   };
 }
 
-function render(onSuccess = vi.fn()) {
+function render(onSuccess = vi.fn(), scopes?: string[]) {
   return renderHook(
-    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess }),
+    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess, scopes }),
     { wrapper: makeWrapper() },
   );
 }
@@ -233,6 +236,23 @@ describe("useDeviceAuthConnect", () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(poll.mock.calls.length).toBe(callsAfterTerminal);
+  });
+
+  it.each([
+    ["denied", "The Stripe Link sign-in wasn't finished"],
+    ["expired", "The Stripe Link sign-in wasn't finished in time"],
+  ])("says so in plain words when it was %s", async (status, title) => {
+    initiate.mockResolvedValue(initiated());
+    poll.mockResolvedValue({ status: 200, data: { status } } as never);
+    const { result } = render();
+    await act(async () => {
+      await result.current.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title })),
+    );
+    expect(toast).toHaveBeenCalledTimes(1);
   });
 
   it("works again after a remount", async () => {
@@ -449,7 +469,33 @@ describe("useDeviceAuthConnect", () => {
         expect.objectContaining({ id: "cred-new" }),
       ),
     );
+    // All of it at once: it can't be widened later.
+    expect(initiate).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { scopes: "wallet,profile" },
+      expect.anything(),
+    );
     expect(upsertSpy).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("asks for what its caller needs when nothing is known of the service for others", async () => {
+    connecting.isForOthers = true;
+    const { scopesToAsk } = connecting;
+    connecting.scopesToAsk = () => Promise.resolve(undefined);
+    onTestFinished(() => {
+      connecting.isForOthers = false;
+      connecting.scopesToAsk = scopesToAsk;
+    });
+    initiate.mockResolvedValue(initiated());
+    const { result } = render(vi.fn(), ["wallet"]);
+    await act(async () => {
+      await result.current.connect();
+    });
+    expect(initiate).toHaveBeenLastCalledWith(
+      "stripe_link",
+      { scopes: "wallet" },
+      expect.anything(),
+    );
   });
 });

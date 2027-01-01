@@ -3,8 +3,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { useOrgPeople } from "@/services/org-team/useOrgPeople";
-
-import { roleName, whoCanRenew } from "../../member-words";
+import { renewerRole, whoCanRenew } from "@/services/org-team/who-can-renew";
 
 const HEADING = "Who can renew it";
 
@@ -55,7 +54,7 @@ export function WhoCanRenew({ people }: Props) {
                   {member.name || member.email}
                 </Text>
                 <Text variant="small" tone="secondary" as="span">
-                  {roleName(member)}
+                  {renewerRole(member).name}
                 </Text>
               </span>
             </li>

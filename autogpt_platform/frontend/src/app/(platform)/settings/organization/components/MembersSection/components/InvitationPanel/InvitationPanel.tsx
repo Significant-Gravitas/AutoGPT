@@ -34,8 +34,8 @@ interface Props {
   plan: OrgPlanResponse | undefined;
   isOwner: boolean;
   isAdmin: boolean;
-  ownerName: string;
-  whoInvites: string;
+  ownerName: string | null;
+  hasAdmins: boolean;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -48,7 +48,7 @@ export function InvitationPanel({
   isOwner,
   isAdmin,
   ownerName,
-  whoInvites,
+  hasAdmins,
   isOpen,
   onClose,
 }: Props) {
@@ -156,7 +156,7 @@ export function InvitationPanel({
         </>
       ) : (
         <Text variant="small" tone="secondary">
-          {whoManagesLine({ invitation, ownerName, whoInvites })}
+          {whoManagesLine({ invitation, ownerName, hasAdmins })}
         </Text>
       )}
     </SidePanel>

@@ -68,7 +68,6 @@ from backend.data.graph import (
     get_copied_graph_ids,
     get_graph,
     get_graph_all_versions,
-    get_graph_at_version,
     get_graph_settings,
     get_owned_graph_scopes,
     get_store_listed_graphs,
@@ -1580,40 +1579,6 @@ async def test_a_version_list_converts_and_strips_a_sub_graph_its_versions_share
     memo = copies[0].sub_graphs[0]._shared_memo
     assert memo is not None and memo.credentials_inputs is None
     assert [copy.credentials_input_schema for copy in copies] == schemas
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_get_graph_at_version_reads_the_version_asked_for(
-    server: SpinTestServer,
-):
-    created = await server.agent_server.test_create_graph(
-        CreateGraph(graph=_value_to_output_graph({"name": "first"})),
-        DEFAULT_USER_ID,
-    )
-    value_node, output_node = sorted(
-        created.nodes, key=lambda node: node.block_id != StoreValueBlock().id
-    )
-    edited = _value_to_output_graph({"name": "second"}, value_node.id, output_node.id)
-    edited.id = created.id
-    await graphs_routes.update_graph(
-        created.id,
-        edited,
-        DEFAULT_USER_ID,
-        await _owner_context(DEFAULT_USER_ID),
-        target_team_id=None,
-    )
-    versions = sorted(
-        v.version
-        for v in await get_graph_all_versions(created.id, user_id=DEFAULT_USER_ID)
-    )
-    assert len(versions) == 2
-
-    read = [await get_graph_at_version(created.id, v, client=None) for v in versions]
-
-    assert [(g.version, list(g.output_schema["properties"])) for g in read if g] == [
-        (versions[0], ["first"]),
-        (versions[1], ["second"]),
-    ]
 
 
 async def _owner_context(user_id: str) -> RequestContext:

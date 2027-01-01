@@ -1,16 +1,20 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
+  PlayIcon,
+  PlugSocketIcon,
   RepeatIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { notFound, usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { TeamSoulDrawer } from "@/app/(platform)/experts/components/SoulDrawer/TeamSoulDrawer";
@@ -38,12 +42,16 @@ import {
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
 import { BackLink } from "../BackLink";
+import { ConnectionsTab } from "../ConnectionsTab";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
+import { NewNoticeDialog } from "../RoutinesTab/components/NewNoticeDialog";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
+import { useRoutineManaging } from "../RoutinesTab/useRoutineManaging";
+import { RunsTab } from "../RunsTab/RunsTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
-import { WorkflowsTab } from "../WorkflowsTab";
+import { WorkflowsTab } from "../WorkflowsTab/WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
 
 const PAGE_CLASS =
@@ -52,7 +60,9 @@ const PAGE_CLASS =
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
   basics: { label: "Overview", icon: DashboardSquare01Icon },
   routines: { label: "Routines", icon: RepeatIcon },
+  runs: { label: "Runs", icon: PlayIcon },
   workflows: { label: "Workflows", icon: WorkflowSquare01Icon },
+  connections: { label: "Connections", icon: PlugSocketIcon },
   limits: { label: "Limits", icon: CoinsDollarIcon },
 };
 
@@ -76,6 +86,8 @@ export function TeamExpertView({
   const {
     expert,
     permissions,
+    limitsUsed,
+    askedAt,
     team,
     isTeamHidden,
     isHidden,
@@ -99,6 +111,8 @@ export function TeamExpertView({
         orgName={orgName}
         expert={expert}
         permissions={permissions}
+        limitsUsed={limitsUsed}
+        askedAt={askedAt}
         team={team}
       />
     );
@@ -136,13 +150,32 @@ interface ShownProps {
   orgName: string;
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
+  limitsUsed: TeamExpertLimitsUsed | null;
+  askedAt: number;
   team: TeamResponse;
 }
 
-function Shown({ orgName, expert, permissions, team }: ShownProps) {
+function Shown({
+  orgName,
+  expert,
+  permissions,
+  limitsUsed,
+  askedAt,
+  team,
+}: ShownProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
+  const managing = useRoutineManaging({
+    expert,
+    isTabOpen: tab === "routines",
+    openRoutine: (routine) => openTab("routines", { routine }),
+  });
+  const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
+  // Not for a later way back to Runs, or a link to it.
+  useEffect(() => {
+    if (tab !== "runs") setIsTabOpenedHere(false);
+  }, [tab]);
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
@@ -165,9 +198,18 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
     <OverviewTab
       expert={expert}
       team={team}
+      orgName={orgName}
       canManage={permissions.can_manage}
+      limitsUsed={limitsUsed}
       onReadSoul={openSoul}
-      onOpenTab={isInTeam ? openTab : undefined}
+      onOpenTab={
+        isInTeam
+          ? (...to) => {
+              setIsTabOpenedHere(true);
+              openTab(...to);
+            }
+          : undefined
+      }
     />
   );
 
@@ -179,10 +221,15 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           expert={expert}
           team={team}
           permissions={permissions}
+          limitsUsed={limitsUsed}
           isSoulWaiting={keptSoul.kept !== null && !isSoulOpen}
           onEditSoul={openSoul}
           onFired={leave}
         />
+        {/* Not for somebody who has nothing here that could be off. */}
+        {permissions.can_manage ? (
+          <PlanLine organizationID={expert.organization_id} />
+        ) : null}
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>
             <TabsLineList
@@ -207,17 +254,42 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
             <TabsLineContent value="basics">{overview}</TabsLineContent>
             <TabsLineContent value="routines">
               <RoutinesTab
+                managing={managing}
                 expert={expert}
                 team={team}
                 orgName={orgName}
                 canManage={permissions.can_manage}
               />
             </TabsLineContent>
+            <TabsLineContent value="runs">
+              <RunsTab
+                expert={expert}
+                team={team}
+                isOpenedHere={isTabOpenedHere}
+              />
+            </TabsLineContent>
             <TabsLineContent value="workflows">
-              <WorkflowsTab expert={expert} />
+              <WorkflowsTab
+                expert={expert}
+                teamName={team.name}
+                canManage={permissions.can_manage}
+              />
+            </TabsLineContent>
+            <TabsLineContent value="connections">
+              <ConnectionsTab
+                expert={expert}
+                team={team}
+                orgName={orgName}
+                canManage={permissions.can_manage}
+              />
             </TabsLineContent>
             <TabsLineContent value="limits">
-              <LimitsTab expert={expert} team={team} />
+              <LimitsTab
+                expert={expert}
+                team={team}
+                used={limitsUsed}
+                askedAt={askedAt}
+              />
             </TabsLineContent>
           </TabsLine>
         ) : (
@@ -231,6 +303,13 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           </>
         )}
       </div>
+      {managing.dialog?.kind === "new-notice" ? (
+        <NewNoticeDialog
+          shown={managing.dialog}
+          requests={managing.requests}
+          onClose={managing.closeDialog}
+        />
+      ) : null}
       <TeamSoulDrawer
         key={soulKey}
         expert={isSoulOpen ? expert : null}

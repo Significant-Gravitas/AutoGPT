@@ -28,6 +28,7 @@ export function useRemoveConnectionDialog({
 }: Args) {
   const queryClient = useQueryClient();
   const [isInUse, setIsInUse] = useState(false);
+  const [hasFailed, setHasFailed] = useState(false);
   const { mutateAsync: remove, isPending: isRemoving } =
     useDeleteV1RemoveSharedCredential({
       request: getTenantRequestInit(orgID, null),
@@ -35,33 +36,37 @@ export function useRemoveConnectionDialog({
 
   async function handleRemove() {
     let revoked: boolean | null = null;
+    setHasFailed(false);
     try {
       const response = await remove({ credId: connection.id });
       if (response.status === 200) revoked = response.data.revoked;
     } catch (error) {
       // A trigger needs it: `HAS_TRIGGERS` in shared_credential_access.py.
       if (error instanceof ApiError && error.status === 409) setIsInUse(true);
-      else
-        toast({
-          title: `Couldn't remove ${service}`,
-          description: "Please try again.",
-          variant: "destructive",
-        });
+      else setHasFailed(true);
       return;
     }
+    const stillWorks = whatStillWorks(revoked);
     toast({
       title: `Removed ${service} from ${ownerName}`,
       description:
-        revoked === null
-          ? undefined
-          : revoked
-            ? `It is signed out at ${service}.`
-            : `We couldn't sign it out at ${service}. Take away AutoGPT's access there too.`,
-      variant: revoked === false ? "default" : "success",
+        stillWorks ?? (revoked ? `It is signed out at ${service}.` : undefined),
+      variant: stillWorks ? "default" : "success",
+      // It asks for something, so it stays until it is closed.
+      duration: stillWorks ? Infinity : undefined,
     });
     onClose();
     void refreshConnections(queryClient);
   }
 
-  return { isRemoving, isInUse, handleRemove };
+  /** Null when nothing is left to do. A key's dialog has said so before. */
+  function whatStillWorks(revoked: boolean | null) {
+    if (revoked === false)
+      return `We couldn't sign it out at ${service}. Take away AutoGPT's access there too.`;
+    return revoked === null && connection.type === "oauth2"
+      ? `It may still work at ${service}. Take it away there too.`
+      : null;
+  }
+
+  return { isRemoving, isInUse, hasFailed, handleRemove };
 }

@@ -189,6 +189,55 @@ describe("MarketplaceStep", () => {
       }),
     ]);
   });
+
+  // An expert has a workflow once.
+  test.each([
+    ["the Marketplace", 0, "listing-version-42"],
+    ["the library", 1, "lib-agent-1"],
+  ])(
+    "takes a workflow that is in both places once, from %s",
+    async (_place, row, id) => {
+      const onePage = {
+        total_items: 1,
+        total_pages: 1,
+        current_page: 1,
+        page_size: 3,
+      };
+      server.use(
+        getGetV2ListStoreAgentsMockHandler({
+          agents: [storeAgent],
+          pagination: onePage,
+        }),
+        getGetV2ListLibraryAgentsMockHandler({
+          agents: [
+            {
+              id: "lib-agent-1",
+              name: "My copy",
+              graph_id: storeAgent.agent_graph_id,
+            } as LibraryAgent,
+          ],
+          pagination: onePage,
+        }),
+        getGetV2GetSpecificAgentMockHandler({
+          store_listing_version_id: "listing-version-42",
+        } as StoreAgentDetails),
+      );
+      const { onSubmit } = renderMarketplace();
+      await screen.findByText("SEO Blog Writer");
+      await screen.findByText("My copy");
+
+      await userEvent.click(
+        screen.getAllByRole("button", { name: "Add" })[row],
+      );
+      await waitFor(() =>
+        expect(screen.getAllByRole("button", { name: "Added" })).toHaveLength(
+          2,
+        ),
+      );
+      await userEvent.click(screen.getByRole("button", { name: "That's it" }));
+      expect(onSubmit).toHaveBeenCalledWith([expect.objectContaining({ id })]);
+    },
+  );
 });
 
 function searchesFor(request: Request, param: string, query: string) {

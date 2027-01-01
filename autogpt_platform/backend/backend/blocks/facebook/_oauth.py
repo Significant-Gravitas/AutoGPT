@@ -15,11 +15,11 @@ from urllib.parse import urlencode
 
 from pydantic import Field, SecretStr
 
+from backend.integrations.oauth.base import SignInAdvice
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName
 
 from ._api import GRAPH_VERSION, ApiModel, ConnectedPage, connected_pages, get
-from ._errors import FacebookError
 
 CONFIG_ID_ENV_VAR = "FACEBOOK_CONFIG_ID"
 LOGIN_URL = f"https://www.facebook.com/{GRAPH_VERSION}/dialog/oauth"
@@ -72,10 +72,9 @@ class FacebookOAuthHandler(BaseOAuthHandler):
         details = await self._inspect(token)
         pages = await connected_pages(token)
         if not pages:
-            raise FacebookError(
+            raise SignInAdvice(
                 "No Facebook Page was shared. Connect Facebook again, pick the "
-                "business portfolio that has your Page, and select the Page.",
-                400,
+                "business portfolio that has your Page, and select the Page."
             )
         return OAuth2Credentials(
             provider=self.PROVIDER_NAME,
