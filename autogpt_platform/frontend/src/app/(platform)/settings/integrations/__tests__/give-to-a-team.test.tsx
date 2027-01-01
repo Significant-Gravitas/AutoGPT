@@ -644,9 +644,9 @@ describe("Giving one's own connection to a team", () => {
       "Design can only remove it.",
     ],
     [
-      "one that can't be told from a sign-in",
+      "a sign-in to an MCP server",
       tools({}),
-      "Tools",
+      "Tools · a sign-in",
       "Grace and Lee will act as you at Tools",
       "Design can only remove it.",
     ],

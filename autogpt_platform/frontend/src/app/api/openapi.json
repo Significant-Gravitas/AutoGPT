@@ -19911,6 +19911,7 @@
       "delete": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Remove a team expert's routine",
+        "description": "For good: one that came with the expert doesn't come back either.",
         "operationId": "remove_team_expert_routine",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -19937,6 +19938,20 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string", "title": "Routine Id" }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 64 },
+                { "type": "null" }
+              ],
+              "description": "The routine's version that was shown. It stays if it has changed since.",
+              "title": "Version"
+            },
+            "description": "The routine's version that was shown. It stays if it has changed since."
           }
         ],
         "responses": {
@@ -19947,6 +19962,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "It has changed since `version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -20018,6 +20043,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "It has changed since `version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -20160,7 +20195,14 @@
             "description": "No such team or expert, or not one the caller may see"
           },
           "409": {
-            "description": "It has questions to answer first, or has changed"
+            "description": "It has questions to answer first, or has changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -29429,6 +29471,14 @@
               { "type": "null" }
             ],
             "title": "Prompt"
+          },
+          "version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Version",
+            "description": "The routine's version as this change was written. It is refused with 409 if the routine has changed since."
           }
         },
         "type": "object",
@@ -50191,7 +50241,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, it is refused if any of that has changed."
+            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, changing or removing it, that is refused if any of it has changed."
           },
           "notice": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -50245,6 +50295,30 @@
         "type": "object",
         "required": ["routines", "permissions"],
         "title": "TeamExpertRoutineList"
+      },
+      "TeamExpertRoutineRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "routine_changed" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when it isn't the `version` that was sent."
+          },
+          "routine": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertRoutine" },
+              { "type": "null" }
+            ],
+            "description": "With that code, the routine as it is now."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamExpertRoutineRefusal",
+        "description": "Why nothing was done to the routine."
       },
       "TeamExpertRoutineSwitchedOn": {
         "properties": {

@@ -1,3 +1,5 @@
+import type { TargetAndTransition, Variants } from "framer-motion";
+
 // The motion tokens of src/app/tokens/motion.css, for Framer Motion: each
 // duration in seconds and each curve as its four cubic-bezier numbers. A test
 // keeps them equal to the CSS.
@@ -25,3 +27,16 @@ export const spring = {
   gentle: { stiffness: 300, damping: 25 },
   bouncy: { stiffness: 200, damping: 15 },
 } as const;
+
+/**
+ * An entrance for somebody who asked for less motion: it only fades in. "show"
+ * still names every value the full one rests at. The server can't know the
+ * setting, so its HTML stands at the full "hidden", and a blur or an offset
+ * that "show" doesn't name stays there for good.
+ */
+export function fadeOnly(show: TargetAndTransition): Variants {
+  return {
+    hidden: { opacity: 0 },
+    show: { ...show, transition: { duration: duration.base } },
+  };
+}

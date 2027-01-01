@@ -20,7 +20,7 @@ import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/Integrat
 import { BlockedTeam } from "./BlockedTeam";
 import { fatesOfGiving } from "./fates";
 import { accountName, kindInSentence } from "./helpers";
-import { isSignIn } from "../connection-kind";
+import { kindOf } from "../connection-kind";
 import { useGiveConnectionDialog } from "./useGiveConnectionDialog";
 
 interface Props {
@@ -146,7 +146,7 @@ export function GiveConnectionDialog(props: Props) {
                   email: dialog.email,
                 })}
               />
-              {isSignIn(connection) &&
+              {kindOf(connection) === "sign-in" &&
               dialog.canSignInInstead &&
               !isGiving &&
               !dialog.failure ? (

@@ -1,5 +1,5 @@
 import type { Variants } from "framer-motion";
-import { duration, ease } from "@/components/styles/motion";
+import { duration, ease, fadeOnly } from "@/components/styles/motion";
 
 // Header shows first; the nav/chat items fade+rise in after a short delay,
 // staggered. ease-out, well under Emil Kowalski's 300ms UI budget.
@@ -10,21 +10,18 @@ export const sidebarContainerVariants: Variants = {
   },
 };
 
+const ITEM_SHOW = {
+  opacity: 1,
+  y: 0,
+  filter: "blur(0px)",
+  transition: { duration: duration.base, ease: ease.standard },
+};
+
 export function getSidebarItemVariants(reduceMotion: boolean): Variants {
-  if (reduceMotion) {
-    return {
-      hidden: { opacity: 0 },
-      show: { opacity: 1, transition: { duration: duration.base } },
-    };
-  }
+  if (reduceMotion) return fadeOnly(ITEM_SHOW);
 
   return {
     hidden: { opacity: 0, y: 8, filter: "blur(4px)" },
-    show: {
-      opacity: 1,
-      y: 0,
-      filter: "blur(0px)",
-      transition: { duration: duration.base, ease: ease.standard },
-    },
+    show: ITEM_SHOW,
   };
 }

@@ -19,6 +19,7 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store";
 import { Providers } from "@/app/providers";
 import SettingsPreferencesPage from "@/app/(platform)/settings/account/page";
+import SettingsIntegrationsPage from "@/app/(platform)/settings/integrations/page";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
 import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -324,38 +325,53 @@ describe("everything that has loaded goes", () => {
 });
 
 describe("what somebody is in the middle of as their company opens", () => {
-  it("is still there: a key half typed for a service, where nobody is asked whose it will be", async () => {
-    server.use(
-      getGetV1ListProvidersMockHandler([
-        {
-          name: "notion",
-          description: "Notes",
-          supported_auth_types: ["api_key"],
-          service: "notion",
-        },
-      ]),
-    );
-    await showPage(<ConnectServiceDialog open onOpenChange={() => {}} />);
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Notion/ }),
-    );
-    const key = await screen.findByLabelText<HTMLInputElement>("API key");
-    await userEvent.type(key, "half a k");
+  it.each([
+    ["where nobody is asked whose it will be", false],
+    ["on the whole Integrations page", true],
+  ])(
+    "is still there: a key half typed for a service, %s",
+    async (_, isWholePage) => {
+      server.use(
+        getGetV1ListProvidersMockHandler([
+          {
+            name: "notion",
+            description: "Notes",
+            supported_auth_types: ["api_key"],
+            service: "notion",
+          },
+        ]),
+      );
+      if (isWholePage) {
+        await showPage(<SettingsIntegrationsPage />);
+        await userEvent.click(
+          (
+            await screen.findAllByRole("button", { name: "Connect Service" })
+          )[0],
+        );
+      } else
+        await showPage(<ConnectServiceDialog open onOpenChange={() => {}} />);
+      const dialog = within(await screen.findByRole("dialog"));
+      await userEvent.click(
+        await dialog.findByRole("button", { name: /^Notion/ }),
+      );
+      const key = await screen.findByLabelText<HTMLInputElement>("API key");
+      await userEvent.type(key, "half a k");
 
-    // Asked again, the list would take as long as a real one does.
-    const { isOut } = hold();
-    server.use(
-      http.get("*/api/integrations/providers", async () => {
-        await isOut;
-        return HttpResponse.json([]);
-      }),
-    );
-    await openHeld(ACME.id);
-    await userEvent.type(key, "ey");
+      // Asked again, the list would take as long as a real one does.
+      const { isOut } = hold();
+      server.use(
+        http.get("*/api/integrations/providers", async () => {
+          await isOut;
+          return HttpResponse.json([]);
+        }),
+      );
+      await openHeld(ACME.id);
+      await userEvent.type(key, "ey");
 
-    expect(screen.getByLabelText("API key")).toBe(key);
-    expect(key.value).toBe("half a key");
-  });
+      expect(screen.getByLabelText("API key")).toBe(key);
+      expect(key.value).toBe("half a key");
+    },
+  );
 
   it("is still there: Delete account", async () => {
     mockAccountDeletionAPI();
