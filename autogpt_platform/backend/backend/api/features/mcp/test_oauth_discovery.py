@@ -213,16 +213,74 @@ async def test_a_link_to_a_malformed_authorization_server_leaves_the_well_known_
     assert _query(await _login(f"{server.url}/mcp"))["client_id"] == ["registered"]
 
 
+@pytest.mark.parametrize("stalled", [LINKED, WELL_KNOWN, ISSUER])
 @pytest.mark.asyncio
-async def test_a_well_known_url_that_never_answers_does_not_count_as_found(
-    server: Server, monkeypatch: pytest.MonkeyPatch
+async def test_a_server_too_slow_to_describe_its_sign_in_offers_the_manual_form(
+    server: Server, monkeypatch: pytest.MonkeyPatch, stalled: str
 ):
-    monkeypatch.setattr(routes_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.05)
+    """One limit covers every lookup, whichever of them is slow."""
+    monkeypatch.setattr(routes_module, "_DISCOVERY_TIMEOUT_SECONDS", 0.5)
     del server.documents[ISSUER]["registration_endpoint"]
-    server.documents[WELL_KNOWN] = server.documents[LINKED]
-    server.stalled_path = WELL_KNOWN
+    server.stalled_path = stalled
+
+    response = await _login(f"{server.url}/mcp")
+
+    _assert_offered_the_manual_form(response)
+    assert "took too long" in response.json()["detail"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_well_known_url_naming_a_private_address_does_not_count_as_found(
+    server: Server,
+):
+    del server.documents[ISSUER]["registration_endpoint"]
+    server.documents[WELL_KNOWN] = {
+        **server.documents[LINKED],
+        "authorization_servers": ["https://10.0.0.5"],
+    }
 
     _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param(
+            (LINKED, {"authorization_servers": ["https://10.0.0.5"]}),
+            id="private-authorization-server",
+        ),
+        pytest.param((ISSUER, {"issuer": "https://other.example"}), id="wrong-issuer"),
+        pytest.param((ISSUER, {"registration_endpoint": None}), id="no-registration"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_server_that_signs_in_without_its_link_signs_in_the_same_way(
+    server: Server, broken: tuple[str, dict[str, Any]]
+):
+    """Its well-known details are used in full, its own issuer included."""
+    server.documents[OWN_ISSUER] = {
+        **server.documents[ISSUER],
+        "issuer": server.url,
+        "authorization_endpoint": f"{server.url}/own/authorize",
+    }
+    path, changes = broken
+    server.documents[path] = {**server.documents[path], **changes}
+
+    response = await _login(f"{server.url}/mcp")
+
+    assert _query(response)["client_id"] == ["registered"]
+    assert "resource" not in _query(response)
+    assert urlsplit(response.json()["login_url"]).path == "/own/authorize"
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_private_authorization_server_is_refused(server: Server):
+    server.documents[LINKED]["authorization_servers"] = ["https://10.0.0.5"]
+
+    response = await _login(f"{server.url}/mcp")
+
+    assert response.status_code == 400
+    assert "Invalid authorization server URL" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("path", [LINKED, WELL_KNOWN])
@@ -285,8 +343,10 @@ async def test_a_linking_server_that_is_its_own_issuer_keeps_the_placeholder_cli
     server.documents[OWN_ISSUER] = {
         **server.documents[ISSUER],
         "issuer": server.url,
+        "authorization_endpoint": f"{server.url}/own/authorize",
     }
 
-    assert _query(await _login(f"{server.url}/mcp"))["client_id"] == [
-        "autogpt-platform"
-    ]
+    response = await _login(f"{server.url}/mcp")
+
+    assert _query(response)["client_id"] == ["autogpt-platform"]
+    assert urlsplit(response.json()["login_url"]).path == "/own/authorize"

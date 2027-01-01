@@ -76,7 +76,7 @@ def login():
     ):
         auth_server = dict(HUBSPOT_AUTH_SERVER)
         mcp_client.return_value.discover_auth = AsyncMock(
-            return_value=HUBSPOT_PROTECTED_RESOURCE
+            return_value=(HUBSPOT_PROTECTED_RESOURCE, False)
         )
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
             return_value=(auth_server, "https://mcp.hubspot.com")

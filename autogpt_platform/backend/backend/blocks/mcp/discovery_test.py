@@ -70,7 +70,8 @@ def _challenge(url: str = LINK) -> MagicMock:
 
 async def _discover(http: FakeHTTP, **client_args: Any) -> dict[str, Any] | None:
     with patch.object(client_module, "Requests", http):
-        return await MCPClient(SERVER, **client_args).discover_auth()
+        metadata, _ = await MCPClient(SERVER, **client_args).discover_auth()
+    return metadata
 
 
 @pytest.mark.asyncio
@@ -90,10 +91,11 @@ async def test_the_client_says_whether_the_link_led_to_the_metadata():
     client = MCPClient(SERVER)
 
     with patch.object(client_module, "Requests", http):
-        assert await client.discover_auth() == documents[LINK]
-        assert client.metadata_was_linked
-        assert await client.discover_auth(follow_link=False) == documents[PATH_FORM]
-        assert not client.metadata_was_linked
+        assert await client.discover_auth() == (documents[LINK], True)
+        assert await client.discover_auth(follow_link=False) == (
+            documents[PATH_FORM],
+            False,
+        )
 
     assert http.post.await_count == 1
     assert http.fetched == [LINK, PATH_FORM]
@@ -191,7 +193,7 @@ async def test_a_server_too_slow_to_answer_does_not_hold_up_the_well_known_urls(
     async def never_answers(*args: Any, **kwargs: Any) -> None:
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(client_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     http = FakeHTTP(None, {PATH_FORM: _metadata("path")}, never_answers)
 
     assert await _discover(http) == _metadata("path")
@@ -201,7 +203,7 @@ async def test_a_server_too_slow_to_answer_does_not_hold_up_the_well_known_urls(
 async def test_a_link_that_never_answers_does_not_hold_up_the_well_known_urls(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(client_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     http = StalledLink(_challenge(), {PATH_FORM: _metadata("path")})
 
     assert await _discover(http) == _metadata("path")
@@ -228,6 +230,29 @@ async def test_a_session_opened_by_a_server_that_needs_no_sign_in_is_closed():
     http.delete.assert_awaited_once()
 
 
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.asyncio
+async def test_the_challenge_is_asked_for_once(
+    monkeypatch: pytest.MonkeyPatch, status: int
+):
+    asked: list[str] = []
+
+    async def busy(request: web.Request) -> web.Response:
+        asked.append(request.method)
+        return web.Response(status=status)
+
+    app = web.Application()
+    app.router.add_post("/mcp", busy)
+    runner, url = await serve(app)
+    trust_endpoints(monkeypatch, url)
+    try:
+        assert await MCPClient(f"{url}/mcp").discover_auth() == (None, False)
+    finally:
+        await runner.cleanup()
+
+    assert asked == ["POST"]
+
+
 @pytest.mark.asyncio
 async def test_a_session_slow_to_close_does_not_cost_the_link(
     monkeypatch: pytest.MonkeyPatch,
@@ -249,7 +274,7 @@ async def test_a_session_slow_to_close_does_not_cost_the_link(
 async def test_a_session_is_closed_when_the_link_never_answers(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(client_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     challenge = _challenge()
     challenge.headers["Mcp-Session-Id"] = "session-1"
     http = StalledLink(challenge, {PATH_FORM: _metadata("path")})
@@ -264,6 +289,7 @@ async def test_a_session_on_a_stream_held_open_is_closed(
 ):
     """The stream ends only when the session is deleted, so waiting for the
     whole body would spend the time limit and lose the session id."""
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 1)
     closed = asyncio.Event()
 
     async def hold_open(request: web.Request) -> web.StreamResponse:
@@ -286,7 +312,7 @@ async def test_a_session_on_a_stream_held_open_is_closed(
     runner, url = await serve(app)
     trust_endpoints(monkeypatch, url)
     try:
-        assert await MCPClient(f"{url}/mcp").discover_auth() is None
+        assert await MCPClient(f"{url}/mcp").discover_auth() == (None, False)
         assert closed.is_set()
     finally:
         closed.set()
@@ -322,13 +348,13 @@ async def test_a_link_to_a_private_address_is_never_reached(
     server_url = f"{server_origin}/mcp"
     try:
         trust_endpoints(monkeypatch, server_origin)
-        found = await MCPClient(server_url).discover_auth()
+        found, _ = await MCPClient(server_url).discover_auth()
         assert found == _metadata("public", server_url)
         assert reached == []
 
         # The same link is followed once the operator trusts its host.
         trust_endpoints(monkeypatch, server_origin, internal_url)
-        found = await MCPClient(server_url).discover_auth()
+        found, _ = await MCPClient(server_url).discover_auth()
         assert found == _metadata("internal", server_url)
         assert reached == ["/prm"]
     finally:

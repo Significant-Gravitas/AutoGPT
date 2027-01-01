@@ -29,7 +29,6 @@ from backend.api.features.mcp.oauth_registration import (
     select_client_auth_method,
 )
 from backend.blocks.mcp.client import (
-    LINKED_METADATA_TIMEOUT_SECONDS,
     MCPClient,
     MCPClientError,
     normalize_mcp_authorization,
@@ -80,6 +79,8 @@ creds_manager = IntegrationCredentialsManager()
 # Verifying a token is best-effort; it must never outlast a user's patience.
 _PROBE_TIMEOUT_SECONDS = 10
 _PROBE_CLOSE_TIMEOUT_SECONDS = 5
+# Bound on finding out how to sign in to a server, every lookup included.
+_DISCOVERY_TIMEOUT_SECONDS = 20
 
 # `/oauth/login` answers 400 for eight different reasons, and only one of them
 # means "there is no OAuth here, use an API token". The connect panel has to
@@ -313,31 +314,28 @@ async def mcp_oauth_login(
                 f"authentication. {catalog_entry.mcp_server.setup_instructions}",
             },
         )
-    client = MCPClient(server_url)
 
-    # Step 1: Discover protected-resource metadata (RFC 9728)
-    protected_resource = await client.discover_auth()
-
-    # Fallback: Some MCP servers (e.g. Linear) are their own auth server
-    # and serve OAuth metadata directly without protected-resource metadata.
-    # Don't assume a resource_url — omitting it lets the auth server choose
-    # the correct audience for the token (RFC 8707 resource is optional).
-    auth_server_url = first_authorization_server(protected_resource)
-    resource_url = (
-        _trusted_resource((protected_resource or {}).get("resource"), server_url)
-        if auth_server_url
-        else None
-    )
-
-    # Step 2: Discover auth-server metadata (RFC 8414)
+    # Steps 1 and 2: Discover the protected-resource metadata (RFC 9728) and the
+    # authorization server's (RFC 8414)
     try:
-        discovered = await _sign_in_metadata(client, auth_server_url, server_url)
+        async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
+            details = await _discover_sign_in(server_url)
+    except TimeoutError:
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail={
+                "code": NO_OAUTH_CODE,
+                "message": f"{server_host(server_url)} took too long to say how "
+                "to sign in. Please try again shortly. "
+                "You may need to provide an auth credential manually.",
+            },
+        )
     except ValueError as e:
         raise fastapi.HTTPException(
             status_code=400,
             detail=f"Invalid authorization server URL in metadata: {e}",
         )
-    if not discovered:
+    if not details:
         raise fastapi.HTTPException(
             status_code=400,
             detail={
@@ -347,11 +345,11 @@ async def mcp_oauth_login(
             },
         )
 
-    # The issuer the metadata document must declare, decided by which
-    # well-known URL answered; its ``issuer`` is only trusted when it matches
-    # (RFC 8414 §3.3).
-    metadata, expected_issuer = discovered
-    issuer = _checked_issuer(metadata, expected_issuer)
+    metadata, issuer, resource_url = (
+        details.metadata,
+        details.issuer,
+        details.resource_url,
+    )
     authorize_url = metadata["authorization_endpoint"]
     token_url = metadata["token_endpoint"]
     registration_endpoint = metadata.get("registration_endpoint")
@@ -370,7 +368,7 @@ async def mcp_oauth_login(
         if request.scopes is not None
         else requested_scopes(
             catalog_entry.mcp_server if catalog_entry else None,
-            protected_resource,
+            details.resource,
             metadata,
         )
     )
@@ -476,9 +474,7 @@ async def mcp_oauth_login(
         # user has left the platform. Say so here instead. One found only
         # through its link may say it takes public clients and still refuse the
         # placeholder, so it gets the same answer.
-        if requires_registered_client(metadata) or (
-            client.metadata_was_linked and not await _signs_in_without_link(server_url)
-        ):
+        if details.linked or requires_registered_client(metadata):
             raise fastapi.HTTPException(
                 status_code=400,
                 detail={
@@ -873,45 +869,87 @@ async def mcp_store_token(
 # ======================== Helpers ======================== #
 
 
-async def _sign_in_metadata(
-    client: MCPClient, auth_server_url: str | None, server_url: str
-) -> tuple[dict[str, Any], str] | None:
-    """The authorization server's metadata and the issuer it must declare, or
-    ``None`` when it publishes none that names both endpoints sign-in needs.
-    Without an *auth_server_url* the MCP server is its own authorization server.
+class _SignInDetails(BaseModel):
+    """What a server publishes about its sign-in, once sign-in accepts it."""
 
-    *auth_server_url* comes from the server's metadata, so it is checked first,
-    to prevent SSRF: raises ``ValueError`` for one that may not be reached.
+    # The protected-resource metadata, if any, and the resource to ask for.
+    resource: dict[str, Any] | None
+    resource_url: str | None
+    # The authorization server's metadata, and its issuer if it declares one.
+    metadata: dict[str, Any]
+    issuer: str
+    # Whether only the server's own link led here.
+    linked: bool = False
+
+
+async def _discover_sign_in(server_url: str) -> _SignInDetails | None:
+    """The server's sign-in details, or ``None`` when it publishes none.
+
+    Following the server's link never costs a sign-in that works without it:
+    when the linked details are refused, or offer no way to register a client,
+    the ones at its well-known URLs are used if sign-in accepts those.
+
+    Raises ``ValueError`` for an authorization server that may not be reached,
+    and the 400 to answer with for metadata that is refused.
     """
+    client = MCPClient(server_url)
+    resource, linked = await client.discover_auth()
+    if not linked:
+        return await _sign_in_details(client, server_url, resource)
+
+    details, refusal = None, None
+    try:
+        details = await _sign_in_details(client, server_url, resource)
+    except (ValueError, fastapi.HTTPException) as e:
+        refusal = e
+    if details and details.metadata.get("registration_endpoint"):
+        return details
+
+    try:
+        resource, _ = await client.discover_auth(follow_link=False)
+        known = await _sign_in_details(client, server_url, resource)
+    except (ValueError, fastapi.HTTPException):
+        known = None
+    if known:
+        return known
+    if refusal:
+        raise refusal
+    return details and details.model_copy(update={"linked": True})
+
+
+async def _sign_in_details(
+    client: MCPClient, server_url: str, resource: dict[str, Any] | None
+) -> _SignInDetails | None:
+    """The details that follow from the protected-resource metadata, or ``None``
+    when they don't name both endpoints sign-in needs. Raises as
+    ``_discover_sign_in`` does."""
+    auth_server_url = first_authorization_server(resource)
     if auth_server_url:
+        resource_url = _trusted_resource((resource or {}).get("resource"), server_url)
+        # The URL comes from the server's metadata: check it, to prevent SSRF.
         await validate_url_host(auth_server_url)
-    discovered = await client.discover_auth_server_metadata(
-        auth_server_url or server_url
-    )
+    else:
+        # Some MCP servers (e.g. Linear) are their own auth server and serve
+        # OAuth metadata directly without protected-resource metadata. Don't
+        # assume a resource_url — omitting it lets the auth server choose the
+        # correct audience for the token (RFC 8707 resource is optional).
+        auth_server_url, resource_url = server_url, None
+
+    discovered = await client.discover_auth_server_metadata(auth_server_url)
     if not discovered:
         return None
-    metadata, _ = discovered
+    # The issuer the metadata document must declare, decided by which
+    # well-known URL answered; its ``issuer`` is only trusted when it matches
+    # (RFC 8414 §3.3).
+    metadata, expected_issuer = discovered
     if "authorization_endpoint" not in metadata or "token_endpoint" not in metadata:
         return None
-    return discovered
-
-
-async def _signs_in_without_link(server_url: str) -> bool:
-    """Whether sign-in would go ahead without following the server's link: the
-    details at its well-known URLs pass every check sign-in makes of them."""
-    client = MCPClient(server_url)
-    try:
-        async with asyncio.timeout(LINKED_METADATA_TIMEOUT_SECONDS):
-            resource = await client.discover_auth(follow_link=False)
-            auth_server_url = first_authorization_server(resource)
-            found = await _sign_in_metadata(client, auth_server_url, server_url)
-        if not found:
-            return False
-        metadata, expected_issuer = found
-        _checked_issuer(metadata, expected_issuer)
-    except (TimeoutError, ValueError, fastapi.HTTPException):
-        return False
-    return not requires_registered_client(metadata)
+    return _SignInDetails(
+        resource=resource,
+        resource_url=resource_url,
+        metadata=metadata,
+        issuer=_checked_issuer(metadata, expected_issuer),
+    )
 
 
 def _checked_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:

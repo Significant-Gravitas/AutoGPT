@@ -84,7 +84,7 @@ _DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HTTP_RETRY_ATTEMPTS = 3
 # Bound on asking a server for its sign-in challenge and reading the metadata
 # it links to, together. The well-known lookups still run when it is spent.
-LINKED_METADATA_TIMEOUT_SECONDS = 8
+_LINKED_METADATA_TIMEOUT_SECONDS = 8
 _PROBE_CLOSE_TIMEOUT_SECONDS = 2
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
@@ -235,7 +235,6 @@ class MCPClient:
         self.authorization = authorization
         self.follow_redirects = follow_redirects
         self.extra_url_validator = extra_url_validator
-        self.metadata_was_linked = False
         self._request_id = 0
         self._session_id: str | None = None
         self.era: MCPProtocolEra | None = None
@@ -310,6 +309,7 @@ class MCPClient:
         headers: dict[str, str],
         reply_bytes: ReplyBytes | None = None,
         max_body_bytes: int | None = None,
+        retry_max_attempts: int = _HTTP_RETRY_ATTEMPTS,
     ) -> Response:
         """POST one JSON-RPC message and return the raw reply.
 
@@ -332,7 +332,7 @@ class MCPClient:
         requests = Requests(
             raise_for_status=False,
             retry_max_attempts=(
-                1 if payload.get("method") == "tools/call" else _HTTP_RETRY_ATTEMPTS
+                1 if payload.get("method") == "tools/call" else retry_max_attempts
             ),
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
@@ -773,20 +773,20 @@ class MCPClient:
             return await self._send_modern(method, params, reply_bytes=reply_bytes)
         return await self._send_legacy(method, params, reply_bytes=reply_bytes)
 
-    async def discover_auth(self, follow_link: bool = True) -> dict[str, Any] | None:
+    async def discover_auth(
+        self, follow_link: bool = True
+    ) -> tuple[dict[str, Any] | None, bool]:
         """Probe the MCP server's OAuth metadata (RFC 9728 / MCP spec).
 
-        Returns ``None`` if the server doesn't require auth, otherwise returns
-        a dict with:
+        Returns the metadata, and whether the server's own link led to it. With
+        *follow_link* false only the well-known URLs are tried. The metadata is
+        ``None`` if the server publishes none, otherwise a dict with:
           - ``authorization_servers``: list of authorization server URLs
           - ``resource``: the resource indicator URL (usually the MCP endpoint)
           - ``scopes_supported``: optional list of supported scopes
 
         The caller can then fetch the authorization server metadata to get
         ``authorization_endpoint``, ``token_endpoint``, etc.
-
-        ``metadata_was_linked`` then says whether the server's own link led to
-        it. With *follow_link* false only the well-known URLs are tried.
         """
         from urllib.parse import urlparse
 
@@ -802,19 +802,17 @@ class MCPClient:
         # The server's own link to its metadata comes first (RFC 9728 §5.1). It
         # is held to a stricter check than the well-known URLs, which are tried
         # in full when it fails, even if it names one of them.
-        self.metadata_was_linked = False
         if follow_link:
             metadata = await self._linked_resource_metadata(well_known[0])
             if metadata:
-                self.metadata_was_linked = True
-                return metadata
+                return metadata, True
 
         for url in well_known:
             metadata = await self._fetch_resource_metadata(url)
             if metadata:
-                return metadata
+                return metadata, False
 
-        return None
+        return None, False
 
     async def _linked_resource_metadata(
         self, first_well_known: str
@@ -830,7 +828,7 @@ class MCPClient:
             extra_url_validator=keeps_https(self.server_url),
         )
         try:
-            async with asyncio.timeout(LINKED_METADATA_TIMEOUT_SECONDS):
+            async with asyncio.timeout(_LINKED_METADATA_TIMEOUT_SECONDS):
                 linked = await probe._challenged_metadata_url()
                 if not linked or linked == first_well_known:
                     return None
@@ -869,14 +867,16 @@ class MCPClient:
         """The metadata URL the server names when it refuses this client's call.
 
         Best-effort: a server that lets the call through or fails it has named
-        nothing. Any session it opens is left for the caller to close. The body
-        is not waited for, since a server may hold an event stream open.
+        nothing, so it is asked once. Any session it opens is left for the
+        caller to close. The body is not waited for, since a server may hold an
+        event stream open.
         """
         try:
             response = await self._post(
                 self._build_jsonrpc_request("initialize", _initialize_params()),
                 self._build_headers(),
                 max_body_bytes=0,
+                retry_max_attempts=1,
             )
         except Exception as e:
             logger.debug(

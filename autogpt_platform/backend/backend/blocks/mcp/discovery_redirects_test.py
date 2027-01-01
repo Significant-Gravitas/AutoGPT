@@ -95,7 +95,7 @@ async def test_a_challenge_is_not_taken_from_a_cleartext_redirect(sites):
     secure.answers["GET", "/meta"] = web.json_response(_metadata(f"{secure.url}/mcp"))
     cleartext.answers["POST", "/mcp"] = _challenge(f"{secure.url}/meta")
 
-    assert await MCPClient(f"{secure.url}/mcp").discover_auth() is None
+    assert await MCPClient(f"{secure.url}/mcp").discover_auth() == (None, False)
     assert cleartext.received == []
 
 
@@ -113,7 +113,7 @@ async def test_resource_metadata_is_not_read_from_a_cleartext_redirect(sites, pa
     secure.answers["POST", "/mcp"] = _challenge(f"{secure.url}/meta")
     secure.answers["GET", path] = _moved(f"{cleartext.url}{path}")
 
-    assert await MCPClient(f"{secure.url}/mcp").discover_auth() is None
+    assert await MCPClient(f"{secure.url}/mcp").discover_auth() == (None, False)
     assert ("GET", path) in secure.received
     assert cleartext.received == []
 
@@ -149,7 +149,7 @@ async def test_a_session_is_not_closed_through_a_cleartext_redirect(sites):
     )
     secure.answers["DELETE", "/mcp"] = _moved(f"{cleartext.url}/mcp")
 
-    assert await MCPClient(f"{secure.url}/mcp").discover_auth() is None
+    assert await MCPClient(f"{secure.url}/mcp").discover_auth() == (None, False)
     assert ("DELETE", "/mcp") in secure.received
     assert cleartext.received == []
 
@@ -164,7 +164,7 @@ async def test_a_trailing_slash_redirect_within_the_server_is_followed(sites, st
     secure.answers["GET", "/meta"] = _moved(f"{secure.url}/meta/", status)
     secure.answers["GET", "/meta/"] = web.json_response(metadata)
 
-    assert await MCPClient(f"{secure.url}/mcp").discover_auth() == metadata
+    assert await MCPClient(f"{secure.url}/mcp").discover_auth() == (metadata, True)
 
 
 @pytest.mark.asyncio
@@ -175,7 +175,7 @@ async def test_a_server_reached_over_http_may_redirect_within_http(sites):
     cleartext.answers["GET", "/meta"] = _moved(f"{cleartext.url}/moved")
     cleartext.answers["GET", "/moved"] = web.json_response(metadata)
 
-    assert await MCPClient(f"{cleartext.url}/mcp").discover_auth() == metadata
+    assert await MCPClient(f"{cleartext.url}/mcp").discover_auth() == (metadata, True)
 
 
 def _server_tls(directory: Path) -> ssl.SSLContext:

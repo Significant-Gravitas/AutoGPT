@@ -350,11 +350,14 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.sentry.io"],
-                    "resource": "https://mcp.sentry.dev/mcp",
-                    "scopes_supported": ["openid"],
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.sentry.io"],
+                        "resource": "https://mcp.sentry.dev/mcp",
+                        "scopes_supported": ["openid"],
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -391,7 +394,7 @@ class TestOAuthLogin:
     async def test_oauth_login_no_oauth_support(self, client):
         with patch("backend.api.features.mcp.routes.MCPClient") as MockClient:
             instance = MockClient.return_value
-            instance.discover_auth = AsyncMock(return_value=None)
+            instance.discover_auth = AsyncMock(return_value=(None, False))
             instance.discover_auth_server_metadata = AsyncMock(return_value=None)
 
             response = await client.post(
@@ -416,10 +419,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.example.com"],
-                    "resource": "https://mcp.example.com/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.example.com"],
+                        "resource": "https://mcp.example.com/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -456,7 +462,7 @@ class TestOAuthLogin:
             patch("backend.api.features.mcp.routes.settings") as mock_settings,
         ):
             instance = MockClient.return_value
-            instance.discover_auth = AsyncMock(return_value=None)
+            instance.discover_auth = AsyncMock(return_value=(None, False))
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
                     {
@@ -485,11 +491,14 @@ class TestOAuthLogin:
         # clients only.
         instance = MockClient.return_value
         instance.discover_auth = AsyncMock(
-            return_value={
-                "authorization_servers": ["https://mcp.slack.com"],
-                "resource": "https://mcp.slack.com",
-                "scopes_supported": ["search:read.public", "users:read"],
-            }
+            return_value=(
+                {
+                    "authorization_servers": ["https://mcp.slack.com"],
+                    "resource": "https://mcp.slack.com",
+                    "scopes_supported": ["search:read.public", "users:read"],
+                },
+                False,
+            )
         )
         instance.discover_auth_server_metadata = AsyncMock(
             return_value=(
@@ -715,10 +724,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.example.com/"],
-                    "resource": "https://mcp.example.com/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.example.com/"],
+                        "resource": "https://mcp.example.com/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -764,10 +776,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.example.com"],
-                    "resource": "https://mcp.example.com/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.example.com"],
+                        "resource": "https://mcp.example.com/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -806,10 +821,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.example.com"],
-                    "resource": "https://mcp.example.com/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.example.com"],
+                        "resource": "https://mcp.example.com/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -852,10 +870,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.example.com/tenantA"],
-                    "resource": "https://mcp.example.com/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.example.com/tenantA"],
+                        "resource": "https://mcp.example.com/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -890,10 +911,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://auth.example.com"],
-                    "resource": "https://mcp.example.com/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://auth.example.com"],
+                        "resource": "https://mcp.example.com/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -931,10 +955,13 @@ class TestOAuthLogin:
         ):
             instance = MockClient.return_value
             instance.discover_auth = AsyncMock(
-                return_value={
-                    "authorization_servers": ["https://as.legit.example"],
-                    "resource": "https://api.legit.example/mcp",
-                }
+                return_value=(
+                    {
+                        "authorization_servers": ["https://as.legit.example"],
+                        "resource": "https://api.legit.example/mcp",
+                    },
+                    False,
+                )
             )
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
@@ -990,7 +1017,7 @@ class TestOAuthLogin:
             patch("backend.api.features.mcp.routes.settings") as mock_settings,
         ):
             instance = MockClient.return_value
-            instance.discover_auth = AsyncMock(return_value=None)
+            instance.discover_auth = AsyncMock(return_value=(None, False))
             instance.discover_auth_server_metadata = AsyncMock(
                 return_value=(
                     {
