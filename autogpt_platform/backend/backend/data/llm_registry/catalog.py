@@ -1124,12 +1124,12 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_reasoning=True,
-                # OpenRouter 2026-12-02, Google AI Studio's own endpoint:
-                # $0.75/$3.75 per 1M.
+                # OpenRouter 2027-01-01, Google AI Studio's own endpoint:
+                # $1.50/$7.50 per 1M (was $0.75/$3.75 until 2026-12-31).
                 cost=CatalogModelCost(
                     run_credits=3,
-                    input_credits_per_1m=112.5,
-                    output_credits_per_1m=562.5,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
                 ),
             ),
             CatalogModel(
