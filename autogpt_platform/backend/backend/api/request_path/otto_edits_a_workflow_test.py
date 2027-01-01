@@ -17,6 +17,7 @@ from backend.api.features.library.own_connections import own_connections_left_ou
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks._base import Block
 from backend.blocks.anysearch.search import AnySearchBlock
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.github.pull_requests import GithubListPullRequestsBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
@@ -300,6 +301,14 @@ async def test_a_model_that_there_is_none_of_leaves_the_key_out(
     "change, stays",
     [
         ("nothing", True),
+        ("the step itself", True),
+        ("a step it isn't from", True),
+        ("the step it is from", False),
+        ("the step before that", False),
+        ("the first of them all", False),
+        ("the step it is from is another block", False),
+        ("another step feeds the one it is from", False),
+        ("nothing feeds the one it is from", False),
         ("another output", False),
         ("no link", False),
         ("a link now", False),
@@ -308,19 +317,37 @@ async def test_a_model_that_there_is_none_of_leaves_the_key_out(
 async def test_a_model_that_comes_over_a_link(
     api: httpx.AsyncClient, scene: Scene, change: str, stays: bool
 ) -> None:
-    """Which one it will be is known only as it runs."""
+    """Which one it will be is known only as it runs, so nothing that it comes from may
+    have changed. "asked", with a connection too, feeds "first", that feeds "one", and
+    that feeds the step and "first" again."""
     key = APIKeyCredentials(provider="openai", api_key=SecretStr("k"))
-    linked = None if change == "a link now" else ("one", "output")
+    linked = change != "a link now"
     graph = await _workflow(
         api, scene, AITextGeneratorBlock().id, _asks(OPENAI), key, linked
     )
-    _step(graph, "work")["input_default"].pop("credentials")
-    graph["links"] = {
-        "nothing": graph["links"],
-        "another output": [_link(graph, ("two", "output"))],
-        "no link": [],
-        "a link now": [_link(graph, ("one", "output"))],
-    }[change]
+    for step in graph["nodes"]:
+        step["input_default"].pop("credentials", None)
+    links = {link["sink_name"]: link for link in graph["links"]}
+    model = links.setdefault("model", _link(graph, "one", "work", "model"))
+    feeds = links["values_#_word"]
+    if change == "the step itself":
+        _step(graph, "work")["input_default"]["prompt"] = "Changed"
+    elif change == "a step it isn't from":
+        _step(graph, "two")["input_default"]["format"] = "Changed"
+    elif change == "the step it is from":
+        _step(graph, "one")["input_default"]["format"] = ANTHROPIC
+    elif change == "the step before that":
+        _step(graph, "first")["input_default"]["format"] = ANTHROPIC
+    elif change == "the first of them all":
+        _step(graph, "asked")["input_default"]["prompt"] = "Changed"
+    elif change == "the step it is from is another block":
+        _step(graph, "one")["block_id"] = StoreValueBlock().id
+    elif change == "another step feeds the one it is from":
+        feeds["source_id"] = _step(graph, "two")["id"]
+    elif change == "another output":
+        model["source_id"] = _step(graph, "two")["id"]
+    gone = {"no link": model, "nothing feeds the one it is from": feeds}.get(change)
+    graph["links"] = [link for link in links.values() if link is not gone]
 
     await _saves_as_otto(scene, graph)
 
@@ -381,7 +408,7 @@ async def _workflow(
     block_id: str,
     values: dict[str, Any],
     credentials: Credentials,
-    model_from: tuple[str, str] | None = None,
+    model_linked: bool = False,
 ) -> dict[str, Any]:
     """One with the connection in its step "work", as it is stored."""
     person = scene.person
@@ -393,14 +420,25 @@ async def _workflow(
         "description": "Works",
         "nodes": [
             _node("work", block_id, {**values, "credentials": meta}),
+            _node("first", text, {"values": {}, "format": OPENAI}),
             _node("one", text, {"values": {}, "format": OPENAI}),
             _node("two", text, {"values": {}, "format": ANTHROPIC}),
             _node("end", AgentOutputBlock().id, {"name": "Found"}),
         ],
         "links": [],
     }
-    if model_from:
-        graph["links"] = [_link(graph, model_from)]
+    graph["links"] = [
+        _link(graph, "first", "one", "values_#_word"),
+        _link(graph, "one", "first", "values_#_again"),
+    ]
+    if model_linked:
+        values = {"prompt": "Which one?", "model": OPENAI, "credentials": meta}
+        graph["nodes"].append(_node("asked", AITextGeneratorBlock().id, values))
+        graph["links"] += [
+            _link(graph, "one", "work", "model"),
+            _link(graph, "asked", "first", "values_#_asked")
+            | {"source_name": "response"},
+        ]
     made = await api.post(
         "/api/graphs",
         json={"graph": graph, "source": "builder"},
@@ -410,12 +448,12 @@ async def _workflow(
     return made.json()
 
 
-def _link(graph: dict[str, Any], source: tuple[str, str]) -> dict[str, Any]:
+def _link(graph: dict[str, Any], source: str, sink: str, name: str) -> dict[str, Any]:
     return {
-        "source_id": _step(graph, source[0])["id"],
-        "source_name": source[1],
-        "sink_id": _step(graph, "work")["id"],
-        "sink_name": "model",
+        "source_id": _step(graph, source)["id"],
+        "source_name": "output",
+        "sink_id": _step(graph, sink)["id"],
+        "sink_name": name,
     }
 
 
