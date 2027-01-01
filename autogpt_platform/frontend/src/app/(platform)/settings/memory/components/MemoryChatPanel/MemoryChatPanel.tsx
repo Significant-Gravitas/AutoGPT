@@ -2,6 +2,7 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { useChatExtras } from "@/app/(platform)/copilot/useChatExtras";
 import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
@@ -22,7 +23,10 @@ interface Props {
     typeof ChatMessagesContainer
   >["queuedMessages"];
   isTurnSettling: boolean;
-  onSend: (message: string) => Promise<void>;
+  onSend: React.ComponentProps<typeof ChatInput>["onSend"];
+  pendingSend?: React.ComponentProps<
+    typeof ChatMessagesContainer
+  >["pendingSend"];
   onBackendTurn: () => void;
   onStop: () => void;
   onRetry: () => void;
@@ -42,11 +46,13 @@ export function MemoryChatPanel({
   queuedMessages,
   isTurnSettling,
   onSend,
+  pendingSend,
   onBackendTurn,
   onStop,
   onRetry,
   onClose,
 }: Props) {
+  const { uploadOffReason } = useChatExtras(organizationId);
   if (!isOpen) return null;
 
   const isStreaming = status === "streaming" || status === "submitted";
@@ -108,6 +114,7 @@ export function MemoryChatPanel({
                     organizationId={organizationId}
                     teamId={null}
                     queuedMessages={queuedMessages}
+                    pendingSend={pendingSend}
                     isTurnSettling={isTurnSettling}
                   />
                 </div>
@@ -116,6 +123,8 @@ export function MemoryChatPanel({
                     inputId="memory-chat-input"
                     onSend={onSend}
                     disabled={false}
+                    isUploadingFiles={!!pendingSend}
+                    uploadOffReason={uploadOffReason}
                     isStreaming={isStreaming}
                     isTurnStarting={status === "submitted"}
                     onStop={onStop}

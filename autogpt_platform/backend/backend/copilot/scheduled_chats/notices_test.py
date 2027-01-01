@@ -25,6 +25,7 @@ _NOW = datetime(2026, 10, 11, 14, 9, tzinfo=timezone.utc)
 _MIDNIGHT = datetime(2026, 10, 12, tzinfo=timezone.utc)
 _MONDAY = datetime(2026, 10, 12, tzinfo=timezone.utc)
 
+_ENDED = TurnRefusal(reason="'s plan has ended", kind="plan_ended")
 _UNREAD = PlanOrganization(certain=False)
 
 
@@ -285,10 +286,14 @@ async def test_the_organization_is_the_one_whose_plan_is_missing(
         patch(f"{_NOTICES}.org_plan_db", return_value=members),
     ):
         assert await plan_organization(refusal, "org-1") == expected
+        # An ended plan is named once the chat has waited its days out.
+        members.query_org_name.side_effect = [name]
+        assert await plan_organization(_ENDED, "org-1") is None
+        assert await plan_organization(_ENDED, "org-1", run="waited_out") == expected
         # A used-up limit isn't about a plan, so nothing is read for it.
         assert await plan_organization(_usage("daily"), "org-1") is None
         assert await plan_organization(refusal, None) is None
-    assert members.query_org_name.await_count == (0 if personal else 1)
+    assert members.query_org_name.await_count == (0 if personal else 2)
 
 
 @pytest.mark.asyncio
@@ -315,6 +320,35 @@ async def test_a_read_that_drops_the_time_limits_cancel_is_still_the_last(
     assert await plan_organization(refusal, "org-1") == _UNREAD
     assert slow.dropped
     members.query_org_name.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("organization", "whose"),
+    [
+        (PlanOrganization(name="Acme"), "Acme's"),
+        (PlanOrganization(), "your organization's"),
+        (_UNREAD, "your organization's"),
+    ],
+)
+def test_a_chat_that_waited_out_the_renewal_is_told(organization, whose):
+    notice = skip_notice(
+        _ENDED, title="Briefing", now=_NOW, run="waited_out", organization=organization
+    )
+
+    assert notice is not None
+    assert notice.reason == "no_plan"
+    assert notice.headline == "Skipped: waited 90 days for the plan to be renewed"
+    assert notice.body == (
+        f"“Briefing” never ran. Ask for it again once {whose} plan is renewed."
+    )
+    assert [(a.label, a.href) for a in notice.actions] == [
+        ("Choose a plan", BILLING_PATH)
+    ]
+
+
+@pytest.mark.parametrize("run", ["recurring", "waits_for_reset", "dropped"])
+def test_nothing_else_is_told_about_an_ended_plan(run):
+    assert skip_notice(_ENDED, title="Briefing", now=_NOW, run=run) is None
 
 
 def test_a_single_chat_a_used_up_trial_stopped_says_what_to_do():

@@ -34,6 +34,7 @@ vi.mock("@/lib/auth/actions", async (importActual) => ({
 const ACME = "org-acme";
 const HOME = "org-me";
 const ACME_REFUSES = "Acme's plan was canceled. Its owner can start one.";
+const CHOOSE_YOUR_OWN = "Choose one for your personal account to continue.";
 const PICTURE = new File(["x"], "a.png", { type: "image/png" });
 
 const PUBLISHED = {
@@ -228,10 +229,8 @@ async function refuse(
     await screen.findByText(new RegExp(`^${title} an active plan`)),
   ).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[ACME]]);
-  expect(
-    screen.getByText(/^(Acme's plan|This organization needs)/),
-  ).toBeDefined();
-  expect(screen.queryByText("Choose one to continue.")).toBeNull();
+  expect(screen.getByText(/^Acme('s plan| needs)/)).toBeDefined();
+  expect(screen.queryByText(/^Choose one/)).toBeNull();
   expect(screen.queryByText("See plans")).toBeNull();
 }
 
@@ -256,7 +255,7 @@ it("offers a plan for one's own place, with a company open by then", async () =>
   );
   fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
-  expect(await screen.findByText("Choose one to continue.")).toBeDefined();
+  expect(await screen.findByText(CHOOSE_YOUR_OWN)).toBeDefined();
   expect(screen.getByText("See plans")).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[null]]);
   expect(screen.queryByText(ACME_REFUSES)).toBeNull();
@@ -293,7 +292,7 @@ it("saves a secret of a chat in one's own place there, with a company open", asy
   );
   fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
-  expect(await screen.findByText("Choose one to continue.")).toBeDefined();
+  expect(await screen.findByText(CHOOSE_YOUR_OWN)).toBeDefined();
   expect(screen.getByText("See plans")).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[null]]);
 });

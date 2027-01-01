@@ -19,6 +19,7 @@ import {
   getGetV2ListMySubmissionsResponseMock,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
@@ -35,6 +36,7 @@ import {
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
@@ -88,6 +90,7 @@ interface ServeOptions {
   submittedVersion?: number;
   organizationID?: string | null;
   runOrganizationID?: string | null;
+  canUpdate?: boolean | null;
 }
 
 function serveMarketplaceCopy({
@@ -97,6 +100,7 @@ function serveMarketplaceCopy({
   submittedVersion,
   organizationID = null,
   runOrganizationID = organizationID,
+  canUpdate = null,
 }: ServeOptions) {
   const updateRequests = vi.fn();
   const isCreator = submittedVersion !== undefined;
@@ -106,6 +110,7 @@ function serveMarketplaceCopy({
     graph_version: libraryVersion,
     name: "Morning digest",
     can_access_graph: isCreator,
+    can_update: canUpdate,
     organization_id: organizationID,
     team_id: null,
     marketplace_listing: {
@@ -261,8 +266,8 @@ test.each(STOPPED)(
       name: "Publish changes",
     });
     await waitFor(() => expect(publish).toHaveProperty("disabled", true));
-    const frame = screen.getByTestId("read-only-reason");
-    expect(frame.contains(publish)).toBe(true);
+    const frame = publish.parentElement!;
+    expect(frame.dataset.testid).toBe("read-only-reason");
     act(() => frame.focus());
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
   },
@@ -293,6 +298,51 @@ test.each(STOPPED)(
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
   },
 );
+
+const PLAN_LINE = /^Acme('s plan| has no plan)/;
+
+test.each(STOPPED)(
+  "a workflow never run says why it can't be set up while the plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({ listedVersions: ["1"], organizationID: ACME.id });
+    renderPage();
+
+    expect(await screen.findAllByText(PLAN_LINE)).toHaveLength(1);
+    const setup = screen.getByRole("button", { name: "Setup your task" });
+    expect(setup).toHaveProperty("disabled", true);
+    act(() => setup.parentElement!.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
+
+test.each([
+  ["with nothing selected", "Scheduled"],
+  ["and a task selected", null],
+])("the page %s has the plan's line once", async (_, emptyTab) => {
+  workInAcme(planStatus({ state: "none" }));
+  servePlan("ended");
+  serveMarketplaceCopy({
+    listedVersions: ["1"],
+    withRun: true,
+    organizationID: ACME.id,
+  });
+  renderPage();
+
+  expect(
+    await screen.findByRole("button", { name: "Rerun task" }),
+  ).toBeDefined();
+  if (emptyTab) {
+    await userEvent.click(
+      screen.getByRole("tab", { name: new RegExp(emptyTab) }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Rerun task" })).toBeNull(),
+    );
+  }
+  await waitFor(() => expect(screen.getAllByText(PLAN_LINE)).toHaveLength(1));
+});
 
 test("a task's line goes by the workflow's organization, as its buttons do", async () => {
   workInAcme(planStatus({ state: "none" }));
@@ -330,4 +380,56 @@ test("a workflow with runs offers the newer Marketplace version too", async () =
   await waitFor(() =>
     expect(updateRequests).toHaveBeenCalledWith({ graph_version: 2 }),
   );
+});
+
+test.each([
+  [true, true],
+  [false, false],
+])(
+  "offers the update of one a team keeps to whoever may: %s",
+  async (canUpdate, isOffered) => {
+    serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(queryClient);
+    await screen.findByText("Ready to get started?");
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          getGetV2GetSpecificAgentQueryKey("creator", "morning-digest", {}),
+        )?.status,
+      ).toBe("success"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Update available") !== null).toBe(isOffered),
+    );
+  },
+);
+
+const MAY_NOT =
+  "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
+
+test.each([
+  ["they may not", 403, MAY_NOT, MAY_NOT],
+  [
+    "a fault of the server's",
+    500,
+    "Internal Server Error",
+    "Failed to update workflow to latest version",
+  ],
+])("says why an update failed: %s", async (_what, status, detail, says) => {
+  serveMarketplaceCopy({ listedVersions: ["1", "2"] });
+  server.use(
+    http.patch("*/api/library/agents/library-agent", () =>
+      HttpResponse.json({ detail }, { status }),
+    ),
+  );
+  renderPage();
+  render(<Toaster />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Update workflow" }),
+  );
+  expect(await screen.findByText(says)).toBeDefined();
 });
