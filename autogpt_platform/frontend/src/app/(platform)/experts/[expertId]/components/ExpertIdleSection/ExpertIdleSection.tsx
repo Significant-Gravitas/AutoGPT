@@ -1,5 +1,6 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
@@ -11,6 +12,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Textarea } from "@/components/atoms/Textarea/Textarea";
 import { TimeInput } from "@/components/atoms/TimeInput/TimeInput";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import Link from "next/link";
 import { NO_WORKFLOW, workflowOptions } from "./helpers";
 import {
@@ -63,6 +65,7 @@ export function ExpertIdleSection({ expert }: Props) {
     resumeInstruction,
     removeInstruction,
   } = useExpertIdleSection({ expert });
+  const { offReason } = useOrgWork();
 
   return (
     <section
@@ -291,15 +294,28 @@ export function ExpertIdleSection({ expert }: Props) {
         <div className="flex flex-wrap justify-end gap-2">
           {saved ? (
             <>
-              <Button
-                type="button"
-                size="small"
-                variant="secondary"
-                disabled={isPending}
-                onClick={saved.paused ? resumeInstruction : pauseInstruction}
-              >
-                {saved.paused ? "Resume" : "Pause"}
-              </Button>
+              {saved.paused ? (
+                <WorkButton
+                  type="button"
+                  size="small"
+                  variant="secondary"
+                  disabled={isPending}
+                  offReason={offReason}
+                  onClick={resumeInstruction}
+                >
+                  Resume
+                </WorkButton>
+              ) : (
+                <Button
+                  type="button"
+                  size="small"
+                  variant="secondary"
+                  disabled={isPending}
+                  onClick={pauseInstruction}
+                >
+                  Pause
+                </Button>
+              )}
               <Button
                 type="button"
                 size="small"
@@ -311,15 +327,16 @@ export function ExpertIdleSection({ expert }: Props) {
               </Button>
             </>
           ) : null}
-          <Button
+          <WorkButton
             type="submit"
             size="small"
             variant="primary"
             disabled={!canSave || isPending}
+            offReason={offReason}
             loading={isSaving}
           >
             Save
-          </Button>
+          </WorkButton>
         </div>
       </form>
     </section>
