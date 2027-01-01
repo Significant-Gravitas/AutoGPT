@@ -104,7 +104,7 @@ export function useHireFlow(expert: Expert | null) {
       }
       finish();
     } catch (error) {
-      if (toastIfPlanRequired(error, HIRING_NEEDS_A_PLAN)) return;
+      if (toastIfPlanRequired(error, HIRING_NEEDS_A_PLAN, activeOrgID)) return;
       toast({
         title: `Couldn't hire ${expert.name}`,
         description: readActiveLimit(error)

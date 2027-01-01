@@ -42,7 +42,14 @@ export function useExpertTeamCard(expert: Expert) {
       },
       onError: (error) => {
         // It hires again.
-        if (toastIfPlanRequired(error, HIRING_NEEDS_A_PLAN)) return;
+        if (
+          toastIfPlanRequired(
+            error,
+            HIRING_NEEDS_A_PLAN,
+            expert.organization_id,
+          )
+        )
+          return;
         toast({ title: "Could not retry setup", variant: "destructive" });
       },
     },

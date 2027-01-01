@@ -36,6 +36,7 @@ import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   configure,
   render,
   screen,
@@ -358,7 +359,7 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
 
   describe("when it stops while the page is open", () => {
     const REASON =
-      "This organization's plan has ended, so you can't use this feature until it's renewed. Ask Nicholas to renew it.";
+      "This organization's plan has ended, so you can't use this feature until it's renewed. Ask Mei to renew it.";
     const refuse = () => HttpResponse.json({ detail: REASON }, { status: 402 });
 
     it.each([
@@ -386,6 +387,54 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
       expect(screen.getByText(REASON)).toBeDefined();
       expect(screen.queryByText(/try again/i)).toBeNull();
     });
+
+    it.each([
+      ["for oneself", "general", "Hire"],
+      ["for a team", "platform", "Hire for Platform"],
+    ])(
+      "says it of the organization a hire %s was for, also in one's own place",
+      async (_who, team, name) => {
+        setLastUsedTeam("org-acme", team);
+        servePlan("active");
+        let answer = () => {};
+        const held = new Promise<void>((resolve) => (answer = resolve));
+        const refuseLate = async () => {
+          await held;
+          return refuse();
+        };
+        server.use(
+          http.post("*/api/experts", refuseLate),
+          http.post(
+            "*/api/orgs/org-acme/workspaces/:id/experts/hire",
+            refuseLate,
+          ),
+        );
+        render(
+          <>
+            <ExpertPage />
+            <Toaster />
+          </>,
+        );
+        try {
+          await userEvent.click(await screen.findByRole("button", { name }));
+          act(() =>
+            useOrgTeamStore.setState(({ orgs }) => ({
+              activeOrgID: "org-lee",
+              personalOrgID: "org-lee",
+              orgs: [
+                ...orgs,
+                { ...orgs[0], id: "org-lee", name: "Lee", isPersonal: true },
+              ],
+            })),
+          );
+        } finally {
+          answer();
+        }
+
+        expect(await screen.findByText(REASON)).toBeDefined();
+        expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+      },
+    );
   });
 
   it("has nobody install a workflow or a skill on an expert they have", async () => {
@@ -411,6 +460,18 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
     await waitFor(() =>
       expect(whatIsOff()).toEqual(["Install for an expert", "Connect"]),
     );
+    await waitFor(() => expect(theLine()).toHaveLength(1));
+  });
+
+  it("says it for an installed skill of which only the connecting is off", async () => {
+    server.use(
+      getListCopilotSkillsMockHandler200([
+        { name: SKILL.slug, description: "" } as never,
+      ]),
+    );
+    servePlan("ended");
+    PAGES.skill();
+    await waitFor(() => expect(whatIsOff()).toEqual(["Connect"]));
     await waitFor(() => expect(theLine()).toHaveLength(1));
   });
 

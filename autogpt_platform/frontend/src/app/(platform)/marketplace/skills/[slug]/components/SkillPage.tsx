@@ -130,9 +130,11 @@ export function SkillPage({ slug }: Props) {
             onAddToExpert={addToExpert}
           />
         </div>
-        {/* Not where nothing is off: it is installed, and there is no expert
-            to install it for. */}
-        {isLoggedIn && isReady && (!isAdded || experts.length > 0) ? (
+        {/* Not where nothing is off: it is installed, there is no expert to
+            install it for, and nothing to connect. */}
+        {isLoggedIn &&
+        isReady &&
+        (!isAdded || experts.length > 0 || pendingConnections.length > 0) ? (
           <PlanLine className="mt-4" />
         ) : null}
 
