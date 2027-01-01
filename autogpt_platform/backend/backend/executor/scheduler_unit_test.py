@@ -179,10 +179,14 @@ def stored_chat(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 @pytest.fixture(autouse=True)
 def post_notice(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """The note a skipped run posts into its chat. Patched for every test so
-    none reaches the DatabaseManager, whose client retries for minutes."""
+    """The note a skipped run posts into its chat, and the organization it names.
+    Patched for every test so none reaches the DatabaseManager, whose client
+    retries for minutes."""
     post = AsyncMock(return_value=True)
     monkeypatch.setattr(f"{_SCHEDULER_PATH}.post_notice", post)
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.plan_organization", AsyncMock(return_value=None)
+    )
     return post
 
 

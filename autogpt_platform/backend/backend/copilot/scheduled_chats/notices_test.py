@@ -17,6 +17,7 @@ from backend.copilot.scheduled_chats.notices import (
 )
 from backend.copilot.turn_queue import TurnRefusal
 from backend.data.org_plan import OrgPlanSnapshot
+from backend.util.testing import DroppedCancel
 
 _NOTICES = "backend.copilot.scheduled_chats.notices"
 _ENTITLEMENT = "backend.data.entitlement"
@@ -286,6 +287,22 @@ async def test_an_organization_that_cant_be_read_keeps_the_owners_words():
     ):
         refusal = TurnRefusal(reason="paywalled", kind="no_plan")
         assert await plan_organization(refusal, "org-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_drops_the_time_limits_cancel_is_still_the_last(
+    monkeypatch,
+):
+    slow = DroppedCancel()
+    members = MagicMock(query_org_name=AsyncMock(return_value="Acme"))
+    monkeypatch.setattr(f"{_NOTICES}._ORGANIZATION_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(f"{_NOTICES}.team_org_snapshot", slow.call)
+    monkeypatch.setattr(f"{_NOTICES}.org_plan_db", lambda: members)
+
+    refusal = TurnRefusal(reason="paywalled", kind="no_plan")
+    assert await plan_organization(refusal, "org-1") is None
+    assert slow.dropped
+    members.query_org_name.assert_not_awaited()
 
 
 def test_a_lost_chatgpt_connection_points_at_settings():

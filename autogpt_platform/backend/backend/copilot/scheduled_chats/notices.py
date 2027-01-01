@@ -24,6 +24,7 @@ from backend.copilot.scheduled_chats.cadence import runs_more_than_weekly
 from backend.copilot.turn_queue import TurnRefusal
 from backend.data.db_accessors import chat_db, org_plan_db
 from backend.data.entitlement import team_org_snapshot
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
@@ -277,6 +278,7 @@ async def plan_organization(
     try:
         async with timeout(_ORGANIZATION_TIMEOUT_SECONDS):
             team = await team_org_snapshot(organization_id)
+            raise_a_dropped_cancel()
             if team is not None:
                 organization = PlanOrganization()
                 organization.name = await org_plan_db().query_org_name(team.org_id)
