@@ -187,7 +187,6 @@ describe("extractSendMessageText", () => {
       extractSendMessageText({
         parts: [
           buildWorkspaceFolderPart({
-            kind: "folder",
             folderId: "folder-1",
             name: "Invoices",
             fileCount: 3,
