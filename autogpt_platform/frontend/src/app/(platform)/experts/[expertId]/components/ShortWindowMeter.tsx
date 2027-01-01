@@ -3,7 +3,6 @@
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
-import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { creditsToUsdLabel } from "@/lib/credits";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";

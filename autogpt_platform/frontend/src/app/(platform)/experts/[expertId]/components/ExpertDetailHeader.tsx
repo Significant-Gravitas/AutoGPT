@@ -3,7 +3,6 @@
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
-import { Button } from "@/components/atoms/Button/Button";
 import { getCategoryHex } from "@/components/molecules/ExpertAvatar/colors";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
 import { CategoryTag } from "@/app/(platform)/marketplace/components/CategoryChip/CategoryTag";

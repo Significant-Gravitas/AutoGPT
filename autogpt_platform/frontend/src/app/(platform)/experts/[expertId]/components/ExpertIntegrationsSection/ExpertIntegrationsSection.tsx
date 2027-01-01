@@ -2,7 +2,6 @@
 
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
-import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Text } from "@/components/atoms/Text/Text";
