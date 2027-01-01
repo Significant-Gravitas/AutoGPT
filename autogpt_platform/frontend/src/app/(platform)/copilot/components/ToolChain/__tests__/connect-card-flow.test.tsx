@@ -61,8 +61,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 
 // The popup is the consent screen; nothing else about the flow is faked.
 // It resolves with the code the real callback handler would receive.
-vi.mock("@/lib/oauth-popup", () => ({
-  OAUTH_ERROR_POPUP_BLOCKED: "popup blocked",
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: () => null,
   openOAuthPopup: () => ({
     promise: Promise.resolve({ code: "oauth-code", state: "state-token" }),
@@ -746,7 +746,7 @@ describe("copilot Connect card, API-key provider", () => {
     await user.click(await screen.findByText("API Key"));
     await user.type(await screen.findByLabelText("Name"), "My key");
     await user.type(
-      await screen.findByPlaceholderText("sk-..."),
+      await screen.findByPlaceholderText("Paste your API key"),
       "sk-test-value",
     );
     await user.click(await screen.findByRole("button", { name: "Continue" }));

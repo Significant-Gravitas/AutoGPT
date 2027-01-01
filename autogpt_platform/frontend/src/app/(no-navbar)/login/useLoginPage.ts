@@ -10,6 +10,7 @@ import {
   getEmailVerificationNotice,
 } from "@/lib/auth/email-verification";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useSessionChecked } from "@/lib/auth/hooks/useSessionChecked";
 import {
   getSocialSignInError,
   isWaitlistSignInError,
@@ -34,6 +35,7 @@ export function useLoginPage() {
   useCaptureMarketingPrompt();
 
   const { user, isUserLoading, isLoggedIn } = useAuth();
+  const isSessionChecked = useSessionChecked(isUserLoading);
   const hasSessionCookie = useHasSessionCookie();
   const [feedback, setFeedback] = useState<string | null>(null);
   const router = useRouter();
@@ -227,7 +229,7 @@ export function useLoginPage() {
     isCloudEnv,
     // Without a session cookie the visitor is signed out, so the form shows at
     // once; with one, it waits for the session check.
-    isCheckingSession: hasSessionCookie && isUserLoading,
+    isCheckingSession: hasSessionCookie && !isSessionChecked,
     isHydrated,
     showNotAllowedModal,
     handleSubmit: form.handleSubmit(handleLogin),

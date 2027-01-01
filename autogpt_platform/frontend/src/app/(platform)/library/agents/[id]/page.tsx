@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: null };
 export default function AgentLibraryPage() {
   return (
     <>
-      <AgentTabTitle />
+      <AgentTabTitle isAnnounced />
       <NewAgentLibraryView />
     </>
   );

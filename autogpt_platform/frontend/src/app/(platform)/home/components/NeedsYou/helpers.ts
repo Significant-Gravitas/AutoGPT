@@ -6,6 +6,7 @@ import {
   isHeldRead,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import type { StoppedOrg } from "@/services/org-team/useOrgsWork";
 import type { AttentionListRow } from "./useHeldReview";
 
 // A passage this short is shown whole on the row, so it can be released from there.
@@ -71,4 +72,39 @@ export function reviewTally(rows: AttentionListRow[]) {
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return [...counts].map(([label, n]) => `${n} ${label}`).join(" · ");
+}
+
+// The organization whose plan an item waits for once it has stopped. What its
+// button opens can be read, but nothing moves on from there: the server refuses
+// the answer in the chat, the connection or schedule for an expert's setup and
+// Resume, and workflows don't run on added credits. An item that names no
+// organization is of the one that is open: the list holds no other's.
+export function planOwnerOf(
+  { review, team_expert }: HomeAttentionItem,
+  openOrgID: string | null,
+) {
+  if (team_expert) return team_expert.organization_id;
+  return review ? (review.organization_id ?? null) : openOrgID;
+}
+
+// What can be settled first, then what waits for a plan, by organization, each
+// in the order it came. An answer already given waits for nothing.
+export function splitByPlan(
+  rows: AttentionListRow[],
+  stoppedOrgs: StoppedOrg[],
+  openOrgID: string | null,
+) {
+  function waitsFor({ item, receipt }: AttentionListRow) {
+    const owner = receipt ? null : planOwnerOf(item, openOrgID);
+    return stoppedOrgs.find((org) => org.organizationID === owner);
+  }
+  return {
+    working: rows.filter((row) => !waitsFor(row)),
+    waiting: stoppedOrgs
+      .map((org) => ({
+        ...org,
+        rows: rows.filter((row) => waitsFor(row) === org),
+      }))
+      .filter((org) => org.rows.length > 0),
+  };
 }

@@ -59,7 +59,7 @@ vi.mock("next/navigation", async (importOriginal) => {
   return {
     ...actual,
     useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
-    usePathname: () => "/team",
+    usePathname: () => "/experts",
     useSearchParams: () => new URLSearchParams(),
   };
 });

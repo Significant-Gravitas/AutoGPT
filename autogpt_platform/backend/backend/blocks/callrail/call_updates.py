@@ -38,6 +38,7 @@ class CallRailUpdateCallBlock(Block):
         note: str = SchemaField(
             default="",
             description="Added below the call's note, unless it is already in it",
+            advanced=False,
         )
         replace_note: bool = SchemaField(
             default=False,
@@ -48,6 +49,7 @@ class CallRailUpdateCallBlock(Block):
             default_factory=list,
             description="Tags to add. A name CallRail doesn't know yet becomes a new "
             "tag in that company",
+            advanced=False,
         )
         replace_tags: bool = SchemaField(
             default=False,
@@ -60,6 +62,7 @@ class CallRailUpdateCallBlock(Block):
                 description="How to score the call; not_scored clears the score. "
                 "A caller already marked as a good lead on another call shows "
                 "previously_marked_good_lead on this one",
+                advanced=False,
             )
         )
         value: float | None = SchemaField(
@@ -67,6 +70,7 @@ class CallRailUpdateCallBlock(Block):
             ge=0,
             le=1_000_000_000,
             description="What the call is worth, e.g. 250. Empty leaves it unchanged",
+            advanced=False,
         )
 
         @model_validator(mode="after")

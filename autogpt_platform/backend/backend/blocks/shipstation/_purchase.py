@@ -6,7 +6,7 @@ https://docs.shipstation.com/create-labels#create-label-from-a-rate
 from ._api import ShipStationAPI
 from ._labels import LabelsPage
 from ._rates import RateRecord, RatesReply, quotes
-from .shipments import ShipmentRecord
+from ._shipments import ShipmentRecord
 
 
 async def shipment_of(api: ShipStationAPI, shipment_id: str) -> ShipmentRecord:
@@ -16,6 +16,7 @@ async def shipment_of(api: ShipStationAPI, shipment_id: str) -> ShipmentRecord:
 async def refuse_a_second_label(api: ShipStationAPI, shipment_id: str) -> None:
     """ShipStation has no idempotency keys, so a shipment's own labels are what
     keeps a repeated run from buying twice. A voided label can be replaced."""
+    # Read after the claim: a run that held it before may have changed the status.
     shipment = await shipment_of(api, shipment_id)
     if shipment.shipment_status in ("cancelled", "processing"):
         raise ValueError(

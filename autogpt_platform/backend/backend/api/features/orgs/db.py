@@ -48,7 +48,7 @@ from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundE
 
 from . import general_team, team_use
 from .computers import OrgComputers, members_computers, with_members_computers
-from .customer_setup_creation import fill_new_org
+from .customer_setup_creation import TeamPlanConflictError, fill_new_org
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import (
     OrgAliasResponse,
@@ -545,12 +545,14 @@ async def create_org(
     *,
     needs_grant: bool = False,
     for_team_plan: bool = False,
+    team_plan_version: str | None = None,
 ) -> OrgResponse:
     """Create a team organization and make the user the owner. With
     *needs_grant*, only an admin's grant lets them, and it still has to. With
-    *for_team_plan*, only together with the plan an admin set up for them. A
-    *description*, an empty one too, is kept rather than the text AutoGPT's staff
-    wrote with that plan.
+    *for_team_plan*, only together with the plan an admin set up for them, and with
+    *team_plan_version* only if that has the terms they were shown. A *description*,
+    an empty one too, is kept rather than the text AutoGPT's staff wrote with that
+    plan.
 
     The organizations journey makes its team organizations with the same rows
     (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
@@ -559,7 +561,8 @@ async def create_org(
     Raises:
         ValueError: If the slug is already taken by another org or alias.
         NotAuthorizedError: The grant was taken back since it was asked for.
-        ConflictError: The plan can't start with this organization any more.
+        TeamPlanConflictError: The plan can't start with this organization any more,
+            or has other terms.
     """
     existing_org = await prisma.organization.find_unique(where={"slug": slug})
     if existing_org:
@@ -583,10 +586,14 @@ async def create_org(
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
         has_team_plan = await fill_new_org(
-            tx, org.id, user_id, keeps_its_text=description is not None
+            tx,
+            org.id,
+            user_id,
+            keeps_its_text=description is not None,
+            shown_version=team_plan_version,
         )
         if for_team_plan and not has_team_plan:
-            raise ConflictError(TEAM_PLAN_NOT_READY)
+            raise TeamPlanConflictError(TEAM_PLAN_NOT_READY, "team_plan_not_ready")
         if has_team_plan:
             # With the text that came with the plan, if any.
             org = await tx.organization.find_unique_or_raise(where={"id": org.id})
@@ -953,13 +960,15 @@ async def _active_member_ids(client: Prisma, org_id: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-async def list_org_members(org_id: str) -> list[OrgMemberResponse]:
-    """List all active members of an organization."""
+async def list_org_members(
+    org_id: str, viewer_id: str | None
+) -> list[OrgMemberResponse]:
+    """List all active members of an organization, as *viewer_id* reads them."""
     members = await prisma.orgmember.find_many(
         where={"orgId": org_id, "status": "ACTIVE"},
         include={"User": True},
     )
-    return [OrgMemberResponse.from_db(m) for m in members]
+    return [OrgMemberResponse.from_db(m, viewer_id) for m in members]
 
 
 async def lock_org_membership(client: Prisma, org_id: str, user_id: str) -> None:
@@ -1056,7 +1065,12 @@ async def add_org_member(
                 }
             )
 
-    return OrgMemberResponse.from_db(member)
+    # Whoever adds them reads the answer, if anybody: no route returns it.
+    return OrgMemberResponse.from_db(member, invited_by)
+
+
+class TooManyOrganizationsError(ValueError):
+    """One more membership would pass `MAX_ORGS_PER_USER`."""
 
 
 async def check_membership_count(
@@ -1077,7 +1091,7 @@ async def check_membership_count(
         # Re-joining the same org stays the unique violation callers expect.
         where["orgId"] = {"not": joining_org_id}
     if await tx.orgmember.count(where=where) >= MAX_ORGS_PER_USER:
-        raise ValueError(
+        raise TooManyOrganizationsError(
             f"An account belongs to at most {MAX_ORGS_PER_USER} organizations"
         )
 
@@ -1131,7 +1145,7 @@ async def update_org_member(
             # Every live default team holds the new role too.
             await general_team.mirror_org_roles(tx, org_id, [user_id])
 
-    members = await list_org_members(org_id)
+    members = await list_org_members(org_id, requesting_user_id)
     match = next((m for m in members if m.user_id == user_id), None)
     if match is None:
         raise NotFoundError(f"Member {user_id} not found in org {org_id} after update")

@@ -22,13 +22,13 @@ import { FirstRunTour } from "../components/FirstRunTour/FirstRunTour";
 import { useFirstRunTourStore } from "../components/FirstRunTour/store";
 import { GlobalSearchOverlay } from "../components/GlobalSearchModal/GlobalSearchOverlay";
 import { NpsPrompt } from "../components/NpsPrompt/NpsPrompt";
-import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { PaywallGate } from "../PaywallGate/PaywallGate";
 import { ArtifactsPanelNavCollapse } from "./components/ArtifactsPanelNavCollapse/ArtifactsPanelNavCollapse";
 import { BuilderSidebarAutoClose } from "./components/BuilderSidebarAutoClose/BuilderSidebarAutoClose";
 import { InsetHeaderActions } from "./components/InsetHeaderActions/InsetHeaderActions";
 import { InsetHeaderSidebarTrigger } from "./components/InsetHeaderSidebarTrigger/InsetHeaderSidebarTrigger";
 import { InsetHeaderTitle } from "./components/InsetHeaderTitle/InsetHeaderTitle";
+import { PlaceChip } from "./components/PlaceChip/PlaceChip";
 import { usePlatformChrome } from "./usePlatformChrome";
 
 interface Props {
@@ -72,7 +72,6 @@ function PlatformShell({
     overlayInsetHeader,
     hasInsetHeaderTitle,
     isBuilderRoute,
-    showOrgPlanBanner,
   } = usePlatformChrome();
   // Not mounted under the walkthrough: on a phone it lands inside the
   // walkthrough's window, over what it points at. It mounts, with its own
@@ -141,19 +140,11 @@ function PlatformShell({
             <div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-6 md:px-8">
               <InsetHeaderSidebarTrigger />
               <InsetHeaderTitle />
+              <PlaceChip />
               <InsetHeaderActions />
             </div>
           </header>
           <AdminImpersonationBanner />
-          {showOrgPlanBanner ? (
-            <OrgPlanBanner
-              className={cn(
-                "mx-auto w-full max-w-7xl px-6 pb-4 md:px-8",
-                // Titleless pages collapse the header on desktop.
-                !hasInsetHeaderTitle && "md:pt-4",
-              )}
-            />
-          ) : null}
           <GlobalSearchOverlay />
           <AppSidebarToggleProvider>
             <section className="flex-1">{content}</section>

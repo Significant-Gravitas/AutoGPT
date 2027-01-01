@@ -19,6 +19,8 @@ vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
 vi.mock("@/lib/react-query/invalidateConnections", () => ({
   invalidateConnectionQueries: vi.fn(),
 }));
+// Taking a message away holds a timer for a frame, and the timers are counted.
+vi.mock("sonner", () => ({ toast: { dismiss: vi.fn() } }));
 vi.mock("@/components/molecules/Toast/use-toast", () => ({ toast: vi.fn() }));
 vi.mock("@/components/contextual/PaywallToast/helpers", () => ({
   toastIfConnectPlanRequired: () => false,
@@ -102,7 +104,9 @@ describe("useOAuthConnect with the real popup lifecycle", () => {
     expect(postV1ExchangeOauthCodeForTokens).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ description: "Sign-in window was closed" }),
+      expect.objectContaining({
+        title: "The ChatGPT sign-in wasn't finished",
+      }),
     );
     let second: Promise<void>;
     await act(async () => {

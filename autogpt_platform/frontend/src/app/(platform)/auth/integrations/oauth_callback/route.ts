@@ -1,6 +1,7 @@
 import { OAuthPopupResultMessage } from "./types";
 import { NextResponse } from "next/server";
 import { microsoftCallbackMessage } from "@/lib/microsoft-setup";
+import { callbackFailureOf } from "@/lib/oauth-callback";
 import { isNativeState, redirectToNativeApp } from "../native-return";
 
 /**
@@ -78,12 +79,15 @@ export async function GET(request: Request) {
           // state-keyed listeners route the failure to the right flow
           // instead of timing out silently.
           ...(state ? { state } : {}),
-          message:
-            providerError && /AADSTS\d+/.test(providerDescription)
-              ? microsoftCallbackMessage(providerError, providerDescription)
-              : providerError
-                ? "Sign-in was not completed. Return to the connection page to retry or open setup help."
-                : "OAuth callback is missing its code or state",
+          reason: callbackFailureOf(providerError),
+          ...(providerError && /AADSTS\d+/.test(providerDescription)
+            ? {
+                message: microsoftCallbackMessage(
+                  providerError,
+                  providerDescription,
+                ),
+              }
+            : {}),
         };
 
   // Emit via three channels so the result reaches the originating page

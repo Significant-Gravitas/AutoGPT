@@ -10,6 +10,7 @@ marks are taken out.
 import re
 
 _NAME_MAX_CHARS = 64
+_PATH_MAX_CHARS = 120
 # Unicode's Quotation_Mark, as Unicode lists it, less the straight and the
 # typographic apostrophe.
 _QUOTATION_MARKS = (
@@ -54,9 +55,27 @@ _APOSTROPHE_RUN = re.compile("['\u2019\u2032\u2035\u02b9\u02bc\u00b4]{2,}")
 def one_line(name: str) -> str:
     """*name* as one line that cannot close a quote, a code span or a tag. An
     apostrophe stays, as in "Nick's MacBook Pro"; a run of them is one."""
+    return _cleaned(name)[:_NAME_MAX_CHARS].rstrip()
+
+
+def path_on_one_line(path: str) -> str:
+    """The same for a path."""
+    return end_of_path(_cleaned(path), _PATH_MAX_CHARS)
+
+
+def end_of_path(path: str, most: int) -> str:
+    """A long one keeps its end: that says which folder or file it is."""
+    if len(path) <= most:
+        return path
+    end = path[-most:]
+    part = re.search(r"[/\\]", end)
+    return f"…{end[part.start() :] if part else end}"
+
+
+def _cleaned(name: str) -> str:
     cleaned = "".join(
         " " if not ch.isprintable() or ch in "`<>" or ch in _ENDS_A_QUOTE else ch
         for ch in name
     )
     cleaned = _APOSTROPHE_RUN.sub(lambda run: run.group()[0], cleaned)
-    return " ".join(cleaned.split())[:_NAME_MAX_CHARS].rstrip()
+    return " ".join(cleaned.split())

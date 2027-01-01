@@ -66,7 +66,7 @@ def oauth_mocks():
             "registration_endpoint": "https://auth.example.com/register",
             "token_endpoint_auth_methods_supported": ["none"],
         }
-        mcp_client.return_value.discover_auth = AsyncMock(return_value=None)
+        mcp_client.return_value.discover_auth = AsyncMock(return_value=(None, False))
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
             return_value=(metadata, "https://auth.example.com")
         )
@@ -274,7 +274,9 @@ async def test_discovered_required_scopes_are_included(
     if scope_source == "resource":
         resource["scopes_supported"] = required_scopes
     with patch("backend.api.features.mcp.routes.MCPClient") as mcp_client:
-        mcp_client.return_value.discover_auth = AsyncMock(return_value=resource)
+        mcp_client.return_value.discover_auth = AsyncMock(
+            return_value=(resource, False)
+        )
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
             return_value=(metadata, "https://auth.example.com")
         )
@@ -463,7 +465,9 @@ async def test_catalog_entry_can_request_every_advertised_scope(
         "scopes_supported": CLOUDFLARE_IDENTITY_SCOPES,
     }
     with patch("backend.api.features.mcp.routes.MCPClient") as mcp_client:
-        mcp_client.return_value.discover_auth = AsyncMock(return_value=resource)
+        mcp_client.return_value.discover_auth = AsyncMock(
+            return_value=(resource, False)
+        )
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
             return_value=(metadata, "https://auth.example.com")
         )

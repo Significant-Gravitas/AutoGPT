@@ -353,6 +353,7 @@ class NotificationManager(AppService):
         link: str | None = None,
         body_format: BodyFormat = BodyFormat.MARKDOWN,
         images: list[InlineImage] | None = None,
+        sender_name: str | None = None,
     ) -> None:
         """Email a message one of the user's own runs composed to that user's
         own address. Not gated by ENABLE_USER_NOTIFICATIONS: like the auth mail
@@ -360,7 +361,9 @@ class NotificationManager(AppService):
         await owner_email.send_owner_email(
             self.email_sender,
             user_id,
-            owner_email.parse_owner_email(subject, body, link, body_format, images),
+            owner_email.parse_owner_email(
+                subject, body, link, body_format, images, sender_name=sender_name
+            ),
         )
 
     # ── consumers ───────────────────────────────────────────────────────

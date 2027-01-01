@@ -365,6 +365,14 @@ async def test_a_job_that_is_under_way_or_over_is_left_alone(status: str | None)
     assert fake.changes() == []
 
 
+async def test_a_job_status_in_an_error_is_one_short_line():
+    with fake_housecall_pro() as fake:
+        fake.on(JOB, job(work_status="on\nhold " + "x" * 500))
+        with pytest.raises(BlockExecutionError, match="This job is on hold") as error:
+            await run(RESCHEDULE, job_id="job_1", start="2026-03-24T09:00")
+    assert len(str(error.value)) < 400
+
+
 @pytest.mark.parametrize(
     "visits, problem",
     [

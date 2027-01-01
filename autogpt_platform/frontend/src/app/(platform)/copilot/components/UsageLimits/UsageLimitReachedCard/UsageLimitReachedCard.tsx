@@ -49,7 +49,9 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               ? "Usage temporarily unavailable"
               : copy.eyebrow}
         </Text>
-        {!state.isError && (
+        {/* Without billing (most self-hosted installs) /settings/billing is a
+            404, so there is nothing for this link to open. */}
+        {!state.isError && state.isBillingEnabled && (
           <BillingLink
             organizationId={state.organizationId}
             size="inline-xs"
@@ -81,6 +83,11 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               ? resetSentence
               : copy.description}
       </Text>
+      {!state.isError && state.isBillingOff && !copy.teamNote && (
+        <Text tone="muted" variant="small" leading="5" className="mt-1">
+          Ask whoever runs this server if you need a higher limit.
+        </Text>
+      )}
       {state.wait && (
         <UsageMeters
           className="mt-4"

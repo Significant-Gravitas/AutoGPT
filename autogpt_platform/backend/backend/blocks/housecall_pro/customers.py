@@ -1,6 +1,7 @@
 """Find and add Housecall Pro customers and their service addresses."""
 
 import re
+from asyncio import timeout
 
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -14,6 +15,7 @@ from backend.sdk import (
     BlockSchemaOutput,
     SchemaField,
 )
+from backend.util.request import HTTPServerError
 
 from ._api import HousecallProAPI, HousecallProError, path_id
 from ._config import (
@@ -43,6 +45,8 @@ from ._records import (
 CUSTOMERS_URL = "/customers"
 # How far one search for a duplicate reads before it says it can't be sure.
 MAX_SEARCH_PAGES = 10
+# How long looking for a duplicate may take, over all its searches.
+MAX_CHECK_SECONDS = 120
 
 _TEST_CUSTOMER = HousecallProCustomer(
     id="cus_1",
@@ -258,6 +262,10 @@ class HousecallProCreateCustomerBlock(Block):
                 "Left out when no address is given or Housecall Pro returns none"
             )
         )
+        do_not_service: bool = SchemaField(
+            description="True when they are marked in Housecall Pro as do not "
+            "service. Check it before creating a job for them"
+        )
         customer: HousecallProCustomer = SchemaField(
             description="The customer as Housecall Pro has them"
         )
@@ -291,6 +299,7 @@ class HousecallProCreateCustomerBlock(Block):
                 ("customer_id", _TEST_CUSTOMER.id),
                 ("created", True),
                 ("address_id", "adr_1"),
+                ("do_not_service", False),
                 ("customer", _TEST_CUSTOMER),
             ],
             test_mock={
@@ -307,9 +316,17 @@ class HousecallProCreateCustomerBlock(Block):
         credentials: HousecallProCredentials, input_data: Input
     ) -> SavedCustomer:
         api = HousecallProAPI(credentials)
-        existing = await _find_existing(
-            api, input_data.email.strip(), input_data.phone.strip()
-        )
+        try:
+            async with timeout(MAX_CHECK_SECONDS):
+                existing = await _find_existing(
+                    api, input_data.email.strip(), input_data.phone.strip()
+                )
+        except TimeoutError:
+            raise HTTPServerError(
+                "Housecall Pro took too long to look for this customer, so nothing "
+                "was changed. Try again in a few minutes.",
+                504,
+            ) from None
         customer = existing or await api.write(
             CustomerRecord, "POST", CUSTOMERS_URL, input_data.new_customer()
         )
@@ -337,6 +354,7 @@ class HousecallProCreateCustomerBlock(Block):
         yield "created", saved.created
         if saved.address_id:
             yield "address_id", saved.address_id
+        yield "do_not_service", saved.customer.do_not_service
         yield "customer", saved.customer
 
 
@@ -436,6 +454,6 @@ def _search_term(search: str) -> str:
 
 def _digits(phone: str) -> str:
     """The number without the country code of the US and Canada, so
-    "+1 (918) 555-0100" is "918-555-0100". Another country's code stays."""
+    "+1 (918) 555-0100" is "9185550100". Another country's code stays."""
     digits = re.sub(r"\D", "", phone)
     return digits[1:] if len(digits) == 11 and digits.startswith("1") else digits

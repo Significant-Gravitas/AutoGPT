@@ -10,6 +10,7 @@ from backend.util.exceptions import NotFoundError
 
 from .grant_access import require_may_see_shares, require_may_share
 from .grant_model import GrantListResponse, GrantResponse, ReceivedGrantResponse
+from .received_grants import describe_received
 
 logger = logging.getLogger(__name__)
 
@@ -198,10 +199,9 @@ async def list_received_grants(
             "principalType": GrantPrincipalType.TEAM,
             "principalId": {"in": team_ids},
         },
-        include={"AgentGraph": True},
         order={"createdAt": "desc"},
     )
-    return [ReceivedGrantResponse.from_db(g) for g in grants]
+    return await describe_received(grants, user_id, org_id)
 
 
 async def revoke_grant(

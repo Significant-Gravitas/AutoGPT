@@ -29,7 +29,15 @@ import {
   postV2StoreABearerTokenForAnMcpServer,
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
+import {
+  clearSignInFailure,
+  serverNameOf,
+  showHandedOverFailure,
+  showSignInFailure,
+} from "@/lib/sign-in-failure";
+import { useStableCallback } from "@/hooks/useStableCallback";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { MCPAuthSchemeField } from "@/components/contextual/MCPAuthSchemeField/MCPAuthSchemeField";
 import {
   mcpAuthTokenHint,
@@ -76,6 +84,7 @@ export function MCPToolDialog({
   onConfirm,
 }: MCPToolDialogProps) {
   const allProviders = useContext(CredentialsProvidersContext);
+  const readConnectionsAgain = useStableCallback(useReadConnectionsAgain());
 
   const [step, setStep] = useState<DialogStep>("url");
   const [serverUrl, setServerUrl] = useState("");
@@ -281,12 +290,18 @@ export function MCPToolDialog({
     const { signal } = controller;
     setError(null);
     setOauthLoading(true);
+    let isSignedIn = false;
+    let isHandedOver = false;
+    clearSignInFailure();
 
     try {
       const credential = await connectMCPOAuth({
         serverURL: serverUrl.trim(),
         signal,
         exchange: allProviders?.mcp?.mcpOAuthCallback,
+        beforeExchange: async () => {
+          isHandedOver = true;
+        },
       });
       signal.throwIfAborted();
       if ("reason" in credential) {
@@ -294,6 +309,8 @@ export function MCPToolDialog({
         setError(credential.reason);
         return;
       }
+      isSignedIn = true;
+      clearSignInFailure();
       setLoading(true);
       setOauthLoading(false);
       setCredentials({
@@ -317,8 +334,12 @@ export function MCPToolDialog({
       if (signal.aborted) return;
       const status = getErrorStatus(error);
       const message = getErrorMessage(error, "Failed to complete sign-in");
-      if (message === "OAuth flow timed out") {
-        setError("OAuth sign-in timed out. Please try again.");
+      const service = serverNameOf(serverUrl.trim());
+      if (!isSignedIn && isHandedOver) {
+        if (showHandedOverFailure(error, service, setError))
+          readConnectionsAgain();
+      } else if (!isSignedIn) {
+        showSignInFailure(error, service, setError);
       } else if (status === 401 || status === 403) {
         setError(
           "Authentication succeeded but the server still rejected the request. " +
@@ -336,7 +357,7 @@ export function MCPToolDialog({
         }
       }
     }
-  }, [serverUrl, allProviders, applyDiscoveredTools]);
+  }, [serverUrl, allProviders, applyDiscoveredTools, readConnectionsAgain]);
 
   // Auto-start OAuth sign-in when server returns 401/403
   useEffect(() => {

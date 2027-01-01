@@ -175,15 +175,20 @@ async def test_default_context_uses_canonical_owner_lookup(
     cover = mocker.patch.object(
         routes, "covering_org_to_open", AsyncMock(return_value="company-org")
     )
+    plan = mocker.patch.object(
+        routes, "setup_awaiting_creation", AsyncMock(return_value=None)
+    )
     result = await routes.get_default_org("owner")
     assert result.model_dump(
         exclude={
             "can_create_organization",
             "default_team",
             "covering_org_id",
+            "team_plan_ready",
             "team_plan_waiting",
             "team_plan_organization_name",
             "team_plan_about",
+            "team_plan_terms",
         }
     ) == (personal.model_dump())
     assert result.default_team == default_team
@@ -197,6 +202,7 @@ async def test_default_context_uses_canonical_owner_lookup(
     else:
         assert result.covering_org_id is None
         cover.assert_not_awaited()
+        plan.assert_not_awaited()
     context.assert_awaited_once_with("owner")
     roster.assert_not_awaited()
 

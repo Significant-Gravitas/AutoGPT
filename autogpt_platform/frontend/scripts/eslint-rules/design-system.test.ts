@@ -181,7 +181,7 @@ tester.run("no-hex-colours", rule("no-hex-colours"), {
     {
       code: `const series = "#2a78d6";`,
       filename:
-        "src/app/(platform)/team/[expertId]/components/ExpertOverview/helpers.ts",
+        "src/app/(platform)/experts/[expertId]/components/ExpertOverview/helpers.ts",
     },
   ],
   invalid: [

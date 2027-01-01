@@ -107,7 +107,8 @@ class ShipStationBuyLabelBlock(Block):
             description="PDF to print, for 90 days. Anyone with the link can open it"
         )
         price_paid: str = SchemaField(
-            description="Shipping and insurance together; empty if not given"
+            description="What the label cost, shipping and insurance together; empty "
+            "if not given. Duties and taxes, which max_price covers too, are not in it"
         )
         currency: str = SchemaField(description="What price_paid is in")
         is_test: bool = SchemaField(
@@ -244,7 +245,12 @@ def _warnings(
     label: LabelRecord, rate: RateRecord, data: ShipStationBuyLabelBlock.Input
 ) -> list[str]:
     warnings = rate.shown().warnings
-    if objection := data.objection_to(label.cost):
+    if not label.cost:
+        warnings.append(
+            "The label is bought, but ShipStation gave no clear cost for it. The price "
+            "it quoted before was within max_price."
+        )
+    elif objection := data.objection_to(label.cost):
         warnings.append(
             f"{objection} ShipStation quoted a price within it, and the label is "
             "bought. Void it if that is too much."

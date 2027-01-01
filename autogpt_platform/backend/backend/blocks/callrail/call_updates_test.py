@@ -81,21 +81,23 @@ async def test_a_value_is_sent_to_the_cent(value: float, sent: str):
 
 
 @pytest.mark.parametrize(
-    "inputs",
+    ("inputs", "problem"),
     [
-        {},
-        {"note": " ", "tags": [""]},
-        {"value": -1},
-        {"value": 1.005},
-        {"value": float("nan")},
-        {"value": float("inf")},
-        {"replace_note": True, "tags": ["Quote"]},
-        {"replace_tags": True, "note": "Hi"},
+        ({}, "Give a note, tags, a lead status or a value"),
+        ({"note": " ", "tags": [""]}, "Give a note, tags, a lead status or a value"),
+        ({"value": -1}, "value: must be >= 0"),
+        ({"value": 1.005}, "more than two decimal places"),
+        ({"value": float("nan")}, "less than or equal to 1000000000"),
+        ({"value": float("inf")}, "value: must be <= 1000000000"),
+        ({"replace_note": True, "tags": ["Quote"]}, "Give the note to put in place"),
+        ({"replace_tags": True, "note": "Hi"}, "Give the tags to put in place"),
     ],
 )
-async def test_a_change_that_makes_no_sense_is_not_sent(inputs: dict[str, Any]):
+async def test_a_change_that_makes_no_sense_is_not_sent(
+    inputs: dict[str, Any], problem: str
+):
     with fake_callrail() as callrail:
-        with pytest.raises((BlockError, ValueError)):
+        with pytest.raises((BlockError, ValueError), match=problem):
             await run(CallRailUpdateCallBlock(), call_id=CALL_ID, **inputs)
         assert callrail.calls == []
 

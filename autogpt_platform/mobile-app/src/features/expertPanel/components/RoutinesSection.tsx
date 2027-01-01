@@ -14,7 +14,6 @@ import { RoutineRow } from "./RoutineRow";
 interface Props {
   expertName: string;
   isLoading: boolean;
-  isLargeTitle?: boolean;
   rows: Row[];
   error: string | null;
   onOpen: (id: string) => void;
@@ -26,7 +25,6 @@ interface Props {
 export function RoutinesSection({
   expertName,
   isLoading,
-  isLargeTitle,
   rows,
   error,
   onOpen,
@@ -42,7 +40,6 @@ export function RoutinesSection({
       <ActivitySection
         title="Routines"
         isLoading={isLoading}
-        isLargeTitle={isLargeTitle}
         action={!isLoading && hasRows ? <AddRoutineButton onPress={onAdd} /> : null}
       >
         {rows.map((row) => (

@@ -5,9 +5,12 @@ export const CREDITS_PER_USD = 100;
 
 export function creditsToUsdLabel(credits: number): string {
   const dollars = credits / CREDITS_PER_USD;
-  return Number.isInteger(dollars)
-    ? `$${dollars.toLocaleString()}`
-    : `$${dollars.toFixed(2)}`;
+  // Not the browser's own way: "$1.000" would be read as one dollar.
+  return dollars.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: Number.isInteger(dollars) ? 0 : 2,
+  });
 }
 
 export function usdToCredits(dollars: number): number {

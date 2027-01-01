@@ -10,7 +10,7 @@ layout:
 Change what CallRail keeps about a call. The API key needs Allow Writes turned on.
 <!-- END MANUAL -->
 
-## Call Rail Mark Call As Spam
+## CallRail Mark Call As Spam
 
 ### What it is
 Mark a CallRail call as spam. CallRail then challenges this caller on later calls, and takes a call from the current billing cycle off the call log, reports and bill. It can't be undone from here. The API key needs Allow Writes turned on.
@@ -41,7 +41,7 @@ Marks one call as spam. CallRail then challenges that caller on later calls, and
 
 ---
 
-## Call Rail Update Call
+## CallRail Update Call
 
 ### What it is
 Add a note or tags to a CallRail call, or set its lead status or value. Existing notes and tags are kept unless you choose to replace them. The API key needs Allow Writes turned on.

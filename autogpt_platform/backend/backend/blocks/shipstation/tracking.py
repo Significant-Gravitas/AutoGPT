@@ -23,7 +23,7 @@ from ._config import (
     TEST_CREDENTIALS_INPUT,
     shipstation_credentials_field,
 )
-from ._dates import local_time, plain_day
+from ._dates import local_time, parse_zone, plain_day
 from ._labels import LabelsPage, is_test_label
 from ._records import Address, Moment, Record, newest_first
 
@@ -41,7 +41,7 @@ _STATUS = {
 
 
 class TrackingEvent(BaseModel):
-    time: str = Field(description="In UTC")
+    time: str = Field(description="In the time zone given, or else in UTC")
     description: str
     place: str
 
@@ -60,13 +60,13 @@ class ShipStationTracking(BaseModel):
 
 
 class _Event(Address):
-    occurred_at: Moment | None = None
+    occurred_at: Moment = None
     description: str = ""
     status_description: str = ""
 
-    def shown(self) -> TrackingEvent:
+    def shown(self, zone: ZoneInfo) -> TrackingEvent:
         return TrackingEvent(
-            time=local_time(self.occurred_at, UTC),
+            time=local_time(self.occurred_at, zone),
             description=self.description or self.status_description,
             place=self.place,
         )
@@ -78,13 +78,13 @@ class TrackingReply(Record):
     status_code: str = ""
     status_description: str = ""
     carrier_status_description: str = ""
-    ship_date: Moment | None = None
-    estimated_delivery_date: Moment | None = None
-    actual_delivery_date: Moment | None = None
+    ship_date: Moment = None
+    estimated_delivery_date: Moment = None
+    actual_delivery_date: Moment = None
     exception_description: str = ""
     events: list[_Event] = Field(default_factory=list)
 
-    def shown(self, label_id: str) -> ShipStationTracking:
+    def shown(self, label_id: str, zone: ZoneInfo) -> ShipStationTracking:
         return ShipStationTracking(
             label_id=label_id,
             status=_STATUS.get(self.status_code, "unknown"),
@@ -93,9 +93,9 @@ class TrackingReply(Record):
             tracking_url=self.tracking_url,
             shipped_on=plain_day(self.ship_date),
             expected_on=plain_day(self.estimated_delivery_date),
-            delivered_at=local_time(self.actual_delivery_date, UTC),
+            delivered_at=local_time(self.actual_delivery_date, zone),
             problem=self.exception_description,
-            events=[event.shown() for event in self.events],
+            events=[event.shown(zone) for event in self.events],
         )
 
 
@@ -134,6 +134,11 @@ class ShipStationTrackPackageBlock(Block):
             default="",
             description="From List ShipStation Labels, e.g. se-324658",
         )
+        time_zone: str = SchemaField(
+            default="",
+            description="What to show times in, e.g. America/Chicago. Empty means UTC",
+            advanced=True,
+        )
 
     class Output(BlockSchemaOutput):
         status: str = SchemaField(
@@ -145,7 +150,9 @@ class ShipStationTrackPackageBlock(Block):
         description: str = SchemaField(description="The status in the carrier's words")
         problem: str = SchemaField(description="What went wrong, if anything did")
         expected_on: str = SchemaField(description="Expected delivery day, if known")
-        delivered_at: str = SchemaField(description="When it was delivered, in UTC")
+        delivered_at: str = SchemaField(
+            description="When it was delivered, in the time zone given, or else in UTC"
+        )
         shipped_on: str = SchemaField(description="Day it was shipped, if known")
         tracking_number: str = SchemaField(description="The carrier's number")
         tracking_url: str = SchemaField(description="The carrier's page, if any")
@@ -196,6 +203,7 @@ class ShipStationTrackPackageBlock(Block):
         number = data.tracking_number.strip()
         if bool(number) == bool(data.label_id.strip()):
             raise ValueError("Give either a tracking number or a label ID.")
+        zone = parse_zone(data.time_zone) if data.time_zone.strip() else UTC
         api = ShipStationAPI(credentials)
         label_id = (
             await _label_with(api, number)
@@ -203,7 +211,7 @@ class ShipStationTrackPackageBlock(Block):
             else path_id(data.label_id, "label")
         )
         reply = await api.get(TrackingReply, f"/v2/labels/{label_id}/track")
-        return reply.shown(label_id)
+        return reply.shown(label_id, zone)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -240,4 +248,4 @@ async def _label_with(api: ShipStationAPI, tracking_number: str) -> str:
             "No label in this ShipStation account has that tracking number. Only "
             "packages whose label was bought in ShipStation can be tracked here."
         )
-    return label.label_id
+    return path_id(label.label_id, "label")

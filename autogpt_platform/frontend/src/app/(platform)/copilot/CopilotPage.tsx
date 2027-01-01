@@ -1,6 +1,7 @@
 "use client";
 
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
+import { InvitationSheet } from "@/components/contextual/InvitationSheet/InvitationSheet";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { cn } from "@/lib/utils";
@@ -11,6 +12,7 @@ import { CopilotChatHost } from "./CopilotChatHost";
 import { ContextPanelAutoOpen } from "./components/ContextPanel/ContextPanelAutoOpen";
 import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
+import { HomeNotices } from "./components/HomeNotices/HomeNotices";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
 import {
@@ -84,6 +86,7 @@ export function CopilotPage() {
       </RoutineRunMedia>
 
       <CopilotModals />
+      <InvitationSheet />
     </SidebarProvider>
   );
 }
@@ -112,11 +115,10 @@ function MainArea({
         >
           {/* max-lg:pt-16 clears the floating inset-header controls (sidebar
               toggle + workspace-files trigger) that overlay the top-left
-              corner. The chat's plan banner, in the chat host, takes that
-              place when this holds nothing (peer). */}
-          <div className="peer flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
+              corner. */}
+          <div className="flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
             <LowCreditBanner />
-            <NotificationBanner />
+            {sessionId ? <NotificationBanner /> : <HomeNotices />}
           </div>
           <CopilotChatHost
             key={`chat-host-${sessionId ?? "new"}`}

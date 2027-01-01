@@ -1,8 +1,21 @@
 import { render, screen } from "@/tests/integrations/test-utils";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ExpertArtifact } from "../../../../store";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { ExpertArtifactContent } from "../ExpertArtifactContent";
+
+const orgs = vi.hoisted(() => ({ on: false }));
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/services/feature-flags/use-get-flag")
+    >();
+  return {
+    ...actual,
+    useGetFlag: (flag: string) =>
+      orgs.on && flag === actual.Flag.SHOW_ORG_SETTINGS,
+  };
+});
 
 const fetched = {
   enabled: false,
@@ -192,5 +205,24 @@ describe("ExpertArtifactContent", () => {
     expect(screen.getByText("Market Research Analyst")).toBeDefined();
     expect(screen.queryByText("Lead Market Analyst")).toBeNull();
     roster.data = [];
+  });
+
+  it("calls an expert yours in your own chat, not in one shared with you", () => {
+    orgs.on = true;
+    onTestFinished(() => {
+      orgs.on = false;
+    });
+    const hired = expert({ id: "exp-1", applied: true });
+    const { unmount } = render(<ExpertArtifactContent expert={hired} />);
+    expect(screen.getByText("One of your experts")).toBeDefined();
+    unmount();
+
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+        <ExpertArtifactContent expert={hired} />
+      </CopilotChatActionsProvider>,
+    );
+    expect(screen.getByText("On the team")).toBeDefined();
+    expect(screen.queryByText(/your experts/)).toBeNull();
   });
 });

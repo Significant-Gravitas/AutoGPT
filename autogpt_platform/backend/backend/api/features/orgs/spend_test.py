@@ -22,6 +22,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from autogpt_libs.auth.models import RequestContext
 from prisma.enums import CreditTransactionType
 
+from backend.data.org_people import NamedTeam
 from backend.data.spend_view import SpendView
 
 from .routes import router
@@ -103,8 +104,13 @@ def ledger(mocker: pytest_mock.MockFixture, test_user_id: str):
         ),
     )
     mocker.patch(
-        "backend.data.org_spend.team_names",
-        AsyncMock(return_value={"team-a": "Alpha", "team-b": "Bravo"}),
+        "backend.data.org_spend.named_teams",
+        AsyncMock(
+            return_value={
+                "team-a": NamedTeam(name="Alpha", is_private=False),
+                "team-b": NamedTeam(name="Bravo", is_private=True),
+            }
+        ),
     )
     return prisma
 

@@ -1,33 +1,46 @@
 import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/ownedOrganizationAccess";
+import { joinNames } from "./components/CustomerSetups/names";
 
-export const PAGE_SIZE = 25;
-
+/** Both hold an account's id: its address stays out of the page's own. */
 export const ACCOUNT_QUERY_PARAM = "account";
+export const SET_UP_QUERY_PARAM = "set-up";
 
-export function getTeamPlansHref(email: string) {
-  return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: email })}`;
+export function getTeamCustomersHref(userID: string) {
+  return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: userID })}`;
 }
 
-export function formatGrantDate(value: string | Date) {
-  return new Date(value).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
+/** In place of an id, for an address that no account has. */
+export const SOMEBODY_NEW = "new";
 
-export function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Something went wrong.";
-}
-
-export function pageCount(total: number, pageSize: number) {
-  return Math.max(1, Math.ceil(total / pageSize));
+export function getSetUpHref(userID: string) {
+  return `/admin/organizations?${new URLSearchParams({ [SET_UP_QUERY_PARAM]: userID })}`;
 }
 
 export function describeWaitingSetup(status: OrgAccessStatus | undefined) {
   if (!status?.setup_keeps_waiting) return undefined;
-  return "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Set up a customer on the Organization access page.";
+  return "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.";
+}
+
+/** What came of turning an account off, which *status* is as it is now. */
+export function describeTurnedOff(
+  email: string,
+  status: OrgAccessStatus | undefined,
+) {
+  const through = (status?.inherited_from ?? []).map((org) => org.org_name);
+  const waiting = describeWaitingSetup(status);
+  if (through.length === 0) {
+    return {
+      title: `Organizations are off for ${email}`,
+      description: waiting,
+    };
+  }
+  return {
+    title: `${email} still has organizations through ${joinNames(through)}.`,
+    description: ["Their own access is off.", waiting]
+      .filter(Boolean)
+      .join(" "),
+  };
 }
 
 export function describeOwnedTurnedOn(owned: OwnedOrganizationAccess[]) {

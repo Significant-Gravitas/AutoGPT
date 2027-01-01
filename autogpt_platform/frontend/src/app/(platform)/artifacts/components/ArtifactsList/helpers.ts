@@ -14,9 +14,11 @@ import { fetchArtifactResource } from "@/app/(platform)/copilot/components/Artif
 import { getBuilderHref, getCopilotHref } from "@/services/org-team/builder";
 import {
   getGetWorkspaceStorageUsageQueryKey,
+  getListWorkspaceFilesQueryKey,
   getListWorkspaceFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { QueryClient } from "@tanstack/react-query";
 import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 
@@ -503,6 +505,7 @@ export function getEmptyState(opts: {
   hasFolders: boolean;
   folderId: string | null;
   expert: { id: string; name: string | null } | null;
+  labels: ExpertsLabels;
 }): EmptyStateContent {
   const title = getEmptyMessage({
     hasSearchTerm: opts.hasSearchTerm,
@@ -551,19 +554,20 @@ export function getEmptyState(opts: {
   }
   return {
     ...base,
-    description:
-      "Files your team generates and files you upload will show up here.",
+    description: opts.labels.filesEmpty,
     showUpload: true,
     chatHref: "/copilot",
   };
 }
 
 /**
- * Refetches everything a file deletion touches: the listing, the folder rows
- * (which show file counts) and the storage footer.
+ * Refetches everything an added or deleted file touches: the listing, the
+ * folder rows (which show file counts), the storage footer and every other list
+ * of files, such as the one a team's page counts.
  */
 export function invalidateWorkspaceFileQueries(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ARTIFACTS_LIST_QUERY_KEY });
+  queryClient.invalidateQueries({ queryKey: getListWorkspaceFilesQueryKey() });
   queryClient.invalidateQueries({
     queryKey: getListWorkspaceFoldersQueryKey(),
   });

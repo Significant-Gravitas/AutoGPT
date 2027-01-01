@@ -17,7 +17,8 @@ import { useNoAIConnectionNotice } from "../components/NoAIConnectionNotice/useN
 import { useConnectedIntegrations } from "../useConnectedIntegrations";
 import { openOAuthPopup } from "@/lib/oauth-popup";
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: vi.fn(() => null),
   openOAuthPopup: vi.fn(),
 }));

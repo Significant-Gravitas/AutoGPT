@@ -109,11 +109,38 @@ async def test_a_repeated_run_does_not_buy_a_second_label(fake, status):
 
 
 async def test_two_runs_at_once_buy_one_label(fake):
-    """Both would find no label yet, so only the first may look and buy."""
-    results = await asyncio.gather(buy(), buy(), return_exceptions=True)
-    refused = [result for result in results if isinstance(result, Exception)]
-    assert len(refused) == 1 and "Another run is buying" in str(refused[0])
-    assert fake.routes.count(BUY) == 1
+    """The first is held at its label check until the second has been refused, or
+    has got as far as the check too, where it would find no label either."""
+    go_on = asyncio.Event()
+
+    async def no_labels_yet() -> dict:
+        if fake.routes.count(LABELS) == 2:
+            go_on.set()
+        await go_on.wait()
+        return page("labels", [], 1, 0)
+
+    async def buy_and_let_go():
+        try:
+            return await buy()
+        finally:
+            go_on.set()
+
+    fake.on(LABELS, no_labels_yet)
+    async with asyncio.timeout(30):
+        bought, refused = await asyncio.gather(
+            buy_and_let_go(), buy_and_let_go(), return_exceptions=True
+        )
+    assert isinstance(bought, dict) and bought["label_id"] == "se-396884371"
+    assert "Another run is buying" in str(refused)
+    assert (fake.routes.count(LABELS), fake.routes.count(BUY)) == (1, 1)
+
+
+async def test_a_label_voided_just_after_it_was_bought_says_how_long_to_wait(fake):
+    await buy()
+    with pytest.raises(
+        BlockExecutionError, match="just voided.*2 minutes.*30 minutes after"
+    ):
+        await buy()
 
 
 async def test_a_new_key_for_the_account_does_not_get_around_the_claim(fake):
@@ -154,7 +181,7 @@ async def test_a_purchase_without_a_clear_answer_is_not_repeated_blind(fake):
     fake.on(BUY, TimeoutError())
     with pytest.raises(Exception, match="may have been bought"):
         await buy()
-    with pytest.raises(BlockExecutionError, match="tried to a short while ago"):
+    with pytest.raises(BlockExecutionError, match="tried to buy one a short while ago"):
         await buy()
     assert list(fake.redis.seconds_left.values()) == [HOLD_SECONDS]
     assert fake.routes.count(BUY) == 1
@@ -274,6 +301,20 @@ async def test_a_label_that_cost_more_than_quoted_says_so(fake):
     out = await buy()
     assert out["price_paid"] == "19.58"
     assert "19.58 USD, over the limit of 17.58" in out["warnings"][0]
+
+
+@pytest.mark.parametrize(
+    "cost",
+    [{"shipment_cost": None}, {"insurance_cost": {"currency": "cad", "amount": 2}}],
+    ids=["none given", "two currencies"],
+)
+async def test_a_label_without_a_clear_cost_is_not_said_to_be_too_dear(fake, cost):
+    fake.on(BUY, {**TEST_LABEL_REPLY, **cost})
+    out = await buy()
+    assert out["price_paid"] == ""
+    (warning,) = out["warnings"]
+    assert "gave no clear cost" in warning
+    assert "void" not in warning.lower()
 
 
 async def test_what_the_carrier_warned_about_is_passed_on(fake):

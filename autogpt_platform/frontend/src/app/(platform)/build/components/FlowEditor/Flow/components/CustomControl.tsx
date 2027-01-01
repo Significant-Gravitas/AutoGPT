@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { useReactFlow } from "@xyflow/react";
 import { Button } from "@/components/atoms/Button/Button";
 import {
@@ -127,9 +128,14 @@ export const CustomControls = memo(
                 onClick={control.onClick}
                 className={control.className}
                 data-id={control.id}
-                disabled={"disabled" in control ? control.disabled : false}
+                disabled={control.disabled}
               >
-                <span className="flex text-foreground-secondary">
+                <span
+                  className={cn(
+                    "flex",
+                    !control.disabled && "text-foreground-secondary",
+                  )}
+                >
                   {control.icon}
                 </span>
                 <span className="sr-only">{control.label}</span>

@@ -130,6 +130,7 @@ _SENTRY_SENSITIVE_FIELDS = sorted(
         "browserbase_api_key",
         "e2b_api_key",
         "explicit_token",
+        "input_token",
         "model_api_key",
         "profile_key",
         "proxy_password",
@@ -148,6 +149,11 @@ _SENTRY_PERSONAL_FIELDS = (
     "ip",
     "ip_address",
     "username",
+    # What staff look a customer up by (``data/org_plan_list.py``).
+    "name_or_email",
+    # A request's body as it came, in the frame FastAPI reads it in. Read, it is a
+    # mapping, whose own names are filtered; other values called a body are kept.
+    "body_bytes",
 )
 # Matched case-insensitively against every key in the event, as sentry's
 # EventScrubber does (with its PII list, since send_default_pii is off).

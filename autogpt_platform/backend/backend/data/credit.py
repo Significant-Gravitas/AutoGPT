@@ -35,6 +35,7 @@ from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.checked_calls import after_the_check
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
+from backend.data.credit_history.charge_filter import EVERY_CHARGE, ChargeFilter
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_errors import (
     UNIQUE_VIOLATION,
@@ -302,6 +303,7 @@ class UserCreditBase(ABC):
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
         spend_view: SpendView | None = None,
+        charges: ChargeFilter = EVERY_CHARGE,
     ) -> TransactionHistory:
         """
         Get the credit transactions for the user.
@@ -313,6 +315,7 @@ class UserCreditBase(ABC):
             transaction_type (str): The transaction type filter.
             spend_view (SpendView): Which of an organization's charges the
                 reader sees; an organization's wallet needs it.
+            charges (ChargeFilter): Which of those to leave out.
 
         Returns:
             TransactionHistory: The credit transactions for the user.
@@ -1965,6 +1968,7 @@ class UserCredit(UserCreditBase):
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
         spend_view: SpendView | None = None,
+        charges: ChargeFilter = EVERY_CHARGE,
     ) -> TransactionHistory:
         # A personal wallet is its owner's alone: no view applies to it, and no
         # one else reads it, whatever an organization's membership says or
@@ -1980,6 +1984,7 @@ class UserCredit(UserCreditBase):
             transaction_type=transaction_type,
             cursor=cursor,
             viewer_organization_id=viewer_organization_id,
+            charges=charges,
         )
 
     async def get_refund_requests(

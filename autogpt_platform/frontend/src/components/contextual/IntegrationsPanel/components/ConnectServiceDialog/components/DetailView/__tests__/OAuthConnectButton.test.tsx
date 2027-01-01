@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getV1InitiateOauthFlow } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { OAuthConnectButton } from "../OAuthConnectButton";
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: vi.fn(() => null),
   openOAuthPopup: vi.fn(),
-  OAUTH_ERROR_POPUP_BLOCKED: "Popup blocked",
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({

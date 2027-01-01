@@ -111,7 +111,8 @@ async def find_same(
 ) -> tuple[CloverCustomer | None, bool]:
     """The customer with this email or phone, and whether everyone was checked.
 
-    Clover's own search matches a phone only as it was typed in, so the
+    A customer with both is the one meant, and Clover can search for the email,
+    so that comes first. It matches a phone only as it was typed in, so the
     customers are compared here. Past the cap, that search is what is left."""
     same: dict[str, CloverCustomer] = {}
 
@@ -121,6 +122,22 @@ async def find_same(
                 phone and customer.has_phone(phone, api.country_codes)
             ):
                 same[customer.id] = customer
+
+    async def search(field: str, values: list[str]) -> bool:
+        """Whether one page held everything found."""
+        complete = True
+        for value in values:
+            filters = [("filter", f"{field}={value}")]
+            batch = await list_customers(api, 0, BATCH_SIZE, filters)
+            note(batch)
+            complete = complete and len(batch) < BATCH_SIZE
+        return complete
+
+    if email and phone:
+        complete = await search("emailAddress", _spellings_of_email(email))
+        both = _with_both(list(same.values()), email, phone, api.country_codes)
+        if complete and len(both) == 1:
+            return both[0], True
 
     offset = 0
     checked_all = False
@@ -132,13 +149,9 @@ async def find_same(
         note(batch)
         offset += len(batch)
     if not checked_all:
-        for field, values in (
-            ("emailAddress", _spellings_of_email(email)),
-            ("phoneNumber", _spellings_of_phone(phone)),
-        ):
-            for value in values:
-                filters = [("filter", f"{field}={value}")]
-                note(await list_customers(api, 0, BATCH_SIZE, filters))
+        if not phone:
+            await search("emailAddress", _spellings_of_email(email))
+        await search("phoneNumber", _spellings_of_phone(phone))
     return _the_one(list(same.values()), email, phone, api.country_codes), checked_all
 
 
@@ -150,11 +163,7 @@ def _the_one(
 ) -> CloverCustomer | None:
     # People in one household or office can share a phone or email, so the
     # customer with both is the one meant.
-    if email and phone:
-        both = [
-            c for c in same if c.has_email(email) and c.has_phone(phone, country_codes)
-        ]
-        same = both or same
+    same = _with_both(same, email, phone, country_codes) or same
     if len(same) > 1:
         raise CloverError(
             f"Clover has {len(same)} customers with this email or phone. Find the "
@@ -162,6 +171,21 @@ def _the_one(
             409,
         )
     return same[0] if same else None
+
+
+def _with_both(
+    customers: list[CloverCustomer],
+    email: str,
+    phone: str,
+    country_codes: Collection[str],
+) -> list[CloverCustomer]:
+    if not (email and phone):
+        return []
+    return [
+        customer
+        for customer in customers
+        if customer.has_email(email) and customer.has_phone(phone, country_codes)
+    ]
 
 
 def same_number(phone: str, other: str, country_codes: Collection[str]) -> bool:
