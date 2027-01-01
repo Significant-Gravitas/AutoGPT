@@ -19,7 +19,9 @@ export function TimeAt({
   // Parse incoming 24h value → local 12h selects
   useEffect(() => {
     const [hStr, mStr] = (value || "09:00").split(":");
-    const h24 = Math.max(0, Math.min(23, parseInt(hStr || "9", 10) || 9));
+    const hour = parseInt(hStr, 10);
+    // Midnight is 0, which is an hour like any other.
+    const h24 = Number.isNaN(hour) ? 9 : Math.max(0, Math.min(23, hour));
     const m = Math.max(0, Math.min(59, parseInt(mStr || "0", 10) || 0));
     const isPm = h24 >= 12;
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
