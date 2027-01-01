@@ -6,8 +6,8 @@ redirect URIs from the JSON document at that URL
 (draft-ietf-oauth-client-id-metadata-document). The frontend serves AutoGPT's
 at ``CLIENT_METADATA_PATH`` on its own origin, naming the MCP sign-in callback
 there as its one redirect URI, so such a server needs neither a registration
-nor an app made for AutoGPT in advance. Many keep a list of the clients they
-accept and turn away any other.
+nor an app made for AutoGPT in advance. It may still keep a list of the clients
+it accepts and turn away any other.
 """
 
 import json

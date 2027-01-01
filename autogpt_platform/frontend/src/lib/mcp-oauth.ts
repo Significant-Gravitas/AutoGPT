@@ -47,9 +47,9 @@ const WINDOW_LEFT: ReadonlySet<string> = new Set([
 ]);
 
 /** A sign-in that named AutoGPT by its client metadata document and came back
- *  without a code. Most servers that keep a list of approved apps turn others
- *  away on their own page, so a closed or abandoned window says as much as an
- *  error sent back. A cancel stays a cancel. */
+ *  without a code. A server that keeps a list of approved apps may turn others
+ *  away on its own page, which this page can't see, so a closed or abandoned
+ *  window says as much as an error sent back. A cancel stays a cancel. */
 export function asNotApprovedYet(error: unknown) {
   if (error instanceof OAuthCallbackError && error.reason === "canceled")
     return error;

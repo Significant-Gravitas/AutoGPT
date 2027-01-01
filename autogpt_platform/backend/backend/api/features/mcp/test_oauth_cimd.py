@@ -80,7 +80,7 @@ class _SignIn:
             "resource": SERVER_URL,
             "authorization_servers": [ISSUER],
         }
-        # What the CIMD servers surveyed serve, less their vendor details.
+        # A server that takes client metadata documents and no registrations.
         self.metadata = {
             "issuer": ISSUER,
             "authorization_endpoint": f"{ISSUER}/authorize",
@@ -193,8 +193,7 @@ async def test_registration_comes_before_the_document(client, sign_in):
 @pytest.mark.parametrize(
     "refusal",
     [
-        # What a server that only registers clients it knows answers, as
-        # Deepvue does.
+        # What a server that registers only the redirect URLs it knows answers.
         pytest.param(
             HTTPClientError("HTTP 400", 400, b'{"error": "invalid_redirect_uri"}'),
             id="redirect-refused",
