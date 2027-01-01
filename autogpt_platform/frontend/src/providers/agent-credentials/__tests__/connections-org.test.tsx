@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import { useContext, useState } from "react";
+import { useContext, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ORG_ID } from "@/app/(platform)/teams/__tests__/fixtures";
@@ -23,7 +23,9 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 
+import { ConnectionsOrgContext } from "../connections-org";
 import CredentialsProvider, {
+  CredentialsActionsContext,
   CredentialsOfOrganization,
   CredentialsProvidersContext,
 } from "../credentials-provider";
@@ -153,8 +155,17 @@ it("reads and checks a Microsoft account of the organization around it", async (
   expect(new Set(places(/microsoft/))).toEqual(new Set([ORG_ID]));
 });
 
+/** Each list that was ever shown, and as whose. */
+const shown: { orgID: string | null; titles: string[] }[] = [];
+
 function Keys() {
   const providers = useContext(CredentialsProvidersContext);
+  const orgID = useContext(ConnectionsOrgContext);
+  const keys = providers?.stripe?.savedCredentials ?? [];
+  useLayoutEffect(() => {
+    shown.push({ orgID, titles: keys.map(({ title }) => title ?? "") });
+  });
+  const actions = useContext(CredentialsActionsContext);
   const [typed, setTyped] = useState("");
   return (
     <>
@@ -163,7 +174,25 @@ function Keys() {
         value={typed}
         onChange={(event) => setTyped(event.target.value)}
       />
-      <p>{providers?.stripe?.savedCredentials[0]?.title ?? "On their way"}</p>
+      <button
+        onClick={() =>
+          actions?.upsert("stripe", {
+            id: "made",
+            provider: "stripe",
+            type: "api_key",
+            title: "Just made",
+            scopes: null,
+            username: null,
+          })
+        }
+      >
+        Make one
+      </button>
+      <ul>
+        {providers?.stripe?.savedCredentials.map(({ id, title }) => (
+          <li key={id}>{title}</li>
+        )) ?? <li>On their way</li>}
+      </ul>
     </>
   );
 }
@@ -193,9 +222,18 @@ it("keeps what is inside when the workflow turns out to be another organization'
   // Never the open one's for the other's.
   expect(screen.getByText("On their way")).toBeDefined();
   expect(await screen.findByText(`A key in ${ORG_ID}`)).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Make one" }));
+  expect(await screen.findByText("Just made")).toBeDefined();
   act(() => know(CEDAR));
   expect(screen.getByText("On their way")).toBeDefined();
   expect(await screen.findByText(`A key in ${CEDAR}`)).toBeDefined();
+  expect(screen.queryByText("Just made")).toBeNull();
+  const wrong = shown.filter(
+    ({ orgID, titles }) =>
+      orgID !== null &&
+      titles.some((title) => /^A key in/.test(title) && !title.endsWith(orgID)),
+  );
+  expect(wrong).toEqual([]);
   expect(screen.getByLabelText("Typed")).toHaveProperty("value", "Half a word");
 });
 
