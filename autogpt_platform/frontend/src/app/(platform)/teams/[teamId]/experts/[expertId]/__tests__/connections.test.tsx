@@ -243,9 +243,7 @@ describe("The Workflows tab", () => {
       tab: "?tab=workflows",
     });
 
-    const needs = await (
-      await region("Workflows")
-    ).findByText("Needs Webflow");
+    const needs = await (await region("Workflows")).findByText("Needs Webflow");
     expect(needs.parentElement?.querySelector("svg")).toBeNull();
   });
 });
