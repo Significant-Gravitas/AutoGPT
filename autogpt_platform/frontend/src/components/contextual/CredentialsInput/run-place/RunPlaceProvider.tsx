@@ -4,6 +4,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { useGetV1ListSharedCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { GraphTriggerInfo } from "@/app/api/__generated__/models/graphTriggerInfo";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
@@ -21,6 +22,8 @@ export function useRunPlace() {
 interface Props {
   organizationID: string | null | undefined;
   teamID: string | null | undefined;
+  /** How its trigger is set up, for a workflow that has one. */
+  trigger?: GraphTriggerInfo | null;
   children: ReactNode;
 }
 
@@ -34,7 +37,7 @@ export function RunPlaceProvider(props: Props) {
   return <CompanyRunPlace {...props} />;
 }
 
-function CompanyRunPlace({ teamID, children }: Props) {
+function CompanyRunPlace({ teamID, trigger, children }: Props) {
   const company = useCompany();
   const own = useContext(CredentialsProvidersContext);
   const orgID = company?.id ?? "";
@@ -50,12 +53,14 @@ function CompanyRunPlace({ teamID, children }: Props) {
     query: { select: okData, enabled: company !== null && !!teamID },
   });
 
+  const ownOnly = trigger?.credentials_input_name ? trigger.provider : null;
+
   // Kept the same between renders: the pickers fill themselves whenever it
   // changes. Null while the shared ones are on their way, so that a run's
   // team connection isn't taken for a deleted one.
   const providers = useMemo(
-    () => (own && !isLoading ? withShared(own, shared ?? []) : null),
-    [own, shared, isLoading],
+    () => (own && !isLoading ? withShared(own, shared ?? null, ownOnly) : null),
+    [own, shared, isLoading, ownOnly],
   );
   if (!company) return children;
 
@@ -68,6 +73,7 @@ function CompanyRunPlace({ teamID, children }: Props) {
         team:
           team && !team.is_default ? { id: team.id, name: team.name } : null,
         isUnread: isError && !shared,
+        ownOnly,
       }}
     >
       <CredentialsProvidersContext.Provider value={providers}>

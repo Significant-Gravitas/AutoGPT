@@ -16,6 +16,17 @@ export interface RunPlace {
   team: { id: string; name: string } | null;
   /** What the team and the organization have couldn't be read. */
   isUnread: boolean;
+  /** The service a trigger is registered at: the server does that with the
+   *  person's own connection only. */
+  ownOnly: string | null;
+}
+
+/** Where a trigger is registered with it. */
+export const NEEDS_YOUR_OWN = "A trigger needs a connection of your own.";
+
+/** Whether the team may have more for a service than is offered. */
+export function isUnreadFor(provider: string, place: RunPlace) {
+  return place.isUnread && place.ownOnly !== provider;
 }
 
 /** In place of "Finance has none." where that isn't known. */
@@ -40,7 +51,7 @@ export function whoseIs(credential: Owned): Whose {
 export function whoseLabel(whose: Whose, place: RunPlace) {
   switch (whose) {
     case "team":
-      return `${teamInSentence(place.team?.name ?? "The team", "The team")}'s`;
+      return `${teamInSentence(place.team?.name ?? "", "The team")}'s`;
     case "organization":
       return `${place.orgName}'s`;
     case "platform":
@@ -103,17 +114,20 @@ export function whatFallsShort({
 }
 
 /** The person's connections with the team's and the organization's behind
- *  them, by provider. */
+ *  them, by provider. `shared` is null when it couldn't be read. */
 export function withShared(
   own: CredentialsProvidersContextType,
-  shared: SharedCredentialMeta[],
+  shared: SharedCredentialMeta[] | null,
+  ownOnly: string | null,
 ): CredentialsProvidersContextType {
   const providers = { ...own };
   for (const [name, provider] of Object.entries(own)) {
-    const fitting = shared.filter((each) => each.provider === name);
-    if (!provider || fitting.length === 0) continue;
+    const fitting = (shared ?? []).filter((each) => each.provider === name);
+    if (!provider || name === ownOnly) continue;
+    if (shared && fitting.length === 0) continue;
     providers[name] = {
       ...provider,
+      hasUnreadShared: shared === null,
       savedCredentials: [
         ...provider.savedCredentials,
         ...fitting.map(toSavedCredential),

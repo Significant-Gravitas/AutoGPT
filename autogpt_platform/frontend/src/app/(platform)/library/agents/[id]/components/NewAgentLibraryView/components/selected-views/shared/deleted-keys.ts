@@ -44,6 +44,8 @@ export function getDeletedKeys(
     if (!Object.hasOwn(allProviders, credential.provider)) return [];
     const saved = allProviders[credential.provider]?.savedCredentials;
     if (!saved || saved.some(({ id }) => id === credential.id)) return [];
+    // It may be the team's, whose list couldn't be read.
+    if (allProviders[credential.provider]?.hasUnreadShared) return [];
     return [toDeletedKey(field, credential)];
   });
 }

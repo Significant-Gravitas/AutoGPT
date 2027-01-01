@@ -224,12 +224,17 @@ export function getActionButtonText(
 }
 
 export function getCredentialDisplayName(
-  credential: { title?: string | null; username?: string },
+  credential: {
+    title?: string | null;
+    username?: string;
+    owner_type?: string;
+  },
   displayName: string,
 ): string {
-  return (
-    credential.title || credential.username || `Your ${displayName} account`
-  );
+  const unnamed = credential.owner_type
+    ? `${displayName} account`
+    : `Your ${displayName} account`;
+  return credential.title || credential.username || unnamed;
 }
 
 export function getRemovedCredentialMessage(

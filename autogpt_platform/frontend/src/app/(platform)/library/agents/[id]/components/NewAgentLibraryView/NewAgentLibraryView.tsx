@@ -47,6 +47,7 @@ export function NewAgentLibraryView() {
     <RunPlaceProvider
       organizationID={view.agent?.organization_id}
       teamID={view.agent?.team_id}
+      trigger={view.agent?.trigger_setup_info}
     >
       <LibraryView view={view} />
     </RunPlaceProvider>

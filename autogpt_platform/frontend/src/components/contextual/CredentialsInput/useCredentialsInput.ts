@@ -162,6 +162,9 @@ export function useCredentialsInput({
 
     const isDeletingSelected =
       isDeletingCredential && credentialToDelete?.id === selectedCredential.id;
+    // It may be the team's, whose list couldn't be read.
+    if (!stillExists && credentials.hasUnreadShared && !isDeletingSelected)
+      return;
     if (!stillExists && !isDeletingSelected) {
       setRemovedCredentialTitle(
         selectedCredential.title || credentials.providerName,

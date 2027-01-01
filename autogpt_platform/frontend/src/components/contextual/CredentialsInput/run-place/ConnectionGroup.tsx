@@ -15,7 +15,13 @@ import type { CredentialsMetaResponse } from "@/lib/autogpt-server-api/types";
 
 import { getCredentialDisplayName } from "../helpers";
 import { OwnerMark } from "./OwnerMark";
-import { couldNotLoad, whoseLabel, type RunPlace, type Whose } from "./helpers";
+import {
+  NEEDS_YOUR_OWN,
+  couldNotLoad,
+  whoseLabel,
+  type RunPlace,
+  type Whose,
+} from "./helpers";
 import { useWhoConnects } from "./useWhoConnects";
 
 export interface PickedConnection
@@ -29,6 +35,7 @@ export interface PickedConnection
 interface Props {
   whose: Whose;
   place: RunPlace;
+  provider: string;
   serviceName: string;
   connections: PickedConnection[];
   chosenID: string | undefined;
@@ -38,18 +45,19 @@ interface Props {
 }
 
 /** The connections of one owner, to choose from. The team's group stays when
- *  it has none, and says so. */
+ *  it has none, and so does one whose connection lacks something. */
 export function ConnectionGroup({
   whose,
   place,
+  provider,
   serviceName,
   connections,
   chosenID,
   short,
   onSelect,
 }: Props) {
-  if (connections.length === 0 && !(whose === "team" && place.team))
-    return null;
+  const isSaid = (whose === "team" && place.team) || short;
+  if (connections.length === 0 && !isSaid) return null;
   const label = whoseLabel(whose, place);
   const everyone =
     whose === "team"
@@ -60,7 +68,11 @@ export function ConnectionGroup({
     <DropdownMenuGroup aria-label={label}>
       <DropdownMenuLabel>{label}</DropdownMenuLabel>
       {connections.length === 0 ? (
-        <TeamHasNone place={place} short={short} />
+        <NothingToChoose
+          whose={whose}
+          place={place}
+          why={place.ownOnly === provider ? NEEDS_YOUR_OWN : short}
+        />
       ) : null}
       {connections.map((connection) => (
         <DropdownMenuItem
@@ -101,12 +113,14 @@ function actsAsAnAccount(connection: PickedConnection) {
   return type === "oauth2" && owner_type && !mcp_auth_scheme;
 }
 
-interface TeamHasNoneProps {
+interface NothingToChooseProps {
+  whose: Whose;
   place: RunPlace;
-  short: string | null;
+  // In place of "has none".
+  why: string | null;
 }
 
-function TeamHasNone({ place, short }: TeamHasNoneProps) {
+function NothingToChoose({ whose, place, why }: NothingToChooseProps) {
   const people = useWhoConnects(place);
   const team = teamInSentence(place.team?.name ?? "", "The team");
   const who = !people
@@ -117,9 +131,9 @@ function TeamHasNone({ place, short }: TeamHasNoneProps) {
   const none = `${team} has none.${who ? ` ${who} can connect it.` : ""}`;
   return (
     <div className="flex items-center gap-2 px-2 py-1.5 opacity-60">
-      <OwnerMark whose="team" place={place} />
+      <OwnerMark whose={whose} place={place} />
       <Text variant="small" tone="secondary">
-        {place.isUnread ? couldNotLoad(place) : (short ?? none)}
+        {why ?? (place.isUnread ? couldNotLoad(place) : none)}
       </Text>
     </div>
   );

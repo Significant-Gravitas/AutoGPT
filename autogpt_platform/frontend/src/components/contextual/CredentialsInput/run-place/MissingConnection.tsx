@@ -9,7 +9,12 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { MissingService } from "@/components/contextual/ExpertConnections/MissingService";
 
-import { couldNotLoad, type RunPlace } from "./helpers";
+import {
+  NEEDS_YOUR_OWN,
+  couldNotLoad,
+  isUnreadFor,
+  type RunPlace,
+} from "./helpers";
 import { useWhoConnects } from "./useWhoConnects";
 
 interface Props {
@@ -49,16 +54,19 @@ export function MissingConnection({
     ? `can connect another ${serviceName} account that allows everything.`
     : "can.";
 
-  const sentence = place.isUnread
+  const isUnknown = isUnreadFor(provider, place);
+  const sentence = isUnknown
     ? couldNotLoad(place)
-    : [short ?? `${owner} hasn't connected it.`, who && `${who} ${can}`]
-        .filter(Boolean)
-        .join(" ");
+    : place.ownOnly === provider
+      ? NEEDS_YOUR_OWN
+      : [short ?? `${owner} hasn't connected it.`, who && `${who} ${can}`]
+          .filter(Boolean)
+          .join(" ");
 
   return (
     <MissingService
       provider={provider}
-      mark={isOptional ? "Optional" : "Missing"}
+      mark={isOptional ? "Optional" : isUnknown ? null : "Missing"}
       isNeeded={!isOptional}
       sentence={sentence}
     >

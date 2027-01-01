@@ -14,7 +14,7 @@ import { useState } from "react";
 import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectButton";
 import { getCredentialDisplayName } from "../../helpers";
 import { ConnectionPicker } from "../../run-place/ConnectionPicker";
-import { whoseIs, whoseLabel } from "../../run-place/helpers";
+import { isUnreadFor, whoseIs, whoseLabel } from "../../run-place/helpers";
 import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { CredentialRow } from "../CredentialRow/CredentialRow";
 import { CredentialsSelect } from "../CredentialsSelect/CredentialsSelect";
@@ -133,16 +133,16 @@ export function CredentialsFlatView({
   const place = useRunPlace();
   // A run's read-only view shows the credential it used, or a deleted marker,
   // never the other keys saved for the provider.
+  const used = [...credentials, ...allProviderCredentials].find(
+    ({ id }) => id === selectedCredential?.id,
+  );
   const shownCredentials: Credential[] =
     readOnly && selectedCredential
       ? [
-          credentials.find(({ id }) => id === selectedCredential.id) ??
-            allProviderCredentials.find(
-              ({ id }) => id === selectedCredential.id,
-            ) ?? {
-              ...selectedCredential,
-              title: `${getCredentialDisplayName(selectedCredential, displayName)} (deleted)`,
-            },
+          used ?? {
+            ...selectedCredential,
+            title: `${getCredentialDisplayName(selectedCredential, displayName)}${place && isUnreadFor(provider, place) ? "" : " (deleted)"}`,
+          },
         ]
       : credentials;
   const hasCredentials = shownCredentials.length > 0;
@@ -218,7 +218,7 @@ export function CredentialsFlatView({
                 <CredentialRow
                   key={credential.id}
                   credential={
-                    place && readOnly
+                    place && readOnly && used
                       ? {
                           ...credential,
                           title: `${whoseLabel(whoseIs(credential), place)} · ${getCredentialDisplayName(credential, displayName)}`,
@@ -232,6 +232,7 @@ export function CredentialsFlatView({
                     // The platform's own keys can't be deleted, only replaced.
                     onDeleteCredential &&
                     !credential.is_managed &&
+                    !credential.owner_type &&
                     !credential.is_system
                       ? () =>
                           onDeleteCredential({

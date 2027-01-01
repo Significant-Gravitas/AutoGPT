@@ -59,6 +59,7 @@ export function RunAgentModal(props: Props) {
     <RunPlaceProvider
       organizationID={props.agent.organization_id}
       teamID={props.agent.team_id}
+      trigger={props.agent.trigger_setup_info}
     >
       <RunAgentForm {...props} />
     </RunPlaceProvider>

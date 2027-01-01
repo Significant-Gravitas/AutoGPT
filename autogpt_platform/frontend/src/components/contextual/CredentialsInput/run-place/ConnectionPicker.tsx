@@ -22,6 +22,7 @@ import { ConnectionGroup, type PickedConnection } from "./ConnectionGroup";
 import { MissingConnection } from "./MissingConnection";
 import { OwnerMark } from "./OwnerMark";
 import {
+  isUnreadFor,
   whatFallsShort,
   whoseIs,
   whoseLabel,
@@ -72,7 +73,9 @@ export function ConnectionPicker({
     serviceName,
     place,
   });
-  if (connections.length === 0)
+  // Chosen before, and may be the team's, whose list couldn't be read.
+  const unread = isUnreadFor(provider, place) ? selected : undefined;
+  if (connections.length === 0 && !unread)
     return (
       <MissingConnection
         place={place}
@@ -88,6 +91,7 @@ export function ConnectionPicker({
   const chosen = connections.find(({ id }) => id === selected?.id);
   const name = (connection: PickedConnection) =>
     getCredentialDisplayName(connection, serviceName);
+  const unreadName = unread?.title || `${serviceName} account`;
   const connectLabel = connections.some((each) => whoseIs(each) === "yours")
     ? "Connect another of mine"
     : `Connect my own ${serviceName}`;
@@ -108,7 +112,9 @@ export function ConnectionPicker({
             aria-label={
               chosen
                 ? `${serviceName}: ${whoseLabel(whoseIs(chosen), place)}, ${name(chosen)}`
-                : `${serviceName}: none chosen`
+                : unread
+                  ? `${serviceName}: ${unreadName}`
+                  : `${serviceName}: none chosen`
             }
             className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border-base bg-surface px-3 py-2 text-left transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
           >
@@ -128,10 +134,14 @@ export function ConnectionPicker({
               <Text
                 as="span"
                 variant="body"
-                tone="secondary"
-                className="min-w-0 flex-1"
+                tone={unread ? undefined : "secondary"}
+                className="min-w-0 flex-1 truncate"
               >
-                {isOptional ? "None" : "Choose a connection"}
+                {unread
+                  ? unreadName
+                  : isOptional
+                    ? "None"
+                    : "Choose a connection"}
               </Text>
             )}
             <Icon icon={UnfoldMoreIcon} size={16} tone="muted" />
@@ -146,6 +156,7 @@ export function ConnectionPicker({
               key={whose}
               whose={whose}
               place={place}
+              provider={provider}
               serviceName={serviceName}
               connections={connections.filter(
                 (each) => whoseIs(each) === whose,

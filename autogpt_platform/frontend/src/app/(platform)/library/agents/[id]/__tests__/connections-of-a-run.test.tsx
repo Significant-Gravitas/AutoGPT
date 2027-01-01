@@ -15,8 +15,18 @@ import {
   getGetV2GetLibraryAgentMockHandler,
   getGetV2GetLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
-import { getGetV2ListPresetsMockHandler } from "@/app/api/__generated__/endpoints/presets/presets.msw";
+import {
+  getPostV2ExecuteAPresetMockHandler,
+  getGetV2GetASpecificPresetMockHandler,
+  getGetV2GetASpecificPresetResponseMock,
+  getGetV2ListPresetsMockHandler,
+  getPostV2SetupTriggerMockHandler,
+  getPostV2SetupTriggerResponseMock,
+} from "@/app/api/__generated__/endpoints/presets/presets.msw";
 import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { DESIGN, ORG_ID } from "@/app/(platform)/teams/__tests__/fixtures";
 import {
@@ -40,6 +50,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 
+import { RunAgentModal } from "../components/NewAgentLibraryView/components/modals/RunAgentModal/RunAgentModal";
 import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
 
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -65,6 +76,15 @@ const NO_PAGE = {
   page_size: 20,
 };
 
+const MY_STRIPE = {
+  id: "mine-2",
+  provider: "stripe",
+  type: "api_key",
+  title: "My payments",
+  scopes: null,
+  is_system: false,
+};
+
 const MY_GOOGLE = {
   id: "mine-1",
   provider: "google",
@@ -76,8 +96,13 @@ const MY_GOOGLE = {
 };
 
 function field(provider: string, type: string, scopes?: string[]) {
+  return fieldOf([provider], type, scopes);
+}
+
+function fieldOf(providers: string[], type: string, scopes?: string[]) {
+  const [provider] = providers;
   return {
-    credentials_provider: [provider],
+    credentials_provider: providers,
     credentials_types: [type],
     credentials_scopes: scopes,
     title: "Credentials",
@@ -97,17 +122,59 @@ interface Workflow {
   // Null: it can't be read.
   shared?: SharedCredentialMeta[] | null;
   isTrigger?: boolean;
+  // The form opened from elsewhere, as an expert's page does.
+  isOnItsOwn?: boolean;
+  // What a finished run, or a template, holds.
+  ran?: LibraryAgentPreset["credentials"];
+  template?: LibraryAgentPreset["credentials"];
 }
 
-/** One of Design's workflows, with its run form open. */
-async function openRunForm({
+function heldOf({ id, provider, title }: SharedCredentialMeta) {
+  return { id, provider, type: "api_key" as const, title };
+}
+
+/** One of Design's workflows. */
+function openWorkflow({
   needs,
   mine = [],
   shared = [],
   isTrigger = false,
+  isOnItsOwn = false,
+  ran,
+  template,
 }: Workflow) {
   serveTeam();
   const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
+  const setUp: { agent_credentials?: Record<string, { id: string }> }[] = [];
+  const fromTemplate: { credential_inputs?: unknown }[] = [];
+  const past: GraphExecutionMeta = {
+    id: "past-run",
+    user_id: GRACE.id,
+    organization_id: ORG_ID,
+    team_id: DESIGN.id,
+    graph_id: "graph-1",
+    graph_version: 1,
+    inputs: {},
+    credential_inputs: ran ?? null,
+    nodes_input_masks: {},
+    preset_id: null,
+    status: AgentExecutionStatus.COMPLETED,
+    started_at: new Date("2026-11-20T10:00:00Z"),
+    ended_at: new Date("2026-11-20T10:01:00Z"),
+    stats: null,
+  };
+  const runs = ran ? [past] : [];
+  const preset = getGetV2GetASpecificPresetResponseMock({
+    id: "template-1",
+    graph_id: "graph-1",
+    graph_version: 1,
+    name: "Weekly",
+    inputs: {},
+    credentials: template ?? {},
+    webhook_id: null,
+    webhook: null,
+  });
+  const presets = template ? [preset] : [];
   const graph = getGetV1GetSpecificGraphResponseMock({
     id: "graph-1",
     version: 1,
@@ -119,36 +186,43 @@ async function openRunForm({
     id: "new-run",
     graph_id: "graph-1",
   });
+  const agent = getGetV2GetLibraryAgentResponseMock({
+    id: "library-agent",
+    graph_id: "graph-1",
+    graph_version: 1,
+    organization_id: ORG_ID,
+    team_id: DESIGN.id,
+    can_access_graph: true,
+    input_schema: { type: "object", properties: {} },
+    credentials_input_schema: {
+      type: "object",
+      properties: needs,
+      required: Object.keys(needs),
+    },
+    has_external_trigger: isTrigger,
+    trigger_setup_info: isTrigger
+      ? {
+          provider: "stripe",
+          config_schema: { type: "object", properties: {} },
+          credentials_input_name: "stripe",
+        }
+      : null,
+    has_human_in_the_loop: false,
+    recommended_schedule_cron: null,
+  });
   server.use(
-    getGetV2GetLibraryAgentMockHandler(
-      getGetV2GetLibraryAgentResponseMock({
-        id: "library-agent",
-        graph_id: "graph-1",
-        graph_version: 1,
-        organization_id: ORG_ID,
-        team_id: DESIGN.id,
-        can_access_graph: true,
-        input_schema: { type: "object", properties: {} },
-        credentials_input_schema: {
-          type: "object",
-          properties: needs,
-          required: Object.keys(needs),
-        },
-        has_external_trigger: isTrigger,
-        trigger_setup_info: isTrigger
-          ? {
-              provider: "stripe",
-              config_schema: { type: "object", properties: {} },
-              credentials_input_name: "stripe",
-            }
-          : null,
-        has_human_in_the_loop: false,
-        recommended_schedule_cron: null,
-      }),
-    ),
+    getGetV2GetLibraryAgentMockHandler(agent),
     http.get("*/api/integrations/providers", () =>
       HttpResponse.json(
-        ["google", "github", "stripe", "slack", "webflow"].map((name) => ({
+        [
+          "google",
+          "github",
+          "stripe",
+          "slack",
+          "webflow",
+          "openai",
+          "anthropic",
+        ].map((name) => ({
           name,
           description: name,
         })),
@@ -164,30 +238,76 @@ async function openRunForm({
         : HttpResponse.json({ detail: "Down" }, { status: 400 }),
     ),
     getGetV1ListGraphExecutionsMockHandler({
-      executions: [],
-      pagination: NO_PAGE,
+      executions: runs,
+      pagination: { ...NO_PAGE, total_items: runs.length },
     }),
     getGetV1ListExecutionSchedulesForAGraphMockHandler([]),
-    getGetV2ListPresetsMockHandler({ presets: [], pagination: NO_PAGE }),
+    getGetV2ListPresetsMockHandler({
+      presets,
+      pagination: { ...NO_PAGE, total_items: presets.length },
+    }),
+    getGetV2GetASpecificPresetMockHandler(preset),
+    getPostV2ExecuteAPresetMockHandler(async ({ request }) => {
+      fromTemplate.push(
+        (await request.json()) as (typeof fromTemplate)[number],
+      );
+      return run;
+    }),
+    getPostV2SetupTriggerMockHandler(async ({ request }) => {
+      setUp.push((await request.json()) as (typeof setUp)[number]);
+      return getPostV2SetupTriggerResponseMock({
+        id: "new-trigger",
+        graph_id: "graph-1",
+      });
+    }),
     getGetV1GetSpecificGraphMockHandler(graph),
-    getGetV1GetExecutionDetailsMockHandler(),
+    getGetV1GetExecutionDetailsMockHandler({
+      ...past,
+      inputs: {},
+      outputs: {},
+      node_executions: [],
+    }),
     getPostV1ExecuteGraphAgentMockHandler(async ({ request }) => {
       started.push((await request.json()) as (typeof started)[number]);
       return run;
     }),
   );
+  const shown = ran
+    ? "activeTab=runs&activeItem=past-run"
+    : template
+      ? "activeTab=templates&activeItem=template-1"
+      : undefined;
   render(
     <CredentialsProvider>
-      <NuqsTestingAdapter hasMemory>
-        <NewAgentLibraryView />
+      <NuqsTestingAdapter hasMemory searchParams={shown}>
+        {isOnItsOwn ? (
+          <RunAgentModal
+            agent={agent}
+            triggerSlot={<button>Setup your task</button>}
+          />
+        ) : (
+          <NewAgentLibraryView />
+        )}
       </NuqsTestingAdapter>
     </CredentialsProvider>,
   );
+  return { started, setUp, fromTemplate };
+}
+
+/** The same with its run form open. */
+async function openRunForm(workflow: Workflow) {
+  const { started, setUp } = openWorkflow(workflow);
   await userEvent.click(
     await screen.findByRole("button", { name: "Setup your task" }),
   );
   await screen.findByText("It runs with these connections.");
-  return started;
+  return { started, setUp };
+}
+
+async function clickWhenOn(name: string) {
+  const button = await screen.findByRole("button", { name });
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+  await userEvent.click(button);
 }
 
 describe("Whose connection a run uses", () => {
@@ -195,7 +315,7 @@ describe("Whose connection a run uses", () => {
   afterEach(signOut);
 
   it("starts on the team's where it is the only one, and says so", async () => {
-    const started = await openRunForm({
+    const { started } = await openRunForm({
       needs: {
         stripe: field("stripe", "api_key"),
         google: field("google", "oauth2"),
@@ -214,23 +334,127 @@ describe("Whose connection a run uses", () => {
       }),
     ).toBeDefined();
 
-    const start = await screen.findByRole("button", { name: "Start Task" });
-    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
-    await userEvent.click(start);
+    await clickWhenOn("Start Task");
     await waitFor(() => expect(started).toHaveLength(1));
     expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
     expect(started[0].credentials_inputs?.google.id).toBe(MY_GOOGLE.id);
   });
 
-  it("says the same of a trigger", async () => {
-    await openRunForm({
-      needs: { stripe: field("stripe", "api_key") },
-      shared: [STRIPE],
+  it("registers a trigger with the person's own only", async () => {
+    const { setUp } = await openRunForm({
+      needs: {
+        stripe: field("stripe", "api_key"),
+        slack: field("slack", "api_key"),
+      },
+      mine: [MY_STRIPE],
+      shared: [STRIPE, SLACK],
       isTrigger: true,
     });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stripe: Yours, My payments" }),
+    );
+    const menu = within(await screen.findByRole("menu"));
     expect(
-      await screen.findByRole("button", { name: "Set up Trigger" }),
+      menu.getByText("A trigger needs a connection of your own."),
     ).toBeDefined();
+    expect(menu.queryByText(/Acme payments/)).toBeNull();
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Trigger Name" }),
+      "New payment",
+    );
+    await clickWhenOn("Set up Trigger");
+    await waitFor(() => expect(setUp).toHaveLength(1));
+    expect(setUp[0].agent_credentials?.stripe.id).toBe(MY_STRIPE.id);
+    expect(setUp[0].agent_credentials?.slack.id).toBe(SLACK.id);
+  });
+
+  it.each([
+    ["on the workflow's page", false],
+    ["elsewhere", true],
+  ])(
+    "asks for the person's own of a trigger set up %s",
+    async (_, isOnItsOwn) => {
+      await openRunForm({
+        isOnItsOwn,
+        needs: { stripe: field("stripe", "api_key") },
+        shared: [STRIPE],
+        isTrigger: true,
+      });
+      const missing = within(
+        await screen.findByRole("region", { name: "Stripe" }),
+      );
+      expect(missing.getByText("Missing")).toBeDefined();
+      expect(
+        missing.getByText("A trigger needs a connection of your own."),
+      ).toBeDefined();
+    },
+  );
+
+  it("says whose a finished run used", async () => {
+    openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      shared: [STRIPE],
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Your input" }),
+    );
+    expect(await screen.findByText("Design's · Acme payments")).toBeDefined();
+  });
+
+  it.each([
+    ["can't be told where the team's couldn't be read", null, "Acme payments"],
+    ["was deleted", [], "Acme payments (deleted)"],
+  ])("says of a finished run's that it %s", async (_, shared, said) => {
+    openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      shared,
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Your input" }),
+    );
+    expect(await screen.findByText(said)).toBeDefined();
+  });
+
+  it("keeps what a template holds where the team's couldn't be read", async () => {
+    const { fromTemplate } = openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      mine: [MY_STRIPE],
+      shared: null,
+      template: { stripe: heldOf(STRIPE) },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stripe: Acme payments" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "My payments" }),
+    ).toBeDefined();
+    await userEvent.keyboard("{Escape}");
+    await clickWhenOn("Start task from template");
+    await waitFor(() => expect(fromTemplate).toHaveLength(1));
+    // Nothing else than what the template holds.
+    expect(fromTemplate[0].credential_inputs).toBeUndefined();
+  });
+
+  const ANTHROPIC = { ...STRIPE, id: "anthropic-1", provider: "anthropic" };
+
+  it.each([
+    [
+      "the person's own before the team's",
+      [MY_STRIPE],
+      "Stripe: Yours, My payments",
+    ],
+    ["the team's without one", [], "Anthropic: Design's, Acme payments"],
+  ])("starts a field open to two services on %s", async (_, mine, name) => {
+    await openRunForm({
+      needs: { model: fieldOf(["anthropic", "stripe"], "api_key") },
+      mine,
+      shared: [ANTHROPIC],
+    });
+    expect(await screen.findByRole("button", { name })).toBeDefined();
   });
 
   it("keeps to the person's own, and offers the team's and the organization's", async () => {
@@ -262,7 +486,7 @@ describe("Whose connection a run uses", () => {
     ).toBeDefined();
 
     await userEvent.click(
-      menu.getByRole("menuitem", { name: /design@acme\.test/ }),
+      menu.getByRole("menuitem", { name: /^design@acme\.test/ }),
     );
     expect(
       await screen.findByRole("button", {
@@ -290,7 +514,7 @@ describe("Whose connection a run uses", () => {
   const CALENDAR = "https://www.googleapis.com/auth/calendar";
 
   it("starts on the team's where the person's own doesn't allow enough", async () => {
-    const started = await openRunForm({
+    const { started } = await openRunForm({
       needs: { google: field("google", "oauth2", [GMAIL, CALENDAR]) },
       mine: [{ ...MY_GOOGLE, scopes: [GMAIL] }],
       shared: [{ ...GOOGLE, scopes: [GMAIL, CALENDAR] }],
@@ -300,9 +524,7 @@ describe("Whose connection a run uses", () => {
         name: "Google: Design's, design@acme.test",
       }),
     ).toBeDefined();
-    const start = await screen.findByRole("button", { name: "Start Task" });
-    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
-    await userEvent.click(start);
+    await clickWhenOn("Start Task");
     await waitFor(() => expect(started).toHaveLength(1));
     expect(started[0].credentials_inputs?.google.id).toBe(GOOGLE.id);
   });
@@ -359,6 +581,30 @@ describe("Whose connection a run uses", () => {
     ).toBeDefined();
   });
 
+  it("says what the organization's lacks beside its own mark", async () => {
+    await openRunForm({
+      needs: { google: field("google", "oauth2", [GMAIL, CALENDAR]) },
+      mine: [{ ...MY_GOOGLE, scopes: [GMAIL, CALENDAR] }],
+      shared: [
+        { ...GOOGLE, scopes: [GMAIL], owner_type: "ORG", team_id: null },
+      ],
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Google: Yours/ }),
+    );
+    const menu = within(await screen.findByRole("menu"));
+    expect(
+      within(menu.getByRole("group", { name: "Acme's" })).getByText(
+        "Acme's Google is connected without Calendar.",
+      ),
+    ).toBeDefined();
+    expect(
+      await within(menu.getByRole("group", { name: "Design's" })).findByText(
+        "Design has none. Nadia can connect it.",
+      ),
+    ).toBeDefined();
+  });
+
   it("doesn't call it missing where the team's couldn't be read", async () => {
     await openRunForm({
       needs: {
@@ -373,6 +619,7 @@ describe("Whose connection a run uses", () => {
       await screen.findByRole("region", { name: "Webflow" }),
     );
     expect(await webflow.findByText(unread)).toBeDefined();
+    expect(webflow.queryByText("Missing")).toBeNull();
     await userEvent.click(
       await screen.findByRole("button", { name: /^Google: Yours/ }),
     );

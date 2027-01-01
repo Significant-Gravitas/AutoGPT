@@ -15,6 +15,7 @@ const FINANCE = {
   orgAvatarUrl: null,
   team: { id: "team-finance", name: "Finance" },
   isUnread: false,
+  ownOnly: null,
 };
 
 it.each([
@@ -32,6 +33,7 @@ it.each([
           <ConnectionGroup
             whose="team"
             place={FINANCE}
+            provider="mcp"
             serviceName="Tools"
             connections={[
               {
@@ -55,3 +57,34 @@ it.each([
     ).toBe(isSaid);
   },
 );
+
+it("doesn't call a connection of the team's that has no name yours", async () => {
+  render(
+    <DropdownMenu open>
+      <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <ConnectionGroup
+          whose="team"
+          place={FINANCE}
+          provider="stripe"
+          serviceName="Stripe"
+          connections={[
+            {
+              id: "stripe-1",
+              title: undefined,
+              username: undefined,
+              type: "api_key",
+              owner_type: "TEAM",
+            },
+          ]}
+          chosenID={undefined}
+          short={null}
+          onSelect={vi.fn()}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Stripe account" }),
+  ).toBeDefined();
+});

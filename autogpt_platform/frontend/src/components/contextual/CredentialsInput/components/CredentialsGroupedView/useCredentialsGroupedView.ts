@@ -234,7 +234,7 @@ export function useCredentialsGroupedView({
 // A picker shows one provider's keys. A field open to several, like an LLM
 // step's whose model comes from a link, shows the provider of the key it
 // holds, or of the key it had when it's left to pick, else the first one the
-// user has a key of their own for; with none of these it has no picker. The
+// user, or else the team, has a key for; with none of these it has no picker. The
 // discriminator is left out: the picker goes by provider, not by the step's
 // other inputs.
 function getPickerSchema<Schema extends CredentialFieldSchema>(
