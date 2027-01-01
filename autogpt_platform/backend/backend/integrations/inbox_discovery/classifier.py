@@ -114,7 +114,8 @@ _SECURITY_PROOF_RE = re.compile(
     r"verif(?:y|ication)\s+(?:your\s+)?(?:code|email|account|link)|one-?time\s+(?:code|password|passcode)|"
     r"2fa|two-?factor|multi-?factor|mfa|passkey|security\s+alert|"
     r"new\s+(?:sign-?in|login|device|ssh\s+key|access\s+token|personal\s+access\s+token|api\s+key)|"
-    r"password\s+(?:reset|changed)|sign-?in\s+(?:code|attempt|link)|"
+    r"password\s+(?:reset|changed)|reset\s+(?:your\s+)?password|"
+    r"sign-?in\s+(?:code|attempt|link)|"
     r"magic\s+link|oauth\s+(?:app|application|token)|confirm\s+your\s+email|"
     r"login\s+(?:code|verification|alert)"
     r")\b",
@@ -298,20 +299,20 @@ def _classify_message(
         ):
             return None, None, None
 
-    has_billing = bool(_BILLING_PROOF_RE.search(subject))
-    has_security = bool(_SECURITY_PROOF_RE.search(subject))
     # A buyer is told a parcel is on its way and a payer that a payment went
     # through. Only someone with an account is billed by the tool itself
-    # ("Your Shiprocket invoice") or signs in to it ("Reset your Shiprocket
-    # password").
-    if (
-        supported is not None
-        and supported.mails_outsiders
-        and not (
-            (has_billing or has_security)
-            and _name_pattern(supported.display_name).search(subject)
-        )
-    ):
+    # ("Your Shiprocket invoice") or signs in to it ("Verify your Xero
+    # account", which is only worded as proof once the name is out of it).
+    tool = supported if supported is not None and supported.mails_outsiders else None
+    proof = subject
+    if tool is not None:
+        proof, times_named = _name_pattern(tool.display_name).subn("", subject)
+        if not times_named:
+            return None, None, None
+
+    has_billing = bool(_BILLING_PROOF_RE.search(proof))
+    has_security = bool(_SECURITY_PROOF_RE.search(proof))
+    if tool is not None and not (has_billing or has_security):
         return None, None, None
     # A Zendesk assignment notice is workspace proof too: it reaches only an
     # agent, and Graph never says whether it carried List-Unsubscribe.
