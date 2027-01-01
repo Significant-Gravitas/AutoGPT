@@ -208,6 +208,69 @@ describe.each(VIEWS)("the $name view", ({ name, useView }) => {
     },
   );
 
+  test.each(["early read", "failed retry"])(
+    "sends an undo after a lost save response (%s)",
+    async (scenario) => {
+      let stored: Record<string, unknown> = { webhook_id: "hook-1" };
+      const sent: Record<string, unknown>[] = [];
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      respondWithPresets({ stored: () => stored });
+      server.use(
+        http.patch(PRESET_PATH, async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          sent.push(body);
+          if (sent.length === 1) {
+            stored = { ...stored, ...body };
+            await held;
+          }
+          return HttpResponse.error();
+        }),
+      );
+
+      const { result, client } = renderView(useView, { presetId: "preset-1" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+      async function readStored() {
+        await act(() => client.refetchQueries());
+        await waitFor(() =>
+          expect(readUpdatedAt(result.current)).toBe(
+            "2026-12-01T00:00:02.000Z",
+          ),
+        );
+      }
+      function saveDescription(value: string) {
+        act(() => result.current.setDescription(value));
+        act(() => result.current.handleSaveChanges());
+      }
+      async function waitForFailure() {
+        await waitFor(() =>
+          expect(toastMock).toHaveBeenCalledWith(
+            expect.objectContaining({ variant: "destructive" }),
+          ),
+        );
+        toastMock.mockClear();
+      }
+
+      try {
+        saveDescription("First");
+        await waitFor(() => expect(sent).toHaveLength(1));
+        if (scenario === "early read") await readStored();
+      } finally {
+        release();
+      }
+      await waitForFailure();
+      if (scenario === "failed retry") {
+        // Only the first write reached the server.
+        saveDescription("Second");
+        await waitForFailure();
+        await readStored();
+      }
+      saveDescription("");
+      await waitForFailure();
+      expect(sent.at(-1)).toEqual({ description: "" });
+    },
+  );
+
   test("sends a name changed back before the refetch on the next save", async () => {
     const { sent } = storeSavedNames();
     const { release } = respondWithPresets({ answered: 1 });

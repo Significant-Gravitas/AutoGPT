@@ -21,21 +21,8 @@ type Args = {
   teamId: string | null;
 };
 
-function confirmedFields(
-  base: LibraryAgentPreset,
-  attempted: LibraryAgentPresetUpdatable,
-  current: LibraryAgentPreset,
-) {
-  const result = { ...base };
-  const pending = { ...attempted };
-  for (const key of ["name", "description", "inputs", "credentials"] as const) {
-    if (attempted[key] !== undefined && isEqual(attempted[key], current[key])) {
-      Object.assign(result, { [key]: current[key] });
-      delete pending[key];
-    }
-  }
-  return { result, pending: Object.keys(pending).length ? pending : null };
-}
+const formFields = ["name", "description", "inputs", "credentials"] as const;
+type FormField = (typeof formFields)[number];
 
 // Seeds a template's or trigger's form when it opens a preset, not when it
 // re-reads one, so unsaved edits survive (#17615).
@@ -48,7 +35,7 @@ export function useSeedPresetForm({
 }: Args) {
   const queryClient = useQueryClient();
   const seeded = useRef<LibraryAgentPreset | null>(null);
-  const unconfirmed = useRef<LibraryAgentPresetUpdatable | null>(null);
+  const unconfirmed = useRef(new Map<FormField, unknown[]>());
   // `seed` is rebuilt on every render and a save can finish after the view
   // has moved on, so the latest `seed` and preset id are kept here.
   const latestSeed = useRef(seed);
@@ -60,7 +47,7 @@ export function useSeedPresetForm({
   });
 
   function resetBaseline(preset: LibraryAgentPreset) {
-    unconfirmed.current = null;
+    unconfirmed.current.clear();
     seeded.current = preset;
   }
 
@@ -68,21 +55,22 @@ export function useSeedPresetForm({
     // While another preset loads, forget the last one, so going back to it
     // shows what is stored.
     if (!preset) {
-      unconfirmed.current = null;
+      unconfirmed.current.clear();
       seeded.current = null;
       return;
     }
     if (preset.id === seeded.current?.id) {
-      // A failed request may have reached the server. Advance only the
-      // fields a read confirms. An earlier read can arrive after the save.
-      if (unconfirmed.current) {
-        const { result, pending } = confirmedFields(
-          seeded.current,
-          unconfirmed.current,
-          preset,
+      // A read can confirm a write even when its response was lost. Only
+      // advance fields we submitted, leaving edits from other tabs alone.
+      for (const [key, values] of unconfirmed.current) {
+        const match = values.findLastIndex((value) =>
+          isEqual(value, preset[key]),
         );
-        seeded.current = result;
-        unconfirmed.current = pending;
+        if (match < 0) continue;
+        seeded.current = { ...seeded.current, [key]: preset[key] };
+        // A later retry may still be outstanding.
+        values.splice(0, match + 1);
+        if (!values.length) unconfirmed.current.delete(key);
       }
       return;
     }
@@ -90,8 +78,16 @@ export function useSeedPresetForm({
     latestSeed.current(preset, "load");
   }, [preset]);
 
-  function rememberFailedSave(id: string, data: LibraryAgentPresetUpdatable) {
-    if (id === seeded.current?.id) unconfirmed.current = data;
+  // Record the attempt before sending it. A refetch can finish before
+  // the error callback, and a failed retry need not replace the first write.
+  function rememberSave(data: LibraryAgentPresetUpdatable) {
+    for (const key of formFields) {
+      const value = data[key];
+      if (value === undefined) continue;
+      const values = unconfirmed.current.get(key) ?? [];
+      if (!isEqual(values.at(-1), value)) values.push(value);
+      unconfirmed.current.set(key, values);
+    }
   }
 
   // Stores a save's response at once, so the next save compares against it;
@@ -113,7 +109,7 @@ export function useSeedPresetForm({
 
   return {
     applySaved,
-    rememberFailedSave,
+    rememberSave,
     resetBaseline,
     seededPreset: () => seeded.current,
   };

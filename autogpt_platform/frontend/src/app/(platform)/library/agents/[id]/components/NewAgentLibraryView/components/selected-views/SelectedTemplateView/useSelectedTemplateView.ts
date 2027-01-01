@@ -133,7 +133,7 @@ export function useSelectedTemplateView({
     );
   }
 
-  const { applySaved, rememberFailedSave, resetBaseline, seededPreset } =
+  const { applySaved, rememberSave, resetBaseline, seededPreset } =
     useSeedPresetForm({
       presetId: templateId,
       preset: query.data,
@@ -148,7 +148,6 @@ export function useSelectedTemplateView({
     organizationId,
     teamId,
     onSaved: applySaved,
-    onSaveError: rememberFailedSave,
     onRunCreated,
     onCredentialsConflict: setConflictID,
   });
@@ -238,6 +237,7 @@ export function useSelectedTemplateView({
     }
 
     submittedCredentials.current = credentialDraft;
+    rememberSave(updateData);
     updateMutation.mutate({
       presetId: templateId,
       data: updateData,
