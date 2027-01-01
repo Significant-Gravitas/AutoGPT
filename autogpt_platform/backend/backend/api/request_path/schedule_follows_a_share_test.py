@@ -7,8 +7,10 @@ start is the job's own function, as APScheduler calls it.
 """
 
 import asyncio
+import contextvars
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -16,17 +18,21 @@ import pytest
 import pytest_asyncio
 from prisma.enums import OwnerType, SubmissionStatus
 from prisma.models import AgentGraphExecution, AlertCondition
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from pytest_mock import MockerFixture
 
 from backend.api.request_path.conftest import Account, Accounts, waiting_on
+from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.io import AgentInputBlock
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
+from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobArgs, _execute_graph
+from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.test import SpinTestServer
 
@@ -79,7 +85,12 @@ async def shared(server: SpinTestServer, accounts: Accounts) -> AsyncIterator[Sh
             graph_db.Graph(
                 name="Weekly brief",
                 description="",
-                nodes=[_input("brief", "This week")],
+                nodes=[
+                    graph_db.Node(
+                        block_id=AgentInputBlock().id,
+                        input_default={"name": "brief", "value": "This week"},
+                    )
+                ],
             ),
             owner.user_id,
         ),
@@ -156,12 +167,12 @@ async def test_it_runs_the_newest_version_where_the_team_gets_every_change(
     assert await _runs(shared) == [1, 3]
 
 
-async def test_inputs_that_no_longer_fit_skip_the_run_and_tell_its_maker_once(
+async def test_a_step_it_has_no_connection_for_skips_the_run_and_tells_its_maker_once(
     api: httpx.AsyncClient, shared: Shared
 ):
     await _share(api, shared, version=1)
     made = await _schedule(api, shared)
-    await _save(api, shared, also=_input("city"))
+    await _save(api, shared, also=_step_with_a_key())
     await _share(api, shared, version=2)
 
     await _start(shared)
@@ -169,14 +180,15 @@ async def test_inputs_that_no_longer_fit_skip_the_run_and_tell_its_maker_once(
 
     assert await _runs(shared) == []
     [listed] = await _schedules(api, shared)
-    assert (listed["id"], listed["skipped_runs"]["problem"]) == (made, "inputs_invalid")
+    assert (listed["id"], listed["skipped_runs"]["problem"]) == (made, "key_unusable")
     [told] = await AlertCondition.prisma().find_many(
         where={"userId": shared.maker.user_id}
     )
     assert told.causeKey.startswith(f"schedule_skipped:{made}:")
 
-    # Given what it asks for now, or put back to what fitted, it runs again.
-    await _edit(api, shared, made, {"city": "Lisbon"})
+    # Given a connection for it, or put back to what it had them for, it runs again.
+    answer = await _edit(api, shared, made, credentials=await _own_key(api, shared))
+    assert answer.status_code == 200, answer.text
     await _start(shared)
     await _share(api, shared, version=1)
     await _start(shared)
@@ -188,16 +200,17 @@ async def test_an_edit_is_checked_against_the_version_it_runs_now(
 ):
     await _share(api, shared, version=1)
     made = await _schedule(api, shared)
-    await _save(api, shared, also=_input("city"))
+    await _save(api, shared, also=_step_with_a_key())
     await _share(api, shared, version=2)
+    brief = {"brief": "Mondays"}
 
-    refused = await api.patch(
-        f"/api/schedules/{made}", json={"inputs": {}}, headers=shared.in_design()
-    )
-    answer = await _edit(api, shared, made, {"city": "Lisbon"})
+    refused = await _edit(api, shared, made, inputs=brief)
+    key = await _own_key(api, shared)
+    answer = await _edit(api, shared, made, inputs=brief, credentials=key)
 
     assert refused.status_code == 400, refused.text
-    assert answer["graph_version"] == 2
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["graph_version"] == 2
 
 
 async def test_one_on_its_own_teams_workflow_keeps_its_version(
@@ -299,9 +312,12 @@ async def test_a_share_changed_as_the_run_is_written_waits_for_it(
     await _save(api, shared)
     write = execution_db._create_graph_execution_locked
     sharing: list[asyncio.Task[str]] = []
+    # A request of its own: it doesn't stand inside the run's locks.
+    outside = contextvars.copy_context()
 
     async def while_it_is_shared_again(*args, **kwargs):
-        sharing.append(asyncio.create_task(_share(api, shared, version=2)))
+        again = _share(api, shared, version=2)
+        sharing.append(asyncio.create_task(again, context=outside))
         lock = f"agent-graph:{shared.graph_id}"
         assert await waiting_on([lock]) == lock
         return await write(*args, **kwargs)
@@ -335,11 +351,9 @@ async def test_it_runs_the_version_it_holds_while_the_question_gets_no_answer(
     assert await _runs(shared) == [1]
 
 
-def _input(name: str, value: str | None = None) -> graph_db.Node:
-    """An input of the workflow; without *value*, each run has to bring one."""
+def _step_with_a_key() -> graph_db.Node:
     return graph_db.Node(
-        block_id=AgentInputBlock().id,
-        input_default={"name": name} | ({} if value is None else {"value": value}),
+        block_id=AllQuietCreateIncidentBlock().id, input_default={"title": "Down"}
     )
 
 
@@ -403,6 +417,8 @@ async def _schedule(
 
 async def _add_from_the_marketplace(shared: Shared) -> None:
     """The first version is on the Marketplace, and the maker added it in Design."""
+    owner_id = shared.owner.user_id
+    await ensure_profile(owner_id, f"{owner_id}@example.com")
     listing = await prisma.storelisting.create(
         data={
             "slug": f"brief-{uuid.uuid4().hex[:8]}",
@@ -439,15 +455,26 @@ async def _add_from_the_marketplace(shared: Shared) -> None:
 
 
 async def _edit(
-    api: httpx.AsyncClient, shared: Shared, schedule_id: str, inputs: dict[str, str]
-) -> dict:
-    edited = await api.patch(
-        f"/api/schedules/{schedule_id}",
-        json={"inputs": inputs},
-        headers=shared.in_design(),
+    api: httpx.AsyncClient, shared: Shared, schedule_id: str, **changes: dict[str, Any]
+) -> httpx.Response:
+    return await api.patch(
+        f"/api/schedules/{schedule_id}", json=changes, headers=shared.in_design()
     )
-    assert edited.status_code == 200, edited.text
-    return edited.json()
+
+
+async def _own_key(api: httpx.AsyncClient, shared: Shared) -> dict[str, Any]:
+    """A connection of the maker's for the step that needs one, as the page sends it."""
+    key = APIKeyCredentials(
+        provider="allquiet", title="Mine", api_key=SecretStr(uuid.uuid4().hex)
+    )
+    manager = IntegrationCredentialsManager().scoped(shared.org_id)
+    await manager.create(shared.maker.user_id, key)
+    graph = await api.get(
+        f"/api/graphs/{shared.graph_id}?version=2", headers=shared.in_design()
+    )
+    [field] = graph.json()["credentials_input_schema"]["properties"]
+    named = {"id": key.id, "provider": "allquiet", "type": "api_key", "title": "Mine"}
+    return {field: named}
 
 
 async def _schedules(
