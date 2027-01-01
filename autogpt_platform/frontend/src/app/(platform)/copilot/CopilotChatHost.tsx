@@ -8,7 +8,6 @@ import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLi
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
-import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
 import { ChatUsageOrganizationContext } from "./ChatUsageOrganizationContext";
 import { useShareShownChat } from "./shownChatStore";
@@ -158,11 +157,7 @@ function ChatHostView({
     dismissRateLimit();
   }
 
-  // Home tells of the plan of the organization the new chat runs in, which is
-  // another one than the page's for an expert hired there.
-  const isHomeAboutThisOrganization =
-    isUsageOrganizationPending || chatOrganizationId === sessionOrganizationId;
-  // An open chat's message box says it once the line there is on the page.
+  // An open chat's message box tells of the plan once its line is on the page.
   const [isToldInBox, setIsToldInBox] = useState(false);
 
   return (
@@ -171,14 +166,6 @@ function ChatHostView({
         organizationId={sessionOrganizationId}
         teamId={sessionTeamId}
       >
-        {/* The chat's own organization's plan, as its composer reads it. Under
-          the page's other notices, or in their place, clearing the floating
-          controls, while there are none. */}
-        <OrgPlanBanner
-          organizationId={sessionOrganizationId}
-          isToldOnPage={sessionId ? isToldInBox : isHomeAboutThisOrganization}
-          className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
-        />
         <ConversationOrganization organizationId={sessionOrganizationId} />
         {isLocalSession ? (
           <>
