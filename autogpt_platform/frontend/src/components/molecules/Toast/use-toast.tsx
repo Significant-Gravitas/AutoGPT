@@ -57,8 +57,9 @@ function toast({
     className: cn(
       isPrivate && "ph-no-capture",
       // An open dialog takes the pointer from everything else on the page. One
-      // that never goes by itself has to be closed there too.
-      lasting === Infinity && "pointer-events-auto",
+      // that never goes by itself has to be closed there too, and a button in
+      // one pressed.
+      (lasting === Infinity || action) && "pointer-events-auto",
     ),
   };
 

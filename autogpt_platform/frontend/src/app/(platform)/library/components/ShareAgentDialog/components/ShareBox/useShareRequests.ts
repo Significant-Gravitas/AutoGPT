@@ -63,6 +63,7 @@ export function useShareRequests(orgId: string, graphId: string) {
         ? grants.map((old) => (old.id === grant.id ? grant : old))
         : [...grants, grant],
     );
+    return grant;
   }
 
   async function remove(grant: GrantResponse) {

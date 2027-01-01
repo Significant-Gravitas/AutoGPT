@@ -2,8 +2,8 @@ import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
 import { formatDayInSentence } from "@/lib/utils/time";
 
-type Version = Pick<GraphModel, "version" | "is_active" | "created_at">;
-type Terms = Pick<
+export type Version = Pick<GraphModel, "version" | "is_active" | "created_at">;
+export type Terms = Pick<
   GrantResponse,
   "agent_graph_version" | "follow_latest" | "created_at"
 >;
@@ -74,13 +74,23 @@ export function currentVersion<V extends Version>(
 /** The day it was shared, if it had that version then, else the day that
  *  version was saved. Sending a team the changes or undoing a stop leaves the
  *  two days apart. */
-function dayToName(terms: Terms, kept: Version, versions: Version[]) {
-  const savedAt = new Date(kept.created_at);
+export function dayToName(terms: Terms, kept: Version, versions: Version[]) {
+  return new Date(
+    isFromSharing(terms, kept, versions) ? terms.created_at : kept.created_at,
+  );
+}
+
+/** Whether the workflow was at that version when it was shared. */
+export function isFromSharing(
+  terms: Terms,
+  saved: Version,
+  versions: Version[],
+) {
   const sharedAt = new Date(terms.created_at);
   const wasReplaced = versions.some(
     (v) =>
-      (v.version ?? 0) > terms.agent_graph_version &&
+      (v.version ?? 0) > (saved.version ?? 0) &&
       new Date(v.created_at) <= sharedAt,
   );
-  return sharedAt >= savedAt && !wasReplaced ? sharedAt : savedAt;
+  return sharedAt >= new Date(saved.created_at) && !wasReplaced;
 }

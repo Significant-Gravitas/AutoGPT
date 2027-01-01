@@ -64,6 +64,11 @@ function PickedMark({
       <Icon icon={Tick02Icon} size={16} className="shrink-0" />
     ) : null;
   }
+  return <RoundMark isSelected={isSelected} />;
+}
+
+/** A circle, filled with a tick when picked. */
+export function RoundMark({ isSelected }: Pick<Props, "isSelected">) {
   return (
     <span
       aria-hidden

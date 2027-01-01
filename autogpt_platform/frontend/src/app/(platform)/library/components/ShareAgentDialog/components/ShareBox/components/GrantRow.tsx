@@ -1,5 +1,6 @@
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
@@ -7,6 +8,7 @@ import type { Team } from "@/services/org-team/store";
 import { formatDayInSentence } from "@/lib/utils/time";
 import { GrantCapability } from "@/services/org-team/grants";
 
+import { listEarlierDays } from "../../../earlierDays";
 import { capabilityLabel } from "../../../helpers";
 import { describeKept } from "../../../keptVersion";
 import { failureWords, type ShareActions } from "../useShareActions";
@@ -23,6 +25,7 @@ interface Props {
   /** Null for a private team the person can't see. */
   team: Team | null;
   versions: GraphModel[];
+  members: OrgMemberResponse[];
   organizationName: string;
   mayShare: boolean;
   whoCanShareAgain: string | null;
@@ -36,6 +39,7 @@ export function GrantRow({
   since,
   team,
   versions,
+  members,
   organizationName,
   mayShare,
   whoCanShareAgain,
@@ -96,7 +100,8 @@ export function GrantRow({
     );
   }
 
-  const kept = describeKept({ ...grant, created_at: since }, versions, now);
+  const terms = { ...grant, created_at: since };
+  const kept = describeKept(terms, versions, now);
   const sentFrom = actions.sentFrom(grant);
   const isJustShared = actions.justSharedIds.includes(teamId);
   const day = formatDayInSentence(since, now);
@@ -113,11 +118,13 @@ export function GrantRow({
           names={names}
           capability={grant.capability}
           kept={kept}
+          earlier={listEarlierDays({ terms, versions, members, now })}
           isBusy={isBusy}
           isDisabled={isDisabled}
           onChangeLevel={(level) => actions.changeLevel(grant, level)}
           onChangeKept={(every) => actions.changeKept(grant, every)}
           onSendChanges={() => actions.sendChanges(grant)}
+          onPutBack={(day, teamName) => actions.putBack(grant, day, teamName)}
           onStop={() => actions.stop(grant)}
         />
       }

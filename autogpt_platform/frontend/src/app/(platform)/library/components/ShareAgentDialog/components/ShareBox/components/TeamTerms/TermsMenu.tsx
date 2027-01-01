@@ -1,4 +1,5 @@
 import {
+  ArrowTurnBackwardIcon,
   ArrowUp02Icon,
   Cancel01Icon,
   EyeIcon,
@@ -19,20 +20,30 @@ import {
   keptIfNotEveryChange,
   sendChangesWords,
 } from "../../../../keptVersion";
+import { namesInPutBack } from "./helpers";
 import type { TermsProps } from "./TeamTerms";
 
 const EVERY_CHANGE = "every-change";
 const KEEPS = "keeps";
 
+interface Props extends TermsProps {
+  onShowDays: () => void;
+  /** Leaves the focus where it is as the menu closes. */
+  keepsFocus: boolean;
+}
+
 export function TermsMenu({
   names,
   capability,
   kept,
+  earlier,
   onChangeLevel,
   onChangeKept,
   onSendChanges,
+  onShowDays,
+  keepsFocus,
   onStop,
-}: TermsProps) {
+}: Props) {
   const getsEveryChange = kept.kind === "every-change";
 
   function handleLevel(next: string) {
@@ -45,7 +56,13 @@ export function TermsMenu({
   }
 
   return (
-    <DropdownMenuContent align="end" className="w-80">
+    <DropdownMenuContent
+      align="end"
+      className="w-80"
+      onCloseAutoFocus={(event) => {
+        if (keepsFocus) event.preventDefault();
+      }}
+    >
       <DropdownMenuRadioGroup
         value={capability}
         onValueChange={handleLevel}
@@ -81,6 +98,16 @@ export function TermsMenu({
         <DropdownMenuItem onSelect={onSendChanges}>
           <Icon icon={ArrowUp02Icon} size={16} className="mr-2 shrink-0" />
           {sendChangesWords(kept.since)}
+        </DropdownMenuItem>
+      ) : null}
+      {earlier ? (
+        <DropdownMenuItem onSelect={onShowDays}>
+          <Icon
+            icon={ArrowTurnBackwardIcon}
+            size={16}
+            className="mr-2 shrink-0"
+          />
+          Put {namesInPutBack(names).inside} back to an earlier day…
         </DropdownMenuItem>
       ) : null}
       <DropdownMenuSeparator />
