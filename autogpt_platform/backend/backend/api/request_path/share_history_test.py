@@ -57,10 +57,17 @@ async def test_the_first_version_stays_while_the_share_changes(
         where={"entityType": "AgentGraphGrant", "entityId": made["id"]},
         order={"createdAt": "asc"},
     )
-    assert [entry.action.removeprefix("WORKFLOW_SHARE") for entry in history] == [
-        "D",
-        *["_CHANGED"] * 3,
-        "_STOPPED",
+    assert [entry.action for entry in history] == [
+        "GRAPH_SHARED_WITH_TEAM",
+        *["GRAPH_SHARE_CHANGED"] * 3,
+        "GRAPH_SHARE_REMOVED",
+    ]
+    given = [entry.afterJson for entry in history]
+    assert [each and each["version"] for each in given] == [2, 3, 1, 3, None]
+    assert [each and each["followLatest"] for each in given] == [
+        *[False] * 3,
+        True,
+        None,
     ]
     assert {entry.actorUserId for entry in history} == {shared.owner.user_id}
     assert {entry.teamId for entry in history} == {shared.design}

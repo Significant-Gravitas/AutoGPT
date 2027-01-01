@@ -148,7 +148,7 @@ async def _upsert_grant_locked(
         )
         await share_log.record(
             tx,
-            "WORKFLOW_SHARE_CHANGED" if before else "WORKFLOW_SHARED",
+            "GRAPH_SHARE_CHANGED" if before else "GRAPH_SHARED_WITH_TEAM",
             created_by_user_id,
             before=before,
             after=grant,
@@ -278,6 +278,6 @@ async def _revoke_grant_locked(
         if deleted != 1:
             raise NotFoundError(f"Grant #{grant_id} not found")
         await share_log.record(
-            tx, "WORKFLOW_SHARE_STOPPED", revoked_by_user_id, before=grant
+            tx, "GRAPH_SHARE_REMOVED", revoked_by_user_id, before=grant
         )
     logger.info(f"Grant {grant_id} on graph {graph_id} revoked")

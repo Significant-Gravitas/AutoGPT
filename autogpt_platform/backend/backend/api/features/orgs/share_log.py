@@ -1,5 +1,8 @@
 """What a team was given of a workflow, and when: each share, each change of one and its
 end, as the activity log keeps them. The share's own row holds only what the team has now.
+
+No page or export shows these entries. They name the team, which may be private: whoever
+adds one shows them only to those who may see the workflow's shares (`grant_access`).
 """
 
 from datetime import timedelta
@@ -7,17 +10,20 @@ from typing import Literal
 
 from prisma import Prisma
 from prisma.models import AgentGraphGrant, AuditLog
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic.alias_generators import to_camel
 
 from backend.util.json import SafeJson
 
-Action = Literal["WORKFLOW_SHARED", "WORKFLOW_SHARE_CHANGED", "WORKFLOW_SHARE_STOPPED"]
+Action = Literal["GRAPH_SHARED_WITH_TEAM", "GRAPH_SHARE_CHANGED", "GRAPH_SHARE_REMOVED"]
 
 _ENTITY = "AgentGraphGrant"
 
 
 class Given(BaseModel):
     """What a share gave its team at one time."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
     graph_id: str
     version: int
@@ -57,8 +63,12 @@ async def record(
             "entityType": _ENTITY,
             "entityId": share.id,
             "action": action,
-            "beforeJson": SafeJson(Given.of(before).model_dump() if before else None),
-            "afterJson": SafeJson(Given.of(after).model_dump() if after else None),
+            "beforeJson": SafeJson(
+                Given.of(before).model_dump(by_alias=True) if before else None
+            ),
+            "afterJson": SafeJson(
+                Given.of(after).model_dump(by_alias=True) if after else None
+            ),
         }
     )
 
@@ -94,7 +104,11 @@ async def first_versions(shares: list[AgentGraphGrant]) -> dict[str, int]:
 def _as_it_began(entry: AuditLog) -> Given | None:
     """From the oldest entry of a share. One made before this log began was written down
     as it was until its next change."""
-    kept = entry.afterJson if entry.action == "WORKFLOW_SHARED" else entry.beforeJson
+    kept = (
+        entry.afterJson
+        if entry.action == "GRAPH_SHARED_WITH_TEAM"
+        else entry.beforeJson
+    )
     try:
         return Given.model_validate(kept)
     except ValidationError:
