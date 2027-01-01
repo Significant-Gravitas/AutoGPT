@@ -166,15 +166,18 @@ def _close_client_driver(client) -> None:
     in a fire-and-forget task if an event loop is running, otherwise
     logs and moves on.
     """
+    sink = getattr(client, "usage_sink", None)
     driver = getattr(client, "graph_driver", None) or getattr(client, "driver", None)
-    if driver is None or not hasattr(driver, "close"):
-        return
-
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(driver.close())
     except RuntimeError:
         logger.debug("No running event loop — skipping driver.close() on eviction")
+        return
+    if sink is not None and hasattr(sink, "flush_embeddings"):
+        loop.create_task(sink.flush_embeddings())
+    if driver is None or not hasattr(driver, "close"):
+        return
+    loop.create_task(driver.close())
 
 
 class _EvictingTTLCache(TTLCache):
@@ -223,6 +226,7 @@ def _build_graphiti(
     graph_driver,
     embedder=None,
     cross_encoder=None,
+    scope=None,
 ):
     """Construct a ``Graphiti`` instance on ``graph_driver``, the group's graph.
 
@@ -241,13 +245,32 @@ def _build_graphiti(
     neither; each defaults to the real component. ``group_id`` is not
     consulted (the driver names the graph); ``llm_client`` is wrapped in
     ``recall_ingest.ForgetAwareLLMClient``.
+
+    The client carries a ``usage_sink`` (``usage.MemoryUsageSink``) that its
+    extraction, embedding and rerank calls report to. ``scope`` binds it to
+    the account and expert the graph belongs to; a caller that has none here
+    binds it later (``get_graphiti_client(..., scope=...)``).
     """
     from graphiti_core import Graphiti
-    from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
+    from graphiti_core.embedder import OpenAIEmbedderConfig
     from graphiti_core.llm_client import LLMConfig
 
     from .recall_ingest import ForgetAwareLLMClient
     from .reranker import CompatOpenAIRerankerClient
+    from .usage import MemoryUsageSink, MeteredOpenAIEmbedder, MeteredTokenTracker
+
+    flex = getattr(llm_client, "SERVICE_TIER", None) == "flex"
+    sink = MemoryUsageSink(group_id, execution_path="flex" if flex else "sync")
+    if scope is not None:
+        sink.bind(scope)
+    llm_config = getattr(llm_client, "config", None)
+    # Wrapped below, and the wrapper shares this tracker.
+    llm_client.token_tracker = MeteredTokenTracker(
+        sink,
+        model=getattr(llm_config, "model", None) or graphiti_config.llm_model,
+        base_url=getattr(llm_config, "base_url", None),
+    )
+    llm_client.usage_sink = sink
 
     if embedder is None:
         embedder_config = OpenAIEmbedderConfig(
@@ -255,7 +278,8 @@ def _build_graphiti(
             embedding_model=graphiti_config.embedder_model,
             base_url=graphiti_config.resolve_embedder_base_url(),
         )
-        embedder = OpenAIEmbedder(config=embedder_config)
+        embedder = MeteredOpenAIEmbedder(config=embedder_config)
+        embedder.usage_sink = sink
 
     # P-1.4: cross-encoder reranker for warm-context retrieval.
     # Runs concurrent boolean-classifier prompts (one per candidate
@@ -272,17 +296,29 @@ def _build_graphiti(
             base_url=graphiti_config.resolve_llm_base_url(),
         )
         cross_encoder = CompatOpenAIRerankerClient(config=reranker_config)
+        cross_encoder.usage_sink = sink
 
-    return Graphiti(
+    graphiti = Graphiti(
         llm_client=ForgetAwareLLMClient(llm_client),
         embedder=embedder,
         cross_encoder=cross_encoder,
         graph_driver=graph_driver,
         max_coroutines=graphiti_config.semaphore_limit,
     )
+    graphiti.usage_sink = sink  # pyright: ignore[reportAttributeAccessIssue]
+    return graphiti
 
 
-async def get_graphiti_client(group_id: str):
+def bind_usage_scope(client, scope) -> None:
+    """Tell a client's usage sink whose graph it serves, so its model calls
+    are metered to that account (and expert). A no-op for a client built
+    without a sink (a test double) or a call with no scope."""
+    sink = getattr(client, "usage_sink", None)
+    if scope is not None and sink is not None and hasattr(sink, "bind"):
+        sink.bind(scope)
+
+
+async def get_graphiti_client(group_id: str, scope=None):
     """Return a Graphiti client scoped to the given group_id.
 
     Each group_id gets its own ``Graphiti`` instance to prevent the
@@ -299,8 +335,17 @@ async def get_graphiti_client(group_id: str):
     finishes, or fails at the short probe deadline
     (``falkordb_socket_connect_timeout``), and the next call starts afresh.
 
+    ``scope`` (the ``MemoryScope`` whose graph this is) is what the client's
+    memory model calls are metered to; pass it wherever the caller has one.
+
     Returns a ``graphiti_core.Graphiti`` instance.
     """
+    client = await _cached_or_built_client(group_id)
+    bind_usage_scope(client, scope)
+    return client
+
+
+async def _cached_or_built_client(group_id: str):
     state = _get_loop_state()
     client = state.cache.get(group_id)
     if client is not None:
@@ -385,7 +430,7 @@ async def ensure_indices_once(group_id: str, client) -> None:
     state.indexed.add(group_id)
 
 
-async def make_flex_graphiti_client(group_id: str):
+async def make_flex_graphiti_client(group_id: str, scope=None):
     """Return a fresh Graphiti client whose LLM calls run on the flex tier.
 
     NOT cached: nightly community rebuild is the only caller today and
@@ -422,7 +467,10 @@ async def make_flex_graphiti_client(group_id: str):
     else:
         llm_client = FlexOpenAIClient(config=_build_llm_config())
     return _build_graphiti(
-        group_id, llm_client, graph_driver=await connect_driver(group_id)
+        group_id,
+        llm_client,
+        graph_driver=await connect_driver(group_id),
+        scope=scope,
     )
 
 
@@ -432,6 +480,12 @@ async def close_graphiti_client(client) -> None:
     Safe to call on cached or uncached clients. Use after
     ``make_flex_graphiti_client`` to release the FalkorDB connection.
     """
+    sink = getattr(client, "usage_sink", None)
+    if sink is not None and hasattr(sink, "flush_embeddings"):
+        try:
+            await sink.flush_embeddings()
+        except Exception:
+            logger.debug("Failed to flush memory embedding usage", exc_info=True)
     driver = getattr(client, "graph_driver", None) or getattr(client, "driver", None)
     if driver and hasattr(driver, "close"):
         try:

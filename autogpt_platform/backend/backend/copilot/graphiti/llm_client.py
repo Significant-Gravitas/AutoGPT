@@ -1,4 +1,4 @@
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from graphiti_core.llm_client import OpenAIClient
 from graphiti_core.llm_client.config import ModelSize
@@ -8,6 +8,12 @@ from pydantic import BaseModel
 
 from .extraction_prompts import prepare_extraction_messages
 from .models import bare_model, is_luna_model, is_reasoning_model
+
+if TYPE_CHECKING:
+    # Not imported at runtime: ``usage`` loads the billing stack and so the
+    # Prisma client, which the scripted-model test harness imports this
+    # module without.
+    from .usage import MemoryUsageSink
 
 # The fewest output tokens the Responses API takes.
 _SMALLEST_ANSWER_TOKENS = 16
@@ -39,6 +45,7 @@ class GraphitiOpenAIClient(OpenAIClient):
 
     # Set by a subclass to route every call onto that OpenAI service tier.
     SERVICE_TIER: str | None = None
+    usage_sink: "MemoryUsageSink | None" = None
 
     @classmethod
     def _effort(cls, model: str, reasoning: str | None) -> str | None:
@@ -60,6 +67,26 @@ class GraphitiOpenAIClient(OpenAIClient):
             {"extra_body": {"service_tier": self.SERVICE_TIER}}
             if self.SERVICE_TIER
             else {}
+        )
+
+    def _meter(self, response: Any, model: str) -> None:
+        """Charge a billed attempt even when graphiti later rejects the body."""
+        sink = self.usage_sink
+        if sink is None:
+            return
+        from .usage import usage_from_response
+
+        prompt, completion, cached, reported, tier = usage_from_response(response)
+        discount = 0.5 if (tier or self.SERVICE_TIER) == "flex" else 0.0
+        sink.report(
+            "extraction",
+            model=model,
+            base_url=getattr(self.config, "base_url", None),
+            input_tokens=prompt,
+            output_tokens=completion,
+            cache_read_tokens=cached,
+            discount=discount,
+            reported_cost=reported,
         )
 
     async def generate_response(
@@ -134,7 +161,7 @@ class GraphitiOpenAIClient(OpenAIClient):
                 request["reasoning"] = {"effort": effort}
             if reasoning_model and verbosity is not None:
                 request["text"] = {"verbosity": verbosity}
-            return await self.client.responses.parse(**request)
+            return await self._parse_and_meter(request, model)
 
         kwargs: dict[str, Any] = {
             "model": model,
@@ -146,7 +173,27 @@ class GraphitiOpenAIClient(OpenAIClient):
         if temperature is not None:
             kwargs["temperature"] = temperature
         kwargs.update(self._service_tier())
-        return await self.client.responses.parse(**kwargs)
+        return await self._parse_and_meter(kwargs, model)
+
+    async def _parse_and_meter(self, request: dict[str, Any], model: str):
+        """Meter the provider response before schema parsing can reject it."""
+        from openai.lib._parsing._responses import (
+            parse_response,
+            type_to_text_format_param,
+        )
+
+        create_request = dict(request)
+        text_format = create_request.pop("text_format")
+        text = dict(create_request.get("text") or {})
+        text["format"] = type_to_text_format_param(text_format)
+        create_request["text"] = text
+        raw = await self.client.responses.create(**create_request)
+        self._meter(raw, model)
+        return parse_response(
+            input_tools=[],
+            text_format=text_format,
+            response=raw,
+        )
 
     async def _create_completion(
         self,
@@ -168,7 +215,9 @@ class GraphitiOpenAIClient(OpenAIClient):
             }
             if temperature is not None and not is_reasoning_model(model):
                 request["temperature"] = temperature
-            return await self.client.chat.completions.create(**request)
+            response = await self.client.chat.completions.create(**request)
+            self._meter(response, model)
+            return response
 
         kwargs: dict[str, Any] = {
             "model": model,
@@ -180,4 +229,6 @@ class GraphitiOpenAIClient(OpenAIClient):
         if temperature is not None:
             kwargs["temperature"] = temperature
         kwargs.update(self._service_tier())
-        return await self.client.chat.completions.create(**kwargs)
+        response = await self.client.chat.completions.create(**kwargs)
+        self._meter(response, model)
+        return response

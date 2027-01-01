@@ -67,6 +67,16 @@ def restore_cost_context(
         _trial_cost_context.reset(token)
 
 
+@contextmanager
+def clear_cost_context() -> Iterator[None]:
+    """Run with no attribution, whatever the caller's context holds."""
+    token = _trial_cost_context.set(None)
+    try:
+        yield
+    finally:
+        _trial_cost_context.reset(token)
+
+
 def get_trial_cost_context(user_id: str | None) -> TrialCostContext | None:
     context = _trial_cost_context.get()
     if context is not None and context.user_id != user_id:

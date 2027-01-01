@@ -351,11 +351,11 @@ async def rebuild_communities_for_user(
 
     try:
         if use_flex:
-            flex_client = await make_flex_graphiti_client(group_id)
+            flex_client = await make_flex_graphiti_client(group_id, scope=scope)
             client = flex_client
             result["execution_path"] = "flex"
         else:
-            client = await get_graphiti_client(group_id)
+            client = await get_graphiti_client(group_id, scope=scope)
             result["execution_path"] = "sync"
 
         driver = getattr(client, "graph_driver", None) or getattr(

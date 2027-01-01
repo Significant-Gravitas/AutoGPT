@@ -34,6 +34,15 @@ def private_memory_access(monkeypatch):
     monkeypatch.setattr(ingest, "owns_memory_scope", AsyncMock(return_value=True))
 
 
+@pytest.fixture(autouse=True)
+def stub_cost_context(mocker) -> AsyncMock:
+    """Enqueue captures the enqueuer's cost context. These tests have no
+    database manager, so the capture is stubbed unless a test overrides it."""
+    return mocker.patch.object(
+        ingest, "capture_org_cost_context", AsyncMock(return_value=None)
+    )
+
+
 def _enqueue_mock(queue: asyncio.Queue) -> AsyncMock:
     async def enqueue(scope: MemoryScope, payload: dict, **_kwargs) -> bool:
         try:

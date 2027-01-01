@@ -15,6 +15,7 @@ from graphiti_core.embedder import OpenAIEmbedder
 from graphiti_core.llm_client import LLMConfig
 from graphiti_core.llm_client.errors import RateLimitError
 from graphiti_core.prompts.models import Message
+from openai.types.responses import Response
 from pydantic import BaseModel
 
 from backend.copilot.graphiti import health
@@ -290,13 +291,14 @@ class TestLogging:
         assert len(caplog.records) == 1
 
 
-_COMPLETED = MagicMock(status="completed", error=None)
+# A real response: the extraction client parses it itself, after metering it.
+_COMPLETED = Response.model_validate(_answered('{"ok": true}'))
 
 
 def _openai_client(create: AsyncMock) -> MagicMock:
     client = MagicMock()
     client.embeddings.create = create
-    client.responses.parse = create
+    client.responses.create = create
     client.close = AsyncMock()
     return client
 
