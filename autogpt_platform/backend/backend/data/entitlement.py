@@ -323,13 +323,16 @@ async def enforce_entitlement(
     name_the_owner: bool = False,
     on_screen: str | None = None,
     only_reads: bool = False,
+    only_for_an_organization: bool = False,
 ) -> None:
     """HTTP gate: 402 when refused, 503 with ``Retry-After`` when the plan
     can't be read. *name_the_owner* and *on_screen* as in
     :func:`refusal_message`: a route acting on something it found by id
     checks the organization that is in (the one the work is handed), and
     passes the request's as *on_screen*. *only_reads*: a member of an
-    organization its ended plan made read-only is let through."""
+    organization its ended plan made read-only is let through.
+    *only_for_an_organization*: someone without a plan of their own is let
+    through where that one would decide."""
     try:
         reason = await paywall_reason(user_id, org_id)
     except Exception as exc:
@@ -342,6 +345,8 @@ async def enforce_entitlement(
             headers={"Retry-After": "30"},
         ) from exc
     if only_reads and reason == "org_plan_ended":
+        return
+    if only_for_an_organization and reason == "no_plan":
         return
     if reason is not None:
         raise _refusal(
@@ -447,6 +452,17 @@ async def enforce_payment_paywall_to_read(
     that its ended plan made read-only."""
     await enforce_entitlement(
         ctx.user_id, ctx.org_id, name_the_owner=True, only_reads=True
+    )
+
+
+async def enforce_organization_paywall(
+    ctx: RequestContext = fastapi.Security(get_request_context),
+) -> None:
+    """As :func:`enforce_payment_paywall`, for a route that someone without a
+    plan of their own may use in their personal organization: only a team
+    organization's plan, missing or ended, refuses it."""
+    await enforce_entitlement(
+        ctx.user_id, ctx.org_id, name_the_owner=True, only_for_an_organization=True
     )
 
 
