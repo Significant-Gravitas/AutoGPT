@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { server } from "@/mocks/mock-server";
 import {
@@ -263,6 +263,7 @@ test("closing returns focus to the Review button that opened it", async () => {
 test("a call that arrives while the last answer is on its way comes up next", async () => {
   let answer = () => {};
   const answered = new Promise<void>((resolve) => (answer = resolve));
+  onTestFinished(() => answer());
   server.use(
     http.post("*/api/review/action", async () => {
       await answered;

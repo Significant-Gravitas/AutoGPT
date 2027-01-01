@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { server } from "@/mocks/mock-server";
@@ -234,6 +234,7 @@ test("after an inline decision focus skips a setup row to the next held call", a
 test("focus moves on to a call that arrived while the answer was on its way", async () => {
   let answer = () => {};
   const answered = new Promise<void>((resolve) => (answer = resolve));
+  onTestFinished(() => answer());
   server.use(
     http.post("*/api/review/action", async () => {
       await answered;

@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -9,6 +10,7 @@ import {
   getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler,
   getGetV2GetPendingReviewsForChatSessionMockHandler,
   getGetV2GetPendingReviewsForExecutionMockHandler,
+  getPostV2ContinueChatWithAnsweredReviewsMockHandler,
 } from "@/app/api/__generated__/endpoints/executions/executions.msw";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
@@ -223,12 +225,27 @@ describe("a chat's cards while the plan has stopped", () => {
 });
 
 describe("a chat with cards of its own and a run's review", () => {
-  function open(waiting: PendingHumanReviewModel[], hasPlanLine = false) {
-    servePlan("canceled");
+  interface Args {
+    waiting: PendingHumanReviewModel[];
+    answered?: PendingHumanReviewModel[];
+    state?: OrgPlanResponse["state"];
+    hasPlanLine?: boolean;
+  }
+
+  function open({
+    waiting,
+    answered = [],
+    state = "canceled",
+    hasPlanLine = false,
+  }: Args) {
+    servePlan(state);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     server.use(
       getGetV2GetPendingReviewsForExecutionMockHandler([step()]),
       getGetV2GetPendingReviewsForChatSessionMockHandler(waiting),
-      getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler([]),
+      getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler(answered),
     );
     render(
       <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
@@ -239,14 +256,17 @@ describe("a chat with cards of its own and a run's review", () => {
           chatSessionId={CHAT_SESSION}
           hasPlanLine={hasPlanLine}
         />
+        <OrgPlanProbe />
       </CopilotChatActionsProvider>,
+      { queryClient },
     );
+    return queryClient;
   }
 
   const notes = () => screen.queryAllByText(/^(This waits|These wait) /);
 
   test("says once, under the last of them, what both wait for", async () => {
-    open([card("a", "Alpha")]);
+    open({ waiting: [card("a", "Alpha")] });
     const last = await screen.findByRole("heading", { name: /Alpha/ });
     await screen.findByText("Send Email");
     await waitFor(() =>
@@ -261,13 +281,41 @@ describe("a chat with cards of its own and a run's review", () => {
   });
 
   test("says it under the run's review when no card waits", async () => {
-    open([]);
+    open({ waiting: [] });
     expect(await screen.findByText(NOTES.canceled!)).toBeDefined();
     expect(notes()).toHaveLength(1);
   });
 
+  test("says it while the cards are folded away, after Close and continue", async () => {
+    server.use(getPostV2ContinueChatWithAnsweredReviewsMockHandler());
+    const queryClient = open({
+      waiting: [card("b", "Beta")],
+      answered: [{ ...card("a", "Alpha"), status: "APPROVED" }],
+      state: "active",
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Close and continue" }),
+    );
+    await screen.findByRole("button", { name: "Show waiting cards" });
+    expect(notes()).toEqual([]);
+
+    servePlan("canceled");
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(screen.getByTestId("org-plan").textContent).toBe("canceled"),
+    );
+    await waitFor(() =>
+      expect(notes().map((note) => note.textContent)).toEqual([
+        "These wait until Acme has a plan again.",
+      ]),
+    );
+    expect(
+      screen.getByRole("button", { name: "Show waiting cards" }),
+    ).toBeDefined();
+  });
+
   test("says nothing where the message box says it", async () => {
-    open([card("a", "Alpha")], true);
+    open({ waiting: [card("a", "Alpha")], hasPlanLine: true });
     await screen.findByText("Send Email");
     await waitFor(() =>
       expect(
