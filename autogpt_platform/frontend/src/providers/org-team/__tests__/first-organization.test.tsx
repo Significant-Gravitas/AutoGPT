@@ -146,13 +146,24 @@ function signOut() {
   useAuthStore.setState({ user: null });
 }
 
-// The server's list of organizations, held back until a test lets it out.
+// Answers held back, each until it is let out or the test is over.
+const held: (() => void)[] = [];
+
+function hold() {
+  let letOut!: () => void;
+  const isOut = new Promise<void>((resolve) => {
+    letOut = resolve;
+  });
+  held.push(letOut);
+  return { isOut, letOut };
+}
+
+// Lets out the server's list of organizations, as last asked for.
 let listOrganizations: () => void;
 
 function holdOrganizations() {
-  const isOut = new Promise<void>((resolve) => {
-    listOrganizations = resolve;
-  });
+  const { isOut, letOut } = hold();
+  listOrganizations = letOut;
   const asked = vi.fn();
   server.use(
     http.get("*/api/orgs", async () => {
@@ -197,6 +208,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  held.splice(0).forEach((letOut) => letOut());
   MotionGlobalConfig.skipAnimations = false;
   getQueryClient().clear();
   vi.unstubAllEnvs();
@@ -312,8 +324,12 @@ describe("what somebody is in the middle of as their company opens", () => {
     await userEvent.type(key, "half a k");
 
     // Asked again, the list would take as long as a real one does.
+    const { isOut } = hold();
     server.use(
-      http.get("*/api/integrations/providers", () => new Promise(() => {})),
+      http.get("*/api/integrations/providers", async () => {
+        await isOut;
+        return HttpResponse.json([]);
+      }),
     );
     await openHeld(ACME.id);
     await userEvent.type(key, "ey");
