@@ -15,6 +15,7 @@ import {
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { teamInSentence } from "../../../helpers";
 import { firstName } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
 import { useOwnWorkflowsHere } from "../../../useOwnWorkflowsHere";
@@ -23,10 +24,16 @@ import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
 import { useTeamRights } from "../../../useTeamRights";
 import { line, withExperts } from "../../FateList/fates";
-import { describeChats, describeExperts, describeFiles } from "../helpers";
+import {
+  describeChats,
+  describeExperts,
+  describeFiles,
+  describeOwnWorkflows,
+} from "../helpers";
 
 interface Args {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
   isAlone: boolean;
   onBusy: (isBusy: boolean) => void;
@@ -35,6 +42,7 @@ interface Args {
 
 export function useLeaveQuestion({
   orgID,
+  orgName,
   team,
   isAlone,
   onBusy,
@@ -107,6 +115,11 @@ export function useLeaveQuestion({
     isExpertsError ||
     [...expertsById.values()].some((expert) => expert.isArchived);
 
+  function nameOwner() {
+    if (!owner) return null;
+    return owner.user_id === userID ? "you" : firstName(owner);
+  }
+
   return {
     // What couldn't be counted is deleted all the same.
     chats: chats.isError
@@ -130,7 +143,14 @@ export function useLeaveQuestion({
         (key) =>
           key.team_id_restriction === team.id && key.status !== "REVOKED",
       ),
-    losesOwnWorkflows: isAlone && ownWorkflows.mayHaveOwn,
+    ownWorkflows: isAlone
+      ? describeOwnWorkflows({
+          names: ownWorkflows.names,
+          teamName: teamInSentence(team.name),
+          orgName,
+          owner: nameOwner(),
+        })
+      : null,
     isLoading:
       keys.isLoading ||
       ownWorkflows.isLoading ||
@@ -140,7 +160,6 @@ export function useLeaveQuestion({
       // Only then does the list say who takes over.
       (isAlone && isOwnerLoading) ||
       !hasExpertsLoaded,
-    heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,
     leave,
   };
