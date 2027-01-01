@@ -280,13 +280,15 @@ test.each(STOPPED)(
     });
     renderPage();
 
-    const newTask = await screen.findByRole("button", {
-      name: "New workflow task",
-    });
-    await waitFor(() => expect(newTask.closest("[tabindex]")).not.toBeNull());
-    const button = screen.getByRole("button", { name: "New workflow task" });
-    expect(button).toHaveProperty("disabled", true);
-    const frame = button.closest<HTMLElement>("[tabindex='0']")!;
+    function newTask() {
+      return screen.getByRole("button", { name: "New workflow task" });
+    }
+    await screen.findByRole("button", { name: "New workflow task" });
+    await waitFor(() =>
+      expect(newTask().parentElement?.dataset.testid).toBe("read-only-reason"),
+    );
+    expect(newTask()).toHaveProperty("disabled", true);
+    const frame = newTask().parentElement!;
     act(() => frame.focus());
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
   },
