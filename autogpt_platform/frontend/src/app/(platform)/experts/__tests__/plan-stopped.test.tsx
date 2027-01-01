@@ -22,6 +22,7 @@ import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 
+import { whatIsOff } from "../../components/PlanLine/__tests__/what-is-off";
 import ExpertsPage from "../page";
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
@@ -57,17 +58,6 @@ const COMPUTER = window.innerWidth;
 function setScreenWidth(width: number) {
   window.innerWidth = width;
   window.dispatchEvent(new Event("resize"));
-}
-
-/** Every button that is off, by its name. Each has to say why. */
-function whatIsOff() {
-  return screen
-    .getAllByRole<HTMLButtonElement>("button")
-    .filter((button) => button.disabled)
-    .map((button) => {
-      expect(button.closest('[data-testid="read-only-reason"]')).not.toBeNull();
-      return button.getAttribute("aria-label") ?? button.textContent;
-    });
 }
 
 /** Otto's, and one's own expert's. */

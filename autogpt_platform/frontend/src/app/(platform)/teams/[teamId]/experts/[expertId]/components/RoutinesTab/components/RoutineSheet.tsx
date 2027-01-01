@@ -1,7 +1,10 @@
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useRef, useState } from "react";
 
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
 import { Button } from "@/components/atoms/Button/Button";
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -12,13 +15,18 @@ import {
 } from "@/components/molecules/Sheet/Sheet";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
+import { sayWhen } from "../../../dates";
+import { useTeamExpertTab } from "../../../useTeamExpertTab";
+import { useLastRun } from "../../../useTeamRuns";
+import { sayLastRun } from "../../RunsTab/helpers";
 import { listServices, nameService } from "../services";
 import type { ShownRoutine } from "../useRoutinesTab";
 
 interface Props {
   /** Null while none is open. */
   shown: ShownRoutine | null;
-  expertName: string;
+  expert: TeamExpert;
+  timeZone: string;
   /** Only once the connections couldn't be read. */
   onRetryConnections?: () => void;
   onClose: () => void;
@@ -27,7 +35,8 @@ interface Props {
 /** A routine, opened: from the side on a computer, from the bottom on a phone. */
 export function RoutineSheet({
   shown,
-  expertName,
+  expert,
+  timeZone,
   onRetryConnections,
   onClose,
 }: Props) {
@@ -46,7 +55,8 @@ export function RoutineSheet({
   const content = (
     <RoutineDetails
       shown={drawn}
-      expertName={expertName}
+      expert={expert}
+      timeZone={timeZone}
       onRetryConnections={onRetryConnections}
     />
   );
@@ -90,15 +100,18 @@ export function RoutineSheet({
 
 interface DetailsProps {
   shown: ShownRoutine;
-  expertName: string;
+  expert: TeamExpert;
+  timeZone: string;
   onRetryConnections?: () => void;
 }
 
 function RoutineDetails({
   shown,
-  expertName,
+  expert,
+  timeZone,
   onRetryConnections,
 }: DetailsProps) {
+  const expertName = expert.name;
   const { routine, words, uses } = shown;
   return (
     <div className="flex flex-col gap-6">
@@ -184,7 +197,45 @@ function RoutineDetails({
           </ul>
         </Part>
       ) : null}
+      <ItsRuns expert={expert} routineID={routine.id} timeZone={timeZone} />
     </div>
+  );
+}
+
+interface ItsRunsProps {
+  expert: TeamExpert;
+  routineID: string;
+  timeZone: string;
+}
+
+/** When it last ran, and the way to its runs. */
+function ItsRuns({ expert, routineID, timeZone }: ItsRunsProps) {
+  const { openTab } = useTeamExpertTab();
+  const { data: runs } = useLastRun(expert, routineID);
+  const last = runs?.[0];
+  return (
+    <button
+      type="button"
+      onClick={() => openTab("runs", { routine: routineID })}
+      className="flex items-center justify-between gap-3 rounded-xl border border-border-base px-4 py-3 text-left transition-colors outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus"
+    >
+      <span className="flex flex-col">
+        <Text as="span" variant="body" weight="medium" tone="primary">
+          Its runs
+        </Text>
+        {runs ? (
+          <Text as="span" variant="small" tone="secondary">
+            {last
+              ? sayLastRun(
+                  last,
+                  sayWhen(new Date(last.started_at), { timeZone }),
+                )
+              : "Has not run yet"}
+          </Text>
+        ) : null}
+      </span>
+      <Icon icon={ArrowRight01Icon} size={16} tone="muted" />
+    </button>
   );
 }
 

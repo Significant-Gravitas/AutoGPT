@@ -12,19 +12,7 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
-const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
-
-/** "Thu, Dec 31" within two weeks of today, "Nov 12" past that, and with its
- *  year when that is another one. */
-export function formatDay(date: Date, now = new Date()) {
-  const isNear = Math.abs(date.getTime() - now.getTime()) < TWO_WEEKS_MS;
-  return date.toLocaleDateString("en-US", {
-    ...(isNear && { weekday: "short" }),
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() !== now.getFullYear() && { year: "numeric" }),
-  });
-}
+import { formatDay } from "./dates";
 
 interface ArrivalArgs {
   expert: Pick<

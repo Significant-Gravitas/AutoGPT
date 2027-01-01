@@ -165,6 +165,7 @@ function lineWords() {
 describe("The line of a plan that has stopped", () => {
   it.each<[PlanLinePlace, boolean]>([
     ["page", true],
+    ["files", true],
     ["chat", true],
     ["run", false],
     ["schedule", false],
@@ -245,6 +246,21 @@ describe("The line of a plan that has stopped", () => {
       screen.getByText("Read-only until Acme's plan is renewed"),
     ).toBeDefined();
   });
+
+  it.each([
+    ["no", NONE, "Acme has no plan yet. Files can be added when it has one."],
+    [
+      "a canceled",
+      CANCELED,
+      "Acme's plan was canceled. Files can be added again with a new plan.",
+    ],
+  ])(
+    "says on Files, with %s plan, what is off there",
+    async (_, state, sentence) => {
+      open({ plan: planForMember(state), place: "files" });
+      await waitFor(() => expect(lineWords()).toBe(`${sentence} Ask Nicholas`));
+    },
+  );
 
   it.each([
     [
@@ -534,7 +550,7 @@ describe("The line of a plan that has stopped", () => {
     expect(refused).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["connect", "switches", "chat"] as const)(
+  it.each(["connect", "switches", "chat", "files"] as const)(
     "by a %s doesn't ask what the reader's chats run on",
     async (place) => {
       const asked = vi.fn();

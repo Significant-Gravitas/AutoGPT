@@ -24,7 +24,7 @@ interface Args {
 }
 
 export function useNotInTeam({ orgID, orgName, team, readAt }: Args) {
-  const { userID, ownerID } = useTeamRights(orgID);
+  const { userID, ownerID, isOrgAdmin } = useTeamRights(orgID);
   const { data: members, dataUpdatedAt: membersReadAt } =
     useGetV2ListWorkspaceMembers(orgID, team.id, { query: { select: okData } });
   const queryClient = useQueryClient();
@@ -56,6 +56,7 @@ export function useNotInTeam({ orgID, orgName, team, readAt }: Args) {
   return {
     isOpening,
     isLookingIn,
+    isOrgAdmin,
     isOwner: userID !== null && userID === ownerID,
     askFor: members ? whomToAsk(members, orgName) : "a team admin",
     sharing: describeSharing(),

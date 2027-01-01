@@ -11,6 +11,7 @@ import { BoxHeading } from "../TeamChatsTab/components/BoxHeading";
 import { LoadFailed } from "../TeamChatsTab/components/RowList";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
 import { RowsSkeleton } from "../TeamPlaceSkeleton";
+import { ExpertsLookedAt } from "./components/ExpertsLookedAt";
 import { JoinCard } from "./components/JoinCard";
 import { LookingInCard } from "./components/LookingInCard";
 import { useNotInTeam } from "./useNotInTeam";
@@ -37,12 +38,8 @@ export function NotInTeam({
   onReadAgain,
   onAddPeople,
 }: Props) {
-  const { isOpening, isLookingIn, isOwner, askFor, sharing } = useNotInTeam({
-    orgID,
-    orgName,
-    team,
-    readAt,
-  });
+  const { isOpening, isLookingIn, isOrgAdmin, isOwner, askFor, sharing } =
+    useNotInTeam({ orgID, orgName, team, readAt });
   const title = `Everyone in ${teamInSentence(team.name)}`;
 
   if (isOpening) {
@@ -84,6 +81,9 @@ export function NotInTeam({
           team={team}
           onAddPeople={onAddPeople}
         />
+        {isOrgAdmin ? (
+          <ExpertsLookedAt orgID={orgID} team={team} askFor={askFor} />
+        ) : null}
       </section>
     </div>
   );
