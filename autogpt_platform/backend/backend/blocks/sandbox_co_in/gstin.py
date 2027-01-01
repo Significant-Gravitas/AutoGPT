@@ -64,13 +64,15 @@ class LookUpIndiaGSTINBlock(Block):
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = sandbox_credentials_field()
         gstin: str = SchemaField(
-            description="The GSTIN to check: 15 letters and digits"
+            title="GSTIN", description="The GSTIN to check: 15 letters and digits"
         )
         accept_cached: bool = _CACHED
 
     class Output(BlockSchemaOutput):
         found: bool = SchemaField(
-            description="Whether the GST Network has a registration with this GSTIN"
+            description="Whether the GST Network has a registration with this GSTIN; "
+            "if not, active is false, the names and status are empty and taxpayer "
+            "is left out"
         )
         active: bool = SchemaField(description="Whether the registration is active")
         status: str = SchemaField(
@@ -126,13 +128,15 @@ class LookUpIndiaGSTINBlock(Block):
         gstin = _inputs.gstin(input_data.gstin)
         found = await self.look_up(credentials, gstin, input_data.accept_cached)
         yield "found", found is not None
-        if found is None:
-            return
-        yield "active", found.status.lower() == "active"
-        yield "status", found.status
-        yield "legal_name", found.legal_name
-        yield "trade_name", found.trade_name
-        yield "taxpayer", found
+        # With no registration, the plain outputs go out empty, so the steps
+        # wired to them still run.
+        record = found or GSTTaxpayer(gstin=gstin)
+        yield "active", record.status.lower() == "active"
+        yield "status", record.status
+        yield "legal_name", record.legal_name
+        yield "trade_name", record.trade_name
+        if found is not None:
+            yield "taxpayer", found
 
 
 class FindIndiaGSTINByPANBlock(Block):
@@ -142,7 +146,9 @@ class FindIndiaGSTINByPANBlock(Block):
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = sandbox_credentials_field()
-        pan: str = SchemaField(description="The business's PAN: ten letters and digits")
+        pan: str = SchemaField(
+            title="PAN", description="The business's PAN: ten letters and digits"
+        )
         state_code: str = SchemaField(
             description="The state's two-digit GST code, the first two digits of "
             "its GSTINs: 27 is Maharashtra, 29 Karnataka, 07 Delhi"

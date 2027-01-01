@@ -58,7 +58,14 @@ async def test_an_unpaid_challan_has_no_paid_day(status: str):
     assert outputs == {"status": status, "paid": False, "paid_on": ""}
 
 
-@pytest.mark.parametrize("answer", [{}, {"crn": "26091000054321", "status": ""}])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"crn": "26091000054321", "status": ""},
+        {"crn": "26091000054321", "status": None},
+    ],
+)
 async def test_a_reply_without_a_status_is_not_read_as_any_status(answer: dict):
     with fake_sandbox() as sandbox:
         sandbox.on(STATUS, envelope(answer))

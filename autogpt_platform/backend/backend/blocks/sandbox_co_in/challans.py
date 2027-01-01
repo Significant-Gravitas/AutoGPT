@@ -1,7 +1,7 @@
 """Check whether an Indian income tax challan was paid, through Sandbox."""
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
@@ -25,7 +25,7 @@ from ._config import (
     SandboxCredentials,
     sandbox_credentials_field,
 )
-from ._records import parsed
+from ._records import Text, parsed
 
 
 class ChallanStatus(BaseModel):
@@ -51,10 +51,10 @@ class GetIndiaTaxChallanStatusBlock(Block):
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = sandbox_credentials_field()
         crn: str = SchemaField(
-            description="The challan reference number (CRN): 14 digits"
+            title="CRN", description="The challan reference number (CRN): 14 digits"
         )
         pan_or_tan: str = SchemaField(
-            description="The PAN or TAN the challan was made for"
+            title="PAN or TAN", description="The PAN or TAN the challan was made for"
         )
         taxpayer_consented: bool = SchemaField(
             default=False,
@@ -128,7 +128,8 @@ class GetIndiaTaxChallanStatusBlock(Block):
 
 
 class _RawStatus(BaseModel):
-    status: str = Field(min_length=1)
+    # Without a status there is no answer, so the reply can't be read.
+    status: Annotated[Text, Field(min_length=1)]
     paid_date_epoch: int | None = None
 
     def plain(self) -> ChallanStatus:

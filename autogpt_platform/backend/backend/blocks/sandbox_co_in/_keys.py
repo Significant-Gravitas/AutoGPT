@@ -25,8 +25,8 @@ HOSTS: dict[Environment, str] = {
 
 _KEY = re.compile(r"key_(test|live)_[A-Za-z0-9_\-]+")
 _SECRET_ENVIRONMENT = re.compile(r"secret_(test|live)_")
-# Both go out as header values: printable ASCII with no spaces.
-_HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
+# What may go out as a header value: printable ASCII with no spaces.
+HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
 _NEW_KEY = (
     "In Sandbox's console, open Settings > API Keys, make a new key and connect "
     "Sandbox again with it."
@@ -73,7 +73,7 @@ def sandbox_keys(credentials: UserPasswordCredentials) -> SandboxKeys:
 
 
 def _check_secret(secret: str, environment: Environment) -> None:
-    if not _HEADER_SAFE.fullmatch(secret):
+    if not HEADER_SAFE.fullmatch(secret):
         raise SandboxError(
             "The Sandbox API secret has spaces or characters that no secret has. "
             f"Copy it again. {_NEW_KEY}",

@@ -11,6 +11,8 @@ INDIA = ZoneInfo("Asia/Kolkata")
 # GST started in July 2017, in financial year 2017-18.
 FIRST_GST_YEAR = 2017
 MIN_REASON_LENGTH = 20
+# Beside the states' 01 to 38: other country, other territory, centre jurisdiction.
+SPECIAL_STATE_CODES = frozenset({96, 97, 99})
 
 _PAN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
 _TAN = re.compile(r"[A-Z]{4}[0-9]{5}[A-Z]")
@@ -64,12 +66,13 @@ def crn(value: str) -> str:
 
 def state_code(value: str) -> str:
     cleaned = value.strip()
-    if not re.fullmatch(r"[0-9]{1,2}", cleaned) or not 1 <= int(cleaned) <= 38:
+    number = int(cleaned) if re.fullmatch(r"[0-9]{1,2}", cleaned) else 0
+    if not (1 <= number <= 38 or number in SPECIAL_STATE_CODES):
         raise ValueError(
             f"{cleaned!r} is not a GST state code: use the state's two digits, the "
             "first two of its GSTINs, such as 27 for Maharashtra."
         )
-    return f"{int(cleaned):02d}"
+    return f"{number:02d}"
 
 
 def financial_year(value: str, today: date | None = None) -> str:
@@ -81,7 +84,7 @@ def financial_year(value: str, today: date | None = None) -> str:
     match = _FINANCIAL_YEAR.fullmatch(cleaned)
     start = int(match.group(1)) if match else 0
     end = match.group(2) if match else None
-    if not match or (end and int(end) % 100 != (start + 1) % 100):
+    if not match or (end and not _ends_a_year_after(start, end)):
         raise ValueError(
             f"{value.strip()!r} is not a financial year: write it like 2025-26, "
             "for April 2025 to March 2026."
@@ -127,6 +130,12 @@ def reason_with_consent(consented: bool, reason: str, whose: str) -> str:
 
 def _compact(value: str) -> str:
     return re.sub(r"\s+", "", value).upper()
+
+
+def _ends_a_year_after(start: int, end: str) -> bool:
+    """Whether *end*, written as 26 or as 2026, is the year after *start*."""
+    following = start + 1
+    return int(end) == (following if len(end) == 4 else following % 100)
 
 
 def _year_starting(day: date) -> int:

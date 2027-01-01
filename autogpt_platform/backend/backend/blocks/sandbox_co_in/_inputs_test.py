@@ -54,12 +54,22 @@ def test_a_crn_has_fourteen_digits():
         _inputs.crn("2609100005432")
 
 
-@pytest.mark.parametrize(("typed", "sent"), [("27", "27"), ("7", "07"), (" 07 ", "07")])
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("27", "27"),
+        ("7", "07"),
+        (" 07 ", "07"),
+        ("96", "96"),
+        ("97", "97"),
+        ("99", "99"),
+    ],
+)
 def test_a_state_code_has_two_digits(typed: str, sent: str):
     assert _inputs.state_code(typed) == sent
 
 
-@pytest.mark.parametrize("typed", ["Maharashtra", "0", "39", "270"])
+@pytest.mark.parametrize("typed", ["Maharashtra", "0", "39", "95", "98", "270"])
 def test_a_state_that_is_not_a_code_is_refused(typed: str):
     with pytest.raises(ValueError, match="not a GST state code"):
         _inputs.state_code(typed)
@@ -79,6 +89,7 @@ JANUARY_2027 = date(2027, 1, 1)
         ("fy2025-2026", JANUARY_2027, "FY 2025-26"),
         ("2017", JANUARY_2027, "FY 2017-18"),
         ("2099-00", date(2099, 6, 1), "FY 2099-00"),
+        ("2099-2100", date(2099, 6, 1), "FY 2099-00"),
     ],
 )
 def test_a_financial_year_is_written_the_way_sandbox_takes_it(
@@ -91,6 +102,9 @@ def test_a_financial_year_is_written_the_way_sandbox_takes_it(
     ("typed", "says"),
     [
         ("2025-27", "is not a financial year"),
+        # Four digits have to be the very next year, not just end like it.
+        ("2025-2126", "is not a financial year"),
+        ("2025-1926", "is not a financial year"),
         ("25-26", "is not a financial year"),
         ("last year", "is not a financial year"),
         ("2016-17", "GST returns exist for financial years 2017-18 to 2026-27"),

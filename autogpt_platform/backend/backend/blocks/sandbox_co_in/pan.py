@@ -65,7 +65,9 @@ class VerifyIndiaPANBlock(Block):
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = sandbox_credentials_field()
-        pan: str = SchemaField(description="The PAN to verify: ten letters and digits")
+        pan: str = SchemaField(
+            title="PAN", description="The PAN to verify: ten letters and digits"
+        )
         name: str = SchemaField(description="The name exactly as on the PAN card")
         date_of_birth: str = SchemaField(
             description="Date of birth, or of incorporation for a business: "

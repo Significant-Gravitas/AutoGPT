@@ -156,11 +156,16 @@ async def test_each_refusal_says_what_to_do(
     assert says in str(refused.value)
 
 
-@pytest.mark.parametrize("status", [403, 503, 500])
-async def test_a_refusal_support_would_ask_about_names_the_transaction(status: int):
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(403, SandboxError), (503, HTTPServerError), (500, HTTPServerError)],
+)
+async def test_a_refusal_support_would_ask_about_names_the_transaction(
+    status: int, error: type[Exception]
+):
     with fake_sandbox() as sandbox:
         sandbox.on(SEARCH, reply(refusal(status, "x"), status))
-        with pytest.raises(Exception) as refused:
+        with pytest.raises(error) as refused:
             await search()
     assert TRANSACTION_ID in str(refused.value)
 

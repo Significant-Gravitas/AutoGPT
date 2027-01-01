@@ -7,7 +7,6 @@ is retried: a live call spends the account's credits, so a lost reply is not
 sent again.
 """
 
-import re
 from typing import Any
 
 from aiohttp import ClientError, ClientTimeout
@@ -27,18 +26,12 @@ from ._errors import (
     call_refusal,
     signing_in_refusal,
 )
-from ._keys import SandboxKeys, sandbox_keys
+from ._keys import HEADER_SAFE, SandboxKeys, sandbox_keys
 
 API_VERSION = "1.0"
 TIMEOUT = ClientTimeout(total=60)
-_UNANSWERED = (
-    ClientError,
-    TimeoutError,
-    OSError,
-    ResponseTooLargeError,
-    UnresolvableHostError,
-)
-_HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
+# OSError covers TimeoutError and a refused or dropped connection.
+_UNANSWERED = (ClientError, OSError, ResponseTooLargeError, UnresolvableHostError)
 Params = dict[str, str]
 
 
@@ -142,7 +135,7 @@ def _token(response: Response) -> str:
     except ValidationError:
         token = ""
     token = token.strip()
-    if not _HEADER_SAFE.fullmatch(token):
+    if not HEADER_SAFE.fullmatch(token):
         raise HTTPServerError(
             "Sandbox accepted the API key and secret but sent no access token it "
             f"could use. {TRY_LATER}",

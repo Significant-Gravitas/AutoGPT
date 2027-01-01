@@ -72,7 +72,7 @@ A GSTIN with no registration gives `found` false rather than an error, so a work
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| found | Whether the GST Network has a registration with this GSTIN | bool |
+| found | Whether the GST Network has a registration with this GSTIN; if not, active is false, the names and status are empty and taxpayer is left out | bool |
 | active | Whether the registration is active | bool |
 | status | Active, Cancelled, Suspended, Inactive or Provisional | str |
 | legal_name | The name registered for GST | str |

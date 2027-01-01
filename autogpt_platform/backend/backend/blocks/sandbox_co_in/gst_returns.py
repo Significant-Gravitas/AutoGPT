@@ -54,7 +54,7 @@ class TrackIndiaGSTReturnsBlock(Block):
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = sandbox_credentials_field()
         gstin: str = SchemaField(
-            description="The business's GSTIN: 15 letters and digits"
+            title="GSTIN", description="The business's GSTIN: 15 letters and digits"
         )
         financial_year: str = SchemaField(
             default="",

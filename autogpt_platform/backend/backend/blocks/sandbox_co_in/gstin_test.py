@@ -113,7 +113,15 @@ async def test_a_cancelled_registration_says_when():
 async def test_a_gstin_with_no_registration_is_an_answer_not_an_error():
     with fake_sandbox() as sandbox:
         sandbox.on(SEARCH, envelope(NOT_FOUND))
-        assert await look_up("07CQZCD1111I4Z7") == {"found": False}
+        outputs = await look_up("07CQZCD1111I4Z7")
+    # Every plain output still goes out, so the steps wired to them run.
+    assert outputs == {
+        "found": False,
+        "active": False,
+        "status": "",
+        "legal_name": "",
+        "trade_name": "",
+    }
 
 
 @pytest.mark.parametrize(
@@ -204,9 +212,14 @@ async def find(pan: str = "GSPTN9771G", state_code: str = "33") -> dict:
     return await run(FindIndiaGSTINByPANBlock(), pan=pan, state_code=state_code)
 
 
-async def test_a_pan_lists_its_registrations_in_the_state():
+@pytest.mark.parametrize(
+    "answer",
+    [UNDER_PAN, {"status_cd": "1", "data": UNDER_PAN}],
+    ids=["the list alone", "the list inside GSTN's reply"],
+)
+async def test_a_pan_lists_its_registrations_in_the_state(answer: object):
     with fake_sandbox() as sandbox:
-        sandbox.on(BY_PAN, envelope(UNDER_PAN))
+        sandbox.on(BY_PAN, envelope(answer))
         outputs = await find(" gsptn9771g ", "33")
     sent = sandbox.only(BY_PAN)
     assert (sent["json"], sent["params"]) == (
