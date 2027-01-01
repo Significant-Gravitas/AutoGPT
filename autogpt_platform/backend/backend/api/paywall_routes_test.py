@@ -25,8 +25,8 @@ from backend.data.entitlement import (
 
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
-# ChatGPT connection needs Max via enforce_codex_access_http), or a search
-# with a query to embed.
+# ChatGPT connection needs Max via enforce_codex_access_http), a search with a
+# query to embed, or a skill's proposed change that is applied, not declined.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
@@ -36,6 +36,7 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+    "POST /api/skill-learning/skills/{name}/decisions/{version_id}",
 }
 
 # These act on a chat, expert, scheduled chat or webhook they find by id, and
