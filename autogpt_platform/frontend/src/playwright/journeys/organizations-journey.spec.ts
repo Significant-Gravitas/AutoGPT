@@ -154,9 +154,9 @@ const REFUSED_AS_REMOVED: ExpectedResponse = {
   url: /\/api\//,
   header: REFUSED_AS_REMOVED_MARK,
 };
-// What the organization's read-only banner and Run say.
-const PLAN_ENDED_REASON =
-  /'s plan ended on .+\. Workflows and chats are read-only until it's renewed\./;
+// The line above the run dialog's buttons.
+const RUNS_STOPPED =
+  /'s plan ended on .+\. Runs start again when it's renewed\./;
 // What Home's message box says then, under a card that gives the reason.
 const PLAN_ENDED_IN_CHAT_INPUT =
   "New chats start again when the plan is renewed";
@@ -682,7 +682,7 @@ test.describe("organizations journey: a plan that ends", () => {
     const readOnly = await openRunDialog(member.page, workflow);
     await readOnly.getByTestId("agent-input-note").fill("Read-only");
     await expect(
-      readOnly.getByText(PLAN_ENDED_REASON),
+      readOnly.getByText(RUNS_STOPPED),
       "the run dialog should say why it can't run",
     ).toBeVisible();
     await expect(
@@ -714,7 +714,7 @@ test.describe("organizations journey: a plan that ends", () => {
     await openLibrary(member.page);
     const dialog = await openRunDialog(member.page, workflow);
     await dialog.getByTestId("agent-input-note").fill("Renewed");
-    await expect(dialog.getByText(PLAN_ENDED_REASON)).toHaveCount(0);
+    await expect(dialog.getByText(RUNS_STOPPED)).toHaveCount(0);
     const started = member.page.waitForResponse(isRunStart(workflow.graphID));
     await dialog
       .getByRole("button", { name: "Start Task", exact: true })
