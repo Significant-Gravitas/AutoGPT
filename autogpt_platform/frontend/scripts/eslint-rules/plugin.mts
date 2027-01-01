@@ -321,63 +321,63 @@ const noIsVisibleTimeout: Rule.RuleModule = {
   },
 };
 
-function endsByLeaving(statements: { type: string }[]) {
-  const last = statements.at(-1)?.type;
-  return last === "ReturnStatement" || last === "ThrowStatement";
+const NOT_COUNTED_AT_THE_END = new Set([
+  "BreakStatement",
+  "EmptyStatement",
+  "FunctionDeclaration",
+]);
+
+/** The `const` or `let` that `statement` ends with, if it does. */
+function finalDeclaration(statement: Node | undefined): Node | null {
+  switch (statement?.type) {
+    case "VariableDeclaration":
+      return statement.kind === "var" ? null : statement;
+    case "BlockStatement":
+      return finalDeclarationOf(statement.body as Node[]);
+    case "LabeledStatement":
+      return finalDeclaration(statement.body as Node);
+    case "IfStatement":
+      return (
+        finalDeclaration(statement.consequent as Node) ??
+        finalDeclaration((statement.alternate ?? undefined) as Node | undefined)
+      );
+    default:
+      return null;
+  }
 }
 
-/** Whether `declaration` stands in a case that can end without leaving its
- *  function. Only the nearest switch counts: what follows it doesn't help. */
-function isInCaseThatGoesOn(declaration: Node) {
-  let current: Node | null = declaration;
-  while (current && !FUNCTION_TYPES.has(current.type)) {
-    if (current.type === "SwitchCase")
-      return !endsByLeaving(current.consequent);
-    if (current.type === "BlockStatement" && endsByLeaving(current.body))
-      return false;
-    current = current.parent;
-  }
-  return false;
+function finalDeclarationOf(statements: Node[]) {
+  return finalDeclaration(
+    statements.findLast(({ type }) => !NOT_COUNTED_AT_THE_END.has(type)),
+  );
 }
 
 /**
- * The minifier of Next 15.5.28 (SWC) drops a switch's last case, with all it
- * does, when a `const` or `let` in it refers to itself from its own value:
+ * The minifier of Next 15.5.28 (SWC) can drop a switch case that ends with a
+ * declaration, with all it does: when nothing but empty cases follow and one of
+ * the case's variables is used in a declaration there, its own included, as in
  * `const message = toast({ onClick: () => message.dismiss() })`. Tests run the
- * code unminified and pass. Every case is checked, since a later one may go or
- * become empty. Drop this rule once the minifier keeps such a case.
+ * code unminified and pass. What exactly is dropped is the minifier's affair,
+ * so every such ending is named. Drop this rule once it keeps them.
  */
-const noSelfReferenceInCase: Rule.RuleModule = {
+const noCaseEndingInDeclaration: Rule.RuleModule = {
   meta: {
     type: "problem",
     docs: {
-      description:
-        "Disallow a variable that refers to itself in a switch case that doesn't return",
+      description: "Disallow a switch case that ends with a declaration",
     },
     schema: [],
   },
   create(context) {
     return {
-      VariableDeclaration(node) {
-        if (node.kind === "var" || !isInCaseThatGoesOn(node)) return;
-        for (const { id, init } of node.declarations) {
-          // A function may call itself: it is kept as long as it is used.
-          if (!init || FUNCTION_TYPES.has(init.type)) continue;
-          const [from, to] = init.range ?? [0, 0];
-          const itself = context.sourceCode
-            .getDeclaredVariables(node)
-            .find((variable) =>
-              variable.references.some(({ identifier }) => {
-                const at = identifier.range?.[0] ?? -1;
-                return at >= from && at < to;
-              }),
-            );
-          if (!itself) continue;
-          context.report({
-            node: id,
-            message: `\`${itself.name}\` refers to itself in a switch case, which the production build can drop without a word. End the case with \`return\`, or do without the reference (close a toast by its \`replaceKey\`). \`break\` doesn't help.`,
-          });
-        }
+      SwitchCase(node) {
+        const declaration = finalDeclarationOf(node.consequent as Node[]);
+        if (!declaration) return;
+        context.report({
+          node: declaration,
+          message:
+            "A switch case that ends with a declaration can be gone from the production build, without a word. End it with `return`, or call without keeping the value (close a toast by its `replaceKey`). `break` doesn't help.",
+        });
       },
     };
   },
@@ -386,11 +386,11 @@ const noSelfReferenceInCase: Rule.RuleModule = {
 const plugin = {
   meta: { name: "autogpt" },
   rules: {
+    "no-case-ending-in-declaration": noCaseEndingInDeclaration,
     "no-hookless-use-function": noHooklessUseFunction,
     "no-is-visible-timeout": noIsVisibleTimeout,
     "no-manual-memo": noManualMemo,
     "no-networkidle": noNetworkIdle,
-    "no-self-reference-in-case": noSelfReferenceInCase,
   },
 };
 

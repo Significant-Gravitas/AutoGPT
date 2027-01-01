@@ -7,8 +7,8 @@
     "./scripts/eslint-rules/design-system.mts"
   ],
   "rules": {
-    "autogpt/no-hookless-use-function": "warn",
-    "autogpt/no-self-reference-in-case": "error"
+    "autogpt/no-case-ending-in-declaration": "error",
+    "autogpt/no-hookless-use-function": "warn"
   },
   "overrides": [
     {

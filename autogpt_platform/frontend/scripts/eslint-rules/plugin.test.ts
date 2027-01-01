@@ -249,49 +249,65 @@ tester.run(
 const MESSAGE = "const message = toast({ onClick: () => message.dismiss() });";
 
 function inCase(last: string) {
-  return `async function say(kind, x) { switch (kind) { case "a": go(); return; case "b": ${last} } }`;
+  return `function say(kind, list) { for (const x of list) { switch (kind) { case "a": go(); return; case "b": ${last} } } }`;
 }
 
 tester.run(
-  "no-self-reference-in-case",
-  plugin.rules["no-self-reference-in-case"] as unknown as TesterRule,
+  "no-case-ending-in-declaration",
+  plugin.rules["no-case-ending-in-declaration"] as unknown as TesterRule,
   {
     valid: [
-      inCase(`{ ${MESSAGE} return; }`),
-      inCase(`{ ${MESSAGE} return message; }`),
-      inCase(`{ ${MESSAGE} throw new Error(); }`),
-      inCase(`{ ${MESSAGE} } return;`),
-      inCase(`if (x) { ${MESSAGE} return; }`),
-      // No reference to itself.
-      inCase(`{ toast({ id: "key", onClick: () => dismiss("key") }); }`),
-      inCase("{ const message = go(); later(() => message.dismiss()); }"),
-      inCase("{ const call = calls.find((call) => call.id === x); go(call); }"),
-      inCase("{ const message = { message: go() }; later(message); }"),
-      // A function that calls itself, and one that the minifier leaves alone.
-      inCase("{ const tick = () => later(tick); tick(); }"),
-      inCase("{ var message = toast(() => message.dismiss()); }"),
-      // In no case, or in a function of its own there.
-      `function say() { ${MESSAGE} }`,
-      `function say(kind) { if (kind === "b") { ${MESSAGE} } }`,
-      inCase(`later(() => { ${MESSAGE} });`),
-    ],
+      `{ ${MESSAGE} return; }`,
+      `{ ${MESSAGE} } return;`,
+      `{ ${MESSAGE} throw new Error(); }`,
+      `{ ${MESSAGE} continue; }`,
+      `if (x) { ${MESSAGE} return; }`,
+      "{ const a = go(), b = use(a); later(b); }",
+      `toast({ id: "key", onClick: () => dismiss("key") });`,
+      // The minifier keeps these.
+      "{ var message = toast(() => message.dismiss()); }",
+      `later(() => { ${MESSAGE} });`,
+      `for (const y of x) { ${MESSAGE} }`,
+    ].map(inCase),
     invalid: [
       `{ ${MESSAGE} }`,
       `{ ${MESSAGE} break; }`,
       `{ ${MESSAGE} } break;`,
       MESSAGE,
       `if (x) { ${MESSAGE} }`,
-      "{ let message = await toast(() => message.dismiss()); }",
-      "{ const { message } = toast(() => message.dismiss()); }",
-      "{ const other = go(), message = new Toast(() => message.dismiss()); }",
-      // Not the last one, as long as the next does something.
+      `if (x) go(); else { ${MESSAGE} }`,
+      `done: { if (x) break done; ${MESSAGE} }`,
+      // No variable refers to itself, and the case is dropped all the same.
+      "{ const a = go(), b = use(a); }",
+      "{ const a = go(); const { b } = use(a, a); }",
+      "{ const { a, b = use(a) } = go(); }",
+      "{ const timer = later(stop); function stop() { clear(timer); } }",
+      // Followed by a case that does nothing.
       `{ ${MESSAGE} break; } default: break;`,
-      `{ ${MESSAGE} break; } case "c": go();`,
       // The return belongs to the case around the inner switch.
       `switch (x) { case 1: go(); break; case 2: { ${MESSAGE} } } return;`,
     ].map((last) => ({
       code: inCase(last),
-      errors: [{ message: /`message` refers to itself.*`return`.*`break`/ }],
+      errors: [{ message: /ends with a declaration.*`return`.*`break`/ }],
     })),
+  },
+);
+
+new RuleTester({
+  cwd: FRONTEND_ROOT,
+  languageOptions: { sourceType: "module", parserOptions: { lang: "ts" } },
+}).run(
+  "no-case-ending-in-declaration in TypeScript",
+  plugin.rules["no-case-ending-in-declaration"] as unknown as TesterRule,
+  {
+    valid: [],
+    invalid: [
+      {
+        code: inCase(
+          "{ const message = toast(() => message.dismiss()) as Message; }",
+        ),
+        errors: 1,
+      },
+    ],
   },
 );
