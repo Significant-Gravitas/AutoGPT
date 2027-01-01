@@ -136,6 +136,22 @@ def test_recognized_false_bool_strings(value, expected):
     assert convert(value, bool) is expected
 
 
+@pytest.mark.parametrize("target", [Optional[bool], bool | None])
+def test_unrecognized_bool_string_raises_for_optional_bool(target):
+    with pytest.raises(ConversionError):
+        convert("maybe", target)
+
+
+def test_bool_union_with_str_keeps_the_string():
+    assert convert("maybe", bool | str) == "maybe"
+    assert convert("true", bool | str) is True
+
+
+def test_optional_bool_still_converts_recognized_strings():
+    assert convert("false", Optional[bool]) is False
+    assert convert(None, Optional[bool]) is None
+
+
 @pytest.mark.parametrize(
     ("value", "target", "expected"),
     [
