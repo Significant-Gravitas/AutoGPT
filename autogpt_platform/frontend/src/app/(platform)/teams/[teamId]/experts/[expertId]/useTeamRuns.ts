@@ -22,6 +22,12 @@ const PAGE = 20;
 const MESSAGES_PAGE = 50;
 const LATEST = 3;
 
+/** Null when none of them can be read, though there are older ones. */
+function readableOf(response: Awaited<ReturnType<typeof listTeamExpertRuns>>) {
+  const list = okData(response);
+  return list?.has_more && list.runs.length === 0 ? null : list?.runs;
+}
+
 type Expert = Pick<TeamExpert, "id" | "organization_id" | "team_id">;
 
 function placeOf({ organization_id, team_id, id }: Expert) {
@@ -52,6 +58,7 @@ export function useRuns(expert: Expert, routineID: string | null) {
     retry: () => void query.refetch(),
     hasOlder: query.hasNextPage,
     isLoadingOlder: query.isFetchingNextPage,
+    isOlderError: query.isFetchNextPageError,
     showOlder: () => void query.fetchNextPage(),
   };
 }
@@ -74,11 +81,14 @@ export function useLatestRuns(expert: Expert) {
     ...placeOf(expert),
     { limit: LATEST },
     {
-      query: { select: (response) => okData(response)?.runs },
+      query: { select: readableOf },
       request: getTenantRequestInit(expert.organization_id, null),
     },
   );
-  return { runs: query.data ?? null, isError: query.isError };
+  return {
+    runs: query.data ?? null,
+    isError: query.isError || query.data === null,
+  };
 }
 
 /** The last time one routine ran. */
@@ -87,7 +97,7 @@ export function useLastRun(expert: Expert, routineID: string) {
     ...placeOf(expert),
     { routine_id: routineID, limit: 1 },
     {
-      query: { select: (response) => okData(response)?.runs },
+      query: { select: readableOf },
       request: getTenantRequestInit(expert.organization_id, null),
     },
   );
@@ -130,6 +140,7 @@ export function useRunMessages(
     retry: () => void query.refetch(),
     hasEarlier: query.hasNextPage,
     isLoadingEarlier: query.isFetchingNextPage,
+    isEarlierError: query.isFetchNextPageError,
     showEarlier: () => void query.fetchNextPage(),
   };
 }
