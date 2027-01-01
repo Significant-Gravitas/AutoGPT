@@ -20,7 +20,7 @@ export function TimeAt({
   useEffect(() => {
     const [hStr, mStr] = (value || "09:00").split(":");
     const hour = parseInt(hStr, 10);
-    // Midnight is 0, which is an hour like any other.
+    // 0 is midnight; only an unreadable hour falls back to the 9 AM default.
     const h24 = Number.isNaN(hour) ? 9 : Math.max(0, Math.min(23, hour));
     const m = Math.max(0, Math.min(59, parseInt(mStr || "0", 10) || 0));
     const isPm = h24 >= 12;
