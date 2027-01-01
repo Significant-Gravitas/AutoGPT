@@ -166,8 +166,8 @@ interface Place {
 
 const PLACES: Place[] = [
   {
-    name: "an open chat",
-    hasLine: false,
+    name: "an open chat, in its message box",
+    hasLine: true,
     open() {
       serveChat();
       openChat(TEAM_CHAT);
