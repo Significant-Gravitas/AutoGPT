@@ -100,8 +100,7 @@ export function GrantRow({
     );
   }
 
-  const terms = { ...grant, created_at: since };
-  const kept = describeKept(terms, versions, now);
+  const kept = describeKept(grant, versions, now);
   const sentFrom = actions.sentFrom(grant);
   const isJustShared = actions.justSharedIds.includes(teamId);
   const day = formatDayInSentence(since, now);
@@ -118,7 +117,7 @@ export function GrantRow({
           names={names}
           capability={grant.capability}
           kept={kept}
-          earlier={listEarlierDays({ terms, versions, members, now })}
+          earlier={listEarlierDays({ terms: grant, versions, members, now })}
           isBusy={isBusy}
           isDisabled={isDisabled}
           onChangeLevel={(level) => actions.changeLevel(grant, level)}

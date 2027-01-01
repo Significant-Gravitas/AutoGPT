@@ -111,7 +111,7 @@ export function DayList({
         <ChoiceGroup aria-labelledby={headingId} actsAtOnce isPlain>
           {shown.map((day, index) => (
             <DayRow
-              key={day.version ?? "today"}
+              key={day.isToday ? "today" : day.version}
               day={day}
               teamName={names.inside}
               tabIndex={index === stop ? 0 : -1}

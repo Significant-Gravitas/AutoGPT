@@ -20,9 +20,8 @@ const saves = (list: Save[], active = list[0][0]) =>
     created_by_user_id: by ?? null,
   }));
 
-const shared = (version: number, created_at: Date, follow_latest = false) => ({
+const shared = (version: number, follow_latest = false) => ({
   agent_graph_version: version,
-  created_at,
   follow_latest,
 });
 
@@ -41,23 +40,24 @@ const list = (
 ) => listEarlierDays({ terms, versions, members, now });
 
 const shown = (result: ReturnType<typeof list>) =>
-  result?.days.map(({ label, version, isKept }) =>
-    [label, version, isKept && "kept"].filter(Boolean).join(" "),
+  result?.days.map(({ label, version, isToday, isKept }) =>
+    [label, !isToday && version, isKept && "kept"].filter(Boolean).join(" "),
   );
 
 describe("the days a team can be put back to", () => {
-  it("names the state from the day of sharing by that day, whatever the team has now", () => {
+  it("claims no day of sharing, which it can't know a version of", () => {
+    // Somebody went back to version 2 and shared that on Dec 1. Since then the
+    // team was sent the changes.
     const versions = saves([
       [4, at(12, 20)],
-      [3, at(12, 11)],
-      [2, at(11, 28)],
+      [3, at(11, 28)],
+      [2, at(11, 20)],
       [1, at(11, 14)],
     ]);
-    // Shared on Dec 1 with what was saved on Nov 28, then sent the changes.
-    expect(shown(list(shared(3, at(12, 1)), versions))).toEqual([
-      "Today",
-      "Dec 11 3 kept",
-      "Dec 1 2",
+    expect(shown(list(shared(4), versions))).toEqual([
+      "Today kept",
+      "Nov 28 3",
+      "Nov 20 2",
       "Nov 14 1",
     ]);
   });
@@ -70,7 +70,7 @@ describe("the days a team can be put back to", () => {
       [2, at(12, 3, 9)],
       [1, at(11, 2)],
     ]);
-    expect(shown(list(shared(1, at(11, 2, 10)), versions))).toEqual([
+    expect(shown(list(shared(1), versions))).toEqual([
       "Today",
       "Dec 3 4",
       "Nov 2 1 kept",
@@ -84,33 +84,9 @@ describe("the days a team can be put back to", () => {
       [2, at(12, 11, 9)],
       [1, at(11, 2)],
     ]);
-    expect(shown(list(shared(2, at(12, 11, 12)), versions))).toEqual([
+    expect(shown(list(shared(2), versions))).toEqual([
       "Today",
       "Dec 11 2 kept",
-      "Nov 2 1",
-    ]);
-  });
-
-  it("keeps the state it was shared with within reach, over a later save that day", () => {
-    const versions = saves([
-      [5, at(12, 20)],
-      [4, at(12, 15)],
-      [3, at(12, 11, 17)],
-      [2, at(12, 11, 9)],
-      [1, at(11, 2)],
-    ]);
-    // Shared at noon, and sent the changes on Dec 15.
-    expect(shown(list(shared(4, at(12, 11, 12)), versions))).toEqual([
-      "Today",
-      "Dec 15 4 kept",
-      "Dec 11 2",
-      "Nov 2 1",
-    ]);
-    // What it has now comes first.
-    expect(shown(list(shared(3, at(12, 11, 12)), versions))).toEqual([
-      "Today",
-      "Dec 15 4",
-      "Dec 11 3 kept",
       "Nov 2 1",
     ]);
   });
@@ -123,13 +99,13 @@ describe("the days a team can be put back to", () => {
       [2, at(12, 22)],
       [1, at(12, 3)],
     ]);
-    expect(shown(list(shared(3, at(12, 23, 10)), versions))).toEqual([
+    expect(shown(list(shared(3), versions))).toEqual([
       "Today",
       "Earlier today 3 kept",
       "Yesterday 2",
       "Dec 3 1",
     ]);
-    expect(shown(list(shared(5, at(12, 23, 10), true), versions))).toEqual([
+    expect(shown(list(shared(5, true), versions))).toEqual([
       "Today kept",
       "Yesterday 2",
       "Dec 3 1",
@@ -146,7 +122,7 @@ describe("the days a team can be put back to", () => {
       ],
       2,
     );
-    expect(shown(list(shared(2, at(12, 3)), versions))).toEqual([
+    expect(shown(list(shared(2), versions))).toEqual([
       "Today kept",
       "Dec 11 3",
       "Nov 2 1",
@@ -158,10 +134,7 @@ describe("the days a team can be put back to", () => {
       [60, at(12, 20)],
       [59, at(12, 3)],
     ]);
-    expect(shown(list(shared(2, at(6, 1)), versions))).toEqual([
-      "Today",
-      "Dec 3 59",
-    ]);
+    expect(shown(list(shared(2), versions))).toEqual(["Today", "Dec 3 59"]);
   });
 
   it("is nothing without an earlier day, or a known history", () => {
@@ -169,11 +142,11 @@ describe("the days a team can be put back to", () => {
       [2, at(12, 20)],
       [1, at(12, 3)],
     ]);
-    expect(list(shared(1, at(12, 3)), versions)).toBeNull();
-    expect(list(shared(1, at(12, 3)), saves([[1, at(12, 3)]]))).toBeNull();
-    expect(list(shared(1, at(12, 3)), [])).toBeNull();
+    expect(list(shared(1), versions)).toBeNull();
+    expect(list(shared(1), saves([[1, at(12, 3)]]))).toBeNull();
+    expect(list(shared(1), [])).toBeNull();
     // Saved since the list was read.
-    expect(list(shared(3, at(12, 3)), versions)).toBeNull();
+    expect(list(shared(3), versions)).toBeNull();
   });
 
   it("adds the year to a day of another one", () => {
@@ -181,12 +154,7 @@ describe("the days a team can be put back to", () => {
       [2, new Date(2027, 0, 2, 9)],
       [1, at(12, 3)],
     ]);
-    const result = list(
-      shared(2, new Date(2027, 0, 2, 10)),
-      versions,
-      [],
-      new Date(2027, 0, 3, 9),
-    );
+    const result = list(shared(2), versions, [], new Date(2027, 0, 3, 9));
     expect(shown(result)).toEqual(["Today kept", "Dec 3, 2026 1"]);
   });
 
@@ -199,12 +167,12 @@ describe("the days a team can be put back to", () => {
       [2, at(11, 28)],
       [1, at(11, 14)],
     ]);
-    const terms = shared(4, at(12, 1));
+    const terms = shared(4);
     const days = list(terms, versions)?.days.slice(1) ?? [];
     expect(days.map(({ label }) => label)).toEqual([
       "Yesterday",
       "Dec 11",
-      "Dec 1",
+      "Nov 28",
       "Nov 14",
     ]);
     for (const { version, words, label } of days) {
@@ -235,7 +203,7 @@ describe("who saved a day", () => {
       ["mo", "Mo Haddad"],
       ["nameless", null],
     );
-    const result = list(shared(5, at(12, 20)), versions, members);
+    const result = list(shared(5), versions, members);
     expect(result?.days.map(({ savedBy }) => savedBy)).toEqual([
       null,
       "Lee Chen",
@@ -257,7 +225,7 @@ describe("the end of the list", () => {
 
   it("is cut only where the workflow has older saves than the server lists", () => {
     const isCut = (count: number, oldest: number) =>
-      list(shared(oldest, at(6, 1)), many(count, oldest))?.isCut;
+      list(shared(oldest), many(count, oldest))?.isCut;
     expect(isCut(50, 2)).toBe(true);
     expect(isCut(50, 1)).toBe(false);
     expect(isCut(49, 1)).toBe(false);

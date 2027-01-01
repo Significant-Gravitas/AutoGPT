@@ -2,9 +2,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { formatDayInSentence } from "@/lib/utils/time";
 
 import {
-  dayToName,
   describeKept,
-  isFromSharing,
   type Kept,
   type Terms,
   type Version,
@@ -17,8 +15,11 @@ type SavedVersion = Version & { created_by_user_id?: string | null };
 
 /** A state of the workflow that a team can be put on. */
 export interface EarlierDay {
-  /** Null: as the workflow is when the server hears of it. */
+  /** For "Today", the one that was the workflow's when the list was read. Null
+   *  when the list doesn't say. */
   version: number | null;
+  /** "Today": as the workflow is when the server hears of it. */
+  isToday: boolean;
   label: string;
   /** Who saved it, when that is known. */
   savedBy: string | null;
@@ -47,30 +48,30 @@ export function listEarlierDays(args: {
   const kept = describeKept(terms, versions, now);
   if (kept.kind === "unknown") return null;
 
-  const byDay = new Map<string, EarlierDay & { at: Date; rank: number }>();
+  const byDay = new Map<string, EarlierDay & { at: Date }>();
   for (const saved of newestFirst(versions)) {
     if (saved.is_active || !saved.version) continue;
     const isKept =
       kept.kind === "older" && saved.version === terms.agent_graph_version;
-    const own = { ...terms, agent_graph_version: saved.version };
-    const at = dayToName(own, saved, versions);
+    const at = new Date(saved.created_at);
     const day = formatDayInSentence(at, now);
     // Other times of today aren't offered, only what the team has from it.
     if (day === "today" && !isKept) continue;
-    // Of two that want a day's one row: what the team has now, then what it
-    // first had, which is the way back from changes that were wrong, then the
-    // day's last save, which came by first.
-    const rank = isKept ? 2 : isFromSharing(terms, saved, versions) ? 1 : 0;
-    if (rank <= (byDay.get(day)?.rank ?? -1)) continue;
+    // A day's one row is what the team has now, or else the day's last save.
+    if (byDay.has(day) && !isKept) continue;
     byDay.set(day, {
       at,
-      rank,
       version: saved.version,
+      isToday: false,
       label: labelOf(day),
       savedBy: nameOf(saved.created_by_user_id, members),
       isKept,
       words: wordsOf(
-        describeKept({ ...own, follow_latest: false }, versions, now),
+        describeKept(
+          { agent_graph_version: saved.version, follow_latest: false },
+          versions,
+          now,
+        ),
       ),
     });
   }
@@ -82,7 +83,8 @@ export function listEarlierDays(args: {
   return {
     days: [
       {
-        version: null,
+        version: versions.find((each) => each.is_active)?.version ?? null,
+        isToday: true,
         label: "Today",
         savedBy: null,
         isKept: kept.kind !== "older",

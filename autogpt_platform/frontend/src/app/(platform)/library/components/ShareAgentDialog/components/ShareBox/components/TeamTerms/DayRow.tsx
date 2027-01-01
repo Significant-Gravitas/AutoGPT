@@ -43,6 +43,6 @@ export function DayRow({ day, teamName, tabIndex, isDrawer, onSelect }: Props) {
 
 function describe(day: EarlierDay, teamName: string) {
   if (day.isKept) return `What ${teamName} has now`;
-  if (day.version === null) return "As it is now";
+  if (day.isToday) return "As it is now";
   return day.savedBy && `Saved by ${day.savedBy}`;
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { EarlierDay } from "../../earlierDays";
 import { shareFailureNeedsTeams } from "../../helpers";
@@ -46,8 +46,15 @@ export function useShareActions({
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
 
-  // What was just done is said until the box closes.
-  useEffect(() => closePutBack, []);
+  // What was just done is said until the box closes, and not after it.
+  const isClosed = useRef(false);
+  useEffect(() => {
+    isClosed.current = false;
+    return () => {
+      isClosed.current = true;
+      closePutBack();
+    };
+  }, []);
 
   /** Whether it was seen to work. If not, the list was read again by then. */
   async function act(attempt: Failure, send: () => Promise<unknown>) {
@@ -155,11 +162,12 @@ export function useShareActions({
       put(grant.principal_id, {
         capability: grant.capability,
         getsEveryChange: false,
-        version: day.version,
+        version: day.isToday ? null : day.version,
       }),
     );
     const now = listed(grant);
-    if (!now || (!hasWorked && !hasBeenPutOn(now, day, grant))) return;
+    if (isClosed.current || !now || (!hasWorked && !hasBeenPutOn(now, day)))
+      return;
     forgetChangesSent(grant.principal_id);
     sayPutBack({
       teamName,
@@ -239,16 +247,10 @@ function termsOf(grant: GrantResponse): Terms {
   };
 }
 
-/** Whether it worked after all, and only its answer got lost. */
-function hasBeenPutOn(
-  now: GrantResponse,
-  day: EarlierDay,
-  before: GrantResponse,
-) {
-  if (now.follow_latest) return false;
-  return day.version === null
-    ? now.agent_graph_version !== before.agent_graph_version
-    : now.agent_graph_version === day.version;
+/** Whether it worked after all, and only its answer got lost. Any other version
+ *  is somebody else's doing, which isn't this person's to undo. */
+function hasBeenPutOn(now: GrantResponse, day: EarlierDay) {
+  return !now.follow_latest && now.agent_graph_version === day.version;
 }
 
 /** What a team's row says went wrong. Nothing once the list shows that it

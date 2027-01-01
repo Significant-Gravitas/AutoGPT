@@ -5,12 +5,14 @@ import { formatDayInSentence } from "@/lib/utils/time";
 export type Version = Pick<GraphModel, "version" | "is_active" | "created_at">;
 export type Terms = Pick<
   GrantResponse,
-  "agent_graph_version" | "follow_latest" | "created_at"
+  "agent_graph_version" | "follow_latest"
 >;
 
 /** What a team has of a workflow. `words` say it: "gets every change", "as it
- *  is today", "as it was on Dec 11"; `since` is that day alone, "Dec 11". The
- *  server lists only a workflow's newest 50 versions, so the current one can
+ *  is today", "as it was on Dec 11"; `since` is that day alone, "Dec 11", the
+ *  one that version was saved on. Not the day of sharing: which version the
+ *  workflow was on then isn't known, as somebody may have gone back to an older
+ *  one. The server lists only a workflow's newest 50 versions, so the current one can
  *  be missing after a return to an old one, and so can the one the team has:
  *  then no day is named. One newer than the list, saved since it was read, is
  *  unknown until the list is read again. */
@@ -39,7 +41,7 @@ export function describeKept(
       : { kind: "unknown", words: null };
   }
   if (kept.is_active) return { kind: "today", words: "as it is today" };
-  const day = formatDayInSentence(dayToName(terms, kept, versions), now);
+  const day = formatDayInSentence(kept.created_at, now);
   if (day === "today")
     return {
       kind: "older",
@@ -69,28 +71,4 @@ export function currentVersion<V extends Version>(
   versions: V[],
 ): V | undefined {
   return versions.find((version) => version.is_active) ?? versions[0];
-}
-
-/** The day it was shared, if it had that version then, else the day that
- *  version was saved. Sending a team the changes or undoing a stop leaves the
- *  two days apart. */
-export function dayToName(terms: Terms, kept: Version, versions: Version[]) {
-  return new Date(
-    isFromSharing(terms, kept, versions) ? terms.created_at : kept.created_at,
-  );
-}
-
-/** Whether the workflow was at that version when it was shared. */
-export function isFromSharing(
-  terms: Terms,
-  saved: Version,
-  versions: Version[],
-) {
-  const sharedAt = new Date(terms.created_at);
-  const wasReplaced = versions.some(
-    (v) =>
-      (v.version ?? 0) > (saved.version ?? 0) &&
-      new Date(v.created_at) <= sharedAt,
-  );
-  return sharedAt >= new Date(saved.created_at) && !wasReplaced;
 }
