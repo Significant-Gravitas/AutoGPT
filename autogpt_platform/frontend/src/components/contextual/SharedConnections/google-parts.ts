@@ -44,28 +44,61 @@ export interface MissingPart {
   scopes: string[];
 }
 
-/** "read and send your mail, and change your calendar": what somebody can do
- *  with these. All of it where the connection doesn't say. */
-export function whatGoogleAllows(scopes: string[] | null, your: string) {
+interface Whose {
+  /** Whom they act as: "you", or the account. */
+  as: string;
+  your: string;
+}
+
+// Who signed in, which every sign-in says.
+const IDENTITY = new Set([
+  "openid",
+  "email",
+  "profile",
+  `${AUTH}userinfo.email`,
+  `${AUTH}userinfo.profile`,
+]);
+
+/** What somebody can do with a Google account, by what it allows: "They can
+ *  read your mail, and see your calendar". Never less than the truth: all of
+ *  it where the connection doesn't say, or allows something not known here. */
+export function whatGoogleAllows(
+  scopes: string[] | null,
+  { as, your }: Whose,
+): { text: string; detail?: string } | null {
+  const isKnown = scopes?.every(
+    (scope) => IDENTITY.has(scope) || scope in GOOGLE_PERMISSIONS,
+  );
   const allows = (...names: string[]) =>
-    !scopes || names.some((name) => scopes.includes(`${AUTH}${name}`));
-  // Gmail has whoever may draft and label read and send as well.
-  const mail = NAMES.format([
-    ...(allows("gmail.readonly", "gmail.modify") ? ["read"] : []),
-    ...(allows("gmail.send", "gmail.modify") ? ["send"] : []),
-  ]);
+    !isKnown || names.some((name) => scopes?.includes(`${AUTH}${name}`));
+  // Google lets whoever may draft and label read and send as well.
+  const reads = allows("gmail.readonly", "gmail.modify");
+  const sends = allows("gmail.send", "gmail.modify");
+  const mail = reads
+    ? `${sends ? "read and send" : "read"} ${your} mail`
+    : sends
+      ? `send mail as ${as}`
+      : allows("gmail.labels")
+        ? `see and change the labels in ${your} mail`
+        : null;
   const calendar = allows("calendar")
-    ? "change"
+    ? `change ${your} calendar`
     : allows("calendar.readonly")
-      ? "see"
+      ? `see ${your} calendar`
       : null;
-  const allowed = [
-    ...(mail ? [`${mail} ${your} mail`] : []),
-    ...(calendar ? [`${calendar} ${your} calendar`] : []),
-  ];
-  if (allowed.length > 0) return allowed.join(", and ");
-  return allows("drive.file")
-    ? `open and edit the files picked or made here in ${your} Drive`
+  const done = [mail, calendar].filter(Boolean).join(", and ");
+  const hasDrive = allows("drive.file");
+  if (done)
+    return {
+      text: `They can ${done}`,
+      detail: hasDrive
+        ? `In ${your} Drive they can open and edit the files picked or made here.`
+        : undefined,
+    };
+  return hasDrive
+    ? {
+        text: `They can open and edit the files picked or made here in ${your} Drive`,
+      }
     : null;
 }
 

@@ -61,7 +61,7 @@ export function fatesOfGiving(args: Args): Fate[] {
 
 function whoActsAs({ connection, owner, name, who, email }: Args): Fate[] {
   const as = actsAs(connection, email);
-  const abilities = whatTheyCanDo(connection, as === "you");
+  const abilities = whatTheyCanDo(connection, as);
   const whose = owner.kind === "team" ? `${name}'s` : "any team's";
   return [
     {
@@ -70,6 +70,6 @@ function whoActsAs({ connection, owner, name, who, email }: Args): Fate[] {
       detail: `In ${whose} workflows and in their own runs. So will anyone who joins ${name}.`,
       mark: null,
     },
-    ...(abilities ? [{ icon: Mail01Icon, text: abilities, mark: null }] : []),
+    ...(abilities ? [{ icon: Mail01Icon, mark: null, ...abilities }] : []),
   ];
 }

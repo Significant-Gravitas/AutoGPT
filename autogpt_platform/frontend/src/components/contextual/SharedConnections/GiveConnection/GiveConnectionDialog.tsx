@@ -138,7 +138,7 @@ export function GiveConnectionDialog(props: Props) {
                 <ChosenOwner
                   owner={owner}
                   orgAvatarUrl={dialog.org?.avatarUrl}
-                  isDisabled={isGiving}
+                  isDisabled={isGiving || dialog.isLost}
                   onChange={dialog.askAgain}
                 />
               )}
@@ -151,7 +151,9 @@ export function GiveConnectionDialog(props: Props) {
                   email: dialog.email,
                 })}
               />
-              {isSignIn(connection) && !dialog.stopped ? (
+              {isSignIn(connection) &&
+              dialog.canSignInInstead &&
+              !dialog.failure ? (
                 <Text variant="small" tone="muted">
                   Rather not hand over your own?{" "}
                   <Button
@@ -169,26 +171,23 @@ export function GiveConnectionDialog(props: Props) {
           )}
 
           <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-3 lg:static">
-            {dialog.failure || dialog.stopped ? (
+            {dialog.failure ? (
               <div role="alert">
-                <Text
-                  variant="body"
-                  tone={dialog.failure ? "error-strong" : "secondary"}
-                >
-                  {dialog.failure ?? dialog.stopped}
+                <Text variant="body" tone="error-strong">
+                  {dialog.failure}
                 </Text>
               </div>
             ) : null}
             <div className="flex flex-col gap-2 lg:flex-row-reverse">
               <Button
-                disabled={!owner || dialog.isAsking || dialog.stopped !== null}
+                disabled={!owner || dialog.isAsking || dialog.isLost}
                 loading={isGiving}
                 onClick={dialog.handleGive}
               >
                 Give it to {inButton}
               </Button>
               <Button variant="secondary" disabled={isGiving} onClick={onClose}>
-                Keep it mine
+                {dialog.isLost ? "Close" : "Keep it mine"}
               </Button>
             </div>
           </div>

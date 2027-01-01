@@ -66,7 +66,8 @@ export function useExpertConnections({
   );
   const ofProvider = (provider: string | null) =>
     givable.filter((connection) => connection.provider === provider);
-  const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
+  const { stopped, stoppedGetting, stoppedSwitching } =
+    useStoppedConnecting(orgID);
   const { mayHaveRoutines, routinesOf, lost, beforeTakingAway } =
     useRoutineConnections({
       expert,
@@ -107,6 +108,7 @@ export function useExpertConnections({
       (owner.kind === "team" && owner.id === team.id);
     const isUsed =
       isWithinReach &&
+      stoppedSwitching === null &&
       (await change({
         connectionID: credential.id,
         service: serviceName(credential),
@@ -177,7 +179,10 @@ export function useExpertConnections({
     mayHaveRoutines,
     routinesOf,
     lost,
-    stopped,
+    /** Giving one's own still works once the plan has stopped. */
+    stoppedFor: (provider: string | null) =>
+      ofProvider(provider).length > 0 ? null : stopped,
+    stoppedGetting,
     stoppedSwitching,
     step,
     setStep,

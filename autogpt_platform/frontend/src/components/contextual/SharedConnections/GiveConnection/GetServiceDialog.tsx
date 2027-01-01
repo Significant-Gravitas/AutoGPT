@@ -18,6 +18,8 @@ interface Props {
   provider: string;
   team: ConnectOwner;
   own: CredentialsMetaResponse[];
+  /** Why nothing new can be connected. Giving still works then. */
+  stopped: string | null;
   isOpen: boolean;
   onClose: () => void;
   onGive: (connection: CredentialsMetaResponse) => void;
@@ -30,6 +32,7 @@ export function GetServiceDialog({
   provider,
   team,
   own,
+  stopped,
   isOpen,
   onClose,
   onGive,
@@ -110,10 +113,16 @@ export function GetServiceDialog({
               variant="secondary"
               size="small"
               leadingIcon={PlusSignIcon}
+              disabled={stopped !== null}
               onClick={onConnect}
             >
               {asSignIn ? "Sign in" : "Connect"} for {teamInSentence(team.name)}
             </Button>
+            {stopped ? (
+              <Text variant="small" tone="muted">
+                {stopped}
+              </Text>
+            ) : null}
           </section>
         </div>
       </Dialog.Content>

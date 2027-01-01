@@ -17,6 +17,12 @@ import { useGiveConnection } from "../useGiveConnection";
 import { useStoppedConnecting } from "../useStoppedConnecting";
 import { accountName, whoWill } from "./helpers";
 
+interface Failure {
+  words: string;
+  /** It may be the team's by now, so there is no second try. */
+  isLost?: boolean;
+}
+
 interface Args {
   orgID: string;
   connection: CredentialsMetaResponse;
@@ -39,7 +45,7 @@ export function useGiveConnectionDialog({
   const [owner, setOwner] = useState(preset);
   const [isAsking, setIsAsking] = useState(preset === null);
   const [isGiving, setIsGiving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const { give, refresh } = useGiveConnection();
   const { stopped } = useStoppedConnecting(orgID);
   const isTeam = owner?.kind === "team";
@@ -72,7 +78,7 @@ export function useGiveConnectionDialog({
     onGiven(connection, owner);
   }
 
-  async function tryToGive(receiver: ConnectOwner) {
+  async function tryToGive(receiver: ConnectOwner): Promise<Failure | null> {
     try {
       await give(connection, {
         orgID,
@@ -81,15 +87,20 @@ export function useGiveConnectionDialog({
       return null;
     } catch (error) {
       const refusal = whyRefused(error, receiver);
-      if (refusal) return refusal;
+      if (refusal) return { words: refusal };
       const account = accountName(connection);
       // The answer can get lost after it was given.
       const isStillTheirs = await isOnOwnList(connection.id, orgID);
       if (isStillTheirs)
-        return `Couldn't give ${account} to ${receiver.name}. It is still yours. Please try again.`;
+        return {
+          words: `Couldn't give ${account} to ${receiver.name}. It is still yours. Please try again.`,
+        };
       const isGone = error instanceof ApiError && error.status === 404;
       if (isStillTheirs === null || isGone)
-        return `We don't know whether ${receiver.name} got ${account}. Load this page again to see whose it is.`;
+        return {
+          words: `We couldn't check whether ${receiver.name} got ${account}. Load this page again to see whose it is.`,
+          isLost: true,
+        };
       await refresh();
       return null;
     }
@@ -99,6 +110,8 @@ export function useGiveConnectionDialog({
   function whyRefused(error: unknown, { name, kind }: ConnectOwner) {
     const status = error instanceof ApiError ? error.status : null;
     const detail = error instanceof ApiError ? error.message : "";
+    // No plan: the server says why, and whom to ask.
+    if (status === 402) return detail;
     if (status === 409) return "A trigger uses it. Remove the trigger first.";
     if (detail.includes("stays with the account"))
       return "Stays with the account that made it.";
@@ -131,9 +144,11 @@ export function useGiveConnectionDialog({
           name,
         })
       : "",
-    stopped,
+    /** The server refuses a new sign-in then, and lets a connection be given. */
+    canSignInInstead: stopped === null,
     isGiving,
-    failure,
+    failure: failure?.words,
+    isLost: failure?.isLost ?? false,
     handleGive,
   };
 }

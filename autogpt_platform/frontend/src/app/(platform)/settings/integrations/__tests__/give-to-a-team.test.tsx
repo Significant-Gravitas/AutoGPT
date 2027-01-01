@@ -172,7 +172,7 @@ describe("Giving one's own connection to a team", () => {
     ).toBeDefined();
     expect(lines(dialog)).toEqual([
       "Grace and Lee will act as you at GoogleIn Design's workflows and in their own runs. So will anyone who joins Design.",
-      "They can read and send your mail, and change your calendar",
+      "They can read and send your mail, and change your calendarIn your Drive they can open and edit the files picked or made here.",
       "It moves to Design and leaves your listWorkflows that already use it keep working. Yours too, while you're in Design.",
       "You can't take it backDesign can only remove it, which signs it out at Google for everyone.",
     ]);
@@ -265,13 +265,13 @@ describe("Giving one's own connection to a team", () => {
       "doesn't know when their list can't be read",
       502,
       () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
-      "We don't know whether Design got acme-release-bot. Load this page again to see whose it is.",
+      "We couldn't check whether Design got acme-release-bot. Load this page again to see whose it is.",
     ],
     [
       "doesn't know when it was gone before",
       404,
       () => HttpResponse.json([]),
-      "We don't know whether Design got acme-release-bot. Load this page again to see whose it is.",
+      "We couldn't check whether Design got acme-release-bot. Load this page again to see whose it is.",
     ],
     [
       "says that they lost the role",
@@ -315,20 +315,51 @@ describe("Giving one's own connection to a team", () => {
     ).toBeDefined();
   });
 
-  it("gives nothing and offers no sign-in once the plan has stopped", async () => {
+  it("says why in the server's words when there is no plan for it", async () => {
+    const why = "Acme's plan ended on Dec 20. Ask Nadia to renew it.";
+    openPage(() => HttpResponse.json({ detail: why }, { status: 402 }));
+    const dialog = await giveReleaseBot();
+    expect((await dialog.findByRole("alert")).textContent).toBe(why);
+  });
+
+  it("has no second try when it can't be told whose it is", async () => {
+    openPage(() => {
+      server.use(
+        http.get("*/api/integrations/credentials", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 400 }),
+        ),
+      );
+      return HttpResponse.json({ detail: "Bad gateway" }, { status: 502 });
+    });
+    const dialog = await giveReleaseBot();
+    await dialog.findByRole("alert");
+    for (const name of ["Give it to Design", "Change"])
+      expect(dialog.getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        true,
+      );
+    const closing = dialog
+      .getAllByRole("button", { name: "Close" })
+      .find((button) => button.textContent === "Close")!;
+    await userEvent.click(closing);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("still gives once the plan has stopped, and offers no sign-in", async () => {
     servePlanStopped("none");
-    openPage();
+    const sent = openPage();
     const dialog = await openGive(NADIA.email);
     await userEvent.click(
       await dialog.findByRole("radio", { name: /^Design/ }),
     );
-    expect((await dialog.findByRole("alert")).textContent).toBe(
-      "Acme has no plan yet, so nothing new can be connected until it has one. Removing still works.",
+    await waitFor(() =>
+      expect(dialog.queryByText(/Rather not hand over/)).toBeNull(),
     );
-    expect(
+    expect(dialog.queryByText(/plan/)).toBeNull();
+    await userEvent.click(
       dialog.getByRole("button", { name: "Give it to Design" }),
-    ).toHaveProperty("disabled", true);
-    expect(dialog.queryByText(/Rather not hand over/)).toBeNull();
+    );
+    await waitFor(() => expect(sent).toHaveLength(1));
   });
 
   it("says only what a Google account allows", async () => {

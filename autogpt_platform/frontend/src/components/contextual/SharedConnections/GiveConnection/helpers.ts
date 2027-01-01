@@ -57,27 +57,23 @@ export function ownLine(
   }
 }
 
-/** What others can do with a sign-in, for the services people know best. */
-export function whatTheyCanDo(
-  connection: CredentialsMetaResponse,
-  isTheirs: boolean,
-) {
-  const [your, contacts] = isTheirs
-    ? ["your", "your contacts"]
-    : ["its", "its contacts"];
+/** What others can do with a sign-in, for the services people know best. `as`
+ *  is whom they act as: "you", or the account. */
+export function whatTheyCanDo(connection: CredentialsMetaResponse, as: string) {
+  const [your, contacts] =
+    as === "you" ? ["your", "your contacts"] : ["its", "its contacts"];
+  const say = (text: string) => ({ text });
   switch (connection.service ?? connection.provider) {
-    case "google": {
-      const allowed = whatGoogleAllows(connection.scopes, your);
-      return allowed && `They can ${allowed}`;
-    }
+    case "google":
+      return whatGoogleAllows(connection.scopes, { as, your });
     case "slack":
-      return `They can read and post in ${your} channels`;
+      return say(`They can read and post in ${your} channels`);
     case "hubspot":
-      return `They can read and change ${contacts} and deals`;
+      return say(`They can read and change ${contacts} and deals`);
     case "github":
       return connection.scopes?.includes("repo") === false
         ? null
-        : `They can read and change ${your} code`;
+        : say(`They can read and change ${your} code`);
     default:
       return null;
   }

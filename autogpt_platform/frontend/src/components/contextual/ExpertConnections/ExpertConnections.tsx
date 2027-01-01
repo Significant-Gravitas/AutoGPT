@@ -120,7 +120,7 @@ export function ExpertConnections({
                 <ConnectButton
                   name={teamInSentence(team.name)}
                   isPrimary
-                  stopped={choice.stopped}
+                  stopped={choice.stoppedFor(provider)}
                   onClick={() => choice.connect(provider)}
                 />
               ) : null}
@@ -150,7 +150,7 @@ export function ExpertConnections({
                 <ConnectButton
                   name={teamInSentence(team.name)}
                   isPrimary
-                  stopped={choice.stopped}
+                  stopped={choice.stoppedFor(null)}
                   onClick={() => choice.connect(null)}
                 />
               ) : null}
@@ -264,6 +264,7 @@ export function ExpertConnections({
           provider={choice.wantedProvider}
           team={asOwner}
           own={choice.mine}
+          stopped={choice.stoppedGetting}
           isOpen={choice.step === "get"}
           onClose={() => choice.setStep(null)}
           onGive={choice.giveOwn}

@@ -446,7 +446,7 @@ describe("What a team's expert can use", () => {
     ).toBeDefined();
   });
 
-  it("offers the person's own first, and gives it to the team for this expert", async () => {
+  async function getFromTheGap() {
     const connections = [STRIPE, SLACK];
     const switched = openTab({ connections });
     const mine = {
@@ -478,6 +478,11 @@ describe("What a team's expert can use", () => {
     const get = within(
       await screen.findByRole("dialog", { name: "Get Google for Design" }),
     );
+    return { get, sent, switched };
+  }
+
+  it("offers the person's own first, and gives it to the team for this expert", async () => {
+    const { get, sent, switched } = await getFromTheGap();
     expect(get.getByText("Signs in as you")).toBeDefined();
     await userEvent.click(
       get.getByRole("button", { name: `Give ${NADIA.email}` }),
@@ -506,6 +511,37 @@ describe("What a team's expert can use", () => {
       ["mine-1", { team_id: DESIGN.id, confirm_sign_in: true }],
     ]);
     expect(switched).toEqual([["mine-1", "on"]]);
+  });
+
+  it("gives the person's own once the plan has stopped, and signs in to nothing new", async () => {
+    servePlanStopped("none");
+    const { get, sent, switched } = await getFromTheGap();
+    await waitFor(() =>
+      expect(
+        get.getByRole("button", { name: "Sign in for Design" }),
+      ).toHaveProperty("disabled", true),
+    );
+    expect(
+      get.getByText(
+        "Acme has no plan yet, so nothing new can be connected until it has one.",
+      ),
+    ).toBeDefined();
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Give it to Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Design has Google, signed in as ${NADIA.email}`,
+        }),
+      ),
+    );
+    expect(sent).toHaveLength(1);
+    // An expert can't be given anything new then.
+    expect(switched).toEqual([]);
   });
 
   async function connectWhatIsMissing() {
