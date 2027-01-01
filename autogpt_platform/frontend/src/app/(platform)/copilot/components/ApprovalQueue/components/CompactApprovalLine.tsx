@@ -1,5 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ApprovalItem } from "../helpers";
 import { summaryLine } from "../plainWords";

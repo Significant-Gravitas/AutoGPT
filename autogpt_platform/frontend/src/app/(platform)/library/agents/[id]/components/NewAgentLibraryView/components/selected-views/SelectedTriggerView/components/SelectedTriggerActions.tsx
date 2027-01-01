@@ -12,7 +12,7 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { refetchPresets } from "../../../../helpers";
-import { ReadOnlyReasonTooltip } from "../../../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { AgentActionsDropdown } from "../../AgentActionsDropdown";
 import { Delete02Icon, FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";

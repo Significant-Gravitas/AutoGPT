@@ -1,5 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import {
   BlockIOCredentialsSubSchema,
@@ -28,11 +29,13 @@ function ProviderConnectRow({
   provider,
   displayName,
   actionButtonText,
+  connectOffReason,
   onAddCredential,
 }: {
   provider: string;
   displayName: string;
   actionButtonText: string;
+  connectOffReason: string | null;
   onAddCredential: () => void;
 }) {
   const src = integrationIconSrc(provider);
@@ -62,15 +65,18 @@ function ProviderConnectRow({
       <span className="min-w-0 flex-1 truncate text-body leading-5.5 font-medium text-foreground-emphasis">
         {displayName}
       </span>
-      <Button
-        variant="primary"
-        size="small"
-        onClick={onAddCredential}
-        className="shrink-0"
-        type="button"
-      >
-        {actionButtonText}
-      </Button>
+      <ReadOnlyReasonTooltip reason={connectOffReason}>
+        <Button
+          variant="primary"
+          size="small"
+          onClick={onAddCredential}
+          disabled={connectOffReason !== null}
+          className="shrink-0"
+          type="button"
+        >
+          {actionButtonText}
+        </Button>
+      </ReadOnlyReasonTooltip>
     </div>
   );
 }
@@ -84,6 +90,8 @@ type Props = {
   allProviderCredentials?: Credential[];
   selectedCredential?: CredentialsMetaInput;
   actionButtonText: string;
+  /** Why nothing new can be connected now. */
+  connectOffReason?: string | null;
   isOptional: boolean;
   showTitle: boolean;
   readOnly: boolean;
@@ -104,6 +112,7 @@ export function CredentialsFlatView({
   allProviderCredentials = [],
   selectedCredential,
   actionButtonText,
+  connectOffReason = null,
   isOptional,
   showTitle,
   readOnly,
@@ -205,27 +214,36 @@ export function CredentialsFlatView({
             </div>
           )}
           {showAddAction && (
-            <Button
-              variant="secondary"
-              size="small"
-              onClick={onAddCredential}
-              className="w-fit"
-              type="button"
-            >
-              {actionButtonText}
-            </Button>
+            <ReadOnlyReasonTooltip reason={connectOffReason}>
+              <Button
+                variant="secondary"
+                size="small"
+                onClick={onAddCredential}
+                disabled={connectOffReason !== null}
+                className="w-fit"
+                type="button"
+              >
+                {actionButtonText}
+              </Button>
+            </ReadOnlyReasonTooltip>
           )}
-          {showAyrshareConnect && <AyrshareConnectButton className="mt-2" />}
+          {showAyrshareConnect && (
+            <AyrshareConnectButton
+              className="mt-2"
+              offReason={connectOffReason}
+            />
+          )}
         </>
       ) : showAddAction ? (
         <ProviderConnectRow
           provider={provider}
           displayName={displayName}
           actionButtonText={actionButtonText}
+          connectOffReason={connectOffReason}
           onAddCredential={onAddCredential}
         />
       ) : showAyrshareConnect ? (
-        <AyrshareConnectButton className="mt-2" />
+        <AyrshareConnectButton className="mt-2" offReason={connectOffReason} />
       ) : null}
     </>
   );

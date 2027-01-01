@@ -1,5 +1,6 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
@@ -14,6 +15,8 @@ interface Props {
   logoSrc: string;
   state: "available" | "connected" | "coming-soon";
   isBusy?: boolean;
+  /** Why it can't be connected, if so. */
+  offReason?: string | null;
   onClick?: () => void;
 }
 
@@ -27,6 +30,7 @@ export function ProviderBox({
   logoSrc,
   state,
   isBusy = false,
+  offReason = null,
   onClick,
 }: Props) {
   const body = (
@@ -95,19 +99,22 @@ export function ProviderBox({
   }
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-busy={isBusy}
-      disabled={isBusy}
-      className={cn(
-        FRAME,
-        "border-border-base transition-colors hover:border-border-strong hover:bg-surface-muted",
-        "focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none",
-        isBusy && "cursor-progress",
-      )}
-    >
-      {body}
-    </button>
+    <ReadOnlyReasonTooltip reason={offReason}>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-busy={isBusy}
+        disabled={isBusy || offReason !== null}
+        className={cn(
+          FRAME,
+          "border-border-base transition-colors hover:border-border-strong hover:bg-surface-muted",
+          "focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none",
+          isBusy && "cursor-progress",
+          offReason && "pointer-events-none opacity-50",
+        )}
+      >
+        {body}
+      </button>
+    </ReadOnlyReasonTooltip>
   );
 }
