@@ -37,7 +37,7 @@ def _grant_row():
     row.credentialMode = "CONSUMER"
     row.organizationId = "org-1"
     row.createdByUserId = "owner-1"
-    row.createdAt = MagicMock()
+    row.createdAt = row.updatedAt = datetime(2026, 12, 1, tzinfo=timezone.utc)
     return row
 
 
@@ -52,7 +52,15 @@ def mock_prisma(mocker):
     mock.agentgraphgrant.delete = AsyncMock()
     mock.agentgraphgrant.delete_many = AsyncMock(return_value=1)
     mock.teammember.find_many = AsyncMock(return_value=[])
+    mock.agentgraphgrant.find_unique = AsyncMock(return_value=None)
+    mock.auditlog.create = AsyncMock()
     mocker.patch("backend.api.features.orgs.grant_db.prisma", mock)
+    mocker.patch(
+        "backend.api.features.orgs.grant_db.transaction",
+        return_value=MagicMock(
+            __aenter__=AsyncMock(return_value=mock), __aexit__=AsyncMock()
+        ),
+    )
     return mock
 
 

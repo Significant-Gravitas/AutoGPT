@@ -3,11 +3,13 @@
 import logging
 
 from prisma.enums import GrantCapability, GrantCredentialMode, GrantPrincipalType
+from prisma.types import AgentGraphGrantWhereUniqueInput
 
-from backend.data.db import prisma
+from backend.data.db import prisma, transaction
 from backend.data.tenancy import agent_graph_attachment_mutation_barrier
 from backend.util.exceptions import NotFoundError
 
+from . import share_log
 from .grant_access import require_may_see_shares, require_may_share
 from .grant_model import GrantListResponse, GrantResponse, ReceivedGrantResponse
 from .received_grants import describe_received
@@ -112,40 +114,51 @@ async def _upsert_grant_locked(
         sharing=True,
     )
 
-    grant = await prisma.agentgraphgrant.upsert(
-        where={
-            "agentGraphId_principalType_principalId": {
-                "agentGraphId": graph_id,
-                "principalType": GrantPrincipalType.TEAM,
-                "principalId": principal_id,
-            }
-        },
-        data={
-            "create": {
-                "agentGraphId": graph_id,
-                "agentGraphVersion": graph.version,
-                "followLatest": follow_latest,
-                "principalType": GrantPrincipalType.TEAM,
-                "principalId": principal_id,
-                "capability": GrantCapability(capability),
-                "credentialMode": GrantCredentialMode.CONSUMER,
-                "organizationId": org_id,
-                "createdByUserId": created_by_user_id,
+    share: AgentGraphGrantWhereUniqueInput = {
+        "agentGraphId_principalType_principalId": {
+            "agentGraphId": graph_id,
+            "principalType": GrantPrincipalType.TEAM,
+            "principalId": principal_id,
+        }
+    }
+    async with transaction() as tx:
+        before = await tx.agentgraphgrant.find_unique(where=share)
+        grant = await tx.agentgraphgrant.upsert(
+            where=share,
+            data={
+                "create": {
+                    "agentGraphId": graph_id,
+                    "agentGraphVersion": graph.version,
+                    "followLatest": follow_latest,
+                    "principalType": GrantPrincipalType.TEAM,
+                    "principalId": principal_id,
+                    "capability": GrantCapability(capability),
+                    "credentialMode": GrantCredentialMode.CONSUMER,
+                    "organizationId": org_id,
+                    "createdByUserId": created_by_user_id,
+                },
+                "update": {
+                    "agentGraphVersion": graph.version,
+                    "followLatest": follow_latest,
+                    "capability": GrantCapability(capability),
+                    "credentialMode": GrantCredentialMode.CONSUMER,
+                    "createdByUserId": created_by_user_id,
+                },
             },
-            "update": {
-                "agentGraphVersion": graph.version,
-                "followLatest": follow_latest,
-                "capability": GrantCapability(capability),
-                "credentialMode": GrantCredentialMode.CONSUMER,
-                "createdByUserId": created_by_user_id,
-            },
-        },
-    )
+        )
+        await share_log.record(
+            tx,
+            "WORKFLOW_SHARE_CHANGED" if before else "WORKFLOW_SHARED",
+            created_by_user_id,
+            before=before,
+            after=grant,
+        )
     logger.info(
         f"Grant upserted: graph {graph_id} v{graph.version} -> team "
         f"{principal_id} ({capability}, follow_latest={follow_latest})"
     )
-    return GrantResponse.from_db(grant)
+    first = await share_log.first_versions([grant])
+    return GrantResponse.from_db(grant, first_version=first.get(grant.id))
 
 
 async def list_grants_for_graph(
@@ -170,8 +183,11 @@ async def list_grants_for_graph(
         where={"agentGraphId": graph_id, "organizationId": org_id},
         order={"createdAt": "asc"},
     )
+    first = await share_log.first_versions(grants)
     return GrantListResponse(
-        grants=[GrantResponse.from_db(g) for g in grants],
+        grants=[
+            GrantResponse.from_db(g, first_version=first.get(g.id)) for g in grants
+        ],
         may_share=may_share,
         cannot_share_reason=cannot_share_reason,
         team_to_join=team_to_join,
@@ -251,13 +267,17 @@ async def _revoke_grant_locked(
             sharing=False,
         )
 
-    deleted = await prisma.agentgraphgrant.delete_many(
-        where={
-            "id": grant_id,
-            "agentGraphId": graph_id,
-            "organizationId": org_id,
-        }
-    )
-    if deleted != 1:
-        raise NotFoundError(f"Grant #{grant_id} not found")
+    async with transaction() as tx:
+        deleted = await tx.agentgraphgrant.delete_many(
+            where={
+                "id": grant_id,
+                "agentGraphId": graph_id,
+                "organizationId": org_id,
+            }
+        )
+        if deleted != 1:
+            raise NotFoundError(f"Grant #{grant_id} not found")
+        await share_log.record(
+            tx, "WORKFLOW_SHARE_STOPPED", revoked_by_user_id, before=grant
+        )
     logger.info(f"Grant {grant_id} on graph {graph_id} revoked")
