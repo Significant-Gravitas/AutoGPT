@@ -15,8 +15,8 @@ import { ConnectionPicker } from "../ConnectionPicker/ConnectionPicker";
 import { mockMaxUpgrade, openPicker } from "./maxUpgradeFixtures";
 
 const openOAuthPopup = vi.fn();
-vi.mock("@/lib/oauth-popup", () => ({
-  OAUTH_ERROR_POPUP_BLOCKED: "Popup blocked",
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: () => null,
   openOAuthPopup: (...args: unknown[]) => openOAuthPopup(...args),
 }));
@@ -99,7 +99,10 @@ describe("connecting ChatGPT below Max", () => {
     );
     await clickConnect();
 
-    expect(await screen.findByText("OAuth connection failed")).toBeDefined();
+    expect(
+      await screen.findByText("The ChatGPT sign-in didn't work"),
+    ).toBeDefined();
+    expect(screen.getByText("Sign-in is down.")).toBeDefined();
     expect(screen.queryByText(MAX_TITLE)).toBeNull();
   });
 });

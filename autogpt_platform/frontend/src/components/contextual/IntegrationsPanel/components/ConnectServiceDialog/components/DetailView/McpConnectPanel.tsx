@@ -20,6 +20,7 @@ import { noPasswordManager } from "./helpers";
 import type { ReactNode } from "react";
 
 interface Props {
+  serviceName?: string;
   onSuccess: (credential?: CredentialsMetaResponse) => void;
   initialServerURL?: string;
   lockServerURL?: boolean;
@@ -32,6 +33,7 @@ interface Props {
 }
 
 export function McpConnectPanel({
+  serviceName,
   onSuccess,
   initialServerURL = "",
   lockServerURL = false,
@@ -42,6 +44,7 @@ export function McpConnectPanel({
   actions,
 }: Props) {
   const state = useMCPConnectPanel({
+    serviceName,
     onSuccess,
     initialServerURL,
     allowedAuthMethods,

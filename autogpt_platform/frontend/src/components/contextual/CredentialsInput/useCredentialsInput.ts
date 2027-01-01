@@ -19,6 +19,7 @@ import {
   showSignInFailure,
   SIGN_IN_OPENED_IN_TAB,
 } from "@/lib/sign-in-failure";
+import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 import { trackCredentialConnectionFailure } from "@/services/credentials/connection-analytics";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -311,6 +312,7 @@ export function useCredentialsInput({
   }
 
   async function executeOAuthFlow(credentialID?: string) {
+    const askedOrgID = pinnedOrgOf(pinToOpenOrg());
     setOAuthError(null);
     clearSignInFailure();
 
@@ -447,7 +449,7 @@ export function useCredentialsInput({
       }
       // A superseded flow must not surface its errors over the newer flow.
       if (flowId !== oauthFlowIdRef.current) return;
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, askedOrgID)) return;
       const message = error instanceof Error ? error.message : String(error);
       if (message === OAUTH_ERROR_FLOW_TIMED_OUT) {
         trackCredentialConnectionFailure("credential_oauth_flow_timed_out", {

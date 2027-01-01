@@ -1,6 +1,7 @@
 import { toast as sonnerToast } from "sonner";
 
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { readErrorDetail } from "@/lib/error-detail";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
   OAUTH_ERROR_FLOW_CANCELED,
@@ -10,7 +11,6 @@ import {
   OAUTH_ERROR_UNSAFE_LOGIN_URL,
   OAUTH_ERROR_WINDOW_CLOSED,
 } from "@/lib/oauth-popup";
-import { getErrorMessage } from "@/lib/mcp-errors";
 
 // The next try's message takes the place of one that stays.
 const REPLACE_KEY = "sign-in-failure";
@@ -98,7 +98,16 @@ function wentWrong(title: string, description: string): SignInFailure {
 function serverReason(error: unknown) {
   if (typeof error !== "object" || error === null) return null;
   if (error instanceof Error && !("status" in error)) return null;
-  return getErrorMessage(error, "") || null;
+  const { message, response } = error as {
+    message?: unknown;
+    response?: unknown;
+  };
+  const said = readErrorDetail(response) ?? readErrorDetail(error);
+  if (said) return said;
+  // A body without words turns into this text on its way into an error.
+  return typeof message === "string" && message !== "[object Object]"
+    ? message || null
+    : null;
 }
 
 /** Both sentences as one line, where a message stands in the page itself. */
@@ -107,6 +116,12 @@ export function inOneLine({
   description,
 }: Pick<SignInFailure, "title" | "description">) {
   return `${title}. ${description}`;
+}
+
+/** Says so as a message. */
+export function toastSignInFailure(error: unknown, service: string) {
+  const failure = signInFailure(error, service);
+  if (failure) toast(failure);
 }
 
 /** Says so where the sign-in was started: what went wrong through `sayInPage`,

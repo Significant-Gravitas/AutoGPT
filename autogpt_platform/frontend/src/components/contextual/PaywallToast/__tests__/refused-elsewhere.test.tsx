@@ -10,6 +10,10 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import { useEditAgentForm } from "@/components/contextual/EditAgentModal/components/useEditAgentForm";
 import { useThumbnailImages } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/components/useThumbnailImages";
 import { useAgentInfoStep } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/useAgentInfoStep";
+import { useDeviceAuthConnect } from "@/components/contextual/DeviceAuth/useDeviceAuthConnect";
+import { useInlineConnectForm } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/ConnectMethodView/useInlineConnectForm";
+import { useApiKeyConnectForm } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useApiKeyConnectForm";
+import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -18,6 +22,11 @@ import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
 // A request goes to one organization, and another one is open by the time it is
 // refused. The message speaks of the one that refused.
+
+vi.mock("@/lib/oauth-popup", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/oauth-popup")>()),
+  preOpenOAuthPopup: () => null,
+}));
 
 vi.mock("@/lib/auth/actions", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/auth/actions")>()),
@@ -123,6 +132,34 @@ function useSecret() {
   }).save;
 }
 
+function useSignIn() {
+  return useOAuthConnect({ provider: "github", onSuccess: vi.fn() }).connect;
+}
+
+function useSignInByCode() {
+  return useDeviceAuthConnect({ provider: "stripe_link", onSuccess: vi.fn() })
+    .connect;
+}
+
+function useKey() {
+  const { handleSubmit } = useApiKeyConnectForm({
+    provider: "openai",
+    onSuccess: vi.fn(),
+  });
+  return () =>
+    handleSubmit({ title: "Ours", apiKey: "made-up", expiresAt: "" });
+}
+
+function useLoginForm() {
+  const { submit } = useInlineConnectForm({
+    provider: "smtp",
+    successTitle: "Saved",
+    failureTitle: "Not saved",
+    onSuccess: vi.fn(),
+  });
+  return () => submit({ provider: "smtp", type: "user_password" } as never);
+}
+
 type UseAction = (organizationId: string | null) => () => unknown;
 
 const PLACES: [string, UseAction, string, string][] = [
@@ -158,6 +195,30 @@ const PLACES: [string, UseAction, string, string][] = [
     "/api/integrations/:provider/credentials",
     "Saving a connection needs",
   ],
+  [
+    "a sign-in",
+    useSignIn,
+    "/api/integrations/:provider/login",
+    "Connecting a service needs",
+  ],
+  [
+    "a sign-in by code",
+    useSignInByCode,
+    "/api/integrations/:provider/device-auth/initiate",
+    "Connecting a service needs",
+  ],
+  [
+    "a key",
+    useKey,
+    "/api/integrations/:provider/credentials",
+    "Connecting a service needs",
+  ],
+  [
+    "a username and password",
+    useLoginForm,
+    "/api/integrations/:provider/credentials",
+    "Connecting a service needs",
+  ],
 ];
 
 interface PressProps {
@@ -176,7 +237,8 @@ function refuseAfterOpening(next: string, path: string) {
   const sentTo = vi.fn();
   server.use(
     http.all(`*${path}`, ({ request }) => {
-      if (request.method === "GET") return HttpResponse.json([]);
+      if (request.method === "GET" && !path.endsWith("/login"))
+        return HttpResponse.json([]);
       sentTo(request.headers.get("X-Org-Id"));
       useOrgTeamStore.setState({ activeOrgID: next });
       return HttpResponse.json({ detail: ACME_REFUSES }, { status: 402 });

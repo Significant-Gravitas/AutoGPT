@@ -11,17 +11,18 @@ import {
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
+import { openOAuthPopup, preOpenOAuthPopup } from "@/lib/oauth-popup";
 import {
-  OAUTH_ERROR_POPUP_BLOCKED,
-  openOAuthPopup,
-  preOpenOAuthPopup,
-} from "@/lib/oauth-popup";
+  clearSignInFailure,
+  SIGN_IN_OPENED_IN_TAB,
+  toastSignInFailure,
+} from "@/lib/sign-in-failure";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
-import { pinToOpenOrg } from "@/services/org-team/headers";
+import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 
-import { getOAuthErrorMessage } from "./helpers";
+import { signInNameOf } from "../../../../helpers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
 import { saidNotBegun } from "../../owner/sign-in-not-begun";
 
@@ -124,6 +125,7 @@ export function useOAuthConnect({
     const release = hold();
     isPendingRef.current = true;
     setIsPending(true);
+    clearSignInFailure();
     // Open the sign-in window synchronously, before the first await — iOS
     // Safari discards the tap's user-gesture context at any async break and
     // then blocks every window.open(), including the new-tab fallback, so
@@ -186,10 +188,7 @@ export function useOAuthConnect({
       // rejected and the catch below shows the correct allow-popups-and-retry
       // message — showing both would contradict each other.
       if (popupBlocked && !fallbackBlocked) {
-        toast({
-          title: "Popup blocked",
-          description: OAUTH_ERROR_POPUP_BLOCKED,
-        });
+        toast(SIGN_IN_OPENED_IN_TAB);
       }
 
       const { code, state } = await promise;
@@ -205,6 +204,7 @@ export function useOAuthConnect({
         },
         flowRequest,
       );
+      clearSignInFailure();
 
       if (!isForOthers)
         toast({ title: "Connected via OAuth", variant: "success" });
@@ -236,17 +236,14 @@ export function useOAuthConnect({
         });
         return;
       }
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(flowRequest)))
+        return;
       if (saidNotBegun(error)) return;
       if (onError) {
         onError(error);
         return;
       }
-      toast({
-        title: "OAuth connection failed",
-        description: getOAuthErrorMessage(error),
-        variant: "destructive",
-      });
+      toastSignInFailure(error, signInNameOf(provider));
     } finally {
       isPendingRef.current = false;
       setIsPending(false);
