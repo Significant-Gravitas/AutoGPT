@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type RequestHandler } from "msw";
 import {
   afterEach,
   beforeEach,
@@ -85,7 +85,7 @@ function made(name: string, owner: string | null): GraphMeta {
 let sent: string[];
 
 /** Design's page, from which this person can leave. */
-function openPage(place: Place = {}) {
+function openPage(place: Place = {}, ...answers: RequestHandler[]) {
   let team: TeamResponse = place.team ?? DESIGN;
   let members: TeamMemberResponse[] = place.members ?? DESIGN_MEMBERS;
   serveTeam(place);
@@ -108,6 +108,7 @@ function openPage(place: Place = {}) {
       return new HttpResponse(null, { status: 204 });
     }),
     getGetV2ListWorkspacesMockHandler(() => [GENERAL, team]),
+    ...answers,
   );
   renderPage(
     <>
@@ -271,12 +272,12 @@ describe("Leaving a team", () => {
     [
       "goes to the owner",
       GRACE,
-      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings. Any that other people still use go to Nicholas, who owns Acme, with their listings.",
+      "Nobody else is in the team to keep it. It is deleted with its Marketplace listing. If other people still use it, it goes to Nicholas, who owns Acme, with its listing.",
     ],
     [
       "isn't said to the owner",
       NICHOLAS,
-      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings.",
+      "Nobody else is in the team to keep it. It is deleted with its Marketplace listing.",
     ],
   ])(
     "deletes the person's own workflows in a team nobody else is in: what others use %s",
@@ -290,10 +291,28 @@ describe("Leaving a team", () => {
 
       expect((await lines(await openLeave())).slice(-2)).toEqual([
         "Workflows you made in DesignThey stay with the teamKept",
-        `Workflows in Design that are yours, not the team's${sentence}Deleted`,
+        `From before, which is yours, not the team's${sentence}Deleted`,
       ]);
     },
   );
+
+  it.each([
+    [["Alt text", "Banners"], "Alt text and Banners"],
+    [
+      ["Alt text", "Banners", "Captions", "Drafts"],
+      "Alt text, Banners and 2 others",
+    ],
+  ])("names the person's own workflows (%s)", async (names, named) => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+      made: names.map((name) => made(name, GRACE.id)),
+    });
+
+    expect((await lines(await openLeave())).at(-1)).toContain(
+      `${named}, which are yours, not the team'sNobody else is in the team to keep them. They are deleted with their Marketplace listings. Any that other people still use go to Nicholas, who owns Acme, with their listings.`,
+    );
+  });
 
   it("says nothing of them while somebody else is there to take them over", async () => {
     openPage({ made: [made("From before", GRACE.id)] });
@@ -305,8 +324,39 @@ describe("Leaving a team", () => {
 
   it.each([
     [
+      ["From before"],
+      "It is deleted with its Marketplace listing. If somebody else owns Acme, that person gets it when other people still use it, with its listing.",
+    ],
+    [
+      ["From before", "Drafts"],
+      "They are deleted with their Marketplace listings. If somebody else owns Acme, that person gets any that other people still use, with their listings.",
+    ],
+  ])(
+    "promises nothing when nobody knows who owns the organization, which may be the reader (%s)",
+    async (names, sentences) => {
+      openPage(
+        {
+          team: { ...DESIGN, member_count: 1 },
+          members: [teamMember(GRACE)],
+          made: names.map((name) => made(name, GRACE.id)),
+        },
+        http.get("/api/proxy/api/orgs/:orgId/members", () =>
+          HttpResponse.json({ detail: "no" }, { status: 400 }),
+        ),
+      );
+
+      expect((await lines(await openLeave())).at(-1)).toContain(sentences);
+    },
+  );
+
+  it.each([
+    [
       "can't be read",
       () => HttpResponse.json({ detail: "no" }, { status: 400 }),
+    ],
+    [
+      "have one without a name",
+      () => HttpResponse.json([made("  ", GRACE.id)]),
     ],
     [
       "are more than the server sends at once",

@@ -241,21 +241,25 @@ export function NewAgentLibraryView() {
         <div className="flex h-full flex-col">
           <div className="mx-6 flex flex-col pt-4">
             {renderBanners()}
-            <div className="flex items-center justify-between">
-              <Breadcrumbs
-                items={[
-                  { name: "My Library", link: "/library" },
-                  {
-                    name: agent.name,
-                    link: getLibraryAgentHref(
-                      agent.id,
-                      agent.organization_id ?? null,
-                      agent.team_id ?? null,
-                    ),
-                  },
-                ]}
-              />
-              <AgentSettingsModal agent={agent} />
+            <div className="flex items-start justify-between gap-2 md:items-center">
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <Breadcrumbs
+                  items={[
+                    { name: "My Library", link: "/library" },
+                    {
+                      name: agent.name,
+                      link: getLibraryAgentHref(
+                        agent.id,
+                        agent.organization_id ?? null,
+                        agent.team_id ?? null,
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+              <div className="shrink-0 max-md:-my-2 max-md:-mr-2">
+                <AgentSettingsModal agent={agent} />
+              </div>
             </div>
           </div>
           <div className="flex min-h-0 flex-1">

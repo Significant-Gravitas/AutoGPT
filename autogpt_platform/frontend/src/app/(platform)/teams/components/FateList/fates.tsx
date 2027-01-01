@@ -50,13 +50,9 @@ interface Leaving {
   experts: CountedFate;
   // False only when the person is known to have none for this team.
   mayHaveKeys: boolean;
-  orgName: string;
-  // Workflows there are still the person's own, and nobody else is in the team
-  // to take them over. What the team owns stays, whoever leaves.
-  losesOwnWorkflows: boolean;
-  // The organization's owner, who then gets what others still use. Null when
-  // it is the person who leaves, or can't be read.
-  heir: string | null;
+  // The workflows there that are still the person's own, when nobody else is in
+  // the team to take them over. What the team owns stays, whoever leaves.
+  ownWorkflows: CountedFate | null;
 }
 
 export function fatesOfLeaving({
@@ -66,9 +62,7 @@ export function fatesOfLeaving({
   files,
   experts,
   mayHaveKeys,
-  orgName,
-  losesOwnWorkflows,
-  heir,
+  ownWorkflows,
 }: Leaving): Fate[] {
   return [
     { icon: Chatting01Icon, ...chats },
@@ -115,16 +109,7 @@ export function fatesOfLeaving({
       mark: "Kept",
       detail: KEPT,
     },
-    ...(losesOwnWorkflows
-      ? [
-          {
-            icon: WorkflowIcon,
-            text: `Workflows in ${teamName} that are yours, not the team's`,
-            mark: "Deleted" as const,
-            detail: `Nobody else is in the team to keep them. They are deleted with their Marketplace listings.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}, with their listings.` : ""}`,
-          },
-        ]
-      : []),
+    ...(ownWorkflows ? [{ icon: WorkflowIcon, ...ownWorkflows }] : []),
   ];
 }
 

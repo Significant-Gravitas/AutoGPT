@@ -354,6 +354,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_wonder",
         "mcp_wordpress",
         "mcp_wrike",
+        "mcp_xero",
         "mcp_zeffy",
     }
 )
