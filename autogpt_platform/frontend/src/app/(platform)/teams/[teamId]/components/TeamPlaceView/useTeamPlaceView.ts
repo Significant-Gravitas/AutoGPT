@@ -4,10 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { useState } from "react";
 
-import {
-  useGetV2GetWorkspaceDetails,
-  useGetV2ListWorkspaces,
-} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
@@ -36,14 +33,6 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isMember = team?.is_member === true;
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
-  // Someone outside is told how much the team holds, which only the list says.
-  const { data: teams } = useGetV2ListWorkspaces(
-    orgID,
-    { detail: "full" },
-    { query: { select: okData, enabled: team !== null && !isMember } },
-  );
-  const listed = teams?.find((each) => each.id === teamID);
-
   const { isClosed: areExpertsClosed, isLoading: areExpertsLoading } =
     useTeamExperts(isMember ? orgID : null, teamID);
   const { canChange } = useTeamRights(orgID);
@@ -56,10 +45,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   useRecordTeamUse({ orgID, teamID, isMember });
 
   return {
-    team: team && {
-      ...team,
-      workflow_count: team.workflow_count ?? listed?.workflow_count ?? null,
-    },
+    team,
     isMember,
     tab: areExpertsClosed && tab === "experts" ? "chats" : tab,
     setTab,

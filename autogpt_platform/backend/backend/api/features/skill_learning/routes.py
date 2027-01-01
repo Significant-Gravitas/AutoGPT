@@ -396,7 +396,6 @@ async def restore(
 
 @router.post(
     "/skills/{name}/decisions/{version_id}",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="decide_skill_learning_proposal",
 )
 async def decide(
@@ -408,6 +407,9 @@ async def decide(
     ctx: RequestContext = Security(get_request_context),
 ) -> LearningActionResult:
     """Keep current, apply the proposal, or apply an edited alternative."""
+    # Keeping the skill as it is only declines the proposal, so it needs no plan.
+    if body.action != "keep_current":
+        await enforce_payment_paywall(ctx)
     scope = await _require_scope(user_id, expert_id, organization_id=ctx.org_id)
     outcome = await decide_proposal(
         user_id=user_id,
