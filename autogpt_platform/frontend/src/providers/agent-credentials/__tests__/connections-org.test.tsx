@@ -88,6 +88,7 @@ const places = (path: RegExp) =>
 
 beforeEach(() => {
   asked = [];
+  shown.length = 0;
   signInAs(GRACE);
   const [acme] = useOrgTeamStore.getState().orgs;
   useOrgTeamStore.setState({

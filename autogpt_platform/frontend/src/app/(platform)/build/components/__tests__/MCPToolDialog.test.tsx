@@ -19,7 +19,13 @@ import {
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
 
+import { ConnectionsOrgContext } from "@/providers/agent-credentials/connections-org";
 import { MCPToolDialog } from "../MCPToolDialog";
+
+// What a request about Acme's connections names, whatever else is open.
+const IN_ACME = expect.objectContaining({
+  headers: expect.objectContaining({ "X-Org-Id": "org-acme" }),
+});
 
 vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2DiscoverAvailableToolsOnAnMcpServer: vi.fn(),
@@ -458,7 +464,11 @@ describe("MCPToolDialog credential binding", () => {
       postV2StoreABearerTokenForAnMcpServer,
     } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
     const onConfirm = vi.fn();
-    render(<MCPToolDialog open onClose={() => {}} onConfirm={onConfirm} />);
+    render(
+      <ConnectionsOrgContext.Provider value="org-acme">
+        <MCPToolDialog open onClose={() => {}} onConfirm={onConfirm} />
+      </ConnectionsOrgContext.Provider>,
+    );
 
     await connectPrivateServer();
     fireEvent.click(screen.getByRole("button", { name: /private-tool/i }));
@@ -477,14 +487,14 @@ describe("MCPToolDialog credential binding", () => {
         server_url: PRIVATE_SERVER_URL,
         auth_token: "Bearer private-secret",
       },
-      expect.anything(),
+      IN_ACME,
     );
     expect(postV2StoreABearerTokenForAnMcpServer).toHaveBeenCalledWith(
       {
         server_url: PRIVATE_SERVER_URL,
         token: "Bearer private-secret",
       },
-      expect.anything(),
+      IN_ACME,
     );
   });
 
@@ -551,7 +561,11 @@ describe("MCPToolDialog credential binding", () => {
       apiResponse(200, CREDENTIAL),
     );
 
-    render(<MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />);
+    render(
+      <ConnectionsOrgContext.Provider value="org-acme">
+        <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+      </ConnectionsOrgContext.Provider>,
+    );
 
     fireEvent.change(screen.getByLabelText("Server URL"), {
       target: { value: PRIVATE_SERVER_URL },
@@ -573,7 +587,7 @@ describe("MCPToolDialog credential binding", () => {
         server_url: PRIVATE_SERVER_URL,
         token: "Basic cGstbGYtYWJjZA==",
       },
-      expect.anything(),
+      IN_ACME,
     );
   });
 

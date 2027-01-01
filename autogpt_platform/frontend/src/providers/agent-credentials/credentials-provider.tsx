@@ -219,7 +219,6 @@ export function CredentialsOfOrganization({
   const elsewhereID = isElsewhere ? organizationID : null;
   const [read, setRead] = useState(() => nothingRead(elsewhereID));
   if (read.orgID !== elsewhereID) setRead(nothingRead(elsewhereID));
-  const [actions, setActions] = useState<CredentialsActions | null>(null);
 
   return (
     <ConnectionsOrgContext.Provider value={elsewhereID ?? outerOrgID}>
@@ -229,11 +228,10 @@ export function CredentialsOfOrganization({
           key={elsewhereID}
           organizationID={elsewhereID}
           setRead={setRead}
-          setActions={setActions}
         />
       ) : null}
       <CredentialsActionsContext.Provider
-        value={elsewhereID ? actions : outerActions}
+        value={elsewhereID ? read.actions : outerActions}
       >
         <CredentialsLoadFailedContext.Provider
           value={elsewhereID ? read.loadFailed : outerLoadFailed}
@@ -254,51 +252,45 @@ interface ReadElsewhere {
   orgID: string | null;
   providers: CredentialsProvidersContextType | null;
   loadFailed: boolean;
+  actions: CredentialsActions | null;
 }
 
 function nothingRead(orgID: string | null): ReadElsewhere {
-  return { orgID, providers: null, loadFailed: false };
+  return { orgID, providers: null, loadFailed: false, actions: null };
 }
 
 interface ReaderProps {
   organizationID: string;
   setRead: Dispatch<SetStateAction<ReadElsewhere>>;
-  setActions: (actions: CredentialsActions) => void;
 }
 
 /** Keeps to its own organization's: what it began can end after another one's
  *  took the place. */
-function CredentialsReader({
-  organizationID,
-  setRead,
-  setActions,
-}: ReaderProps) {
-  const setProviders = useCallback(
-    (next: SetStateAction<CredentialsProvidersContextType | null>) =>
+function CredentialsReader({ organizationID, setRead }: ReaderProps) {
+  const change = useCallback(
+    (to: (read: ReadElsewhere) => Partial<ReadElsewhere>) =>
       setRead((read) =>
-        read.orgID === organizationID
-          ? {
-              ...read,
-              providers:
-                typeof next === "function" ? next(read.providers) : next,
-            }
-          : read,
+        read.orgID === organizationID ? { ...read, ...to(read) } : read,
       ),
     [organizationID, setRead],
   );
+  const setProviders = useCallback(
+    (next: SetStateAction<CredentialsProvidersContextType | null>) =>
+      change((read) => ({
+        providers: typeof next === "function" ? next(read.providers) : next,
+      })),
+    [change],
+  );
   const setLoadFailed = useCallback(
-    (loadFailed: boolean) =>
-      setRead((read) =>
-        read.orgID === organizationID ? { ...read, loadFailed } : read,
-      ),
-    [organizationID, setRead],
+    (loadFailed: boolean) => change(() => ({ loadFailed })),
+    [change],
   );
   const actions = useScopedCredentials({
     organizationID,
     setProviders,
     setLoadFailed,
   });
-  useEffect(() => setActions(actions), [setActions, actions]);
+  useEffect(() => change(() => ({ actions })), [change, actions]);
   return null;
 }
 
