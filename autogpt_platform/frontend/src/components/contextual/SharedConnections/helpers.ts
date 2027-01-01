@@ -10,6 +10,7 @@ import { withoutWhat } from "./google-parts";
 
 type Account = Pick<
   SharedCredentialMeta,
+  | "id"
   | "provider"
   | "service"
   | "service_name"

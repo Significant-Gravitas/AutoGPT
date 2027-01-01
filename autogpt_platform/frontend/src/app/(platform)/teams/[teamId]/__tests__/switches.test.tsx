@@ -215,6 +215,36 @@ describe("Switching what a team's expert can use", () => {
     expect(new Set(keys).size).toBe(1);
   });
 
+  it("names both, too, when they were pressed in two openings", async () => {
+    const first = await openSheet();
+    const { open, opened } = gate();
+    async function refuse() {
+      await opened;
+      return HttpResponse.json({ detail: "No" }, { status: 400 });
+    }
+    server.use(http.post(PATH, refuse), http.delete(`${PATH}/:id`, refuse));
+    await userEvent.click(first.slack);
+    await userEvent.click(first.sheet.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(await screen.findByTitle("What can Quinn use?"));
+    const again = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      await again.findByRole("switch", { name: /^Quinn can use Stripe, / }),
+    );
+    await userEvent.click(again.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    open();
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          description: expect.stringMatching(
+            /^(Slack and Stripe|Stripe and Slack) are as they were\.$/,
+          ),
+        }),
+      ),
+    );
+  });
+
   it("leaves another switch alone when an older answer comes after it", async () => {
     const { slack, stripe } = await openSheet();
     const { open, opened } = gate();

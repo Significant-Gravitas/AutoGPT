@@ -16,6 +16,10 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 type UsedList = Awaited<ReturnType<typeof listTeamExpertConnections>>;
 
+// By expert, the services whose change failed after the list was closed. A
+// change can outlive the opening it was made in, and there is one message.
+const asTheyWere = new Map<string, string[]>();
+
 interface Args {
   orgID: string;
   expert: TeamExpert;
@@ -43,15 +47,15 @@ export function useSwitches({ orgID, expert, isShown }: Args) {
   // What was just switched, until the server's own answer shows it.
   const [switched, setSwitched] = useState<Record<string, boolean>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
-  // The services whose change failed after the list was closed.
-  const asTheyWereRef = useRef<string[]>([]);
   const isShownRef = useRef(isShown);
   useEffect(() => {
     isShownRef.current = isShown;
+    // The switches say it again.
+    if (isShown) asTheyWere.delete(expert.id);
     return () => {
       isShownRef.current = false;
     };
-  }, [isShown]);
+  }, [isShown, expert.id]);
 
   /** Whether it was saved. If not, it has been said. */
   async function change({ connectionID, service, isOn }: Change) {
@@ -153,8 +157,10 @@ export function useSwitches({ orgID, expert, isShown }: Args) {
       return;
     }
     // The switch to press again is gone, so it says where things stand.
-    asTheyWereRef.current = [...asTheyWereRef.current, service];
-    const services = asTheyWereRef.current;
+    const services = [
+      ...new Set([...(asTheyWere.get(expert.id) ?? []), service]),
+    ];
+    asTheyWere.set(expert.id, services);
     toast({
       title,
       description: `${NAMES.format(services)} ${services.length > 1 ? "are as they were" : "is as it was"}.`,

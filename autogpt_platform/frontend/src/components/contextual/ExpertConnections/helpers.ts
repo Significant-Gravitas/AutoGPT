@@ -3,8 +3,9 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";
 import {
-  missingParts,
-  nameParts,
+  NAMES,
+  gapsIn,
+  namesOf,
 } from "@/components/contextual/SharedConnections/google-parts";
 
 /** The services an expert's workflows need that it can't use now. */
@@ -51,7 +52,10 @@ export function whatWaits(workflows: ExpertWorkflowRef[], what: "it" | "them") {
  *  can't. */
 export function whoCan(
   adminNames: string[],
-  what: "connect it" | "turn it on" | "connect one that allows it",
+  what:
+    | "connect it"
+    | "turn it on"
+    | "connect another Google account that allows everything",
 ) {
   const names =
     adminNames.length === 0 || adminNames.length > 2
@@ -118,15 +122,16 @@ export function describeNeedsFor({
   canConnect,
 }: NeedsArgs) {
   const services = neededProviders(expert);
-  const parts = missingParts(expert.workflows, used ?? []);
+  const gaps = gapsIn(expert.workflows, used ?? []);
+  const parts = namesOf(gaps.flatMap((gap) => gap.parts));
   const needs = describeNeeds([
-    ...(parts.length > 0 ? [nameParts(parts)] : []),
+    ...(parts.length > 0 ? [NAMES.format(parts)] : []),
     ...services.map(serviceLabelFromIcon),
   ]);
   if (!needs || services.length + parts.length > 1) return needs;
   const isThere =
     parts.length > 0
-      ? missingParts(expert.workflows, connected).length === 0
+      ? gapsIn(expert.workflows, connected).length === 0
       : connected.some(({ provider }) => provider === services[0]);
   if (isThere ? canChoose : canConnect) return needs;
   return `${needs}. ${whoCan(adminNames, isThere ? "turn it on" : "connect it")}`;

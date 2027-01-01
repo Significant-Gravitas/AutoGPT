@@ -5,12 +5,12 @@ import {
   useGetV1ListSharedSignInScopes,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { okData } from "@/app/api/helpers";
+import { toastIfConnectPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import type { ConnectOwner } from "./ConnectOwner";
-import { SignInNotBegun } from "./sign-in-not-begun";
+import { SignInNotBegun, sayNotBegun } from "./sign-in-not-begun";
 
 /** What a sign-in for a team or the organization asks each service for: all
  *  of it at once, because theirs can't be widened later as a person's own
@@ -19,12 +19,21 @@ export function useSignInAsks(orgID: string, owner: ConnectOwner) {
   const queryClient = useQueryClient();
   const params = owner.kind === "team" ? { team_id: owner.id } : undefined;
   const request = getTenantRequestInit(orgID, null);
-  const { data, isLoading } = useGetV1ListSharedSignInScopes(params, {
-    request,
-    query: { enabled: owner.kind !== "you", select: okData },
-  });
+  const { data, isLoading, isError, refetch } = useGetV1ListSharedSignInScopes(
+    params,
+    {
+      request,
+      query: { enabled: owner.kind !== "you", select: okData },
+    },
+  );
   const find = (asks: typeof data, service: string) =>
     asks?.find(({ provider }) => provider === service) ?? null;
+
+  async function readAgain(service: string) {
+    const { isError: isUnreadable, error } = await refetch();
+    if (!isUnreadable) return;
+    if (!toastIfConnectPlanRequired(error, service)) sayNotBegun();
+  }
 
   async function read() {
     try {
@@ -44,6 +53,9 @@ export function useSignInAsks(orgID: string, owner: ConnectOwner) {
     askOf: (service: string) =>
       owner.kind === "you" ? null : find(data, service),
     areAsksLoading: isLoading,
+    /** They are read again first, so that what the service is going to ask for
+     *  is said before its window opens. */
+    readAsksAgain: isError && !data && owner.kind !== "you" ? readAgain : null,
     /** To ask for, once it is known: without it the sign-in would allow
      *  nothing, so none is begun. */
     scopesToAsk: async (service: string) => {

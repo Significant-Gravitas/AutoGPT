@@ -11,10 +11,14 @@ export class SignInNotBegun extends Error {
 /** Says so, if that is what `error` is. */
 export function saidNotBegun(error: unknown) {
   if (!(error instanceof SignInNotBegun)) return false;
+  sayNotBegun();
+  return true;
+}
+
+export function sayNotBegun() {
   toast({
     title: "We couldn't start the sign-in, so nothing was connected",
     description: "Please try again.",
     variant: "destructive",
   });
-  return true;
 }
