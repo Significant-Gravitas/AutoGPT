@@ -248,7 +248,9 @@ vi.mock("../components/ComposerPlusMenu", () => ({
   ),
 }));
 vi.mock("../components/FileChips", () => ({
-  FileChips: () => null,
+  FileChips: ({ attachments }: { attachments: { file?: File }[] }) => (
+    <>{attachments.map(({ file }) => file?.name)}</>
+  ),
 }));
 vi.mock("../components/RecordingButton", () => ({
   RecordingButton: () => null,
