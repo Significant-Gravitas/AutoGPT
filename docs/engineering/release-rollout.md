@@ -76,6 +76,8 @@ pings anyone, and links show no preview.
 ## v0.12.2 to dev
 -# production, at 1a2b3c4d5e
 **Now on for everyone:** `new-search` (#101)
+**Check by hand:**
+- `reply-style`: it has variants (#103)
 **Beta:** `theme-editor` (#104, #107), `voice-notes`
 **Off:** `old-import`
 ```
@@ -90,7 +92,7 @@ definition:
 | beta | switched on; every condition needs a property or cohort, and not only the employees cohort | "Beta" |
 | internal | switched on; every condition needs the employees cohort | "Internal" |
 | off | switched off or archived, whatever its conditions say, or no condition can match | "Off" |
-| config | the flag carries a value (a payload, variants, remote configuration), or the code reads it as a value | not listed |
+| config | the flag carries a value (a payload, variants, remote configuration), or the code reads it as a value | not listed, unless it has variants and a pull request in the range touches it: then under "Check by hand" |
 | unknown | anything the rules don't cover, such as a condition on another flag or on the deployment, a flag evaluated only in some contexts or that stops at its first matching condition, a flag changed while the sheet was being read, or a flag the code reads that PostHog doesn't define | under "Check by hand", with the reason |
 
 Every doubt lands in **unknown**, because calling a restricted feature
@@ -99,6 +101,10 @@ too, and count as off. A flag that goes from unknown to everyone, for example by
 leaving an experiment, counts as now on for everyone. A rollout percentage shows
 one decimal, and never reads as 0% while it reaches anyone or as 100% while it
 leaves anyone out.
+
+Look up each flag under "Check by hand" in PostHog before you announce what its
+pull requests add. For one with variants, see who gets which: one variant can be
+the feature and another no feature at all.
 
 The numbers after a flag are the pull requests in the range that touch it:
 their diff adds or removes the key, its `Flag`, `FrontendFlag` or `Experiment`
@@ -110,9 +116,10 @@ a longer key such as `new-checkout-v2`, and a bare `null` names no key.
 
 **What it can't see** is a pull request that works inside a gated feature
 without touching the gate. That is why flags with no pull requests are listed
-too, and why the agent is told to go by the feature's name. Finding no flag for
-a change doesn't prove it is live, so read the agent's "Flag check" before you
-publish, and look a flag up in PostHog when its key doesn't say what it is for.
+too, except those with variants, and why the agent is told to go by the
+feature's name. Finding no flag for a change doesn't prove it is live, so read
+the agent's "Flag check" before you publish, and look a flag up in PostHog when
+its key doesn't say what it is for.
 
 ## The weekly digest
 
@@ -139,7 +146,8 @@ Posted every Thursday morning, after Wednesday's release:
   linked to an experiment or an early-access feature during the week, that was
   edited and stayed unknown, or that was deleted after the week ended.
 - **Not on for everyone yet**: the flags that pull requests in the week's
-  releases touch, with who has each one as the digest is posted.
+  releases touch, with who has each one as the digest is posted. Unlike the
+  sheet, it leaves out flags with variants.
 
 The week runs from one Thursday at 09:17 UTC, the schedule's time, to the
 next, whenever the job actually starts. A late run neither drops a change nor
