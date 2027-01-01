@@ -618,6 +618,10 @@ async def test_what_was_decided_on_an_older_routine_does_nothing(
 
     if meanwhile == "nothing":
         assert answer.status_code in (200, 204), answer.text
+        now = [(row.prompt, bool(row.enabledAt)) for row in await _rows(expert_id)]
+        was = before.prompt
+        done = {"change": [("Mine.", False)], "enable": [(was, True)], "remove": []}
+        assert now == done[way]
         return
     assert answer.status_code == 409, answer.text
     said = answer.json()
@@ -662,10 +666,77 @@ async def test_a_change_sent_again_finds_itself_saved(
     assert [answer.status_code for answer in sent] == [200, 200]
     assert sent[0].json()["routine"] == sent[1].json()["routine"]
 
+    # Anything else is another change, and not saved.
+    for other in ({"prompt": "Other."}, {"title": "Other"}, {"crons": ["0 9 * * *"]}):
+        late = await _change(api, scene, expert_id, opened["id"], mine | other)
+        assert late.status_code == 409, late.text
+
     # Once it is a colleague's to answer for, the same words would take it over.
     await _switch(api, scene, expert_id, opened["id"], "enable", scene.member)
     late = await _change(api, scene, expert_id, opened["id"], mine)
     assert late.status_code == 409, late.text
+
+    # It stays theirs when it is paused.
+    await db.expertroutine.update(where={"id": opened["id"]}, data={"enabledAt": None})
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert late.status_code == 409, late.text
+
+
+async def test_a_new_name_or_a_single_time_sent_again_finds_itself_saved_too(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    routine_id = opened["id"]
+    when = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+
+    once = {"run_at": when.isoformat(), "version": opened["version"]}
+    first = await _change(api, scene, expert_id, routine_id, once)
+    again = await _change(api, scene, expert_id, routine_id, once)
+    assert (first.status_code, again.status_code) == (200, 200), again.text
+    other = once | {"run_at": (when + timedelta(hours=1)).isoformat()}
+    late = await _change(api, scene, expert_id, routine_id, other)
+    assert late.status_code == 409, late.text
+
+    # A new name makes nobody responsible, so it may be a colleague's by now.
+    name = {"title": "Mine", "version": first.json()["routine"]["version"]}
+    await _change(api, scene, expert_id, routine_id, name)
+    await _switch(api, scene, expert_id, routine_id, "enable", scene.member)
+    again = await _change(api, scene, expert_id, routine_id, name)
+    assert again.status_code == 200, again.text
+
+
+async def test_the_same_words_arent_saved_while_it_still_asks(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Saving them would have settled its questions."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    await db.expertroutine.update(
+        where={"id": opened["id"]}, data={"title": "Newer", "asks": ["Which list?"]}
+    )
+
+    same = {"prompt": opened["prompt"], "version": opened["version"]}
+    late = await _change(api, scene, expert_id, opened["id"], same)
+
+    assert late.status_code == 409, late.text
+
+
+async def test_an_older_change_with_times_that_dont_work_hears_of_the_newer_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    await _change(api, scene, expert_id, opened["id"], {"prompt": "Newer."})
+
+    mine = {"crons": ["0 7 * * 8"], "version": opened["version"]}
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert (late.status_code, late.json()["code"]) == (409, "routine_changed")
+
+    mine["version"] = late.json()["routine"]["version"]
+    again = await _change(api, scene, expert_id, opened["id"], mine)
+    assert again.status_code == 400, again.text
 
 
 @pytest.mark.parametrize("second", ["change", "remove", "enable"])

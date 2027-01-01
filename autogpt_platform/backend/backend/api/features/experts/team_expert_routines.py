@@ -563,10 +563,14 @@ def _is_saved(
     """Whether the routine is as *wanted* leaves it, for the caller too."""
     if wanted.crons is not None:
         seed = change.standing.team_id
-        times = _times(wanted.crons, seed, row.key or row.id, timezone)
+        try:
+            times = _times(wanted.crons, seed, row.key or row.id, timezone)
+        except ValueError:
+            return False
         if (row.crons, row.timezone) != (times, timezone):
             return False
-    theirs = TeamExpertRoutine.of(row).responsible_user_id in (None, change.user_id)
+    # Also of one that is off: it keeps who was responsible as it was paused.
+    theirs = row.responsibleUserId in (None, change.user_id)
     return (
         bool(wanted.changed)
         and wanted.title in (None, row.title)
