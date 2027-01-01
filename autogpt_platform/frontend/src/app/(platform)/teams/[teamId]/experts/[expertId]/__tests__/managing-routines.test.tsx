@@ -531,7 +531,10 @@ describe("Managing the routines of a team's expert", () => {
     routines = [
       routine("Posts check"),
       off("Report"),
-      off("Orphan", { stopped_by: "nobody_responsible" }),
+      routine("Orphan", {
+        responsible_user_id: null,
+        stopped_by: "nobody_responsible",
+      }),
     ];
     renderPage("?tab=routines&routine=Orphan");
     const sheet = await findDialog("Orphan");
