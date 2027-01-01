@@ -13,14 +13,9 @@ balance and the cost on the run page. It also checks the agent's tool, which
 runs on the agent's own key, starts as soon as the agent calls it.
 """
 
-import asyncio
-import os
-import socket
-import sys
 import textwrap
 from uuid import uuid4
 
-import psutil
 import pytest
 
 from backend.api.model import CreateGraph
@@ -32,6 +27,7 @@ from backend.data.credit import UserCredit
 from backend.data.execution import GraphExecutionEntry, get_graph_execution
 from backend.data.user import get_or_create_user
 from backend.executor import utils as executor_utils
+from backend.executor.executor_pod_test_support import SHOWN, run_pod
 from backend.integrations import credentials_store
 from backend.util.test import SpinTestServer
 
@@ -50,19 +46,6 @@ TOOL_CALLS = 2
 # so this leaves a slow runner room on both sides.
 TOOL_CALL_DELAY_LIMIT_S = 30
 PLATFORM_ANTHROPIC_KEY = "billing-e2e-platform-key"  # pragma: allowlist secret
-# The pod's first call to its own database service is refused until that
-# service has started, and the RPC client backs off up to 30 s between tries:
-# a service ready just after one try sat idle until the next, about 16 s
-# later. At most 1 s between tries stops waiting soon after the service is
-# up; a 600 s deadline, and 600 tries at making a client, keep the pod waiting
-# as long as the test does (its 600 s limit) for a service that is slow to
-# start.
-POD_RPC_RETRY_ENV = {
-    "PYRO_CLIENT_MAX_WAIT": "1",
-    "PYRO_CLIENT_COMM_RETRY": "600",
-    "RPC_CALL_DEADLINE_SECONDS": "600",
-}
-
 # An executor pod, as a deployment runs one: the executor's worker takes the
 # queued run under its cluster lock, beside the database service it bills
 # through, both configured from the environment.
@@ -71,13 +54,13 @@ EXECUTOR_POD = textwrap.dedent(
     import sys, threading, uuid
 
     from backend.data import redis_client
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import GraphExecutionEntry
     from backend.executor.cluster_lock import ClusterLock
     from backend.executor.manager import execute_graph, init_worker
 
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
-    with DatabaseManager():
+    with database_service():
         init_worker()
         lock = ClusterLock(
             redis=redis_client.get_redis(),
@@ -216,51 +199,13 @@ async def _start_run(
 async def _run_on_an_executor_pod(
     run_entry: str, model_url: str, script: str = EXECUTOR_POD
 ) -> None:
-    pod = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
+    code, printed = await run_pod(
         script,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env={
-            **os.environ,
-            **POD_RPC_RETRY_ENV,
+        run_entry,
+        {
             "ENABLE_CREDIT": "true",
-            "DATABASE_API_PORT": str(_free_port()),
             "ANTHROPIC_API_KEY": PLATFORM_ANTHROPIC_KEY,
             "ANTHROPIC_BASE_URL": model_url,
         },
     )
-    try:
-        output, _ = await asyncio.wait_for(pod.communicate(run_entry.encode()), 600)
-    except BaseException:
-        # A run that hangs or is cancelled must not outlive the test, and
-        # neither must the database service the pod started, a grandchild
-        # through multiprocessing's forkserver.
-        if pod.returncode is None:
-            _kill_process_tree(pod.pid)
-            await pod.wait()
-        raise
-    assert pod.returncode == 0, output.decode(errors="replace")[-6000:]
-
-
-def _kill_process_tree(pid: int) -> None:
-    try:
-        root = psutil.Process(pid)
-        # Collected before any kill: a killed parent's children are reparented
-        # and no longer found under it.
-        processes = [root, *root.children(recursive=True)]
-    except psutil.NoSuchProcess:
-        return
-    for process in processes:
-        try:
-            process.kill()
-        except psutil.NoSuchProcess:
-            pass
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    assert code == 0, printed[-SHOWN:]

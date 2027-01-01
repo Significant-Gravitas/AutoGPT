@@ -29,10 +29,10 @@ interface Props {
   team: Team;
   permissions: TeamExpertPermissions;
   isReadOnly: boolean;
-  isSoulOpen: boolean;
   onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
+  isSoulOpen: boolean;
 }
 
 /** One expert of a team, which opens its page. */
@@ -41,16 +41,16 @@ export function TeamExpertItem({
   team,
   permissions,
   isReadOnly,
-  isSoulOpen,
   onEditSoul,
   isRow,
+  isSoulOpen,
 }: Props) {
-  const isSoulWaiting = useIsSoulWaiting(expert.id);
   const actions = useTeamExpertActions(expert);
   const { offReason } = useOrgWork(expert.organization_id);
   const [isInstalling, setIsInstalling] = useState(false);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
+  const isSoulWaiting = useIsSoulWaiting(expert.id);
   const { color } = getExpertCover(expert);
 
   const menu = (
