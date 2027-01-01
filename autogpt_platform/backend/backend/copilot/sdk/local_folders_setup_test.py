@@ -526,6 +526,112 @@ async def test_the_folders_connect_together_and_a_slow_one_holds_up_no_other(res
     assert all(extra < first for extra in connecting.values())
 
 
+def _restored(use_resume: bool) -> service._RestoreResult:
+    return service._RestoreResult(
+        use_resume=use_resume,
+        resume_file="test-session-id" if use_resume else None,
+    )
+
+
+async def _first_query(
+    session: ChatSession,
+    *,
+    use_resume: bool,
+    extra_patches: list[tuple[str, dict]] | None = None,
+) -> str:
+    """The query the turn's first send gives the model, in a chat whose first
+    folder has one more, ``/work/f1``, beside it."""
+    turns = scenarios.TestFollowUpWarmContextCallSite()
+    queries: list[str] = []
+    shim = LocalPCShim(
+        CHAT,
+        FakeWebSocket(),
+        ShimHello(machine_id="machine-1", allowed_root="/work/one"),
+    )
+    folder = LocalPCShim(
+        f"{CHAT}-f1",
+        FakeWebSocket(),
+        ShimHello(machine_id="machine-1", allowed_root="/work/f1"),
+    )
+    shim.add_folder_shim("f1", folder)
+
+    try:
+        await turns._run(
+            session,
+            AsyncMock(return_value=None),
+            turns._clients(queries),
+            extra=[
+                (
+                    "backend.copilot.sdk.service._restore_cli_session_for_turn",
+                    dict(new=AsyncMock(return_value=_restored(use_resume))),
+                ),
+                (
+                    "backend.copilot.sdk.service._setup_local_pc_executor",
+                    dict(new=AsyncMock(return_value=shim)),
+                ),
+                (
+                    "backend.copilot.sdk.service._refresh_local_folders",
+                    dict(new=AsyncMock()),
+                ),
+                (
+                    "backend.copilot.sdk.service._detach_turn_local_executor",
+                    dict(new=AsyncMock()),
+                ),
+                *(extra_patches or []),
+            ],
+        )
+    finally:
+        await folder.kill()
+        await shim.kill()
+    [query] = queries
+    return query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_resume", [False, True])
+async def test_a_follow_up_whose_history_is_rebuilt_is_told_the_folders_again(
+    recorded, use_resume: bool
+):
+    """Without ``--resume`` the model reads the history from the stored
+    messages, where only the first message's <env_context> names folders: the
+    notice that told it of a later change was never stored. A resumed session
+    still holds that notice, so it is not repeated."""
+    turns = scenarios.TestFollowUpWarmContextCallSite()
+    session = turns._session("and now?")
+    session.metadata = _session("f1").metadata
+    session.metadata.folder_notice_roots = ["/work/f1"]
+
+    query = await _first_query(session, use_resume=use_resume)
+
+    assert ("additional_folder: /work/f1" in query) != use_resume
+    assert ("<folder_update>" in query) != use_resume
+
+
+@pytest.mark.asyncio
+async def test_a_first_message_without_resume_is_not_told_the_folders_twice(
+    recorded,
+):
+    """A first turn never resumes: its own <env_context> names the folders."""
+    turns = scenarios.TestFollowUpWarmContextCallSite()
+    session = turns._session("hi", prior=[])
+    session.metadata = _session("f1").metadata
+    # The stored first message, its <env_context> naming the folders.
+    named = "<env_context>\nadditional_folder: /work/f1\n</env_context>\n\nhi"
+
+    query = await _first_query(
+        session,
+        use_resume=False,
+        extra_patches=[
+            (
+                "backend.copilot.sdk.service.inject_user_context",
+                dict(new=AsyncMock(return_value=named)),
+            )
+        ],
+    )
+
+    assert query.endswith(named) and "<folder_update>" not in query
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ever_had_others", [True, False])
 async def test_a_turn_sent_again_with_the_whole_history_says_the_last_folder_is_gone(
@@ -546,6 +652,11 @@ async def test_a_turn_sent_again_with_the_whole_history_says_the_last_folder_is_
         AsyncMock(return_value=None),
         turns._clients(queries, fail_first=True),
         extra=[
+            # The first send resumes, so only the retry rebuilds the history.
+            (
+                "backend.copilot.sdk.service._restore_cli_session_for_turn",
+                dict(new=AsyncMock(return_value=_restored(True))),
+            ),
             (
                 "backend.copilot.sdk.service._setup_local_pc_executor",
                 dict(new=AsyncMock(return_value=shim)),

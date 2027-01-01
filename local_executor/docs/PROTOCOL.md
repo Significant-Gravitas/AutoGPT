@@ -125,7 +125,8 @@ on the platform side, the session SHOULD be torn down with code 4426).
       "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
       "computer_use",              // unless turned off (--disable-computer-use); cua-driver installed and started
-      "token_refresh"              // always present: the shim sends a new access token on the open connection
+      "token_refresh",             // always present: the shim sends a new access token on the open connection
+      "command_wait"               // with "shell": a command may wait here for its turn, and be called off while it does
     ],
     "allowed_root": null,        // control WS; canonical root on a data WS
     "computer_use_driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
@@ -136,7 +137,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
 }
 ```
 
-Those five are every capability a HELLO carries today. `local_llm`,
+Those six are every capability a HELLO carries today. `local_llm`,
 `recording`, `hardware_serial`, `hardware_usb` and `hardware_gpio` are
 reserved names for work that isn't built: the shim never offers them,
 whatever its local settings say, so the platform is never granted one and
@@ -199,6 +200,7 @@ flag is enabled, until capture and interpretation are complete end to end.
     "max_file_size_bytes": 10485760,
     "command_timeout_seconds": 30,
     "max_concurrent": 4,                         // shim caps in-flight requests
+    "command_wait_seconds": 30,                  // only with command_wait granted
     "access_token_expires_at": 1234571490        // only with token_refresh granted; Unix seconds
   }
 }
@@ -209,16 +211,25 @@ token this connection was made with, and ends the connection (close code
 4401). It is sent only when `token_refresh` is among the granted capabilities,
 and the shim ignores it otherwise. See [Token renewal](#token-renewal).
 
+`command_wait_seconds` is how long a command may wait on the computer before
+it starts ([Concurrency](#concurrency)). It is sent only when `command_wait`
+is among the granted capabilities, and a platform that grants it waits that
+much longer for a `COMMAND_RESULT`. With one that doesn't, a command waits no
+longer than any request may wait for a machine slot, ten seconds.
+
 The effective negotiated wire-protocol version is computed per
 [Versioning](#versioning). Mismatched majors close the WebSocket with code
 4426 and the shim disables auto-reconnect.
 
 `max_concurrent` sizes the shim-side request semaphore. The shim must
 refuse (with `SHIM_OVERLOADED`) any request that arrives while the
-semaphore is at its cap. Default 4 if platform omits the field.
-All three limits must be positive. The shim applies the lower of its local
-configuration and the value in `HELLO_ACK`, so the platform can reduce a
-ceiling but cannot expand access beyond the user's local policy.
+semaphore is at its cap, except an `EXECUTE_COMMAND`: commands wait in a
+line of their own, and no more than `max_concurrent` run at once. Default 4
+if platform omits the field.
+All these limits must be positive, except `command_wait_seconds`, which may
+be 0. The shim applies the lower of its local configuration and the value in
+`HELLO_ACK`, so the platform can reduce a ceiling but cannot expand access
+beyond the user's local policy.
 
 The ACK must carry the same message ID as `HELLO` and only capabilities
 advertised by the shim. On a data connection it must carry the exact selected
@@ -455,7 +466,8 @@ goes away. A file request (`FILE_READ`, `FILE_WRITE`, `FILE_STAT`,
 run in a worker thread, and a thread that waits on a share that has stopped
 answering can't be stopped. While it waits, the request holds:
 
-- one of its chat's request slots (`max_concurrent`, 4 by default);
+- one of its chat's request slots (`max_concurrent`, 4 by default), or for a
+  command its place among those that run;
 - one of the machine's request slots, which every chat on the computer
   shares, and of which there are 4 by default as well
   ([Concurrency](#concurrency));
@@ -479,11 +491,13 @@ As many requests waiting on such a share as the machine has slots, four by
 default, therefore hold every one of them, on a computer of any size, and
 one chat can send them all. From then on:
 
-- that chat's further requests are refused at once with `SHIM_OVERLOADED`
-  (`details.max_concurrent`);
-- every other chat's file and shell requests wait ten seconds for a slot and
+- that chat's further file requests are refused at once with
+  `SHIM_OVERLOADED` (`details.max_concurrent`);
+- every other chat's file requests wait ten seconds for a slot and
   then get `SHIM_OVERLOADED` with `details.reason: "machine_busy"`, for as
   long as the share stays away;
+- every chat's commands get the same answer once their wait for a turn is
+  over, since a command takes a slot to start;
 - what takes no machine slot is served as usual: the control connection (the
   folder picker, attaching and starting chats), `COMPUTER_TOOL_CALL`s and the
   keepalive. With the default four slots, the held threads leave two of a
@@ -619,6 +633,33 @@ The shim merges wire-supplied `env` into a per-OS safe baseline (see
 [CROSS_PLATFORM.md → Environment variables](CROSS_PLATFORM.md#environment-variables)).
 On Windows, env-var names are case-folded before merging to mirror Win32
 semantics.
+
+A computer runs only so many commands at once, from all its chats together,
+and one more waits for its turn ([Concurrency](#concurrency)). The wait is no
+part of `timeout_seconds`, which runs from the command's start.
+
+#### `CANCEL_COMMAND` (platform → shim)
+```json
+{
+  "type": "CANCEL_COMMAND",
+  "id": "another-uuid",
+  "ts": 1234567892.0,
+  "version": "2.0",
+  "payload": {
+    "request_id": "req-uuid"       // the EXECUTE_COMMAND's id
+  }
+}
+```
+
+Nobody waits for that command's result any more: the person stopped the turn
+that sent it, say. One that hasn't started is dropped, so that nothing starts
+on the computer after they pressed Stop, and its own request is answered with
+`SHIM_OVERLOADED` (`details.reason: "called_off"`). That goes for a command
+that waits for its turn, for one whose folder is being looked at, and for one
+that arrives after this message: a stop that lands while the platform is still
+sending the command can overtake it. One that has started runs on and is
+answered as usual. The answer to the message itself is an `ACK` each time.
+Sent only where `command_wait` was granted.
 
 #### `COMMAND_RESULT` (shim → platform)
 ```json
@@ -1355,7 +1396,7 @@ Error codes:
 - `UNSUPPORTED_ARCH` — HELLO `arch` value not recognized
 - `CAPABILITY_NOT_GRANTED` — requested capability not in granted_capabilities
 - `AUTH_FAILED` — token invalid or expired
-- `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`), or a command held back by `max_concurrent_commands` / `max_cpu_percent` (`details.reason` is `command_commands_limit`, `command_load_limit`, or `command_wait_limit`)
+- `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`), a command whose turn didn't come in time because of `max_concurrent_commands` / `max_cpu_percent` (`details.reason` is `command_commands_limit` or `command_load_limit`), or one called off while it waited (`called_off`)
 - `INTERNAL_ERROR` — unexpected shim error; in the platform's answer to a
   `REAUTH`, the platform could not make its checks (see
   [Token renewal](#token-renewal))
@@ -1596,6 +1637,23 @@ computer's queue. Each waits for its turn no longer than its own deadline;
 one whose deadline comes first gets `COMMAND_TIMEOUT` with
 `details.started: false`.
 
+`EXECUTE_COMMAND`s have a line of their own, which every chat on the machine
+shares. As many run at once as the computer's `max_concurrent_commands` says
+(four unless its owner sets another number), and never more than the control
+connection's `max_concurrent`. The rest wait in the order they came. A command
+waits as long as the computer's `command_wait_seconds` and the platform's
+both allow, counted from when it arrived, and then gets `SHIM_OVERLOADED`
+with `details.reason: "command_commands_limit"` (or `"command_load_limit"`,
+where the owner set `max_cpu_percent` and the load is what held it). So does
+one that finds as many of its own chat's commands waiting as may start in a
+minute, at once.
+
+A command counts against no session's `max_concurrent`, and holds no machine
+slot while it waits or runs. It takes one only to start, for the look at its
+folder, out of the same wait. So long commands keep no chat from its files,
+and work on a share that has stopped answering still holds no more threads
+than there are slots.
+
 ---
 
 ## Idempotency
@@ -1612,6 +1670,7 @@ retrying).
 | `HELLO` / `HELLO_ACK` | yes | Handshake; replayable. |
 | `PING` / `PONG` | yes | Keepalive. |
 | `EXECUTE_COMMAND` | **no** | A shell command may have side effects (rm, mv, push). Platform MUST NOT auto-retry. |
+| `CANCEL_COMMAND` | yes | Drops a command that hasn't started; one that has started or ended is left as it is. |
 | `FILE_READ` | yes | Pure read; same path → same bytes (modulo concurrent writers). |
 | `FILE_STAT` | yes | Pure read. |
 | `FILE_LIST` | yes | Pure read. |
@@ -1654,7 +1713,8 @@ pending_capacity = max_concurrent - admitted_or_in_flight_after_this_response
 ```
 
 i.e. free slots immediately AFTER this response is sent (we've already
-released ours). `0` means "I'm fully saturated — pause issuance". Field
+released ours). Commands aren't in that number: they wait in a line of their
+own. `0` means "I'm fully saturated — pause issuance". Field
 is omitted (or `null`) on platform-→-shim requests and on shim-internal
 frames like HELLO; the platform MUST treat absent/null as "no signal,
 use prior value".

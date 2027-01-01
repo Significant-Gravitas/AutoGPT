@@ -275,6 +275,12 @@ class TestPlaceholderSubstitution:
             _make_shim(),
         )
         assert "as many commands" in out
+        assert "did not run" in out
+        # Said of one that waited in vain and of one refused at once alike.
+        assert "in time" not in out
+        # Most computers' limit is the one they come with.
+        assert "owner" not in out
+        assert "concurrency cap" not in out
 
     def test_shim_overloaded_names_the_wait_limit(self):
         out = translate_shim_error(
