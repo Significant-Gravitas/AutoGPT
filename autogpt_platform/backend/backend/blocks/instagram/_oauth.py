@@ -15,12 +15,13 @@ from urllib.parse import urlencode
 
 from pydantic import Field, SecretStr
 
+from backend.integrations.oauth.base import SignInAdvice
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName
 
 from ._accounts import InstagramAccount
 from ._api import GRAPH_URL, MAX_SCAN_PAGES, ApiModel, Page, parse_reply, send_request
-from ._errors import InstagramError, raise_for_error
+from ._errors import raise_for_error
 
 CONFIG_ID_ENV_VAR = "INSTAGRAM_CONFIG_ID"
 
@@ -161,11 +162,10 @@ async def _shared_accounts(token: SecretStr) -> list[InstagramAccount]:
             break
         params = {**params, "after": page.next_cursor}
     if not accounts:
-        raise InstagramError(
+        raise SignInAdvice(
             "No Instagram account was shared. Connect Instagram again, pick the "
             "business portfolio that has your business or creator account, and "
-            "select the account.",
-            400,
+            "select the account."
         )
     return accounts
 
