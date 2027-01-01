@@ -23,7 +23,7 @@ export function Part({ title, size = "text", ref, children }: Props) {
         // Also after a press with a pointer: else nothing shows when it was in
         // sight already. On a phone the drawer cuts off what stands outside.
         ref &&
-          "-my-2 rounded-lg py-2 outline-none focus:ring-2 focus:ring-focus max-sm:mx-0.5 max-sm:focus:px-2 sm:-mx-2 sm:px-2",
+          "-my-2 scroll-m-1 rounded-lg py-2 outline-none focus:ring-2 focus:ring-focus max-sm:mx-0.5 max-sm:focus:px-2 sm:-mx-2 sm:px-2",
       )}
     >
       <Text

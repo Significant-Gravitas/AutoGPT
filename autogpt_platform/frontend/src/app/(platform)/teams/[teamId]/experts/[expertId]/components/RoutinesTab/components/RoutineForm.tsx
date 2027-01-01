@@ -210,7 +210,7 @@ function ChangeLine({ line, stops }: ChangeLineProps) {
       role="status"
       tabIndex={-1}
       // The dialog cuts off what stands outside.
-      className="m-0.5 rounded-lg py-1 outline-none focus:px-2 focus:ring-2 focus:ring-focus"
+      className="m-0.5 scroll-m-1 rounded-lg py-1 outline-none focus:px-2 focus:ring-2 focus:ring-focus"
     >
       <Text variant="small" tone="warning">
         {line}
