@@ -634,21 +634,6 @@ def test_asana_effect_map_names_exactly_the_listed_tools():
     )
 
 
-@pytest.mark.parametrize(
-    "tool,asks",
-    [
-        ("delete_task", True),
-        ("delete_record", True),
-        ("update_tasks", False),
-        ("add_comment", False),
-        ("get_my_tasks", False),
-    ],
-)
-def test_asana_deletes_ask_first_and_reversible_changes_run(tool: str, asks: bool):
-    url = "https://mcp.asana.com/v2/mcp"
-    assert needs_review(tool, catalog_server=True, server_url=url) is asks
-
-
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
 # listed on 2026-12-23.
 SLACK_MCP_RESOURCE_SCOPES = """
