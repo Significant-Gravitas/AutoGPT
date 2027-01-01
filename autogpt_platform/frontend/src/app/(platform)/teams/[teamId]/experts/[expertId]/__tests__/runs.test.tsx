@@ -55,7 +55,11 @@ function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
   };
 }
 
+const now = new Date();
 const MISSED = run("missed", {
+  // The server has one entry for it, its start and its end.
+  started_at: now,
+  ended_at: now,
   status: "failed",
   session_id: null,
   result: null,
@@ -307,6 +311,8 @@ describe("The Runs tab of a team's expert", () => {
       expect(
         await screen.findByText("This run isn't here any more."),
       ).toBeDefined();
+      // Above or beside the list, which stays.
+      expect(screen.getByText("Check 1")).toBeDefined();
       expect(screen.queryByRole("article")).toBeNull();
     });
 
@@ -314,13 +320,12 @@ describe("The Runs tab of a team's expert", () => {
       serveMany(230);
       renderPage("?tab=runs&run=r215");
       expect(
-        await screen.findByText("This run isn't among the latest 200."),
+        await screen.findByText("This run isn't among the latest 200 runs."),
       ).toBeDefined();
       expect(screen.queryByRole("article")).toBeNull();
-      const [button] = screen.getAllByRole("button", {
-        name: "Show older runs",
-      });
-      await userEvent.click(button);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Look further back" }),
+      );
       expect(
         await screen.findByRole("article", { name: "Check 215" }),
       ).toBeDefined();
@@ -340,9 +345,11 @@ describe("The Runs tab of a team's expert", () => {
     it("says why one that didn't run can't be opened", async () => {
       runs = [run("a"), { ...MISSED, title: "Links check" }];
       renderPage("?tab=runs&run=missed");
-      expect(
-        await screen.findByRole("heading", { name: "Links check" }),
-      ).toBeDefined();
+      const title = await screen.findByRole("heading", { name: "Links check" });
+      expect(title.parentElement?.textContent).toMatch(
+        /^Links checkToday, .*Didn't run\. The daily limit was used up\.$/,
+      );
+      expect(screen.queryByText("Failed")).toBeNull();
       expect(screen.queryByRole("article")).toBeNull();
     });
   });
@@ -366,6 +373,20 @@ describe("The Runs tab of a team's expert", () => {
       await within(open).findByRole("button", { name: "Show earlier steps" }),
     );
     expect(await within(open).findByText(/acme posts/)).toBeDefined();
+  });
+
+  it("tells one that never started from one whose chat was deleted", async () => {
+    const reason = "It ran out of time.";
+    runs = [run("a", { status: "failed", session_id: null, reason }), MISSED];
+    renderPage("");
+    const latest = await screen.findByRole("region", { name: "Latest runs" });
+    const [failed, missed] = await within(latest).findAllByRole("button");
+    expect(failed.textContent).toMatch(/^Posts check · failed/);
+    expect(missed.textContent).toMatch(/^Posts check · didn't run/);
+    await userEvent.click(failed);
+    expect(
+      await screen.findByText("Failed. It ran out of time."),
+    ).toBeDefined();
   });
 
   it("doesn't say why where the server doesn't", async () => {

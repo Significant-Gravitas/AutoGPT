@@ -30,9 +30,11 @@ export function RunsTab({ expert, team, isOpenedHere }: Props) {
   const isPressedRef = useRef(isOpenedHere);
   const { open, isBeside } = tab;
   const teamName = nameInSentence(team.name);
-  // A list that can't be read says so itself.
-  const isNotice = tab.sought !== null && tab.runs !== null;
-  const isListShown = isBeside || !(open || isNotice);
+  const isLooking = tab.sought === "looking";
+  // A list that can't be read at all says so itself.
+  const isNotice =
+    tab.sought !== null && !(tab.sought === "failed" && tab.runs === null);
+  const isListShown = isBeside || !(open || isLooking);
 
   function openRun(id: string) {
     tab.openRun(id);
@@ -63,9 +65,8 @@ export function RunsTab({ expert, team, isOpenedHere }: Props) {
       timeZone={tab.timeZone}
       usage={tab.usageOf(open)}
     />
-  ) : isNotice ? (
-    <RunNotice tab={tab} />
   ) : null;
+  const notice = isNotice ? <RunNotice tab={tab} /> : null;
 
   return (
     <RoutineRunMedia>
@@ -74,6 +75,7 @@ export function RunsTab({ expert, team, isOpenedHere }: Props) {
         aria-label="Runs"
         className="flex flex-col gap-5 lg:flex-row lg:items-start"
       >
+        {isBeside ? null : notice}
         {isListShown ? (
           <div className="flex flex-col gap-2 lg:w-[23rem] lg:shrink-0">
             <div className="lg:hidden">
@@ -101,9 +103,9 @@ export function RunsTab({ expert, team, isOpenedHere }: Props) {
             <RunList tab={tab} expertName={expert.name} onOpen={openRun} />
           </div>
         ) : null}
-        {view && isBeside ? (
+        {(view || notice) && isBeside ? (
           <div className="min-w-0 flex-1 rounded-2xl bg-surface p-6 smooth-shadow-ring-sm">
-            {view}
+            {view ?? notice}
           </div>
         ) : null}
         {view && !isBeside ? (
