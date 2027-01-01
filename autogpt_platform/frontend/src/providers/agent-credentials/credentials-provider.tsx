@@ -24,6 +24,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import isEqual from "lodash/isEqual";
 import {
   createContext,
+  type Dispatch,
+  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -140,13 +142,7 @@ export function mergePendingCredentials(
   return [...loaded, ...pending.filter((c) => !loadedIds.has(c.id))];
 }
 
-/**
- * Imperative actions on the credentials context.  Split out so the data
- * context can stay read-only for consumers that only render the list —
- * components that need to re-fetch after a side effect (e.g. Ayrshare
- * SSO provisioning a managed cred) opt in explicitly.
- */
-export const CredentialsActionsContext = createContext<{
+interface CredentialsActions {
   reload: () => void;
   /**
    * Add a just-created credential without waiting for a re-fetch. A flow that
@@ -157,7 +153,16 @@ export const CredentialsActionsContext = createContext<{
     provider: CredentialsProviderName,
     credentials: GeneratedCredentialsMetaResponse,
   ) => void;
-} | null>(null);
+}
+
+/**
+ * Imperative actions on the credentials context.  Split out so the data
+ * context can stay read-only for consumers that only render the list —
+ * components that need to re-fetch after a side effect (e.g. Ayrshare
+ * SSO provisioning a managed cred) opt in explicitly.
+ */
+export const CredentialsActionsContext =
+  createContext<CredentialsActions | null>(null);
 
 /**
  * Whether the saved keys couldn't be read: the last read of them, or of the
@@ -207,47 +212,106 @@ export function CredentialsOfOrganization({
   );
   const isElsewhere =
     !!organizationID && !!hereID && organizationID !== hereID && isTheirs;
+  const outerActions = useContext(CredentialsActionsContext);
+  const outerLoadFailed = useContext(CredentialsLoadFailedContext);
+  const outerProviders = useContext(CredentialsProvidersContext);
+
+  const elsewhereID = isElsewhere ? organizationID : null;
+  const [providers, setProviders] =
+    useState<CredentialsProvidersContextType | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [shownOrgID, setShownOrgID] = useState(elsewhereID);
+  if (shownOrgID !== elsewhereID) {
+    setShownOrgID(elsewhereID);
+    setProviders(null);
+    setLoadFailed(false);
+  }
+  const [actions, setActions] = useState<CredentialsActions | null>(null);
+
   return (
-    <ConnectionsOrgContext.Provider
-      value={isElsewhere ? organizationID : outerOrgID}
-    >
-      <ScopedCredentialsProvider
-        organizationID={isElsewhere ? organizationID : null}
-        isIdle={!isElsewhere}
+    <ConnectionsOrgContext.Provider value={elsewhereID ?? outerOrgID}>
+      {/* Beside what is inside, which stays when it comes or goes. */}
+      {elsewhereID ? (
+        <CredentialsReader
+          key={elsewhereID}
+          organizationID={elsewhereID}
+          setProviders={setProviders}
+          setLoadFailed={setLoadFailed}
+          setActions={setActions}
+        />
+      ) : null}
+      <CredentialsActionsContext.Provider
+        value={elsewhereID ? actions : outerActions}
       >
-        {children}
-      </ScopedCredentialsProvider>
+        <CredentialsLoadFailedContext.Provider
+          value={elsewhereID ? loadFailed : outerLoadFailed}
+        >
+          <CredentialsProvidersContext.Provider
+            value={elsewhereID ? providers : outerProviders}
+          >
+            {children}
+          </CredentialsProvidersContext.Provider>
+        </CredentialsLoadFailedContext.Provider>
+      </CredentialsActionsContext.Provider>
     </ConnectionsOrgContext.Provider>
   );
+}
+
+interface ReaderProps extends ScopedCredentialsArgs {
+  setActions: (actions: CredentialsActions) => void;
+}
+
+function CredentialsReader({ setActions, ...args }: ReaderProps) {
+  const actions = useScopedCredentials(args);
+  useEffect(() => setActions(actions), [setActions, actions]);
+  return null;
 }
 
 function ScopedCredentialsProvider({
   children,
   organizationID,
-  isIdle = false,
 }: {
   children: React.ReactNode;
   organizationID: string | null;
-  /** Reads nothing, and passes on what is around it. */
-  isIdle?: boolean;
 }) {
-  const outer = {
-    actions: useContext(CredentialsActionsContext),
-    loadFailed: useContext(CredentialsLoadFailedContext),
-    providers: useContext(CredentialsProvidersContext),
-  };
   const [providers, setProviders] =
     useState<CredentialsProvidersContextType | null>(null);
-  const [shownOrgID, setShownOrgID] = useState(organizationID);
-  if (shownOrgID !== organizationID) {
-    setShownOrgID(organizationID);
-    setProviders(null);
-  }
+  const [loadFailed, setLoadFailed] = useState(false);
+  const actions = useScopedCredentials({
+    organizationID,
+    setProviders,
+    setLoadFailed,
+  });
+  return (
+    <CredentialsActionsContext.Provider value={actions}>
+      <CredentialsLoadFailedContext.Provider value={loadFailed}>
+        <CredentialsProvidersContext.Provider value={providers}>
+          {children}
+        </CredentialsProvidersContext.Provider>
+      </CredentialsLoadFailedContext.Provider>
+    </CredentialsActionsContext.Provider>
+  );
+}
+
+interface ScopedCredentialsArgs {
+  organizationID: string | null;
+  setProviders: Dispatch<
+    SetStateAction<CredentialsProvidersContextType | null>
+  >;
+  setLoadFailed: Dispatch<SetStateAction<boolean>>;
+}
+
+/** Reads the person's connections in one organization and keeps them up to
+ *  date, in the state it is given. */
+function useScopedCredentials({
+  organizationID,
+  setProviders,
+  setLoadFailed,
+}: ScopedCredentialsArgs): CredentialsActions {
   const [providerNames, setProviderNames] = useState<string[]>([]);
   const [systemProviders, setSystemProviders] = useState<Set<string>>(
     new Set(),
   );
-  const [loadFailed, setLoadFailed] = useState(false);
   // A failed read of the provider names is read again on the next reload
   const [providerNamesAttempt, setProviderNamesAttempt] = useState(0);
   const providerNamesFailedRef = useRef(false);
@@ -340,7 +404,7 @@ function ScopedCredentialsProvider({
       }
       refreshConnectionLists();
     },
-    [api, upsertCredentials, refreshConnectionLists],
+    [api, setProviders, upsertCredentials, refreshConnectionLists],
   );
 
   /** Wraps `BackendAPI.oAuthCallback`, and adds the result to the internal
@@ -533,11 +597,10 @@ function ScopedCredentialsProvider({
         throw error;
       }
     },
-    [api, refreshConnectionLists, onFailToast],
+    [api, setProviders, refreshConnectionLists, onFailToast],
   );
 
   const loadCredentials = useCallback(() => {
-    if (isIdle) return;
     if (!isLoggedIn) {
       // Left in place these would be merged into the *next* user's list,
       // exposing the previous account's credential metadata.
@@ -682,7 +745,6 @@ function ScopedCredentialsProvider({
       });
   }, [
     api,
-    isIdle,
     isLoggedIn,
     isUserLoading,
     isWorkspaceLoaded,
@@ -696,11 +758,12 @@ function ScopedCredentialsProvider({
     mcpOAuthCallback,
     mcpStoreToken,
     onFailToast,
+    setLoadFailed,
+    setProviders,
   ]);
 
   // Fetch provider names and system providers after authentication
   useEffect(() => {
-    if (isIdle) return;
     if (!isLoggedIn) {
       setProviderNames([]);
       setSystemProviders(new Set());
@@ -732,11 +795,11 @@ function ScopedCredentialsProvider({
     };
   }, [
     api,
-    isIdle,
     isLoggedIn,
     isWorkspaceLoaded,
     onFailToast,
     providerNamesAttempt,
+    setLoadFailed,
   ]);
 
   useEffect(() => {
@@ -769,24 +832,16 @@ function ScopedCredentialsProvider({
     }
   }, [loadCredentials]);
 
-  const actions = useMemo(
-    () => ({ reload, upsert: upsertFromApi }),
-    [reload, upsertFromApi],
+  // What is still on its way when this goes isn't wanted any more.
+  useEffect(
+    () => () => {
+      loadGenerationRef.current += 1;
+    },
+    [],
   );
 
-  return (
-    <CredentialsActionsContext.Provider
-      value={isIdle ? outer.actions : actions}
-    >
-      <CredentialsLoadFailedContext.Provider
-        value={isIdle ? outer.loadFailed : loadFailed}
-      >
-        <CredentialsProvidersContext.Provider
-          value={isIdle ? outer.providers : providers}
-        >
-          {children}
-        </CredentialsProvidersContext.Provider>
-      </CredentialsLoadFailedContext.Provider>
-    </CredentialsActionsContext.Provider>
+  return useMemo(
+    () => ({ reload, upsert: upsertFromApi }),
+    [reload, upsertFromApi],
   );
 }
