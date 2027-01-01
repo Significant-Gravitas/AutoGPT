@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
-import { describeRoutineTile } from "./helpers";
+import type { StoppedPlan } from "@/services/org-team/plan-status";
+
+import { describeRoutineTile, sayNothingRuns } from "./helpers";
 
 const ON = { enabled: true, stopped_by: null, ran_at: null };
 const OFF = { ...ON, enabled: false };
@@ -19,16 +21,33 @@ it.each([
   [[ON, ON, ON, DONE], "3 on", "1 is done"],
   [[DONE, DONE], "None on", "2 are done"],
 ])("%#", (routines, value, detail) => {
-  const tile = { routines, expertName: "Maria" };
-  expect(describeRoutineTile({ ...tile, isPaused: false })).toEqual({
+  expect(describeRoutineTile({ routines, nothingRuns: null })).toEqual({
     value,
     detail,
     isWarning: routines.includes(STOPPED),
   });
-  // A pause comes before anything else.
-  expect(describeRoutineTile({ ...tile, isPaused: true })).toEqual({
+  // That comes before anything else.
+  const nothingRuns = "Nothing runs while Maria is paused";
+  expect(describeRoutineTile({ routines, nothingRuns })).toEqual({
     value,
-    detail: "Nothing runs while Maria is paused",
+    detail: nothingRuns,
     isWarning: false,
   });
+});
+
+const PAUSED_AT = new Date("2026-12-28T09:00:00Z");
+
+it.each([
+  [null, null, null],
+  [null, PAUSED_AT, "Nothing runs while Maria is paused"],
+  ["ended", null, "Nothing runs until the plan is renewed"],
+  ["canceled", null, "Nothing runs until Acme has a plan"],
+  ["none", null, "Nothing runs until Acme has a plan"],
+  // Resuming wouldn't help.
+  ["ended", PAUSED_AT, "Nothing runs until the plan is renewed"],
+] as const)("with the plan %s, paused %s: %s", (state, paused_at, said) => {
+  const plan = state && { org_id: "acme", state, can_renew: false };
+  expect(
+    sayNothingRuns({ name: "Maria", paused_at }, plan as StoppedPlan, "Acme"),
+  ).toBe(said);
 });

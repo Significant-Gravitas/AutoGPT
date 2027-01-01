@@ -13,6 +13,7 @@ import { TabHeading } from "../TabHeading";
 import { RoutineDialogs } from "./components/RoutineDialogs";
 import { RoutineRow } from "./components/RoutineRow";
 import { RoutineSheet } from "./components/RoutineSheet";
+import { sayNothingRuns } from "./helpers";
 import { useRoutineManaging } from "./useRoutineManaging";
 import { useRoutinesTab } from "./useRoutinesTab";
 
@@ -32,7 +33,8 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
     orgName,
     canManage,
   });
-  const { offReason } = useOrgWork(expert.organization_id);
+  const { offReason, stoppedPlan } = useOrgWork(expert.organization_id);
+  const nothingRuns = sayNothingRuns(expert, stoppedPlan, orgName);
   const managing = useRoutineManaging({ expert, openRoutine: tab.openRoutine });
   // Null for somebody who only reads.
   const manage = canManage ? { ...managing, offReason } : null;
@@ -98,12 +100,10 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
       ) : null}
       {routines && routines.length > 0 ? (
         <div className="overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm">
-          {expert.paused_at ? (
-            <Text
-              variant="small"
-              tone="muted"
-              className="mx-4 mt-3 mb-1"
-            >{`Nothing runs while ${name} is paused.`}</Text>
+          {nothingRuns ? (
+            <Text variant="small" tone="muted" className="mx-4 mt-3 mb-1">
+              {nothingRuns}.
+            </Text>
           ) : null}
           <ul className="divide-y divide-separator">
             {routines.map((shown) => (
