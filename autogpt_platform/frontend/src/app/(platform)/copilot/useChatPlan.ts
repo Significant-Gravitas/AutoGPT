@@ -1,5 +1,4 @@
 import { startsWhen } from "@/app/(platform)/components/PlanLine/plan-line-words";
-import type { StoppedPlan } from "@/services/org-team/plan-status";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 interface Args {
@@ -15,17 +14,11 @@ export function useChatPlan({ organizationID, isBlockedWithoutPlan }: Args) {
     useOrgWork(organizationID);
   const isOff =
     stoppedPlan !== null &&
-    (stopsEveryChat(stoppedPlan) || isBlockedWithoutPlan);
+    (stoppedPlan.state === "ended" || isBlockedWithoutPlan);
   return {
     isOff,
     offReason: isOff ? offReason : null,
     hint: isOff ? startsWhen("Chats start", stoppedPlan, orgName) : null,
     isLoading,
   };
-}
-
-// One that has ended, whatever a chat runs on. A missing or canceled plan stops
-// only the chats that need one.
-export function stopsEveryChat(plan: StoppedPlan | null) {
-  return plan?.state === "ended";
 }

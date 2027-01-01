@@ -1,4 +1,5 @@
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { useEffect } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -26,6 +27,8 @@ interface Props {
   isFrameless?: boolean;
   // Layout alone.
   className?: string;
+  /** Told whether the line is on the page, which can be later than the plan. */
+  onShownChange?: (isShown: boolean) => void;
 }
 
 // Why work is off in an organization whose plan has stopped, and the one thing
@@ -49,6 +52,7 @@ function StoppedLine({
   isJoined = false,
   isFrameless = false,
   className,
+  onShownChange,
 }: StoppedLineProps) {
   const chats = useChatWork(organizationID, {
     enabled: dependsOnConnection(place),
@@ -58,7 +62,13 @@ function StoppedLine({
   const people = useOrgPeople(organizationID);
   const isLinkComing = !plan.can_renew && !people.isAnswered;
   // Without a plan, the sentence depends on what the person's chats run on.
-  if (chats.isLoading || isLinkComing) return null;
+  const isShown = !chats.isLoading && !isLinkComing;
+  useEffect(() => {
+    if (!isShown) return;
+    onShownChange?.(true);
+    return () => onShownChange?.(false);
+  }, [isShown, onShownChange]);
+  if (!isShown) return null;
 
   const sentence = planLineSentence({
     plan,

@@ -106,6 +106,36 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({}),
 }));
 
+/** A microphone that records, and one chunk of sound when it stops. */
+function stubRecorder() {
+  const track = { stop: vi.fn() };
+  vi.stubGlobal(
+    "MediaRecorder",
+    class {
+      static isTypeSupported = () => true;
+      mimeType = "audio/webm";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {}
+      stop() {
+        this.ondataavailable?.({ data: new Blob(["sound"]) });
+        this.onstop?.();
+      }
+    },
+  );
+  const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [track] }) },
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    if (devices) Object.defineProperty(navigator, "mediaDevices", devices);
+    else Reflect.deleteProperty(navigator, "mediaDevices");
+  });
+  return { track };
+}
+
 function findNotice() {
   return screen.findByRole("status", { name: "Usage notice" });
 }
@@ -761,6 +791,133 @@ describe("an open chat whose organization's plan ends", () => {
       expect(queryNotice()).toBeNull();
     },
   );
+
+  it("keeps Stop on a recording that runs when the plan ends, and its text in the box", async () => {
+    const recording = stubRecorder();
+    let state = "active";
+    serve({ team: () => usage(state === "ended" ? "NO_TIER" : "PRO", 10) });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+      ),
+      http.post("*/api/transcribe", () =>
+        HttpResponse.json({ text: "Call Northwind too" }),
+      ),
+    );
+    workIn(ACME);
+    const client = openChat(TEAM_CHAT);
+    await waitForInputReady();
+    const input =
+      screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
+    await userEvent.type(input, "First Oak Street.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start recording" }),
+    );
+    const stop = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Stop recording",
+    });
+
+    state = "ended";
+    await act(() => client.invalidateQueries());
+    await screen.findByText(/^Acme's plan ended/);
+
+    expect(stop.disabled).toBe(false);
+    await userEvent.click(stop);
+    expect(recording.track.stop).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(input.value).toBe("First Oak Street. Call Northwind too"),
+    );
+    expect(input.disabled).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Start recording",
+      }).disabled,
+    ).toBe(true);
+  });
+});
+
+describe("the banner over an open chat whose plan has ended", () => {
+  const BANNER = /Workflows and chats are read-only until it's renewed/;
+  const LINE = /^Acme's plan ended.*This chat is open to read/;
+  const ENDED = { org_id: ACME.id, state: "ended", can_renew: false };
+
+  function openEnded(readPlan = () => HttpResponse.json(ENDED)) {
+    organizations.on = true;
+    onTestFinished(() => {
+      organizations.on = false;
+    });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
+        HttpResponse.json(planStatus({ state: "ended", can_renew: false })),
+      ),
+      http.get(`*/api/orgs/${ACME.id}/plan`, readPlan),
+    );
+    workIn(ACME);
+    return openChat(TEAM_CHAT);
+  }
+  it("stays until the line with its button stands on the message box", async () => {
+    serve({ team: usage("NO_TIER", 100) });
+    let answer = () => {};
+    const members = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/members`, async () => {
+        await members;
+        return HttpResponse.json([]);
+      }),
+    );
+    const client = openEnded();
+
+    await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+    expect(await screen.findByText(BANNER)).toBeDefined();
+    expect(screen.queryByText(LINE)).toBeNull();
+
+    answer();
+    expect(await screen.findByText(LINE)).toBeDefined();
+    expect(screen.queryByText(BANNER)).toBeNull();
+  });
+
+  it("stays when the plan can't be read, and the box with it", async () => {
+    serve({ team: usage("PRO", 10) });
+    openEnded(() => HttpResponse.json({ detail: "down" }, { status: 503 }));
+
+    expect(await screen.findByText(BANNER)).toBeDefined();
+    await waitForInputReady();
+    expect(screen.getByText(BANNER)).toBeDefined();
+  });
+
+  it("stays over the chat of an expert who was let go, which has no box", async () => {
+    serve({
+      team: usage("NO_TIER", 100),
+      openChatRead: async () =>
+        HttpResponse.json({
+          ...sessionDetail({ expert_id: EXPERT_ID }),
+          id: TEAM_CHAT,
+          organization_id: ACME.id,
+        }),
+    });
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        {
+          id: EXPERT_ID,
+          name: "Maria",
+          role: "Operations",
+          avatar_url: null,
+          is_archived: true,
+        },
+      ]),
+    );
+    const client = openEnded();
+
+    await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+    expect(await screen.findByText(BANNER)).toBeDefined();
+    await waitFor(() =>
+      expect(screen.queryByLabelText(/chat message input/i)).toBeNull(),
+    );
+    expect(screen.getByText(BANNER)).toBeDefined();
+  });
 });
 
 describe("Home's bar, in an organization without a plan", () => {
