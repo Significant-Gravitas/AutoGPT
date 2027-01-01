@@ -18,7 +18,7 @@ import { usePlanCheck } from "./usePlanCheck";
 export type UsageSnapshot = Pick<
   ReturnType<typeof useUsageExperience>,
   "budget" | "usage" | "experience"
->;
+> & { isLoading?: boolean };
 
 /**
  * The usage and plan of the open workspace, or, in a chat, of

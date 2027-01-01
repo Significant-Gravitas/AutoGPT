@@ -14,7 +14,12 @@ import { okData } from "@/app/api/helpers";
 import { useRef } from "react";
 import { describeFailure, isRefusal } from "../../failures";
 import { isCanceled, keepPlan } from "../../plan";
-import { describeOff, describeOwner, describeOwnerOff } from "./helpers";
+import {
+  describeOff,
+  describeOwner,
+  describeOwnerOff,
+  type TakenBack,
+} from "./helpers";
 
 type Step = "plan" | "organization" | "account";
 
@@ -85,7 +90,7 @@ export function useTakeBackSteps({ org, plan }: Args) {
 
   /** For whom organizations are off now, or what was done and what wasn't if a
    * step failed. A step that failed but reads as done counts as done. */
-  async function runSteps(): Promise<{ failed: string } | { done: string }> {
+  async function runSteps(): Promise<{ failed: string } | { done: TakenBack }> {
     try {
       await cancelPlan();
     } catch (error) {
@@ -112,7 +117,7 @@ export function useTakeBackSteps({ org, plan }: Args) {
         };
       }
     }
-    if (!org.owner_user_id) return { done: describeOff(org) };
+    if (!org.owner_user_id) return { done: { text: describeOff(org) } };
     try {
       return { done: await takeFromOwner(org.owner_user_id) };
     } catch (error) {

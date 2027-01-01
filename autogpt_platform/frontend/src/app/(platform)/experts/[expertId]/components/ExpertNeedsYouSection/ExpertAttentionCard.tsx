@@ -16,10 +16,13 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { useState } from "react";
+import { AttentionCardFrame } from "./AttentionCardFrame";
 
 interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
+  // Why it can't be answered now; its answers are then off.
+  offReason: string | null;
   onDecision: (item: HomeAttentionItem, approved: boolean) => void;
 }
 
@@ -33,7 +36,12 @@ const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
 
 /** Compact card version of the home page's AttentionRow, styled like the
  *  chat sidebar's mini cards. */
-export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
+export function ExpertAttentionCard({
+  item,
+  isProcessing,
+  offReason,
+  onDecision,
+}: Props) {
   const [confirmDecline, setConfirmDecline] = useState(false);
   const reason = attentionReason(item.review);
 
@@ -47,9 +55,9 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
   }
 
   return (
-    <article className="flex flex-col gap-3 rounded-2xl bg-surface px-3.5 py-2.5 smooth-shadow-ring-sm sm:flex-row sm:items-center">
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {item.expert ? (
+    <AttentionCardFrame
+      icon={
+        item.expert ? (
           <ExpertAvatar
             name={item.expert.name}
             avatarUrl={item.expert.avatar_url}
@@ -61,37 +69,15 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
           <span className="inline-flex shrink-0 text-foreground-tertiary">
             <Icon icon={ICONS[item.kind]} size={18} aria-hidden="true" />
           </span>
-        )}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-2">
-            <Text
-              variant="body"
-              weight="medium"
-              as="span"
-              tone="emphasis"
-              className="break-words"
-            >
-              {item.title}
-            </Text>
-            {item.priority === "high" ? (
-              <span className="rounded bg-warning-surface px-1.5 py-px font-sans text-caption font-medium text-warning-foreground ring-1 ring-warning-foreground/10 ring-inset">
-                Waiting
-              </span>
-            ) : null}
-          </div>
-          <Text variant="small" as="span" tone="subtle" className="break-words">
-            {reason?.line ?? item.description}
-          </Text>
-          {reason?.passage ? (
-            <HeldPassageQuote passage={reason.passage} />
-          ) : null}
-        </div>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
+        )
+      }
+      title={item.title}
+      isWaiting={item.priority === "high"}
+      actions={
         <AttentionRowActions
           item={item}
           isProcessing={isProcessing}
+          offReason={offReason}
           confirmDecline={confirmDecline}
           onApprove={
             reason?.needsCard ? undefined : () => onDecision(item, true)
@@ -99,10 +85,15 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
           onDecline={handleDecline}
           onDeclineBlur={() => setConfirmDecline(false)}
         />
-      </div>
-      <span className="sr-only" aria-live="polite">
-        {confirmDecline ? `Press again to decline ${item.title}` : ""}
-      </span>
-    </article>
+      }
+      announcement={
+        confirmDecline ? `Press again to decline ${item.title}` : ""
+      }
+    >
+      <Text variant="small" as="span" tone="subtle" className="break-words">
+        {reason?.line ?? item.description}
+      </Text>
+      {reason?.passage ? <HeldPassageQuote passage={reason.passage} /> : null}
+    </AttentionCardFrame>
   );
 }

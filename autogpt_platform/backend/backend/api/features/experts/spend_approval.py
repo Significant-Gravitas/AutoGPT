@@ -34,6 +34,7 @@ from backend.data.expert_access import owner_access_where, team_expert_at_work_w
 from backend.data.expert_spend import (
     SpendWindow,
     get_spend,
+    read_spends,
     spend_approved,
     window_start,
 )
@@ -140,18 +141,42 @@ async def spend_approval_required(
 
 
 async def approval_needed_by_team(
-    expert: prisma.models.Expert,
-    *,
-    spent: int | None = None,
-    now: datetime | None = None,
+    expert: prisma.models.Expert, now: datetime, *, spent: int
 ) -> tuple[int, int] | None:
-    """What an expert a team owns has spent and its threshold, while its paid work is
-    refused until someone who manages the team's experts approves more. *spent* is what
-    the caller read of the window *now* falls in."""
-    past = await _past(expert.id, threshold_of(expert), spent)
-    if past is None or await spend_approved(expert.id, approval_window(), now):
-        return None
-    return past
+    """:func:`approvals_needed_by_teams` of one, going by *spent*, which the caller read
+    of the window *now* falls in."""
+    needed = await approvals_needed_by_teams([expert], now, read={expert.id: spent})
+    return needed.get(expert.id)
+
+
+async def approvals_needed_by_teams(
+    experts: list[prisma.models.Expert],
+    now: datetime,
+    *,
+    read: dict[str, int] | None = None,
+) -> dict[str, tuple[int, int]]:
+    """What each of the *experts*, which teams own, has spent in the window *now* falls
+    in and its threshold, while its paid work is refused until someone who manages the
+    team's experts approves more. Read at once, and *read* is what the caller has already;
+    those that don't wait are left out."""
+    if not settings.config.enable_credit:
+        return {}
+    thresholds = {
+        expert.id: threshold
+        for expert in experts
+        if (threshold := threshold_of(expert)) is not None
+    }
+    if not thresholds:
+        return {}
+    kept = await read_spends(list(thresholds), approval_window(), now)
+    spent = {id: spend.spent for id, spend in kept.items()} | (read or {})
+    return {
+        id: (credits, threshold)
+        for id, threshold in thresholds.items()
+        if (credits := spent[id]) is not None
+        and credits >= threshold
+        and not kept[id].approved
+    }
 
 
 def threshold_of(expert: prisma.models.Expert | None) -> int | None:
@@ -166,15 +191,11 @@ def threshold_of(expert: prisma.models.Expert | None) -> int | None:
     return expert.spendApprovalThreshold or None
 
 
-async def _past(
-    expert_id: str, threshold: int | None, spent: int | None = None
-) -> tuple[int, int] | None:
-    """Its spend in the window, *spent* if that was read, and *threshold*, once it
-    reached that."""
+async def _past(expert_id: str, threshold: int | None) -> tuple[int, int] | None:
+    """Its spend in the current window and *threshold*, once it reached that."""
     if threshold is None or not settings.config.enable_credit:
         return None
-    if spent is None:
-        spent = await get_spend(expert_id, approval_window())
+    spent = await get_spend(expert_id, approval_window())
     return (spent, threshold) if spent >= threshold else None
 
 

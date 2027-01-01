@@ -223,14 +223,24 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   `owner_access_where`.
 - **Hiring.** A team hires each roster template once, by a partial unique index
   (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
-  team. The caps are a person's numbers, counted per team: 20 active, 100
-  raised.
+  team. The caps are counted per team, and are a team's own numbers: 50 active,
+  500 raised.
+- **Its Soul.** Several people may change it, so its name and texts have a version
+  (`soul_version`). A save that sends the version it was written on is refused with
+  409 (`soul_changed`) once somebody saved others.
 - **Workflows.** Those of a team's expert are library entries the team owns, in
   the library of every member. Members open and run them; an entry a team owns
   lets its members read the workflow it names, and nobody else. Only who manages
   the team's experts may hide, archive or favorite an entry one of them has, or
   change its version or settings. Whoever may edit the team's own workflow still
   saves and activates its versions, and its experts run the active one.
+- **One workflow, once.** An expert, a team's or a person's, has a workflow in one
+  version. Installing it again in any version, from the library or the
+  Marketplace, adds nothing, and the answer says so (`already_there`,
+  `experts/workflow_once.py`). The way to a newer version is the library entry's
+  update, which moves every expert that has the entry. The entry a team keeps for a
+  Marketplace workflow takes only a version the Marketplace has. Schedules and
+  triggers keep the version they were made with.
 - **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
   time, by whoever manages the team's experts, who may give it a connection its
   team or its organization owns (`team_expert_grants.py`). Giving needs a plan.

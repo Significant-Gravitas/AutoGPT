@@ -9,22 +9,17 @@ import { LibraryAgentList } from "./components/LibraryAgentList/LibraryAgentList
 import { SharedWithTeamsSection } from "./components/SharedWithTeamsSection/SharedWithTeamsSection";
 import { useLibraryListPage } from "./components/useLibraryListPage";
 import { FavoriteAnimationProvider } from "./context/FavoriteAnimationContext";
-import type { LibraryTab, AgentStatusFilter } from "./types";
+import type { AgentStatusFilter } from "./types";
+import { useLibraryTabs } from "./useLibraryTabs";
 import { useLibraryFleetSummary } from "./hooks/useLibraryFleetSummary";
 import { useLibraryAgents } from "@/hooks/useLibraryAgents/useLibraryAgents";
-import { FavouriteIcon, Menu01Icon } from "@hugeicons/core-free-icons";
-
-const LIBRARY_TABS: LibraryTab[] = [
-  { id: "all", title: "All", icon: Menu01Icon },
-  { id: "favorites", title: "Favorites", icon: FavouriteIcon },
-];
 
 export default function LibraryPage() {
   const { searchTerm, setSearchTerm, librarySort, setLibrarySort } =
     useLibraryListPage();
   // In the URL, so a link can open a folder (the approval card links one).
   const [selectedFolderId, setSelectedFolderId] = useQueryState("folder");
-  const [activeTab, setActiveTab] = useState(LIBRARY_TABS[0].id);
+  const { tabs, activeTab, setActiveTab, isFromLink } = useLibraryTabs();
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
   const [isImportOpen, setIsImportOpen] = useState(false);
   const { agents } = useLibraryAgents();
@@ -38,7 +33,7 @@ export default function LibraryPage() {
   const handleFavoriteAnimationComplete = useCallback(() => {
     setActiveTab("favorites");
     setSelectedFolderId(null);
-  }, []);
+  }, [setActiveTab, setSelectedFolderId]);
 
   return (
     <FavoriteAnimationProvider
@@ -58,8 +53,9 @@ export default function LibraryPage() {
           setLibrarySort={setLibrarySort}
           selectedFolderId={selectedFolderId}
           onFolderSelect={setSelectedFolderId}
-          tabs={LIBRARY_TABS}
+          tabs={tabs}
           activeTab={activeTab}
+          isTabFromLink={isFromLink}
           onTabChange={handleTabChange}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}

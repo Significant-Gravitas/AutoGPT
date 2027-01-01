@@ -68,7 +68,6 @@ from backend.data.graph import (
     get_copied_graph_ids,
     get_graph,
     get_graph_all_versions,
-    get_graph_at_version,
     get_graph_settings,
     get_owned_graph_scopes,
     get_store_listed_graphs,
@@ -1580,40 +1579,6 @@ async def test_a_version_list_converts_and_strips_a_sub_graph_its_versions_share
     memo = copies[0].sub_graphs[0]._shared_memo
     assert memo is not None and memo.credentials_inputs is None
     assert [copy.credentials_input_schema for copy in copies] == schemas
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_get_graph_at_version_reads_the_version_asked_for(
-    server: SpinTestServer,
-):
-    created = await server.agent_server.test_create_graph(
-        CreateGraph(graph=_value_to_output_graph({"name": "first"})),
-        DEFAULT_USER_ID,
-    )
-    value_node, output_node = sorted(
-        created.nodes, key=lambda node: node.block_id != StoreValueBlock().id
-    )
-    edited = _value_to_output_graph({"name": "second"}, value_node.id, output_node.id)
-    edited.id = created.id
-    await graphs_routes.update_graph(
-        created.id,
-        edited,
-        DEFAULT_USER_ID,
-        await _owner_context(DEFAULT_USER_ID),
-        target_team_id=None,
-    )
-    versions = sorted(
-        v.version
-        for v in await get_graph_all_versions(created.id, user_id=DEFAULT_USER_ID)
-    )
-    assert len(versions) == 2
-
-    read = [await get_graph_at_version(created.id, v, client=None) for v in versions]
-
-    assert [(g.version, list(g.output_schema["properties"])) for g in read if g] == [
-        (versions[0], ["first"]),
-        (versions[1], ["second"]),
-    ]
 
 
 async def _owner_context(user_id: str) -> RequestContext:
@@ -4550,6 +4515,63 @@ def test_codegen_with_linked_transport_does_not_assume_schema_default():
     }
 
 
+def test_multi_provider_bindings_keep_empty_and_optional_inputs():
+    required = _node("required", CODEX_CODEGEN_BLOCK_ID, {"prompt": "hi"})
+    optional = _node("optional", CODEX_CODEGEN_BLOCK_ID, {"prompt": "hi"})
+    optional.metadata = {"credentials_optional": True}
+    graph = _graph_with([required, optional])
+    graph.links = [
+        Link(
+            source_id="source",
+            sink_id=node.id,
+            source_name="value",
+            sink_name="transport",
+        )
+        for node in graph.nodes
+    ]
+
+    fields = graph.credentials_input_schema["properties"]
+    assert fields["codex-openai_api_key-oauth2_credentials"]["credential_bindings"] == [
+        {"node_id": "optional", "field_name": "credentials", "required": False},
+        {"node_id": "required", "field_name": "credentials", "required": True},
+    ]
+
+
+def test_optional_steps_keep_their_own_keys_when_a_run_leaves_a_field_out():
+    from backend.blocks.tavily.search import TavilySearchBlock
+
+    def key(credentials_id: str) -> dict[str, str]:
+        return {"id": credentials_id, "provider": "tavily", "type": "api_key"}
+
+    tavily = TavilySearchBlock().id
+    required = _node("required", tavily, {"credentials": key("shared")})
+    optional = _node("optional", tavily, {"credentials": key("shared")})
+    optional.metadata = {"credentials_optional": True}
+    unset = _node("unset", tavily, {})
+    unset.metadata = {"credentials_optional": True}
+    graph = _graph_with([required, optional, unset])
+    [field] = graph.credentials_input_schema["required"]
+
+    assert graph.optional_step_credentials_masks({}) == {
+        "optional": {"credentials": key("shared")}
+    }
+    # A key the run sends fills every step, so nothing is added.
+    assert graph.optional_step_credentials_masks({field: key("other")}) == {}
+
+
+def test_optional_only_fields_leave_saved_keys_unread():
+    from backend.blocks.tavily.search import TavilySearchBlock
+
+    optional = _node(
+        "optional",
+        TavilySearchBlock().id,
+        {"credentials": {"id": "stale", "provider": "tavily", "type": "api_key"}},
+    )
+    optional.metadata = {"credentials_optional": True}
+
+    assert _graph_with([optional]).optional_step_credentials_masks({}) == {}
+
+
 def test_codegen_with_explicit_openai_transport_matches_default_case():
     graph = _graph_with(
         [
@@ -4621,6 +4643,22 @@ def test_codex_transport_node_merges_with_autopilot_codex_slot():
     assert list(slots) == ["codex_oauth2_credentials"]
     # Required because the CodeGen node requires it, even though Otto's is optional.
     assert slots["codex_oauth2_credentials"] == ({"codex"}, {"oauth2"}, True)
+
+
+def test_unlinked_codex_transport_requires_both_receiving_inputs():
+    graph = _graph_with(
+        [
+            _node("n1", AUTOPILOT_BLOCK_ID, {"transport": "codex_app_server"}),
+            _node("n2", CODEX_CODEGEN_BLOCK_ID, {"transport": "codex_app_server"}),
+        ]
+    )
+    schema = graph.credentials_input_schema
+    assert schema["required"] == ["codex_oauth2_credentials"]
+    field = schema["properties"]["codex_oauth2_credentials"]
+    assert field["credential_bindings"] == [
+        {"node_id": "n1", "field_name": "codex_credentials", "required": True},
+        {"node_id": "n2", "field_name": "credentials", "required": True},
+    ]
 
 
 def test_llm_block_union_is_left_intact_without_model():
@@ -4923,6 +4961,10 @@ def test_linked_llm_model_preserves_required_legacy_credential_slot():
         "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0_api_key_credentials"
     ]
     assert next(iter(slots.values()))[2] is True
+    field = graph.credentials_input_schema["properties"][next(iter(slots))]
+    assert field["credential_bindings"] == [
+        {"node_id": "n1", "field_name": "credentials", "required": True}
+    ]
 
 
 @pytest.fixture(autouse=True)

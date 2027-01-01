@@ -16,8 +16,16 @@ function hasGoogleDrivePickerConfig(
 }
 
 export function GoogleDrivePickerWidget(props: WidgetProps) {
-  const { onChange, disabled, readonly, value, schema, id, formContext } =
-    props;
+  const {
+    onChange,
+    disabled,
+    readonly,
+    value,
+    schema,
+    id,
+    formContext,
+    registry,
+  } = props;
   const { nodeId } = formContext || {};
 
   const nodeErrors = useNodeStore((state) => {
@@ -50,6 +58,7 @@ export function GoogleDrivePickerWidget(props: WidgetProps) {
         disabled || readonly ? "pointer-events-none opacity-50" : undefined,
       )}
       showRemoveButton={true}
+      connectOffReason={(formContext ?? registry?.formContext)?.workOffReason}
     />
   );
 }

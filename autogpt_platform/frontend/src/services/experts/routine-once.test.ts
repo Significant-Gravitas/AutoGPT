@@ -29,6 +29,16 @@ describe("describeOnce", () => {
   });
 });
 
+it("says that it ran, whatever the time is now", () => {
+  const say = (now: Date) =>
+    describeOnce(new Date(2026, 11, 31, 6, 0), { now, hasRun: true }).replace(
+      /\s/g,
+      " ",
+    );
+  expect(say(NEW_YEARS_EVE)).toBe("Ran once, on Dec 31 at 6:00 AM");
+  expect(say(NEW_YEARS_DAY)).toBe("Ran once, on Dec 31, 2026 at 6:00 AM");
+});
+
 it("says the day, the hour and the year of the zone it is given", () => {
   const runAt = new Date("2027-01-01T03:00:00Z");
   const now = new Date("2026-12-31T12:00:00Z");
@@ -45,5 +55,16 @@ describe("proposeNewTime", () => {
     [new Date(2028, 1, 28, 23, 59), "2028-02-29T06:05"],
   ])("is tomorrow at the old hour, on %s", (now, proposed) => {
     expect(proposeNewTime(new Date(2026, 11, 31, 6, 5), now)).toBe(proposed);
+  });
+
+  it("is so by the clock of another time zone", () => {
+    const runAt = new Date("2027-06-30T05:00:00Z");
+    const now = new Date("2027-07-01T23:30:00Z");
+    expect(proposeNewTime(runAt, now, "Europe/London")).toBe(
+      "2027-07-03T06:00",
+    );
+    expect(proposeNewTime(runAt, now, "America/Chicago")).toBe(
+      "2027-07-02T00:00",
+    );
   });
 });

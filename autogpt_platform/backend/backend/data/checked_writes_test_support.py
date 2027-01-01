@@ -96,6 +96,28 @@ async def sessions_waiting_behind(tx: Prisma) -> int:
     return behind["n"]
 
 
+class SideBySide:
+    """Two requests at once, each stopping here (`meet`) until the other is here too,
+    or stands at a lock behind it. They do so once; after that nobody waits."""
+
+    def __init__(self) -> None:
+        self.here = 0
+        self.met = asyncio.Event()
+
+    async def meet(self, tx: Prisma | None = None) -> None:
+        """*tx* is the transaction this one has open, if any."""
+        if self.met.is_set():
+            return
+        self.here += 1
+        if self.here == 2:
+            self.met.set()
+        async with asyncio.timeout(KEYED_WAIT.total_seconds()):
+            while not self.met.is_set():
+                if tx is not None and await sessions_waiting_behind(tx):
+                    self.met.set()
+                await asyncio.sleep(0.05)
+
+
 class HeldLock:
     """A lock held (`lock_held`, `row_held`): wait until sessions wait behind
     it, and let it go."""

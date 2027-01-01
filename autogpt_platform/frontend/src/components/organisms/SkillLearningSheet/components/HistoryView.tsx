@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { Button } from "@/components/atoms/Button/Button";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
@@ -21,6 +23,7 @@ export function HistoryView({
   onRestore,
   onSelect,
 }: Props) {
+  const { offReason } = useOrgWork();
   return (
     <div
       data-slot="skill-learning-sheet-history"
@@ -69,7 +72,8 @@ export function HistoryView({
                   View
                 </Button>
                 {restorable ? (
-                  <Button
+                  <WorkButton
+                    offReason={offReason}
                     variant="secondary"
                     size="small"
                     disabled={isBusy}
@@ -77,7 +81,7 @@ export function HistoryView({
                     aria-label={`Restore v${version.version}`}
                   >
                     Restore
-                  </Button>
+                  </WorkButton>
                 ) : null}
               </div>
             </li>

@@ -32,12 +32,14 @@ import {
   storedRowOf,
   withStoredRowOf,
 } from "../helpers/convertChatSessionToUiMessages";
+import { buildWorkspaceFolderPart } from "../helpers/workspaceAttachments";
 
 vi.mock("@/lib/auth/actions", () => ({
   getWebSocketToken: vi.fn(),
 }));
 
-vi.mock("@/lib/impersonation", () => ({
+vi.mock("@/lib/impersonation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/impersonation")>()),
   getSystemHeaders: vi.fn(),
 }));
 
@@ -178,6 +180,22 @@ describe("extractSendMessageText", () => {
 
   it("extracts text from an object with text property", () => {
     expect(extractSendMessageText({ text: "world" })).toBe("world");
+  });
+
+  it("joins the words of a message with a folder", () => {
+    expect(
+      extractSendMessageText({
+        parts: [
+          buildWorkspaceFolderPart({
+            folderId: "folder-1",
+            name: "Invoices",
+            fileCount: 3,
+            subfolderCount: 0,
+          }),
+          { type: "text", text: "Review the invoices" },
+        ],
+      }),
+    ).toBe("Review the invoices");
   });
 
   it("returns empty string for null", () => {

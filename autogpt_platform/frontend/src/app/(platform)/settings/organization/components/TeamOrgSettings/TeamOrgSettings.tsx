@@ -12,9 +12,8 @@ import {
 import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgHeader } from "../OrgHeader/OrgHeader";
-import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
 import { TeamsSection } from "../TeamsSection/TeamsSection";
-import { SPEND_TAB, TEAMS_TAB } from "./helpers";
+import { TEAMS_TAB } from "./helpers";
 import { useTeamOrgSettings } from "./useTeamOrgSettings";
 
 interface Props {
@@ -34,7 +33,7 @@ export function TeamOrgSettings({
   isAdmin,
   onOrgChanged,
 }: Props) {
-  const { activeTab, hasSpendTab, setTab } = useTeamOrgSettings();
+  const { activeTab, setTab } = useTeamOrgSettings();
 
   return (
     <div className="flex flex-col gap-6">
@@ -50,9 +49,6 @@ export function TeamOrgSettings({
           <TabsLineList className="w-max min-w-full">
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
             <TabsLineTrigger value={TEAMS_TAB}>Teams</TabsLineTrigger>
-            {hasSpendTab ? (
-              <TabsLineTrigger value={SPEND_TAB}>Spend</TabsLineTrigger>
-            ) : null}
           </TabsLineList>
         </div>
 
@@ -80,12 +76,6 @@ export function TeamOrgSettings({
             currentMember={currentMember}
           />
         </TabsLineContent>
-
-        {hasSpendTab ? (
-          <TabsLineContent value={SPEND_TAB}>
-            <TeamSpendSection orgId={org.id} />
-          </TabsLineContent>
-        ) : null}
       </TabsLine>
     </div>
   );

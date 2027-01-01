@@ -1,12 +1,10 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import {
   getHireExpertMockHandler,
   getListExpertsMockHandler,
   getListExpertTemplatesMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
-import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
-  getGetV2ListWorkspaceMembersMockHandler,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListWorkspaceMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
@@ -179,6 +177,7 @@ function setScreenWidth(width: number) {
 }
 
 beforeEach(() => {
+  servePlan("active");
   window.localStorage.clear();
   push.mockClear();
   trackFunnel.mockClear();
@@ -243,6 +242,8 @@ afterEach(() => {
 
 describe("Hiring for teams, from a card in the Marketplace", () => {
   it("hires for the team the person works in, with one press", async () => {
+    // Design comes first and has experts, but isn't the one hired for.
+    hired = { Design: ["template-noor"] };
     renderList();
     const [button] = await screen.findAllByRole("button", {
       name: "Hire for Platform",
@@ -253,6 +254,9 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
 
     expect(await screen.findByText("Remy joined Platform")).toBeDefined();
     expect(await screen.findByText("Platform's")).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "See experts" }).getAttribute("href"),
+    ).toBe("/experts?team=Platform");
     // Only the other expert can still be hired for it.
     expect(
       screen.getAllByRole("button", { name: "Hire for Platform" }),
@@ -299,6 +303,69 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     expect(screen.getByText("No team of yours matches “xyz”.")).toBeDefined();
   });
 
+  it("closes the message once its button leads to the expert", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    await userEvent.click(
+      await screen.findByRole("link", { name: "See experts" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Remy joined Platform")).toBeNull(),
+    );
+  });
+
+  it("takes the message away once another organization is open", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    await screen.findByRole("link", { name: "See experts" });
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Remy joined Platform")).toBeNull(),
+    );
+  });
+
+  it("leads nowhere when another organization was opened while it hired", async () => {
+    const answer = Promise.withResolvers<void>();
+    server.use(
+      http.post(`${EXPERTS_URL}/hire`, async () => {
+        await answer.promise;
+        return undefined;
+      }),
+    );
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    answer.resolve();
+    expect(await screen.findByText("Remy joined Platform")).toBeDefined();
+    expect(screen.queryByRole("link", { name: "See experts" })).toBeNull();
+  });
+
+  it("keeps the message until its button can be reached", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    const clock = stopClock();
+    fireEvent.click(button);
+    await clock.settle(
+      () => screen.queryByText("Remy joined Platform") !== null,
+    );
+    await clock.step(9_000);
+    expect(screen.getByRole("link", { name: "See experts" })).toBeDefined();
+    await clock.step(2_000);
+    await clock.step(1_000);
+    expect(screen.queryByText("Remy joined Platform")).toBeNull();
+  });
+
   it("asks once for each team, and again only for the one that failed", async () => {
     refuse = { Design: { detail: "Down" } };
     renderList();
@@ -321,13 +388,20 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       ),
     ).toBeDefined();
     expect([...asked].sort()).toEqual(["Design", "Platform"]);
+    // The whole hire didn't work: there is only the way to finish it.
+    expect(screen.queryByRole("link", { name: "See experts" })).toBeNull();
     // The panel stays, with only Design ticked.
     expect(
       await within(panel).findByRole("button", { name: "Hire for Design" }),
     ).toBeDefined();
+    expect(getRows()).toContain("PPlatformRemy is already Platform's.");
 
     refuse = {};
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // The first message goes, and its answer follows.
+    await waitFor(() =>
+      expect(screen.queryByText(/Hiring for Design didn't work/)).toBeNull(),
+    );
     expect(await screen.findByText("Remy joined Design")).toBeDefined();
     expect(asked.slice(2)).toEqual(["Design"]);
   });
@@ -749,18 +823,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
   });
 
   it("hires nobody once the plan has ended", async () => {
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        state: "ended",
-        ends_at: new Date("2026-12-21T00:00:00Z"),
-        full_access_until: new Date("2026-12-21T00:00:00Z"),
-        org_id: "org-acme",
-        org_name: "Acme",
-        owner_name: "Dana",
-        can_renew: false,
-      }),
-    );
+    servePlan("ended");
     renderList();
     await waitFor(() =>
       expect(
@@ -887,6 +950,10 @@ describe("Hiring for teams, on an expert's own page", () => {
     expect(
       await screen.findByText("Remy joined Platform, Design and Finance"),
     ).toBeDefined();
+    // To the first of them.
+    expect(
+      screen.getByRole("link", { name: "See experts" }).getAttribute("href"),
+    ).toBe("/experts?team=Platform");
     expect(await screen.findByText("3 teams'")).toBeDefined();
     // Nobody is ticked any more, and who has the expert can't be again.
     expect(screen.queryByRole("button", { name: /^Hire for/ })).toBeNull();

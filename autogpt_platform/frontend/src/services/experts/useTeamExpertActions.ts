@@ -9,7 +9,11 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { invalidateTeamExpert } from "./invalidate-team-experts";
+import {
+  forgetFiredTeamExpert,
+  invalidateTeamExpert,
+} from "./invalidate-team-experts";
+import { isPausedByBudget, sayWhoPaused } from "./pause-words";
 
 interface Options {
   /** Its own page has nothing left to show then. */
@@ -24,6 +28,7 @@ export function useTeamExpertActions(
   const queryClient = useQueryClient();
   const [isFireOpen, setIsFireOpen] = useState(false);
   const [isBudgetOpen, setIsBudgetOpen] = useState(false);
+  const [isResumeOpen, setIsResumeOpen] = useState(false);
   const place = { orgId: expert.organization_id, wsId: expert.team_id };
   const target = { ...place, expertId: expert.id };
   const request = getTenantRequestInit(expert.organization_id, null);
@@ -55,18 +60,29 @@ export function useTeamExpertActions(
   const pause = usePauseTeamExpert(change("pause"));
   const resume = useResumeTeamExpert(change("resume"));
   const fire = change("fire", "none");
+
+  function resumeNow() {
+    resume.mutate(target, {
+      onSuccess: () => {
+        setIsResumeOpen(false);
+        toast({ title: "Resumed" });
+      },
+    });
+  }
+
   const archive = useArchiveTeamExpert({
     request,
     mutation: {
       ...fire.mutation,
       // Here, not where it is called: these run even when the page was replaced
-      // meanwhile. Its own page is left at once; a list first reads itself anew.
+      // meanwhile.
       onSuccess: () => {
-        if (onFired) finishFiring();
+        finishFiring();
+        forgetFiredTeamExpert(queryClient, expert);
       },
-      onSettled: async (_, error) => {
-        await fire.mutation.onSettled();
-        if (!error && !onFired) finishFiring();
+      // The lists are read again, and nobody waits for it.
+      onSettled: () => {
+        void fire.mutation.onSettled();
       },
     },
   });
@@ -83,7 +99,16 @@ export function useTeamExpertActions(
           });
         },
       }),
-    resume: () => resume.mutate(target),
+    // After a pause that somebody wanted it asks first.
+    resume: () =>
+      isPausedByBudget(expert.pause) ? resumeNow() : setIsResumeOpen(true),
+    resumeQuestion: {
+      whoPausedIt: sayWhoPaused(expert.pause),
+      isOpen: isResumeOpen,
+      isPending: resume.isPending,
+      onOpenChange: setIsResumeOpen,
+      onResume: resumeNow,
+    },
     isChanging: pause.isPending || resume.isPending,
     retrySetup: () => {
       if (!expert.source_template_id) return;

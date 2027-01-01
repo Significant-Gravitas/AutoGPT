@@ -33,6 +33,7 @@ from backend.data.execution_cost_summary import (
     UserExecutionCostSummary,
     get_user_cost_summary,
 )
+from backend.data.personal_scope import personal_org_ids
 from backend.data.tenancy import get_user_team_ids, is_own_personal_org
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
@@ -137,9 +138,10 @@ async def build_home_dashboard(
 async def _is_personal_workspace(user_id: str, organization_id: str | None) -> bool:
     """Whether this Home is the caller's own: no org, or their own personal org.
 
-    The stored briefing and the activity log belong to the user, untagged by
-    org, so a team org's Home leaves both out. A check that cannot answer
-    leaves them out too: it costs those two cards, not the page.
+    The stored briefing belongs to the user, untagged by org, and the activity
+    log doesn't say in which team of an org something was made, so a team
+    org's Home leaves both out. A check that cannot answer leaves them out
+    too: it costs those two cards, not the page.
     """
     if organization_id is None:
         return True
@@ -277,7 +279,10 @@ async def _load_home_source_data(
     )
     work_events_task = asyncio.create_task(
         _get_work_events(
-            user_id=user_id, since=week_start, personal_workspace=personal_workspace
+            user_id=user_id,
+            since=week_start,
+            organization_id=organization_id,
+            personal_workspace=personal_workspace,
         )
     )
     paused_chats_task = asyncio.create_task(
@@ -429,8 +434,14 @@ async def _get_pending_questions(
 
 
 async def _get_work_events(
-    *, user_id: str, since: datetime, personal_workspace: bool
+    *,
+    user_id: str,
+    since: datetime,
+    organization_id: str | None,
+    personal_workspace: bool,
 ) -> list[activity_db.ActivityEvent]:
+    """What the user made in their own place; what they made in a team
+    organization isn't shown here."""
     if not personal_workspace:
         return []
     # Fail-soft like schedules and credits: a broken audit read costs the
@@ -441,6 +452,11 @@ async def _get_work_events(
             since=since,
             categories=["FILE", "INTEGRATION", "SCHEDULE"],
             limit=_WORK_EVENT_LIMIT,
+            organization_ids=(
+                [organization_id]
+                if organization_id is not None
+                else await personal_org_ids(user_id)
+            ),
         )
     except Exception:
         logger.warning(

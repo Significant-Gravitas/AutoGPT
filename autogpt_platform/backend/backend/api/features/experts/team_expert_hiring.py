@@ -2,7 +2,7 @@
 
 The team hires each roster template once: hiring it again brings the same
 expert back, or finishes a setup that failed. It counts against the team's
-own caps, the same numbers as a person's. Setup installs the template's
+own caps (`errors.TEAM_EXPERT_LIMITS`). Setup installs the template's
 workflows, and its routines switched off. Its skills and schedules need the team
 to own those too.
 """
@@ -45,6 +45,8 @@ from backend.api.features.experts.team_expert_writes import (
 )
 from backend.api.features.experts.visibility import template_visible
 from backend.data.expert_access import TeamExpertStanding, team_experts_where
+from backend.util.funnel_analytics import emit_funnel_event
+from backend.util.posthog_events import PostHogEvent
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +79,23 @@ async def hire_for_team(
     if how != "existing":
         # Before the setup, which can fail and then be finished by a later hire.
         await report_near_limits(user_id, change.standing)
+    failed = 0
     if how == "created" or await claim_setup(expert.id):
-        await _set_up(user_id, organization_id, team_id, expert.id, template)
+        failed = await _set_up(user_id, organization_id, team_id, expert.id, template)
+    # As for a person's own hire: not for one that the team had already, and after the
+    # setup, for how much of it failed. One whose setup raises isn't counted. Without
+    # the name the team gave it.
+    if how != "existing":
+        emit_funnel_event(
+            user_id,
+            PostHogEvent.EXPERT_HIRED,
+            {
+                "expert_id": expert.id,
+                "template_id": template.id,
+                "failed_preloads_count": failed,
+                "for_team": True,
+            },
+        )
     return expert.id
 
 
@@ -181,9 +198,10 @@ async def _set_up(
     team_id: str,
     expert_id: str,
     template: prisma.models.Expert,
-) -> None:
+) -> int:
     """Install the template's workflows, each in a write of its own, so one that fails,
-    which the expert then names, leaves the rest; and its routines."""
+    which the expert then names, leaves the rest; and its routines. How many of the
+    workflows failed."""
     failures: list[str] = []
     for preload in template.Workflows or []:
         if preload.storeListingVersionId is None:
@@ -204,6 +222,7 @@ async def _set_up(
             )
             listing = preload.StoreListingVersion
             failures.append(listing.name if listing else preload.storeListingVersionId)
+    failed_preloads = len(failures)
     failures += await install_roster_routines(expert_id, template.id)
     # By id alone: the setup is finished, or failed, whoever hired it may
     # manage the team's experts by now or not.
@@ -216,6 +235,7 @@ async def _set_up(
             "setupFailures": {"set": failures},
         },
     )
+    return failed_preloads
 
 
 def _owned_by_team(standing: TeamExpertStanding, user_id: str) -> ExpertCreateInput:

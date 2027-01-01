@@ -185,6 +185,7 @@ export function InterviewChat({
                   onEnqueue={onSend}
                   placeholder="Type your answer…"
                   hasSession={true}
+                  sessionId={sessionId}
                   variant="compact"
                   textOnly
                   submitOnTouchEnter

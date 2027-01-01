@@ -4,10 +4,12 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMetadata";
 import { Button } from "@/components/atoms/Button/Button";
 import { MoreHorizontalCircle01Icon } from "@hugeicons/core-free-icons";
+import { useConnectOwner } from "../../owner/ConnectOwner";
 import { withoutDuplicateKeyMethod, type AuthMethod } from "../../helpers";
 import { MCPPresetPanel } from "./MCPPresetPanel";
 
 interface Props {
+  serviceName: string;
   server: NonNullable<ProviderMetadata["mcp_server"]>;
   /** The vendor's block credential methods, if it also ships any. */
   nativeMethods: AuthMethod[];
@@ -20,14 +22,17 @@ interface Props {
 /** The service's own sign-in, shown first, with the block credential one
  *  click away when the vendor also ships one. */
 export function McpFirstPanel({
+  serviceName,
   server,
   nativeMethods,
   onUseNative,
   onSuccess,
   onBack,
 }: Props) {
+  const isSettled = useConnectOwner()?.isSettled ?? false;
   return (
     <MCPPresetPanel
+      serviceName={serviceName}
       server={withoutDuplicateKeyMethod(server, nativeMethods)}
       onSuccess={onSuccess}
       actions={
@@ -38,6 +43,7 @@ export function McpFirstPanel({
               size="small"
               className="mr-auto"
               leadingIcon={MoreHorizontalCircle01Icon}
+              disabled={isSettled}
               onClick={onUseNative}
             >
               More ways to connect

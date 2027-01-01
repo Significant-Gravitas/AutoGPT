@@ -96,6 +96,7 @@ function toDraft(hit: SearchHit, id: string): RaiseAttachmentDraft {
     source: hit.source,
     id,
     name: hit.name,
+    graphID: hit.graphID,
     marketplaceKey:
       hit.creator && hit.slug
         ? marketplaceKey(hit.creator, hit.slug)

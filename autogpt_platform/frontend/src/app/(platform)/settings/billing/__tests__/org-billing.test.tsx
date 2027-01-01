@@ -12,6 +12,7 @@ import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   closeOrgBilling,
@@ -24,7 +25,6 @@ import {
   openOrgBilling,
   PEOPLE,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   TODAY,
@@ -673,7 +673,7 @@ describe("An organization's plan that needs something", () => {
     });
     expect(
       (await planCard()).getByText(
-        /plan ends in 8 days\. After Sun, Jan 3, 2027, workflows and chats are read-only/,
+        /plan ends in 8 days\. After Sun, Jan 3, workflows and chats are read-only/,
       ),
     ).toBeDefined();
   });

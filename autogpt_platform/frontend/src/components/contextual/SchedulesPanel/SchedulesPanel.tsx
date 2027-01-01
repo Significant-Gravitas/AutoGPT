@@ -1,6 +1,8 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -31,6 +33,8 @@ export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
     error,
     partialError,
   } = useSchedulesPanel();
+  // A new one is set up in a chat.
+  const { offReason: chatOffReason } = useChatWork();
   const { user } = useAuth();
   const visibleSchedules = schedules.filter(
     (schedule) =>
@@ -49,7 +53,8 @@ export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
           </Text>
         </div>
         <div className="flex flex-shrink-0 items-center gap-2">
-          <Button
+          <WorkButton
+            offReason={chatOffReason}
             variant="primary"
             size="small"
             onClick={() => onGuidedPrompt(NEW_SCHEDULED_TASK_PROMPT)}
@@ -57,9 +62,10 @@ export function SchedulesPanel({ onGuidedPrompt, withHeading = true }: Props) {
           >
             <Icon icon={PlusSignIcon} className="mr-1 h-4 w-4" />
             New scheduled task
-          </Button>
+          </WorkButton>
         </div>
       </header>
+      <PlanLine />
 
       {partialError && (
         <div className="rounded-md border border-warning-border bg-warning-surface px-3 py-2">

@@ -13,6 +13,7 @@ import type { WorkspaceFolder } from "@/app/api/__generated__/models/workspaceFo
 import { okData } from "@/app/api/helpers";
 import { subfolderCountOf } from "@/app/(platform)/artifacts/components/WorkspaceFolders/folderTree";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useConnectOffReason } from "./useConnectOffReason";
 import { useKeyboardNav } from "@/components/organisms/SearchCommandModal/useKeyboardNav";
 import { useQuery } from "@tanstack/react-query";
 import type { KeyboardEvent } from "react";
@@ -63,7 +64,7 @@ export type MentionOption =
   | { kind: "folder"; folder: WorkspaceFolder; subfolderCount: number }
   | { kind: "integration"; integration: IntegrationMention }
   | { kind: "skill"; skill: SkillCommand }
-  | { kind: "connect"; query: string };
+  | { kind: "connect"; query: string; offReason?: string };
 
 interface Args {
   enabled: boolean;
@@ -101,6 +102,7 @@ export function useChatMentions({
   includeWorkspaceFiles = true,
   integrations = [],
 }: Args) {
+  const connectOffReason = useConnectOffReason();
   const [active, setActive] = useState<ActiveMention | null>(null);
   // Skills are fetched only once a leading "/" shows the user wants them.
   const [wantsSkills, setWantsSkills] = useState(false);
@@ -209,7 +211,11 @@ export function useChatMentions({
           }),
         ),
         ...files.map((file): MentionOption => ({ kind: "file", file })),
-        { kind: "connect", query },
+        {
+          kind: "connect",
+          query,
+          ...(connectOffReason && { offReason: connectOffReason }),
+        },
       ];
 
   const {
@@ -296,6 +302,7 @@ export function useChatMentions({
     // list can momentarily leave it pointing past the end — guard against the
     // out-of-bounds `undefined` before touching the option.
     if (!active || !option) return;
+    if (isOffOption(option)) return;
     if (option.kind === "skill") {
       const next = insertSkillCommand(value, active, option.skill);
       setValue(next.value);
@@ -363,9 +370,12 @@ export function useChatMentions({
       return true;
     }
     if (highlightedIndex < 0) return false;
+    const option = options[highlightedIndex];
+    // Nothing to take there, so Tab moves on, which closes the list.
+    if (isKey(e, "Tab") && option && isOffOption(option)) return false;
     if (isKey(e, "Enter", "Tab")) {
       e.preventDefault();
-      accept(options[highlightedIndex]);
+      accept(option);
       return true;
     }
     return false;
@@ -398,6 +408,10 @@ export function useChatMentions({
     cancelConnect,
     resumeAfterConnect,
   };
+}
+
+export function isOffOption(option: MentionOption) {
+  return option.kind === "connect" && Boolean(option.offReason);
 }
 
 function matchFolders(

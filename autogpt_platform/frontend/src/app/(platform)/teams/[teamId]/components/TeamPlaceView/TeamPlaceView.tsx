@@ -1,5 +1,6 @@
 "use client";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   TabsLine,
@@ -15,6 +16,7 @@ import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
 import { TeamElsewhere } from "../TeamElsewhere/TeamElsewhere";
 import { TeamChatsTab } from "../TeamChatsTab/TeamChatsTab";
+import { TeamExpertsTab } from "../TeamExpertsTab/TeamExpertsTab";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
 import { TeamPlaceHeader } from "../TeamPlaceHeader/TeamPlaceHeader";
 import { TeamPlaceSkeleton } from "../TeamPlaceSkeleton";
@@ -37,9 +39,12 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isMember,
     tab,
     setTab,
+    hasExpertsTab,
     isLoading,
     isUnavailable,
     isError,
+    readAt,
+    isStale,
     refetch,
     canChange,
     dialog,
@@ -48,6 +53,10 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     within,
   } = useTeamPlaceView({ orgID, teamID });
 
+  const tabTitle = (
+    <OrganizationTabTitle page={team?.name ?? "Team"} plain="Team" />
+  );
+
   if (isUnavailable) {
     return (
       <TeamElsewhere
@@ -55,6 +64,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
         within={within}
         otherwise={
           <main className={MAIN_CLASS}>
+            {tabTitle}
             <TeamUnavailable />
           </main>
         }
@@ -64,6 +74,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
   if (isError) {
     return (
       <main className={MAIN_CLASS}>
+        {tabTitle}
         <ErrorCard
           context="team"
           responseError={{ message: "We couldn't load this team." }}
@@ -75,6 +86,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
   if (isLoading || !team) {
     return (
       <main className={MAIN_CLASS}>
+        {tabTitle}
         <TeamPlaceSkeleton />
       </main>
     );
@@ -82,6 +94,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
 
   return (
     <main className={MAIN_CLASS}>
+      {tabTitle}
       <TeamPlaceHeader
         team={team}
         orgName={orgName}
@@ -97,6 +110,9 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
         >
           <TabsLineList>
             <TabsLineTrigger value="chats">Chats</TabsLineTrigger>
+            {hasExpertsTab ? (
+              <TabsLineTrigger value="experts">Experts</TabsLineTrigger>
+            ) : null}
             <TabsLineTrigger value="workflows">Workflows</TabsLineTrigger>
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
           </TabsLineList>
@@ -109,6 +125,9 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
               onAddPeople={() => setDialog("add-people")}
               onLeave={() => setDialog("leave")}
             />
+          </TabsLineContent>
+          <TabsLineContent value="experts" className="mt-5">
+            <TeamExpertsTab orgID={orgID} orgName={orgName} team={team} />
           </TabsLineContent>
           <TabsLineContent value="workflows" className="mt-5">
             <TeamWorkflowsTab
@@ -127,7 +146,15 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           </TabsLineContent>
         </TabsLine>
       ) : (
-        <NotInTeam orgID={orgID} team={team} />
+        <NotInTeam
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          readAt={readAt}
+          isStale={isStale}
+          onReadAgain={() => void refetch()}
+          onAddPeople={() => setDialog("add-people")}
+        />
       )}
       {dialog === "settings" ? (
         <TeamSettingsDialog

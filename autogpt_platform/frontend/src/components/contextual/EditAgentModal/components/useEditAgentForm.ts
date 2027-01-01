@@ -157,7 +157,14 @@ export const useEditAgentForm = ({
         throw new Error("Failed to update submission");
       }
     } catch (error) {
-      if (toastIfPlanRequired(error, "Publishing needs an active plan")) return;
+      if (
+        toastIfPlanRequired(
+          error,
+          "Publishing needs an active plan",
+          submission.organization_id,
+        )
+      )
+        return;
       Sentry.captureException(error);
       toast({
         title: "Edit Workflow Error",

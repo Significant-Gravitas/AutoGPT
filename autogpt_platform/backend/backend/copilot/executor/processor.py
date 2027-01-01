@@ -1279,6 +1279,33 @@ class CoPilotProcessor:
                 stream_fn = cast(Callable, stream_chat_completion_microsoft_365)
                 engine = "microsoft_365_copilot"
                 log.info("Using Microsoft 365 Copilot Chat API transport")
+            elif entry.llm_auth_provider == "xai" and (
+                config.test_mode or load_test is not None
+            ):
+                # A test or load-test turn reaches no real model.
+                stream_fn = stream_chat_completion_dummy
+                engine = "dummy"
+                log.info("Using DUMMY service: test turn on an xAI chat")
+            elif entry.llm_auth_provider == "xai":
+                if entry.user_id is None:
+                    raise RuntimeError("xai_user_required")
+                if entry.llm_credential_id is None:
+                    raise RuntimeError("xai_credential_required")
+                # Read, not leased: nothing rotates an API key, and a lease
+                # would hold up every other chat and run that uses it.
+                try:
+                    xai_key = await IntegrationCredentialsManager().get(
+                        entry.user_id, entry.llm_credential_id
+                    )
+                except Exception as error:
+                    raise RuntimeError("xai_credential_unavailable") from error
+                # A deleted or expired key arrives as None or unusable: the
+                # engine says so in words and calls no model.
+                stream_fn = functools.partial(
+                    stream_chat_completion_baseline, xai_credentials=xai_key
+                )
+                engine = "baseline"
+                log.info("Using baseline service on the user's xAI key")
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
@@ -1369,7 +1396,8 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
-            raw_stream = stream_fn(
+            # The engines take different keyword arguments, so no one type fits.
+            raw_stream = cast(Callable, stream_fn)(
                 session_id=entry.session_id,
                 message=entry.message or None,
                 is_user_message=entry.is_user_message,

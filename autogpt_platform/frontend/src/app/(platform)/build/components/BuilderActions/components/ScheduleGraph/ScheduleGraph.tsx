@@ -6,6 +6,7 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { CronSchedulerDialog } from "../CronSchedulerDialog/CronSchedulerDialog";
+import { OffFrame } from "../OffFrame";
 import { RunInputDialog } from "../RunInputDialog/RunInputDialog";
 import { useScheduleGraph } from "./useScheduleGraph";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
@@ -32,20 +33,22 @@ export const ScheduleGraph = ({ flowID, blockedReason = null }: Props) => {
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label={scheduleLabel}
-              withTooltip={false}
-              data-id="schedule-graph-button"
-              onClick={handleScheduleGraph}
-              disabled={!flowID || blockedReason !== null}
-            >
-              <Icon icon={Clock01Icon} className="size-4" />
-            </Button>
+            <OffFrame isOff={blockedReason !== null}>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label={scheduleLabel}
+                withTooltip={false}
+                data-id="schedule-graph-button"
+                onClick={handleScheduleGraph}
+                disabled={!flowID || blockedReason !== null}
+              >
+                <Icon icon={Clock01Icon} className="size-4" />
+              </Button>
+            </OffFrame>
           </TooltipTrigger>
           <TooltipContent>
-            <p>{scheduleLabel}</p>
+            <p>{blockedReason ?? scheduleLabel}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>

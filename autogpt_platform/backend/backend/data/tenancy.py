@@ -995,6 +995,11 @@ async def lock_live_scope_shared(
     await _lock_live_scope(client, user_id, organization_id, team_id)
 
 
+async def lock_expert_workflows(client: Prisma, expert_id: str) -> None:
+    """One workflow is put on this expert at a time, until *client*'s transaction ends."""
+    await _lock_advisory_scope(client, f"expert-workflows:{expert_id}")
+
+
 async def lock_agent_graph_shared(client: Prisma, graph_id: str) -> None:
     """Hold the workflow's attachment lock, as `agent_graph_attachment_barrier`
     does, until *client*'s transaction ends: for a write that attaches it in a

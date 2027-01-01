@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import Link from "next/link";
 import {
   BubbleChatIcon,
@@ -9,7 +11,6 @@ import {
 import { formatRelativeDate } from "@/app/(platform)/artifacts/components/ArtifactsList/helpers";
 import { PanelEmptyState } from "@/app/(platform)/copilot/components/ContextPanel/components/PanelEmptyState/PanelEmptyState";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
-import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
@@ -33,6 +34,7 @@ export function RecentConversations({
   onRetry,
   onChat,
 }: Props) {
+  const { offReason } = useChatWork(undefined, { startsOnSaved: true });
   return (
     <OverviewCard title="Recent conversations">
       {isLoading ? (
@@ -59,7 +61,8 @@ export function RecentConversations({
           title="No conversations yet"
           description={`Ask ${expertName} for something and the chat shows up here.`}
         >
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="primary"
             size="small"
             textSize="body-md"
@@ -67,7 +70,7 @@ export function RecentConversations({
             onClick={onChat}
           >
             Start a chat
-          </Button>
+          </WorkButton>
         </PanelEmptyState>
       ) : (
         <ul className="-mx-2 flex flex-col">

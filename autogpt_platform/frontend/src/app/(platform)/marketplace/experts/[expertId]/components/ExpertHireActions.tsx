@@ -1,3 +1,6 @@
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { PlanLinkButton } from "@/app/(platform)/experts/components/PlanLinkButton";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Badge } from "@/components/atoms/Badge/Badge";
@@ -38,6 +41,7 @@ export function ExpertHireActions({
   const { hireFor } = hiring;
   const { company } = hireFor;
   const isBusy = isHiring || hiring.isHiring;
+  const chats = useChatWork(undefined, { enabled: hiredExpert !== null });
 
   if (!isLoggedIn) {
     const next = encodeURIComponent(`/marketplace/experts/${expert.id}`);
@@ -58,6 +62,8 @@ export function ExpertHireActions({
 
   if (company) {
     const isOwned = hiredExpert !== null || hireFor.ownerTeams.length > 0;
+    const isDone = isOwned && hireFor.isNobody;
+    const isChatOff = hiredExpert !== null && chats.offReason !== null;
     return (
       <div className="flex flex-col gap-3">
         <HireCardChoice
@@ -66,7 +72,7 @@ export function ExpertHireActions({
           hiring={hiring}
           isHiring={isBusy}
         />
-        {isOwned && hireFor.isNobody ? (
+        {isDone ? (
           mark(describeOwners(hireFor.ownerTeams, hiredExpert !== null))
         ) : (
           <HireButton
@@ -77,6 +83,8 @@ export function ExpertHireActions({
           />
         )}
         {hiredExpert ? chat(hiredExpert) : null}
+        {/* Why a button here is off: hiring, or the chat with one's own. */}
+        {!isDone || isChatOff ? <PlanLine /> : null}
       </div>
     );
   }
@@ -116,14 +124,14 @@ export function ExpertHireActions({
 
   function chat(hired: Expert) {
     return (
-      <Button
-        as="NextLink"
+      <PlanLinkButton
         href={`/copilot?expertId=${hired.id}`}
         variant="secondary"
-        size="small"
+        offReason={chats.offReason}
+        isWide
       >
         {`Chat with ${expert.name}`}
-      </Button>
+      </PlanLinkButton>
     );
   }
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { SkillLearningDetail } from "@/app/api/__generated__/models/skillLearningDetail";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { Badge } from "@/components/atoms/Badge/Badge";
@@ -38,6 +40,7 @@ export function SummaryView({
   onEdit,
   onReport,
 }: Props) {
+  const { offReason } = useOrgWork();
   const isCurrent =
     version != null && version.id === detail.current_version?.id;
   const badgeState = version && !isCurrent ? version.state : detail.state;
@@ -202,7 +205,8 @@ export function SummaryView({
           data-slot="skill-learning-sheet-summary-edit-actions"
           className="flex flex-wrap gap-2"
         >
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="secondary"
             size="small"
             disabled={isBusy || !isCurrent}
@@ -216,7 +220,7 @@ export function SummaryView({
             onClick={onEdit}
           >
             Edit skill
-          </Button>
+          </WorkButton>
           {version ? (
             <>
               <Button

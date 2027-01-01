@@ -8,6 +8,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   run,
@@ -21,7 +22,6 @@ import {
   NICHOLAS,
   openOrgBilling,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   teamOf,
@@ -38,7 +38,10 @@ beforeEach(() => {
   vi.setSystemTime(TODAY);
 });
 
-afterEach(closeOrgBilling);
+afterEach(() => {
+  closeOrgBilling();
+  vi.unstubAllEnvs();
+});
 
 function usedBy(
   { user_id, name }: OrgMemberResponse,
@@ -141,7 +144,25 @@ function rows() {
 }
 
 describe("The charges of an organization, by who reads them", () => {
+  it.each([
+    ["an administrator outside the organization", null, ""],
+    ["somebody in the organization", PRIYA.name, "Priya Shah"],
+  ])(
+    "doesn't name AutoGPT on somebody's own server, where %s gave credits",
+    async (_who, name, giver) => {
+      const { handler } = chargesOf("org", [
+        { ...granted, initiated_by_name: name },
+      ]);
+      openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+
+      const card = await findCharges("Latest charges");
+      expect(card.getByText("Credits granted")).toBeDefined();
+      expect(card.getByTestId("charged-to").textContent).toBe(giver);
+    },
+  );
+
   it("shows the owner every charge with its person and team, or as company-wide", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
     const { handler } = chargesOf("org", [
       { ...samsRun, ...seenByOthers },
       {
@@ -647,6 +668,7 @@ describe("The charges of an organization, by who reads them", () => {
       ],
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(screen.getByText("Couldn't load the charges.")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
     expect(
       document.querySelector('[data-slot="error-card-detail"]'),

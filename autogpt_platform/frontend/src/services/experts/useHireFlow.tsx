@@ -5,7 +5,7 @@ import {
 } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { HireResult } from "@/app/api/__generated__/models/hireResult";
-import { Button } from "@/components/atoms/Button/Button";
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import {
   buildVoicePreferences,
@@ -16,6 +16,7 @@ import {
   useExpertsLabels,
 } from "@/services/experts/experts-label";
 import {
+  HIRING_NEEDS_A_PLAN,
   OWN_LIMIT_SENTENCE,
   readActiveLimit,
 } from "@/services/experts/expert-limit";
@@ -24,26 +25,29 @@ import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-exp
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
+import { SeeExpertsButton, TIME_TO_PRESS_MS } from "./SeeExpertsButton";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
-function celebrate(result: HireResult, labels: ExpertsLabels) {
-  toast({
+function celebrate(
+  result: HireResult,
+  labels: ExpertsLabels,
+  orgID: string | null,
+) {
+  const message = toast({
     title: labels.joined(result.expert.name),
     description:
       result.expert.setup_status === "installing"
         ? "Their skills and workflows are installing."
         : undefined,
     variant: "success",
+    duration: TIME_TO_PRESS_MS,
     action: (
-      <Button
-        as="NextLink"
-        href="/experts"
-        variant="outline"
-        size="small"
-        className="border-surface text-foreground-on-color hover:border-surface hover:bg-surface/15 hover:text-foreground-on-color"
-      >
-        {labels.seeHired}
-      </Button>
+      <SeeExpertsButton
+        label={labels.seeHired}
+        orgID={orgID}
+        onClose={() => message.dismiss()}
+      />
     ),
   });
 }
@@ -53,6 +57,7 @@ function celebrate(result: HireResult, labels: ExpertsLabels) {
  *  the expert's first thread. */
 export function useHireFlow(expert: Expert | null) {
   const labels = useExpertsLabels();
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const queryClient = useQueryClient();
   const router = useRouter();
   const [hireResult, setHireResult] = useState<HireResult | null>(null);
@@ -69,7 +74,7 @@ export function useHireFlow(expert: Expert | null) {
     setHireResult(null);
     setIsVoicePickOpen(false);
     if (completedHire) {
-      celebrate(completedHire, labels);
+      celebrate(completedHire, labels, activeOrgID);
       // Hiring isn't installing: hand the user straight to the expert's thread
       // with kickoff=1 so it introduces itself and starts its day-one job.
       router.push(
@@ -99,6 +104,7 @@ export function useHireFlow(expert: Expert | null) {
       }
       finish();
     } catch (error) {
+      if (toastIfPlanRequired(error, HIRING_NEEDS_A_PLAN, activeOrgID)) return;
       toast({
         title: `Couldn't hire ${expert.name}`,
         description: readActiveLimit(error)

@@ -41,12 +41,12 @@ __all__ = [
 ACTIVE_EXPERT_LIMIT = 20
 LIFETIME_RAISED_EXPERT_LIMIT = 100
 
-# A team's own: at work, so not archived; and made by the team itself, archived ones
-# included.
+# A team's own, more than a person's as several people share them: at work, so not
+# archived; and made by the team itself, archived ones included.
 TeamExpertLimit = Literal["at_work", "made"]
 TEAM_EXPERT_LIMITS: dict[TeamExpertLimit, int] = {
-    "at_work": ACTIVE_EXPERT_LIMIT,
-    "made": LIFETIME_RAISED_EXPERT_LIMIT,
+    "at_work": 50,
+    "made": 500,
 }
 
 
