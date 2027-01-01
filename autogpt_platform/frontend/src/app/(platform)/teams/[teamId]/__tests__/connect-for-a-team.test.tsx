@@ -425,7 +425,7 @@ describe("Removing a connection", () => {
     [
       "says of an older one only afterwards that it may",
       {},
-      "MCP: tools.test is signed out at Tools",
+      "It is deleted here",
     ],
   ])("%s", async (_, fields, line) => {
     const tools = sharedConnection("mcp-1", "mcp", {
@@ -436,6 +436,7 @@ describe("Removing a connection", () => {
     });
     const { dialog } = await askToRemove(tools, "Tools", gone(null));
     expect(dialog.getByText(line)).toBeDefined();
+    expect(dialog.queryByText(/is signed out at/)).toBeNull();
     await userEvent.click(
       dialog.getByRole("button", { name: "Remove for everyone in Design" }),
     );

@@ -2310,18 +2310,6 @@ async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]
     return graphs
 
 
-async def get_graph_at_version(
-    graph_id: str, version: int, *, client: Prisma | None
-) -> GraphModel | None:
-    """The graph at exactly *version*, with no access check: `get_graph` with
-    `skip_access_check=True`, on *client*. Not exposed over RPC."""
-    graph = await AgentGraph.prisma(client).find_first(
-        where={"id": graph_id, "version": version},
-        include=AGENT_GRAPH_INCLUDE,
-    )
-    return GraphModel.from_db(graph) if graph else None
-
-
 async def get_graph_as_admin(
     graph_id: str,
     version: int | None = None,

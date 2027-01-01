@@ -170,6 +170,7 @@ describe("The line of a plan that has stopped", () => {
     ["run", false],
     ["schedule", false],
     ["connect", false],
+    ["get", false],
     ["switches", false],
   ])("on a %s is read aloud by itself: %s", async (place, isRead) => {
     open({ plan: planForMember(ENDED), place });
@@ -233,6 +234,10 @@ describe("The line of a plan that has stopped", () => {
     [
       "connect",
       "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed. Removing still works.",
+    ],
+    [
+      "get",
+      "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed.",
     ],
     [
       "switches",
@@ -550,7 +555,7 @@ describe("The line of a plan that has stopped", () => {
     expect(refused).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["connect", "switches", "chat", "files"] as const)(
+  it.each(["connect", "get", "switches", "chat", "files"] as const)(
     "by a %s doesn't ask what the reader's chats run on",
     async (place) => {
       const asked = vi.fn();

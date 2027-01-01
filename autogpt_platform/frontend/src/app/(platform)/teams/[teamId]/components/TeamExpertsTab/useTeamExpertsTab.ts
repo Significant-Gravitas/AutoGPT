@@ -64,6 +64,7 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
         // to ask.
         canChoose: permissions?.can_manage !== false || !members,
         canConnect: canConnect || !members || !areConnectionsKnown,
+        isStopped: offReason !== null,
       }),
     opened: experts?.find((expert) => expert.id === openedID) ?? null,
     openings,

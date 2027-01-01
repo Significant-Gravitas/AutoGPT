@@ -10,7 +10,10 @@ import {
   vi,
 } from "vitest";
 
-import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
+import {
+  getGetV1ListCredentialsMockHandler,
+  getGetV1ListProvidersMockHandler,
+} from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
@@ -19,6 +22,7 @@ import { server } from "@/mocks/mock-server";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { settled } from "../../__tests__/settled";
 import {
   MANAGES,
   READS,
@@ -124,7 +128,7 @@ describe("What a team's expert can use", () => {
     // It shows once the connections are read, and with them who could help.
     expect(
       await screen.findByText(
-        'An expert uses only the ones chosen for it. Choose them under "Connections" in an expert\'s menu.',
+        "An expert uses only the ones chosen for it. Open an expert to choose.",
       ),
     ).toBeDefined();
     expect(quinn.queryByText(/can connect it/)).toBeNull();
@@ -388,6 +392,39 @@ describe("What a team's expert can use", () => {
     ).toBeDefined();
   });
 
+  it("sends a member to nobody while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped();
+    openTab({ permissions: READS }, DESIGN);
+
+    const sheet = await openSheet(/Needs Google$/, "What Quinn can use");
+    expect(
+      await sheet.findByText(
+        "Design has none. Invoice chaser and Month-end pack wait for it.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/can connect it/)).toBeNull();
+    expect(sheet.queryByRole("button", { name: /Connect/ })).toBeNull();
+  });
+
+  it("names nobody who could turn one on while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped("none");
+    serveTeam({ team: DESIGN });
+    serveTeamExperts({
+      permissions: READS,
+      experts: [{ ...QUINN, workflows: [workflow("Refunds", ["stripe"])] }],
+      connections: [STRIPE],
+      uses: { [QUINN.id]: [] },
+    });
+    const queryClient = renderExpertsTab();
+    const quinn = await row();
+    // Nobody is named before the plan and the members are there, either.
+    await settled(queryClient);
+
+    expect(quinn.getByRole("button", { name: "Needs Stripe" })).toBeDefined();
+  });
+
   it("says no more than what is needed when it is several", async () => {
     signInAs(GRACE);
     openTab({ permissions: READS, uses: { [QUINN.id]: [] } }, DESIGN);
@@ -441,6 +478,138 @@ describe("What a team's expert can use", () => {
         "Acme has no plan yet, so nothing new can be turned on until it has one. Turning one off still works.",
       ),
     ).toBeDefined();
+  });
+
+  async function getFromTheGap() {
+    const connections = [STRIPE, SLACK];
+    const switched = openTab({ connections });
+    const mine = {
+      ...connection("mine-1", "google", {
+        type: "oauth2",
+        username: NADIA.email,
+      }),
+      is_managed: false,
+    };
+    const sent: unknown[] = [];
+    server.use(
+      getGetV1ListCredentialsMockHandler([mine]),
+      http.post(
+        "*/api/integrations/credentials/:id/give",
+        async ({ params, request }) => {
+          sent.push([params.id, await request.json()]);
+          connections.push(mine);
+          return HttpResponse.json({ given: true, credential: mine });
+        },
+      ),
+    );
+    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    await userEvent.click(
+      within(await sheet.findByRole("region", { name: "Google" })).getByRole(
+        "button",
+        { name: "Connect for Design" },
+      ),
+    );
+    const get = within(
+      await screen.findByRole("dialog", { name: "Get Google for Design" }),
+    );
+    return { get, sent, switched };
+  }
+
+  it("offers the person's own first, and gives it to the team for this expert", async () => {
+    const { get, sent, switched } = await getFromTheGap();
+    expect(get.getByText("Signs in as you")).toBeDefined();
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    const give = within(
+      await screen.findByRole("dialog", {
+        name: `Give ${NADIA.email} to Design?`,
+      }),
+    );
+    expect(
+      await give.findByText(
+        /and the experts you choose, starting with Quinn\.$/,
+      ),
+    ).toBeDefined();
+    expect(sent).toEqual([]);
+    await userEvent.click(
+      give.getByRole("button", { name: "Give it to Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Design has Google, signed in as ${NADIA.email}`,
+          description: "Quinn can use it.",
+        }),
+      ),
+    );
+    expect(sent).toEqual([
+      ["mine-1", { team_id: DESIGN.id, confirm_sign_in: true }],
+    ]);
+    expect(switched).toEqual([["mine-1", "on"]]);
+  });
+
+  it("doesn't show an earlier refusal the next time", async () => {
+    const { get } = await getFromTheGap();
+    server.use(
+      http.post("*/api/integrations/credentials/:id/give", () =>
+        HttpResponse.json({ detail: "Triggers" }, { status: 409 }),
+      ),
+    );
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Give it to Design" }),
+    );
+    const refused = "A trigger uses it. Remove the trigger first.";
+    expect(await screen.findByText(refused)).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Keep it mine" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Connect for Design" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Give it to Design" }),
+    ).toBeDefined();
+    expect(screen.queryByText(refused)).toBeNull();
+  });
+
+  it("gives the person's own once the plan has stopped, and signs in to nothing new", async () => {
+    servePlanStopped("none");
+    const { get, sent, switched } = await getFromTheGap();
+    await waitFor(() =>
+      expect(
+        get.getByRole("button", { name: "Sign in for Design" }),
+      ).toHaveProperty("disabled", true),
+    );
+    expect(
+      get.getByText(
+        "Acme has no plan yet, so nothing new can be connected until it has one.",
+      ),
+    ).toBeDefined();
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    // It isn't turned on for the expert then, so that isn't promised.
+    expect(
+      await screen.findByText(/, and the experts you choose\.$/),
+    ).toBeDefined();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Give it to Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Design has Google, signed in as ${NADIA.email}`,
+        }),
+      ),
+    );
+    expect(sent).toHaveLength(1);
+    // An expert can't be given anything new then.
+    expect(switched).toEqual([]);
   });
 
   async function connectWhatIsMissing() {
