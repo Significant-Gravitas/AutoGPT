@@ -2,8 +2,8 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import {
+  nameFirstInSentence,
   nameInSentence,
-  startSentence,
 } from "@/components/molecules/TeamRow/helpers";
 
 import {
@@ -50,13 +50,16 @@ export function PickTeamWorkflow({
       ? "No workflows found."
       : hasTeamsOwn
         ? `${expert.name} has all of ${team}'s own workflows already.`
-        : `${startSentence(team)} has no workflows of its own yet.`;
+        : `${nameFirstInSentence(teamName)} has no workflows of its own yet.`;
 
   return (
     <PickWorkflow
       search={search}
       sources={[
-        { id: "library", label: `${startSentence(label)}'s workflows` },
+        {
+          id: "library",
+          label: `${label === teamName ? label : "The team"}'s workflows`,
+        },
         { id: "marketplace", label: "Marketplace" },
       ]}
       placeholder={isTeams ? `Search ${team}'s workflows` : SEARCH_MARKETPLACE}

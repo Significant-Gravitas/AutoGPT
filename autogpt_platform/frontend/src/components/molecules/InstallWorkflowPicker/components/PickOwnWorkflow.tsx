@@ -4,6 +4,7 @@ import type { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 
 import {
   INSTALL_WORKFLOW_SOURCES,
+  isOn,
   listingOption,
   SEARCH_MARKETPLACE,
   workflowSubtitle,
@@ -31,10 +32,7 @@ export function PickOwnWorkflow({
 }: Props) {
   const search = useWorkflowSearch({
     isWaiting: isLoadingExpert,
-    isOffered: (agent) =>
-      !expert?.workflows.some(
-        (workflow) => workflow.library_agent_id === agent.id,
-      ),
+    isOffered: (agent) => !isOn(expert?.workflows ?? [], agent.graph_id),
   });
   const isLibrary = search.source === "library";
 

@@ -505,6 +505,8 @@ describe("Adding a workflow to a team's expert", () => {
       "from Customer research's own",
       "From the team's workflows",
     ],
+    // As its people typed it.
+    ["acme", "acme's workflows", "from acme's own", "From acme's workflows"],
     [
       "Customer onboarding and renewals",
       "The team's workflows",

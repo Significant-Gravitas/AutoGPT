@@ -45,6 +45,11 @@ export function useInstallWorkflowPicker({
 
   async function installOnExpert(expert: Expert) {
     if (!storeListingVersionId) return;
+    // All that the page it opens from knows is the version.
+    if (hasVersion(expert, storeListingVersionId)) {
+      sayAlreadyInstalled(expert);
+      return;
+    }
     setPendingKey(expert.id);
     try {
       await install(expert, {
@@ -57,6 +62,10 @@ export function useInstallWorkflowPicker({
 
   async function installLibraryAgent(agent: LibraryAgent) {
     if (!targetExpert) return;
+    if (isOn(targetExpert.workflows, agent.graph_id)) {
+      sayAlreadyInstalled(targetExpert);
+      return;
+    }
     setPendingKey(agent.id);
     try {
       await install(targetExpert, { library_agent_id: agent.id });
@@ -88,10 +97,6 @@ export function useInstallWorkflowPicker({
   }
 
   async function install(expert: Expert, data: WorkflowInstallData) {
-    if (isAlreadyInstalled(expert, data)) {
-      sayAlreadyInstalled(expert);
-      return;
-    }
     const isStillOpen = startAsking();
     try {
       await installWorkflow({ expertId: expert.id, data });
@@ -136,10 +141,8 @@ export function useInstallWorkflowPicker({
   };
 }
 
-function isAlreadyInstalled(expert: Expert, data: WorkflowInstallData) {
-  return expert.workflows.some((workflow) =>
-    "library_agent_id" in data
-      ? workflow.library_agent_id === data.library_agent_id
-      : workflow.store_listing_version_id === data.store_listing_version_id,
+function hasVersion(expert: Expert, storeListingVersionId: string) {
+  return expert.workflows.some(
+    (workflow) => workflow.store_listing_version_id === storeListingVersionId,
   );
 }
