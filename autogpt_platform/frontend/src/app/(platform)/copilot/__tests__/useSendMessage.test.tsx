@@ -433,7 +433,7 @@ describe("useSendMessage first send failing after the session exists", () => {
 
     await waitFor(() =>
       expect(
-        useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.text,
+        useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
       ).toBe("first"),
     );
     expect(created.sendMessage).not.toHaveBeenCalled();
@@ -478,9 +478,9 @@ describe("useSendMessage first send failing after the session exists", () => {
         },
       ]),
     );
-    expect(useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.text).toBe(
-      "compare",
-    );
+    expect(
+      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
+    ).toBe("compare");
   });
 
   it("never puts an expert's opening message in the composer", async () => {
@@ -495,7 +495,7 @@ describe("useSendMessage first send failing after the session exists", () => {
     });
 
     expect(
-      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.text,
+      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
     ).toBeUndefined();
     expect(toastMock).not.toHaveBeenCalled();
   });

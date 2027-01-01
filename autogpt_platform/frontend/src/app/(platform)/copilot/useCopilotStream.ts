@@ -18,13 +18,14 @@ import {
   markCopilotChatRuntimeHealthy,
   attachCopilotChatRuntimeCallbacks,
   detachCopilotChatRuntimeCallbacks,
+  dropUnsentRow,
   setCopilotChatRuntimeModel,
   setCopilotChatRuntimeTenantScope,
   takeCopilotChatRuntime,
 } from "./copilotChatRegistry";
 import type { CopilotTenantScope } from "./helpers";
 import { handleStreamError } from "./copilotStreamErrorHandlers";
-import { giveBackRefused } from "./helpers/backInComposer";
+import { giveBackLastSend } from "./helpers/giveBackLastSend";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
@@ -284,36 +285,11 @@ export function useCopilotStream({
           clearKickoffPending(userId, kickoffExpertId, kickoffAttemptToken);
         }).catch(() => undefined);
       }
-      // Backend raises 429 and 402 BEFORE persisting the user message, so the
-      // optimistic user bubble added by useChat is a lie. Restore the text
-      // to the composer and drop the unsent bubble so the user can
-      // edit/resend.
+      // A refused message went back to its box as the refusal came, in the
+      // chat's registry. This is for a provider's limit, met on the stream.
       const restoreUnsentSend = () => {
-        const coord = useCopilotStreamStore.getState().getCoord(sessionId);
-        const unsentText = coord.lastSubmittedMessageText;
-        const unsentAttachments = coord.lastSubmittedAttachments;
-        if (!unsentText && unsentAttachments.length === 0) return null;
-        useCopilotStreamStore.getState().updateCoord(sessionId, {
-          lastSubmittedMessageText: null,
-          lastSubmittedAttachments: [],
-          lastSubmittedKickoffExpertId: null,
-          lastSubmittedKickoffAttemptToken: null,
-        });
-        setMessages((prev) => {
-          const last = prev[prev.length - 1];
-          const next = last?.role === "user" ? prev.slice(0, -1) : prev;
-          useCopilotStreamStore.getState().setMessageSnapshot(sessionId, next);
-          return next;
-        });
-        // The expert-kickoff control prompt must never surface in the user's
-        // composer. The once-per-expert pending latch expires so a later
-        // visit can retry the kickoff.
-        if (kickoffExpertId) return null;
-        const message = {
-          text: unsentText ?? "",
-          attachments: unsentAttachments,
-        };
-        return giveBackRefused(sessionId, message, error);
+        if (chatRuntime && giveBackLastSend(sessionId, error))
+          dropUnsentRow(chatRuntime.chat);
       };
       const failureForThisTurn = providerFailureRef.current;
       providerFailureRef.current = null;
@@ -365,7 +341,7 @@ export function useCopilotStream({
           ? undefined
           : () => {
               keepSendMemory = true;
-              return restoreUnsentSend();
+              restoreUnsentSend();
             },
         isUserStoppingRef,
       });

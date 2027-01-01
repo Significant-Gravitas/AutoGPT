@@ -341,6 +341,8 @@ export const ChatInput = memo(function ChatInput({
   useRefusedMessage({
     sessionId,
     inputId,
+    // A dropped file on its way in is counted first.
+    freeSlots: droppedFiles?.length ? 0 : MAX_ATTACHMENTS - attachments.length,
     putBack({ text, attachments: files }) {
       if (text) giveBack(text);
       if (files.length > 0) addAttachments(files);

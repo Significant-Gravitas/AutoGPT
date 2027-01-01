@@ -85,7 +85,7 @@ vi.mock("@/hooks/usePlatformPayment", () => ({
 beforeEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ initialPrompt: null });
+  useCopilotUIStore.setState({ initialPrompt: null, refusedMessages: {} });
   window.localStorage.clear();
   flagState.billing = false;
   tokenAnswer.current = { token: "test-token" };
@@ -94,7 +94,7 @@ beforeEach(() => {
 afterEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ initialPrompt: null });
+  useCopilotUIStore.setState({ initialPrompt: null, refusedMessages: {} });
   window.localStorage.clear();
   flagState.billing = false;
 });
@@ -263,7 +263,11 @@ describe.each(STREAM_PATHS)("on the %s path", WHOLE_CHAT, (path) => {
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-      expect(useCopilotUIStore.getState().initialPrompt).toBeNull();
+      expect(useCopilotUIStore.getState().refusedMessages).toEqual({});
+      expect(screen.getByLabelText("Chat message input")).toHaveProperty(
+        "value",
+        "",
+      );
       const userRows =
         path === "stream runtime"
           ? getTurnRuntime(TEST_SESSION_ID)

@@ -11,6 +11,7 @@ import {
 import { SESSION_COMPOSER_ID } from "../components/SendAtReset/helpers";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
+import { getTurnRuntime } from "../stream/turnRuntime";
 import {
   renderHost,
   resetChatRuntimes,
@@ -65,7 +66,6 @@ const WHOLE_CHAT_MS = 30_000;
 
 const uploads = vi.fn();
 const sends = vi.fn();
-const refused = vi.fn();
 let refusal: [number, unknown] | null = null;
 let holdsRefusal = false;
 let letGo = () => {};
@@ -73,7 +73,7 @@ let letGo = () => {};
 beforeEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.getState().clearRecoveredDraft();
+  useCopilotUIStore.setState({ refusedMessages: {} });
   server.use(
     http.post(`${TEST_BACKEND_BASE_URL}/api/workspace/files/upload`, () => {
       uploads();
@@ -91,7 +91,6 @@ beforeEach(() => {
         sends(await request.clone().json());
         if (holdsRefusal)
           await new Promise<void>((resolve) => (letGo = resolve));
-        if (refusal) refused();
         if (refusal)
           return HttpResponse.json(refusal[1] as object, {
             status: refusal[0],
@@ -194,17 +193,23 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     WHOLE_CHAT_MS,
   );
 
-  it(
-    "comes back when the chat was closed as the refusal came",
-    async () => {
-      refusal = REFUSALS[0];
+  it.each(REFUSALS)(
+    "%s: comes back when the chat was closed as the refusal came, and five others opened",
+    async (...answer) => {
+      refusal = answer;
       holdsRefusal = true;
       const { unmount } = renderHost();
       await attachAndSend("Use these prices");
       await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
       unmount();
       letGo();
-      await waitFor(() => expect(refused).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(
+          useCopilotUIStore.getState().refusedMessages[TEST_SESSION_ID]?.[0]
+            .text,
+        ).toBe("Use these prices"),
+      );
+      for (const other of ["a", "b", "c", "d", "e"]) getTurnRuntime(other);
 
       renderHost();
       await waitFor(() => expect(box().value).toBe("Use these prices"));

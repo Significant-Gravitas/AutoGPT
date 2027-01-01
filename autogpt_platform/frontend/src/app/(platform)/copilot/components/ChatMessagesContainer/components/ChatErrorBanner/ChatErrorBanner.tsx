@@ -32,8 +32,10 @@ export function ChatErrorBanner({ error, onResend }: Props) {
     ? "Ask whoever runs this server to set one up."
     : guidance.note;
   const givenBack = useCopilotUIStore((state) => state.givenBack);
-  const note =
-    givenBack?.error === error ? thenSay(reason, givenBack.sentence) : reason;
+  const note = thenSay(
+    reason,
+    givenBack?.error === error ? givenBack.sentence : undefined,
+  );
   return (
     <div
       data-testid="chat-error-banner"

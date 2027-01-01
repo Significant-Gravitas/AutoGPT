@@ -124,9 +124,9 @@ export function createCopilotTransport({
 // so a refusal would read as an unexplained failure. Keep the status of the
 // ones the chat answers: no plan (402), so the error banner can offer plans
 // instead of "reload", a send refused while another reply runs (409), whose
-// detail says when to send it again, and a refusal of work in the
-// organization (403), lost or archived, which the banner says in the
-// person's words.
+// detail says when to send it again, a usage limit (429), and a refusal of
+// work in the organization (403), lost or archived, which the banner says in
+// the person's words.
 function keepRefusalStatus(inner: typeof fetch): typeof fetch {
   return async (input, init) => {
     const response = await inner(input, init);
@@ -144,8 +144,13 @@ function keepRefusalStatus(inner: typeof fetch): typeof fetch {
         throw new ApiError(organizationRefusal, response.status, refusal);
       }
     }
-    const isRefusedSend = response.status === 409 && init?.method === "POST";
-    if (response.status !== 402 && !isRefusedSend) return response;
+    const isSend = init?.method === "POST";
+    if (response.status === 429 && isSend) {
+      const text = await response.text();
+      throw new ApiError(text, response.status, text);
+    }
+    const isBusyChat = response.status === 409 && isSend;
+    if (response.status !== 402 && !isBusyChat) return response;
     const body = await response.json().catch(() => null);
     const detail = (body as { detail?: unknown } | null)?.detail;
     const fallback =

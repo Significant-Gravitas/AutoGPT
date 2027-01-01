@@ -251,13 +251,14 @@ interface CopilotUIState {
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
 
-  /** Messages that didn't go out, by chat, until that chat's box takes them
-   *  back (`useRefusedMessage`). */
-  refusedMessages: Record<string, RefusedMessage>;
+  /** Messages that didn't go out, by chat, oldest first, until that chat's box
+   *  takes them back (`useRefusedMessage`). */
+  refusedMessages: Record<string, RefusedMessage[]>;
   giveBackRefused: (sessionId: string, message: RefusedMessage) => void;
-  takeRefused: (sessionId: string) => void;
+  /** Takes the `count` oldest. */
+  takeRefused: (sessionId: string, count: number) => void;
 
-  /** Says where the message behind a chat's error went, for its banner. */
+  /** Says where the message behind a chat's error went. */
   givenBack: { error: Error; sentence: string } | null;
   noteGivenBack: (givenBack: { error: Error; sentence: string }) => void;
 
@@ -435,20 +436,21 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
 
   refusedMessages: {},
   giveBackRefused: (sessionId, message) =>
+    set(({ refusedMessages }) => ({
+      refusedMessages: {
+        ...refusedMessages,
+        [sessionId]: [...(refusedMessages[sessionId] ?? []), message],
+      },
+    })),
+  takeRefused: (sessionId, count) =>
     set(({ refusedMessages }) => {
-      const earlier = refusedMessages[sessionId];
-      const both = earlier && {
-        text: [earlier.text, message.text].filter(Boolean).join("\n\n"),
-        attachments: [...earlier.attachments, ...message.attachments],
-      };
+      const { [sessionId]: waiting = [], ...others } = refusedMessages;
+      const rest = waiting.slice(count);
       return {
-        refusedMessages: { ...refusedMessages, [sessionId]: both ?? message },
+        refusedMessages: rest.length
+          ? { ...others, [sessionId]: rest }
+          : others,
       };
-    }),
-  takeRefused: (sessionId) =>
-    set(({ refusedMessages }) => {
-      const { [sessionId]: _, ...others } = refusedMessages;
-      return { refusedMessages: others };
     }),
 
   givenBack: null,

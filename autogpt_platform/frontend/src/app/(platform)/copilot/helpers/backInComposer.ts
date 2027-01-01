@@ -1,14 +1,21 @@
 import { readMentionEditor } from "../components/CredentialMention/editorHelpers";
 import { useCopilotUIStore, type RefusedMessage } from "../store";
 
-// The message box on screen for each chat, by its element's id.
-const boxes = new Map<string, string>();
+interface Box {
+  /** Its element's id. */
+  inputId: string;
+  /** How many more files it can hold. */
+  freeSlots: number;
+}
 
-/** Until the returned call, `inputId` is the box of chat `sessionId`. */
-export function showBox(sessionId: string, inputId: string) {
-  boxes.set(sessionId, inputId);
+// The message box on screen for each chat.
+const boxes = new Map<string, Box>();
+
+/** Until the returned call, `box` is the one of chat `sessionId`. */
+export function showBox(sessionId: string, box: Box) {
+  boxes.set(sessionId, box);
   return () => {
-    if (boxes.get(sessionId) === inputId) boxes.delete(sessionId);
+    if (boxes.get(sessionId) === box) boxes.delete(sessionId);
   };
 }
 
@@ -31,30 +38,38 @@ export function backInComposer(isAboveWords: boolean) {
 /** Hands a message back to its chat's box, and returns whether that holds
  *  words already, which it then goes above. */
 export function giveBackToChat(sessionId: string, message: RefusedMessage) {
-  const isAboveWords = holdsWords(boxes.get(sessionId));
+  const isAboveWords = holdsWords(boxes.get(sessionId)?.inputId);
   useCopilotUIStore.getState().giveBackRefused(sessionId, message);
   return isAboveWords;
 }
 
-/** The same for one the server refused with `error`. Returns the sentence that
- *  says where it is, which the chat's error banner shows too. */
+/** The same for one the server refused with `error`, whose reason is then
+ *  followed by where the message is. One that has to wait for room for its files
+ *  isn't there yet. */
 export function giveBackRefused(
   sessionId: string,
   message: RefusedMessage,
   error: Error,
 ) {
+  const freeSlots = boxes.get(sessionId)?.freeSlots ?? Infinity;
   const isAboveWords = giveBackToChat(sessionId, message);
+  if (message.attachments.length > freeSlots) return;
   const sentence = message.text
     ? `It's back in the composer${aboveWords(isAboveWords)}.`
     : "Its files are back in the composer.";
   useCopilotUIStore.getState().noteGivenBack({ error, sentence });
-  return sentence;
+}
+
+/** The sentence that says where the message refused with `error` is. */
+export function whereItIs(error: Error) {
+  const { givenBack } = useCopilotUIStore.getState();
+  return givenBack?.error === error ? givenBack.sentence : undefined;
 }
 
 /** `reason` and then `sentence`, whether or not the reason ends with a stop. */
-export function thenSay(reason: string | undefined, sentence: string) {
-  const said = reason?.trim();
-  if (!said) return sentence;
+export function thenSay(reason = "", sentence = "") {
+  const said = reason.trim();
+  if (!said || !sentence) return said || sentence;
   return `${/[.!?…]$/.test(said) ? said : `${said}.`} ${sentence}`;
 }
 
