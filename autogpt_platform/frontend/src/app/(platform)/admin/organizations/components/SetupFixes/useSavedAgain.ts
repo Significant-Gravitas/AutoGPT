@@ -16,6 +16,7 @@ export function useSavedAgain(
   const asked = choice?.account;
   const isAnother = !!asked && asked.id !== query.data?.user.id;
   const account = isAnother ? undefined : query.data;
+  // Organizations turn on for them wherever the setup goes.
   const timing = account ? getTiming(account, true) : null;
 
   return {

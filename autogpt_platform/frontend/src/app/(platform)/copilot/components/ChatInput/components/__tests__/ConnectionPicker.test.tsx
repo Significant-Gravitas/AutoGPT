@@ -67,6 +67,18 @@ const chatgpt = (over: Partial<AIConnectionOffer> = {}) =>
     ...over,
   });
 
+const grok = (over: Partial<AIConnectionOffer> = {}) =>
+  chatgpt({
+    offer_id: "xai:cred-x",
+    auth_provider: "xai",
+    provider_family: "xai",
+    display_name: "Grok",
+    auth_method: "api_key",
+    credential_id: "cred-x",
+    backed_by_label: "Your xAI API key",
+    ...over,
+  });
+
 const locked = (over: Partial<AIConnectionOffer> = {}) =>
   offer({
     offer_id: "codex:locked",
@@ -124,6 +136,7 @@ beforeEach(() => {
   useCopilotUIStore.setState({
     copilotLlmAuth: null,
     copilotLlmModel: "standard",
+    newChatExecutionTarget: { kind: "cloud" },
   });
 });
 
@@ -782,6 +795,35 @@ describe("ConnectionPicker", () => {
       await screen.findByRole("button", {
         name: /Runs on ChatGPT . your plan/,
       }),
+    ).toBeDefined();
+  });
+
+  it("says it is the user's own key that pays on an API key", async () => {
+    mockOffers([offer({ is_default: false }), grok({ is_default: true })]);
+
+    render(<ConnectionPicker />);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Runs on Grok · your key — change",
+      }),
+    ).toBeDefined();
+  });
+
+  it("locks Grok for a new chat that runs on the user's computer", async () => {
+    useCopilotUIStore.setState({
+      newChatExecutionTarget: { kind: "local" } as never,
+    });
+    mockOffers([offer({ is_default: false }), grok({ is_default: true })]);
+
+    render(<ConnectionPicker />);
+
+    const trigger = await openPicker();
+    expect(trigger.getAttribute("aria-label")).not.toMatch(/Grok/);
+    await userEvent.click(trigger);
+
+    expect(
+      await screen.findByText(/Grok can't run on your computer/),
     ).toBeDefined();
   });
 
