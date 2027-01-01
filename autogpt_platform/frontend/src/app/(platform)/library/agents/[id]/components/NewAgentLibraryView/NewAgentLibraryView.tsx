@@ -3,7 +3,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
-import { OrgPlanBanner } from "@/app/(platform)/components/OrgPlanBanner/OrgPlanBanner";
+import { PlanLineShownContext } from "@/app/(platform)/components/PlanLine/PlanLineShownContext";
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
@@ -34,6 +34,7 @@ import {
   AGENT_LIBRARY_SECTION_PADDING_X,
   isNewAgentTaskDisabled,
 } from "./helpers";
+import { useLineByButton } from "./hooks/useLineByButton";
 import { useMarketplaceUpdate } from "./hooks/useMarketplaceUpdate";
 import { RunPlaceProvider } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { useNewAgentLibraryView } from "./useNewAgentLibraryView";
@@ -97,6 +98,7 @@ function LibraryView({ view }: Props) {
 
   const [changelogOpen, setChangelogOpen] = useState(false);
   const { offReason } = useOrgWork(agent?.organization_id ?? null);
+  const { isLineByButton, setIsLineInView } = useLineByButton(!!activeItemId);
 
   // A triggered preset whose webhook was detached is filed under Templates, so
   // its stored inputs can still carry the trigger node's mask. Memoised because
@@ -127,23 +129,17 @@ function LibraryView({ view }: Props) {
 
   function renderBanners() {
     return (
-      <>
-        <OrgPlanBanner
-          className="mb-4"
-          organizationId={agent?.organization_id ?? null}
-        />
-        <MarketplaceBanners
-          hasUpdate={!!hasMarketplaceUpdate}
-          latestVersion={latestMarketplaceVersion}
-          hasUnpublishedChanges={!!hasAgentMarketplaceUpdate}
-          currentVersion={agent?.graph_version}
-          isUpdating={isUpdating}
-          onUpdate={handleUpdateToLatest}
-          onPublish={handlePublishUpdate}
-          publishOffReason={offReason}
-          onViewChanges={() => setChangelogOpen(true)}
-        />
-      </>
+      <MarketplaceBanners
+        hasUpdate={!!hasMarketplaceUpdate}
+        latestVersion={latestMarketplaceVersion}
+        hasUnpublishedChanges={!!hasAgentMarketplaceUpdate}
+        currentVersion={agent?.graph_version}
+        isUpdating={isUpdating}
+        onUpdate={handleUpdateToLatest}
+        onPublish={handlePublishUpdate}
+        publishOffReason={offReason}
+        onViewChanges={() => setChangelogOpen(true)}
+      />
     );
   }
 
@@ -327,13 +323,12 @@ function LibraryView({ view }: Props) {
               initialTriggerConfigValues={activeTemplateInputs.triggerConfig}
               initialInputCredentials={activeTemplate?.credentials}
             />
-            {/* What is selected has the line itself. */}
-            {activeItemId ? null : (
+            {isLineByButton ? (
               <PlanLine
                 organizationID={agent.organization_id ?? null}
                 className="mt-3"
               />
-            )}
+            ) : null}
           </div>
 
           <SidebarRunsList
@@ -347,73 +342,75 @@ function LibraryView({ view }: Props) {
           />
         </SectionWrap>
 
-        {activeItemId ? (
-          activeTab === "scheduled" ? (
-            <SelectedScheduleView
-              agent={agent}
-              scheduleId={activeItemId}
-              onScheduleDeleted={handleItemDeleted}
-              onSelectRun={(id) => handleSelectRun(id, "runs")}
-              banner={renderBanners()}
-            />
-          ) : activeTab === "templates" ? (
-            <SelectedTemplateView
-              agent={agent}
-              templateId={activeItemId}
-              onClearSelectedRun={handleClearSelectedRun}
-              onRunCreated={(execution) =>
-                handleSelectRun(execution.id, "runs")
-              }
-              onSwitchToRunsTab={() => setActiveTab("runs")}
-              banner={renderBanners()}
-            />
-          ) : activeTab === "triggers" ? (
-            renderSelectedTrigger(activeItemId)
-          ) : (
-            <SelectedRunView
-              agent={agent}
-              runId={activeItemId}
-              onSelectRun={handleSelectRun}
-              onScheduleCreated={onScheduleCreated}
-              onClearSelectedRun={handleClearSelectedRun}
-              banner={renderBanners()}
-            />
-          )
-        ) : sidebarHasError ? (
-          <SelectedViewLayout agent={agent} banner={renderBanners()}>
-            <ErrorCard
-              context="workflow tasks"
-              hint="Use Try Again in the sidebar to reload your tasks."
-            />
-          </SelectedViewLayout>
-        ) : sidebarLoading ? (
-          <LoadingSelectedContent agent={agent} />
-        ) : activeTab === "scheduled" ? (
-          <SelectedViewLayout agent={agent} banner={renderBanners()}>
-            {schedulesUnavailable ? (
-              <SchedulesUnavailableNotice />
+        <PlanLineShownContext value={setIsLineInView}>
+          {activeItemId ? (
+            activeTab === "scheduled" ? (
+              <SelectedScheduleView
+                agent={agent}
+                scheduleId={activeItemId}
+                onScheduleDeleted={handleItemDeleted}
+                onSelectRun={(id) => handleSelectRun(id, "runs")}
+                banner={renderBanners()}
+              />
+            ) : activeTab === "templates" ? (
+              <SelectedTemplateView
+                agent={agent}
+                templateId={activeItemId}
+                onClearSelectedRun={handleClearSelectedRun}
+                onRunCreated={(execution) =>
+                  handleSelectRun(execution.id, "runs")
+                }
+                onSwitchToRunsTab={() => setActiveTab("runs")}
+                banner={renderBanners()}
+              />
+            ) : activeTab === "triggers" ? (
+              renderSelectedTrigger(activeItemId)
             ) : (
-              <EmptySchedules />
-            )}
-          </SelectedViewLayout>
-        ) : activeTab === "templates" ? (
-          <SelectedViewLayout agent={agent} banner={renderBanners()}>
-            <EmptyTemplates />
-          </SelectedViewLayout>
-        ) : activeTab === "triggers" ? (
-          <SelectedViewLayout agent={agent} banner={renderBanners()}>
-            <EmptyTriggers />
-          </SelectedViewLayout>
-        ) : (
-          <SelectedViewLayout agent={agent} banner={renderBanners()}>
-            <EmptyTasks
-              agent={agent}
-              onRun={onRunInitiated}
-              onTriggerSetup={onTriggerSetup}
-              onScheduleCreated={onScheduleCreated}
-            />
-          </SelectedViewLayout>
-        )}
+              <SelectedRunView
+                agent={agent}
+                runId={activeItemId}
+                onSelectRun={handleSelectRun}
+                onScheduleCreated={onScheduleCreated}
+                onClearSelectedRun={handleClearSelectedRun}
+                banner={renderBanners()}
+              />
+            )
+          ) : sidebarHasError ? (
+            <SelectedViewLayout agent={agent} banner={renderBanners()}>
+              <ErrorCard
+                context="workflow tasks"
+                hint="Use Try Again in the sidebar to reload your tasks."
+              />
+            </SelectedViewLayout>
+          ) : sidebarLoading ? (
+            <LoadingSelectedContent agent={agent} />
+          ) : activeTab === "scheduled" ? (
+            <SelectedViewLayout agent={agent} banner={renderBanners()}>
+              {schedulesUnavailable ? (
+                <SchedulesUnavailableNotice />
+              ) : (
+                <EmptySchedules />
+              )}
+            </SelectedViewLayout>
+          ) : activeTab === "templates" ? (
+            <SelectedViewLayout agent={agent} banner={renderBanners()}>
+              <EmptyTemplates />
+            </SelectedViewLayout>
+          ) : activeTab === "triggers" ? (
+            <SelectedViewLayout agent={agent} banner={renderBanners()}>
+              <EmptyTriggers />
+            </SelectedViewLayout>
+          ) : (
+            <SelectedViewLayout agent={agent} banner={renderBanners()}>
+              <EmptyTasks
+                agent={agent}
+                onRun={onRunInitiated}
+                onTriggerSetup={onTriggerSetup}
+                onScheduleCreated={onScheduleCreated}
+              />
+            </SelectedViewLayout>
+          )}
+        </PlanLineShownContext>
       </div>
       {renderPublishAgentModal()}
       {renderVersionChangelog()}

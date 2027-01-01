@@ -1,5 +1,5 @@
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
-import { useEffect } from "react";
+import { useContext, useEffect } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -14,6 +14,7 @@ import {
   speaksForThePage,
   type PlanLinePlace,
 } from "./plan-line-words";
+import { PlanLineShownContext } from "./PlanLineShownContext";
 import { PlanLink } from "./PlanLink";
 import { useChatWork } from "./useChatWork";
 
@@ -67,11 +68,16 @@ function StoppedLine({
   const isLinkComing = !plan.can_renew && !people.isAnswered;
   // Without a plan, the sentence depends on what the person's chats run on.
   const isShown = !chats.isLoading && !isLinkComing;
+  const tellPage = useContext(PlanLineShownContext);
   useEffect(() => {
     if (!isShown) return;
     onShownChange?.(true);
-    return () => onShownChange?.(false);
-  }, [isShown, onShownChange]);
+    tellPage?.(true);
+    return () => {
+      onShownChange?.(false);
+      tellPage?.(false);
+    };
+  }, [isShown, onShownChange, tellPage]);
   if (!isShown) return null;
 
   const sentence = planLineSentence({

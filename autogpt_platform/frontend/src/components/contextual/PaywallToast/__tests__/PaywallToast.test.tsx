@@ -49,6 +49,7 @@ const ORG_NEEDS_A_PLAN =
 function workIn(org: typeof PERSONAL_ORG) {
   useOrgTeamStore.setState({
     activeOrgID: org.id,
+    personalOrgID: PERSONAL_ORG.id,
     orgs: [PERSONAL_ORG, TEAM_ORG],
     isLoaded: true,
   });
@@ -68,7 +69,12 @@ describe("the plan-required message", () => {
   });
 
   afterEach(() => {
-    useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      personalOrgID: null,
+      orgs: [],
+      isLoaded: false,
+    });
   });
 
   describe("in a personal organization", () => {
@@ -172,6 +178,14 @@ describe("the plan-required message", () => {
       workIn(PERSONAL_ORG);
       useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
       render(<PlanRequiredDescription organizationId={TEAM_ORG.id} />);
+      expect(screen.getByText("Choose one to continue.")).toBeDefined();
+    });
+
+    it("doesn't call somebody else's the person's own", () => {
+      const theirs = { ...PERSONAL_ORG, id: "org-sam", name: "Sam's Org" };
+      workIn(TEAM_ORG);
+      useOrgTeamStore.setState({ orgs: [PERSONAL_ORG, TEAM_ORG, theirs] });
+      render(<PlanRequiredDescription organizationId={theirs.id} />);
       expect(screen.getByText("Choose one to continue.")).toBeDefined();
     });
 
