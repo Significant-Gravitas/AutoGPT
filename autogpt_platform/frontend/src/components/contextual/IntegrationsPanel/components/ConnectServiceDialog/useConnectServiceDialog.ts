@@ -174,6 +174,12 @@ export function useConnectServiceDialog({
     ownListRead,
     offer,
     handleSignInInstead: (provider: string, owner: ConnectOwner) => {
+      if (open) {
+        setDirection(1);
+        setSelectedId(provider);
+        setOwner(owner);
+        return;
+      }
       signInAgain.current = { provider, owner };
       onOpenChange(true);
     },

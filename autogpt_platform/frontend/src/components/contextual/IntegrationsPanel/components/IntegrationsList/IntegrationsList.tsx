@@ -69,7 +69,7 @@ export function IntegrationsList({
     buildTargets,
   } = useIntegrationsList(query);
   const reduceMotion = useReducedMotion();
-  const giveAway = useGiveAway(company?.id ?? "");
+  const giveAway = useGiveAway(company?.id ?? null);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
   const [pendingForceIds, setPendingForceIds] = useState<string[]>([]);
 

@@ -50,12 +50,6 @@ type Own = Pick<CredentialsMetaResponse, "id" | "provider">;
 // `made_new` left out: the server didn't say, so it can't be told.
 type Connected = Own & Pick<ConnectedResponse, "made_new">;
 
-/** Whether it is on the person's own list. Null when that can't be read. */
-export async function isOnOwnList(credentialID: string, orgID: string) {
-  const own = await readOwn(orgID);
-  return own && own.some(({ id }) => id === credentialID);
-}
-
 async function readOwn(orgID: string): Promise<Own[] | null> {
   try {
     const response = await getV1ListCredentials(

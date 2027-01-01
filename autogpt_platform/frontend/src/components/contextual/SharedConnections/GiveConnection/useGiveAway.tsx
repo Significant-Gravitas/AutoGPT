@@ -12,7 +12,7 @@ import { accountName, ownLine, whyItStays } from "./helpers";
 import { useOwnConnections } from "./useOwnConnections";
 
 /** Giving a connection from the person's own list. */
-export function useGiveAway(orgID: string) {
+export function useGiveAway(orgID: string | null) {
   const own = useOwnConnections(orgID);
   const { user } = useAuth();
   const [connection, setConnection] = useState<CredentialsMetaResponse | null>(
@@ -44,9 +44,10 @@ export function useGiveAway(orgID: string) {
         const each = find(id);
         return each && whyItStays(each);
       },
+      /** Null where there is nothing to say of it. */
       lineOf: (id: string) => {
         const each = find(id);
-        return each ? ownLine(each, user?.email) : undefined;
+        return each ? ownLine(each, user?.email) : null;
       },
     },
   };

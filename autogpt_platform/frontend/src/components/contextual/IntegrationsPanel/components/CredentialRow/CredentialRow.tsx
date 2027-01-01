@@ -40,8 +40,9 @@ interface Props {
   onGive?: () => void;
   /** Why it can't be given; null when it can. */
   whyItStays?: string | null;
-  /** The grey line, in place of the kind and the masked value. */
-  line?: string;
+  /** The grey line, in place of the kind and the masked value; null for
+   *  neither. */
+  line?: string | null;
   isDeleting?: boolean;
 }
 
@@ -89,24 +90,26 @@ export function CredentialRow({
             <span className="text-body leading-5.5 font-medium text-foreground-base">
               {credential.title}
             </span>
-            {line ? null : (
+            {line === undefined || credential.isSignIn ? (
               <span className="inline-flex items-center justify-center rounded-lg bg-surface-hover px-2 py-0.5 text-caption leading-5 font-medium text-foreground-body">
                 {credential.isSignIn
                   ? "For chats"
                   : typeBadgeLabel(credential.type)}
               </span>
-            )}
+            ) : null}
           </div>
-          {line ? (
-            <Text as="span" variant="small" tone="secondary">
-              {line}
-            </Text>
-          ) : (
+          {line === undefined ? (
             <div className="flex items-center gap-3 leading-5">
               <span className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase">
                 {credential.blocksNote ?? formatMaskedValue(credential)}
               </span>
             </div>
+          ) : (
+            [line, credential.blocksNote].filter(Boolean).map((each) => (
+              <Text key={each} as="span" variant="small" tone="secondary">
+                {each}
+              </Text>
+            ))
           )}
           {onGive && whyItStays ? (
             <span className="flex items-center gap-1.5">

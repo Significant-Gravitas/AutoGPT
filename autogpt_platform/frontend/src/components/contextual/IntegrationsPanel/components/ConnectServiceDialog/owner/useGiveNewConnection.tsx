@@ -5,11 +5,12 @@ import { Button } from "@/components/atoms/Button/Button";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { whoCanUseIt } from "@/components/contextual/SharedConnections/helpers";
 import { useGiveConnection } from "@/components/contextual/SharedConnections/useGiveConnection";
+import { whoseIsIt } from "@/components/contextual/SharedConnections/whose-is-it";
 import { startSentence } from "@/components/molecules/TeamRow/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { ownerInSentence, type ConnectOwner } from "./ConnectOwner";
-import { isOnOwnList, useMadeHere } from "./useMadeHere";
+import { useMadeHere } from "./useMadeHere";
 import { useOfferToGive, type Giving } from "./useOfferToGive";
 
 interface Args {
@@ -83,13 +84,17 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
       });
     } catch {
       // The answer can get lost after it was given.
-      const isStillTheirs = await isOnOwnList(credential.id, orgID);
-      if (isStillTheirs === false) {
+      const whose = await whoseIsIt({
+        credentialID: credential.id,
+        orgID,
+        teamID: owner.kind === "team" ? owner.id : null,
+      });
+      if (whose === "theirs") {
         await refresh();
         onGiven(credential, owner);
         return;
       }
-      if (isStillTheirs === null) {
+      if (whose === null) {
         toast({
           title: `We don't know whether ${ownerInSentence(owner, "the")} got ${accountOf(credential)}`,
           description: "Load this page again to see whose it is.",

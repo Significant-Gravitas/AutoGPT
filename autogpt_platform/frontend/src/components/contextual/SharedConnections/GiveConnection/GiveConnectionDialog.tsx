@@ -19,8 +19,8 @@ import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/Integrat
 
 import { BlockedTeam } from "./BlockedTeam";
 import { fatesOfGiving } from "./fates";
-import { accountName, actsAs, isSignIn } from "./helpers";
-import { withoutWhat } from "../google-parts";
+import { accountName, kindInSentence } from "./helpers";
+import { isSignIn } from "../connection-kind";
 import { useGiveConnectionDialog } from "./useGiveConnectionDialog";
 
 interface Props {
@@ -46,7 +46,6 @@ export function GiveConnectionDialog(props: Props) {
   const account = accountName(connection);
   const service = serviceName(connection);
   const isTeam = owner?.kind === "team";
-  const isLogin = connection.type === "user_password";
   const inButton = owner
     ? isTeam
       ? teamInSentence(owner.name)
@@ -92,15 +91,9 @@ export function GiveConnectionDialog(props: Props) {
                 {account}
               </Text>
               <Text as="span" variant="small" tone="secondary">
-                {service} ·{" "}
-                {!isSignIn(connection)
-                  ? isLogin
-                    ? "a username and password"
-                    : "a key"
-                  : actsAs(connection, dialog.email) === "you"
-                    ? "signs in as you"
-                    : "a sign-in"}
-                {withoutWhat(connection)}
+                {[service, kindInSentence(connection, dialog.email)]
+                  .filter(Boolean)
+                  .join(" · ")}
               </Text>
             </span>
           </div>
@@ -148,12 +141,14 @@ export function GiveConnectionDialog(props: Props) {
                   connection,
                   owner,
                   name,
-                  who: dialog.who,
+                  others: dialog.people,
+                  expertName: dialog.expertName,
                   email: dialog.email,
                 })}
               />
               {isSignIn(connection) &&
               dialog.canSignInInstead &&
+              !isGiving &&
               !dialog.failure ? (
                 <Text variant="small" tone="muted">
                   Rather not hand over your own?{" "}

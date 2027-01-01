@@ -61,6 +61,8 @@ export function useExpertConnections({
   const [step, setStep] = useState<"get" | "give" | "connect" | null>(null);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
   const [own, setOwn] = useState<CredentialsMetaResponse | null>(null);
+  // A new key for each opening, so that a refusal isn't there the next time.
+  const [openings, setOpenings] = useState(0);
   const givable = useOwnConnections(orgID).filter(
     (connection) => !whyItStays(connection),
   );
@@ -193,8 +195,10 @@ export function useExpertConnections({
     },
     mine: ofProvider(wantedProvider),
     own,
+    openings,
     giveOwn: (connection: CredentialsMetaResponse) => {
       setOwn(connection);
+      setOpenings((count) => count + 1);
       setStep("give");
     },
     handleConnected,

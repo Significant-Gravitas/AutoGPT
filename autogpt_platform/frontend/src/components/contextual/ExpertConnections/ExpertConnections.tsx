@@ -273,7 +273,7 @@ export function ExpertConnections({
       ) : null}
       {choice.own ? (
         <GiveConnectionDialog
-          key={choice.own.id}
+          key={choice.openings}
           orgID={orgID}
           connection={choice.own}
           preset={asOwner}

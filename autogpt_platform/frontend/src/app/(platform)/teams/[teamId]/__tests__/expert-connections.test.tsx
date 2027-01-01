@@ -493,7 +493,9 @@ describe("What a team's expert can use", () => {
       }),
     );
     expect(
-      give.getByText("All 9 members of Design will act as you at Google"),
+      await give.findByText(
+        /and the experts you choose, starting with Quinn\.$/,
+      ),
     ).toBeDefined();
     expect(sent).toEqual([]);
     await userEvent.click(
@@ -513,6 +515,34 @@ describe("What a team's expert can use", () => {
     expect(switched).toEqual([["mine-1", "on"]]);
   });
 
+  it("doesn't show an earlier refusal the next time", async () => {
+    const { get } = await getFromTheGap();
+    server.use(
+      http.post("*/api/integrations/credentials/:id/give", () =>
+        HttpResponse.json({ detail: "Triggers" }, { status: 409 }),
+      ),
+    );
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Give it to Design" }),
+    );
+    const refused = "A trigger uses it. Remove the trigger first.";
+    expect(await screen.findByText(refused)).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Keep it mine" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Connect for Design" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Give it to Design" }),
+    ).toBeDefined();
+    expect(screen.queryByText(refused)).toBeNull();
+  });
+
   it("gives the person's own once the plan has stopped, and signs in to nothing new", async () => {
     servePlanStopped("none");
     const { get, sent, switched } = await getFromTheGap();
@@ -529,6 +559,10 @@ describe("What a team's expert can use", () => {
     await userEvent.click(
       get.getByRole("button", { name: `Give ${NADIA.email}` }),
     );
+    // It isn't turned on for the expert then, so that isn't promised.
+    expect(
+      await screen.findByText(/, and the experts you choose\.$/),
+    ).toBeDefined();
     await userEvent.click(
       await screen.findByRole("button", { name: "Give it to Design" }),
     );

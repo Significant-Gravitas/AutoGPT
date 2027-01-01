@@ -7,6 +7,7 @@ import {
   type ServiceRef,
 } from "@/components/contextual/IntegrationsPanel/helpers";
 
+import { kindOf } from "./connection-kind";
 import { withoutWhat } from "./google-parts";
 
 type Account = Pick<
@@ -21,6 +22,7 @@ type Account = Pick<
   | "host"
   | "is_managed"
   | "scopes"
+  | "mcp_auth_scheme"
 >;
 
 /** Which account or key a connection is: "Signs in as design@acme.com",
@@ -35,11 +37,12 @@ export function accountLine(
     ? formatCredentialName(connection.title, connection.provider)
     : null;
   const account = connection.username || title;
-  switch (connection.type) {
-    case "oauth2":
-    case "device_code":
+  switch (kindOf(connection)) {
+    case "untold":
+      return account ?? serviceName(connection);
+    case "sign-in":
       return `${account ? `Signs in as ${account}` : "A sign-in"}${withoutWhat(connection, workflows)}`;
-    case "user_password":
+    case "login":
       return [title ?? connection.username, "a username and password"]
         .filter(Boolean)
         .join(" · ");

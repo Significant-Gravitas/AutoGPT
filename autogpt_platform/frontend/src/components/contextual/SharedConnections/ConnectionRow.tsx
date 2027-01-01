@@ -15,7 +15,8 @@ interface Props {
   >;
   /** In place of the service's name. */
   title?: string;
-  detail: string;
+  /** Which account it is. Null where there is nothing to say. */
+  detail: string | null;
   /** A second grey line, such as which routines use it. */
   note?: string | null;
   /** Beside the name, such as "Quinn needs it". */
@@ -56,24 +57,17 @@ export function ConnectionRow({
           </Text>
           {mark}
         </span>
-        <Text
-          as="span"
-          variant="small"
-          tone="secondary"
-          className="break-words"
-        >
-          {detail}
-        </Text>
-        {note ? (
+        {[detail, note].filter(Boolean).map((line) => (
           <Text
+            key={line}
             as="span"
             variant="small"
             tone="secondary"
             className="break-words"
           >
-            {note}
+            {line}
           </Text>
-        ) : null}
+        ))}
       </span>
       {children}
     </li>

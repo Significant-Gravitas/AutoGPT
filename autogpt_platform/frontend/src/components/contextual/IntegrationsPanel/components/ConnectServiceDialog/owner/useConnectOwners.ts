@@ -6,7 +6,8 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 /** Whom the person may connect for, besides themselves: the teams they are in
  *  and may connect for, and the organization for its owner and admins. */
 export function useConnectOwners(orgID: string) {
-  const { isOrgAdmin, canChange } = useTeamRights(orgID);
+  const rights = useTeamRights(orgID);
+  const { isOrgAdmin, canChange } = rights;
   const org = useOrgTeamStore((state) =>
     state.orgs.find((org) => org.id === orgID),
   );
@@ -20,7 +21,8 @@ export function useConnectOwners(orgID: string) {
   );
 
   return {
-    isLoading,
+    // Whom they may connect for isn't known before both are.
+    isLoading: isLoading || rights.isLoading,
     teams: own.filter(canChange),
     /** The ones somebody else connects for. */
     others: own.filter((team) => !canChange(team)),

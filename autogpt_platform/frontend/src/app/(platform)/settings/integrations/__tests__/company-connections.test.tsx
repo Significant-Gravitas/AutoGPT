@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -47,13 +48,16 @@ const LEGAL: TeamResponse = { ...SECRET, name: "Legal", is_member: true };
 interface Served {
   teams?: TeamResponse[];
   areExpertsClosed?: boolean;
+  people?: unknown[];
 }
 
 function openPage({
   teams = [GENERAL, DESIGN, LEGAL, OPS],
   areExpertsClosed = false,
+  people,
 }: Served = {}) {
   serveTeam();
+  const askedExperts = vi.fn();
   server.use(
     getGetV1ListCredentialsMockHandler([
       {
@@ -101,8 +105,9 @@ function openPage({
         teamID === DESIGN.id ? [STRIPE, GOOGLE, SLACK] : [SLACK],
       );
     }),
-    http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
-      areExpertsClosed
+    http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () => {
+      askedExperts();
+      return areExpertsClosed
         ? HttpResponse.json({ detail: "Not here yet" }, { status: 403 })
         : HttpResponse.json({
             experts: [],
@@ -112,10 +117,18 @@ function openPage({
               can_stop: false,
               can_chat: false,
             },
-          }),
-    ),
+          });
+    }),
   );
-  render(<SettingsIntegrationsPage />);
+  if (people)
+    server.use(
+      http.get("*/api/orgs/:orgId/members", () => HttpResponse.json(people)),
+    );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<SettingsIntegrationsPage />, { queryClient });
+  return { askedExperts, queryClient };
 }
 
 const section = async (name: string) =>
@@ -216,13 +229,13 @@ describe("Whose each connection is", () => {
 
   it("leaves the teams out while their experts are closed for the account", async () => {
     signInAs(ELENA);
-    openPage({ areExpertsClosed: true });
+    const { askedExperts, queryClient } = openPage({ areExpertsClosed: true });
     await (await section("Acme's")).findByRole("listitem", { name: "Slack" });
-    await vi.waitFor(() =>
-      expect(
-        screen.queryByRole("region", { name: "Team connections" }),
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(askedExperts).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      screen.queryByRole("region", { name: "Team connections" }),
+    ).toBeNull();
   });
 
   it("asks whose a new one is, and starts with the person", async () => {
@@ -245,6 +258,60 @@ describe("Whose each connection is", () => {
     ).toBe("true");
     expect(teams.getByRole("radio", { name: /Design/ })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Save API key" })).toBeDefined();
+  });
+
+  it("waits for what the owner may do before it says that it's only theirs", async () => {
+    signInAs(NICHOLAS);
+    const answer = Promise.withResolvers<void>();
+    openPage({ teams: [GENERAL] });
+    const known = [
+      {
+        ...NICHOLAS,
+        is_owner: true,
+        is_admin: true,
+        is_billing_manager: false,
+      },
+    ];
+    server.use(
+      http.get("*/api/orgs/:orgId/members", async () => {
+        await answer.promise;
+        return HttpResponse.json(known);
+      }),
+    );
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: /^HubSpot/ }),
+    );
+    try {
+      await dialog.findByRole("button", { name: "Save API key" });
+      expect(dialog.queryByText("Only you will be able to use it.")).toBeNull();
+    } finally {
+      answer.resolve();
+    }
+    expect(await dialog.findByRole("radio", { name: /^Acme/ })).toBeDefined();
+  });
+
+  it("says who can, where that is a single person", async () => {
+    signInAs(GRACE);
+    openPage({
+      people: [
+        { ...NADIA, is_owner: true, is_admin: true, is_billing_manager: false },
+        {
+          ...GRACE,
+          is_owner: false,
+          is_admin: false,
+          is_billing_manager: false,
+        },
+      ],
+    });
+    expect(
+      await (
+        await section("Acme's")
+      ).findByText("Nadia Rahman connects and removes these."),
+    ).toBeDefined();
   });
 
   it("doesn't ask somebody who can connect for nobody else", async () => {

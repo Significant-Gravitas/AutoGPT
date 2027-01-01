@@ -85,9 +85,9 @@ export function CompanyConnections({ company }: Props) {
             onRemove={list.remove}
           />
         )}
-        {!canConnect && list.whoCan ? (
+        {!canConnect && list.whoConnects ? (
           <Text variant="small" tone="muted">
-            {list.whoCan} connect and remove these.
+            {list.whoConnects}
           </Text>
         ) : null}
       </section>

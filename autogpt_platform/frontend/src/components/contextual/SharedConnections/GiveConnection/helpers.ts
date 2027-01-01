@@ -1,15 +1,12 @@
-import { joinNames } from "@/app/(platform)/teams/people";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import {
   formatCredentialName,
   serviceName,
 } from "@/components/contextual/IntegrationsPanel/helpers";
 
-import { whatGoogleAllows, withoutWhat } from "../google-parts";
-
-export function isSignIn(connection: CredentialsMetaResponse) {
-  return connection.type === "oauth2";
-}
+import { kindOf } from "../connection-kind";
+import { withoutWhat } from "../google-parts";
+import { whatGoogleAllows } from "../google-reach";
 
 /** "design@acme.com", or the name a key was given. */
 export function accountName(connection: CredentialsMetaResponse) {
@@ -34,26 +31,44 @@ export function actsAs(
   email: string | undefined,
 ) {
   const { username } = connection;
-  return username?.includes("@") &&
-    username.toLowerCase() !== email?.toLowerCase()
+  return username && username.toLowerCase() !== email?.toLowerCase()
     ? username
     : "you";
 }
 
 /** The grey line of one's own connection, under its name: "Signs in as you",
- *  "Signs in as you · without Calendar", "A key". */
+ *  "Signs in as you · without Calendar", "A key". Null where it can't be told. */
 export function ownLine(
   connection: CredentialsMetaResponse,
   email: string | undefined,
 ) {
-  switch (connection.type) {
-    case "oauth2":
-    case "device_code":
+  switch (kindOf(connection)) {
+    case "sign-in":
       return `Signs in as ${actsAs(connection, email)}${withoutWhat(connection)}`;
-    case "user_password":
+    case "login":
       return "A username and password";
-    default:
+    case "key":
       return "A key";
+    default:
+      return null;
+  }
+}
+
+/** The same beside the service, before it is given: "signs in as you",
+ *  "a sign-in", "a key". */
+export function kindInSentence(
+  connection: CredentialsMetaResponse,
+  email: string | undefined,
+) {
+  switch (kindOf(connection)) {
+    case "sign-in":
+      return `${actsAs(connection, email) === "you" ? "signs in as you" : "a sign-in"}${withoutWhat(connection)}`;
+    case "login":
+      return "a username and password";
+    case "key":
+      return "a key";
+    default:
+      return null;
   }
 }
 
@@ -77,22 +92,4 @@ export function whatTheyCanDo(connection: CredentialsMetaResponse, as: string) {
     default:
       return null;
   }
-}
-
-// More people than these are counted, not named.
-const NAMED = 3;
-
-interface WhoArgs {
-  // By first name, without the person. Null while they aren't known.
-  others: string[] | null;
-  memberCount: number;
-  // As a sentence says it.
-  name: string;
-}
-
-/** "Priya, Jonas and Quinn", or "All 200 members of Finance". */
-export function whoWill({ others, memberCount, name }: WhoArgs) {
-  return others && others.length > 0 && others.length <= NAMED
-    ? joinNames(others)
-    : `All ${memberCount} members of ${name}`;
 }

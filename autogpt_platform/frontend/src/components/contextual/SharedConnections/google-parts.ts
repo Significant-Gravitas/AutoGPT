@@ -6,6 +6,8 @@ import {
   type GoogleService,
 } from "@/lib/google-access";
 
+import { isReachedOtherwise } from "./google-reach";
+
 // Google lets people allow Gmail and leave out Calendar. The other services
 // have no such parts: whoever signs in allows all that was asked for.
 
@@ -44,64 +46,6 @@ export interface MissingPart {
   scopes: string[];
 }
 
-interface Whose {
-  /** Whom they act as: "you", or the account. */
-  as: string;
-  your: string;
-}
-
-// Who signed in, which every sign-in says.
-const IDENTITY = new Set([
-  "openid",
-  "email",
-  "profile",
-  `${AUTH}userinfo.email`,
-  `${AUTH}userinfo.profile`,
-]);
-
-/** What somebody can do with a Google account, by what it allows: "They can
- *  read your mail, and see your calendar". Never less than the truth: all of
- *  it where the connection doesn't say, or allows something not known here. */
-export function whatGoogleAllows(
-  scopes: string[] | null,
-  { as, your }: Whose,
-): { text: string; detail?: string } | null {
-  const isKnown = scopes?.every(
-    (scope) => IDENTITY.has(scope) || scope in GOOGLE_PERMISSIONS,
-  );
-  const allows = (...names: string[]) =>
-    !isKnown || names.some((name) => scopes?.includes(`${AUTH}${name}`));
-  // Google lets whoever may draft and label read and send as well.
-  const reads = allows("gmail.readonly", "gmail.modify");
-  const sends = allows("gmail.send", "gmail.modify");
-  const mail = reads
-    ? `${sends ? "read and send" : "read"} ${your} mail`
-    : sends
-      ? `send mail as ${as}`
-      : allows("gmail.labels")
-        ? `see and change the labels in ${your} mail`
-        : null;
-  const calendar = allows("calendar")
-    ? `change ${your} calendar`
-    : allows("calendar.readonly")
-      ? `see ${your} calendar`
-      : null;
-  const done = [mail, calendar].filter(Boolean).join(", and ");
-  const hasDrive = allows("drive.file");
-  if (done)
-    return {
-      text: `They can ${done}`,
-      detail: hasDrive
-        ? `In ${your} Drive they can open and edit the files picked or made here.`
-        : undefined,
-    };
-  return hasDrive
-    ? {
-        text: `They can open and edit the files picked or made here in ${your} Drive`,
-      }
-    : null;
-}
-
 /** "Gmail, Drive and Calendar": the parts that these scopes are for. */
 export function namePartsOf(scopes: string[]) {
   return NAMES.format(
@@ -121,9 +65,15 @@ export function withoutWhat(
   if (!allowed) return "";
   const needed = missingFrom(allowed, scopesNeeded(workflows));
   const without = [
-    ...GOOGLE_SERVICES.filter((part) => allowsNothing(allowed, part)).map(
-      shortName,
-    ),
+    ...GOOGLE_SERVICES.filter(
+      (part) =>
+        allowsNothing(allowed, part) &&
+        // Our steps can't use it then, but the account isn't without it.
+        (!isReachedOtherwise(part.name, allowed) ||
+          needed.some(
+            ({ isWhole, service }) => isWhole && service === part.name,
+          )),
+    ).map(shortName),
     // Last, or "sending in Gmail, Drive" would read as sending in both.
     ...needed.filter(({ isWhole }) => !isWhole).map(({ short }) => short),
   ];

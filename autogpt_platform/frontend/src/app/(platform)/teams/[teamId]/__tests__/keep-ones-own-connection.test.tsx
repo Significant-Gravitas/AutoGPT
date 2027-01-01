@@ -9,6 +9,7 @@ import { openOAuthPopup } from "@/lib/oauth-popup";
 import { server } from "@/mocks/mock-server";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -16,12 +17,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
-import {
-  GOOGLE as DESIGNS_GOOGLE,
-  STRIPE,
-  renderExpertsTab,
-  serveTeamExperts,
-} from "./experts";
+import { STRIPE, renderExpertsTab, serveTeamExperts } from "./experts";
 import { NADIA, serveTeam, signInAs, signOut } from "./place";
 
 const toastSpy = vi.hoisted(() => vi.fn(() => ({ dismiss: vi.fn() })));
@@ -263,6 +259,35 @@ describe("Connecting for a team with a sign-in", () => {
     expect(connect.getByText("For Design")).toBeDefined();
   });
 
+  it("does so too while that dialog is open on its list", async () => {
+    await signInWithTheirOwn();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Connect for / }),
+    );
+    const connect = within(
+      await screen.findByRole("dialog", { name: "Connect a service" }),
+    );
+    expect(await connect.findByLabelText("Search services")).toBeDefined();
+    // The message lies over the dialog, and may be pressed there.
+    render(lastSaid().action!);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Give this one…", hidden: true }),
+    );
+    const give = within(
+      await screen.findByRole("dialog", {
+        name: "Give nadia@acme.test to Design?",
+      }),
+    );
+    fireEvent.click(
+      give.getByRole("link", {
+        name: "Sign in with an account made for the team",
+      }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Sign in for Design" }),
+    ).toBeDefined();
+  });
+
   it("keeps the message without its button once the page is left", async () => {
     await signInWithTheirOwn();
     expect(lastSaid().action).toBeDefined();
@@ -396,7 +421,11 @@ describe("Connecting for a team with a sign-in", () => {
       const dialog = await openService("google", /^Google/);
       server.use(
         http.get("*/api/integrations/shared-credentials", () =>
-          HttpResponse.json(isGiven ? [STRIPE, DESIGNS_GOOGLE] : [STRIPE]),
+          HttpResponse.json(
+            isGiven && canRead
+              ? [STRIPE, { ...other, owner_type: "TEAM", team_id: DESIGN.id }]
+              : [STRIPE],
+          ),
         ),
       );
       await userEvent.click(

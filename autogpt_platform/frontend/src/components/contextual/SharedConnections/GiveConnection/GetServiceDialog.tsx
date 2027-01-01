@@ -12,7 +12,8 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
 import { ConnectionRow } from "../ConnectionRow";
-import { accountName, isSignIn, ownLine } from "./helpers";
+import { isSignIn } from "../connection-kind";
+import { accountName, ownLine } from "./helpers";
 
 interface Props {
   provider: string;
@@ -60,8 +61,9 @@ export function GetServiceDialog({
       <Dialog.Content>
         <div className="flex flex-col gap-5">
           <Text variant="body" tone="secondary">
-            All {team.memberCount} members of {name} will be able to use it, and
-            the experts you choose.
+            {team.memberCount === 1
+              ? `Anyone who joins ${name} will be able to use it, and the experts you choose. You're the only one in it now.`
+              : `All ${team.memberCount} members of ${name} will be able to use it, and the experts you choose.`}
           </Text>
           <section
             aria-label="Give one of yours"

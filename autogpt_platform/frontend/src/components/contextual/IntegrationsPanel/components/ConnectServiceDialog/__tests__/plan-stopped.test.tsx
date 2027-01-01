@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,17 +61,23 @@ async function openFor(
       });
     }),
   );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <ConnectServiceDialog
       open
       onOpenChange={vi.fn()}
       askWhose={orgID ? { orgID, preset: null } : undefined}
     />,
+    { queryClient },
   );
   const dialog = within(await screen.findByRole("dialog"));
   const row = (name: string) => ({ name: new RegExp(`About ${name}`) });
   await dialog.findByRole("button", row(SERVICES[0]));
   await waitFor(() => expect(asked).toHaveBeenCalledWith(orgID ?? "org-acme"));
+  // Answered, too: until then nothing is off.
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   return () =>
     SERVICES.map((name) =>
       dialog.getByRole<HTMLButtonElement>("button", row(name)),
@@ -102,7 +109,6 @@ describe("The services to connect once a plan has stopped", () => {
       { "org-acme": "ended", "org-other": "active" },
       "org-other",
     );
-    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(rows().some(({ disabled }) => disabled)).toBe(false);
   });
 });

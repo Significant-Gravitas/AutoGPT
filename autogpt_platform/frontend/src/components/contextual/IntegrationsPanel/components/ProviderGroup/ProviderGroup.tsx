@@ -15,7 +15,7 @@ import { CredentialRow } from "../CredentialRow/CredentialRow";
 interface GivingChoice {
   give: (id: string) => void;
   whyItStays: (id: string) => string | null;
-  lineOf: (id: string) => string | undefined;
+  lineOf: (id: string) => string | null;
 }
 
 interface Props {

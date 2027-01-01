@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { firstName } from "@/app/(platform)/teams/people";
@@ -9,13 +10,14 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { okData } from "@/app/api/helpers";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { useConnectOwners } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useConnectOwners";
-import { isOnOwnList } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useMadeHere";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 import { useGiveConnection } from "../useGiveConnection";
 import { useStoppedConnecting } from "../useStoppedConnecting";
-import { accountName, whoWill } from "./helpers";
+import { whoseIsIt } from "../whose-is-it";
+import { accountName } from "./helpers";
+import { forgetLostGive, lostGive, rememberLostGive } from "./lost-gives";
 
 interface Failure {
   words: string;
@@ -28,6 +30,7 @@ interface Args {
   connection: CredentialsMetaResponse;
   preset: ConnectOwner | null;
   expertName?: string;
+  isOpen: boolean;
   onClose: () => void;
   onGiven: (connection: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
@@ -37,15 +40,20 @@ export function useGiveConnectionDialog({
   connection,
   preset,
   expertName,
+  isOpen,
   onClose,
   onGiven,
 }: Args) {
   const { user } = useAuth();
   const owners = useConnectOwners(orgID);
-  const [owner, setOwner] = useState(preset);
-  const [isAsking, setIsAsking] = useState(preset === null);
+  const queryClient = useQueryClient();
+  const [before] = useState(() => lostGive(queryClient, connection.id));
+  const [owner, setOwner] = useState(before?.owner ?? preset);
+  const [isAsking, setIsAsking] = useState(owner === null);
   const [isGiving, setIsGiving] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(
+    before && { words: before.words, isLost: true },
+  );
   const { give, refresh } = useGiveConnection();
   const { stopped } = useStoppedConnecting(orgID);
   const isTeam = owner?.kind === "team";
@@ -59,12 +67,40 @@ export function useGiveConnectionDialog({
       ? teamInSentence(owner.name, "the team")
       : owner.name
     : "";
-  const others = isTeam
-    ? members
+  const people = isTeam
+    ? (members
         ?.filter((member) => member.user_id !== user?.id)
-        .map(firstName)
-        .concat(expertName ?? [])
+        .map(firstName) ?? null)
     : null;
+
+  // What became of an earlier one may be known by now.
+  useEffect(
+    function lookAgain() {
+      if (!isOpen || !before) return;
+      let isLeft = false;
+      void whoseIsIt(placeOf(before.owner)).then(async (whose) => {
+        if (isLeft || !whose) return;
+        forgetLostGive(queryClient, connection.id);
+        if (whose === "own") return setFailure(null);
+        await refresh();
+        if (isLeft) return;
+        onClose();
+        onGiven(connection, before.owner);
+      });
+      return () => {
+        isLeft = true;
+      };
+    },
+    [isOpen],
+  );
+
+  function placeOf(receiver: ConnectOwner) {
+    return {
+      credentialID: connection.id,
+      orgID,
+      teamID: receiver.kind === "team" ? receiver.id : null,
+    };
+  }
 
   async function handleGive() {
     if (!owner) return;
@@ -90,19 +126,18 @@ export function useGiveConnectionDialog({
       if (refusal) return { words: refusal };
       const account = accountName(connection);
       // The answer can get lost after it was given.
-      const isStillTheirs = await isOnOwnList(connection.id, orgID);
-      if (isStillTheirs)
+      const whose = await whoseIsIt(placeOf(receiver));
+      if (whose === "own")
         return {
           words: `Couldn't give ${account} to ${receiver.name}. It is still yours. Please try again.`,
         };
-      const isGone = error instanceof ApiError && error.status === 404;
-      if (isStillTheirs === null || isGone)
-        return {
-          words: `We couldn't check whether ${receiver.name} got ${account}. Load this page again to see whose it is.`,
-          isLost: true,
-        };
-      await refresh();
-      return null;
+      if (whose === "theirs") {
+        await refresh();
+        return null;
+      }
+      const words = `We couldn't check whether ${receiver.name} got ${account}. Load this page again to see whose it is.`;
+      rememberLostGive(queryClient, connection.id, { owner: receiver, words });
+      return { words, isLost: true };
     }
   }
 
@@ -137,13 +172,10 @@ export function useGiveConnectionDialog({
     isAsking,
     askAgain: () => setIsAsking(true),
     name,
-    who: owner
-      ? whoWill({
-          others: others ?? null,
-          memberCount: owner.memberCount ?? 0,
-          name,
-        })
-      : "",
+    /** By first name, without the person. Null while they aren't known. */
+    people,
+    /** Once the plan has stopped, no expert is given anything new. */
+    expertName: stopped === null ? expertName : undefined,
     /** The server refuses a new sign-in then, and lets a connection be given. */
     canSignInInstead: stopped === null,
     isGiving,

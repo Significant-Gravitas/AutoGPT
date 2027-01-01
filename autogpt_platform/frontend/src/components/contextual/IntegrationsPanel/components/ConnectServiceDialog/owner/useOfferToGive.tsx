@@ -32,7 +32,14 @@ export function useOfferToGive() {
   const [openings, setOpenings] = useState(0);
   // The message outlives the page, and its button does nothing from then on.
   const takeButtonAway = useRef<(() => void) | null>(null);
-  useEffect(() => () => takeButtonAway.current?.(), []);
+  const isHere = useRef(false);
+  useEffect(() => {
+    isHere.current = true;
+    return () => {
+      isHere.current = false;
+      takeButtonAway.current?.();
+    };
+  }, []);
 
   function sayTheirs(giving: Giving, { title, description, orGive }: Words) {
     takeButtonAway.current?.();
@@ -43,7 +50,8 @@ export function useOfferToGive() {
       duration: Infinity,
       replaceKey: `still-theirs-${giving.credential.id}`,
     };
-    if (whyItStays(giving.credential)) {
+    // Also when it took until after the page was left to find out.
+    if (!isHere.current || whyItStays(giving.credential)) {
       toast({ ...message, description });
       return;
     }

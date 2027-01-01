@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast as sonner } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
@@ -30,7 +36,13 @@ const DESIGN = {
   memberCount: 3,
 };
 
-function Page({ provider }: { provider: string }) {
+interface PageProps {
+  provider: string;
+  // What it waits for before it knows whose the connection is.
+  until?: Promise<void>;
+}
+
+function Page({ provider, until }: PageProps) {
   const { sayTheirs, offer } = useOfferToGive();
   const giving = {
     credential: { ...OWN, provider },
@@ -40,13 +52,14 @@ function Page({ provider }: { provider: string }) {
   return (
     <>
       <button
-        onClick={() =>
+        onClick={async () => {
+          if (until) await until;
           sayTheirs(giving, {
             title: "Design didn't get it",
             description: "It stays yours.",
             orGive: "It stays yours, or give this one.",
-          })
-        }
+          });
+        }}
       >
         Sign in
       </button>
@@ -65,10 +78,10 @@ function Page({ provider }: { provider: string }) {
   );
 }
 
-function signIn(provider = "google") {
+function signIn(provider = "google", until?: Promise<void>) {
   const withPage = (isOpen: boolean) => (
     <>
-      {isOpen ? <Page provider={provider} /> : null}
+      {isOpen ? <Page provider={provider} until={until} /> : null}
       <Toaster />
     </>
   );
@@ -118,8 +131,19 @@ it("doesn't bring back a message that was closed", async () => {
   );
   await waitFor(() => expect(messages()).toHaveLength(0));
   leave();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // One that is sent after it is there before it could be missed.
+  act(() => void sonner("Something else"));
+  await screen.findByText("Something else");
   expect(messages()).toHaveLength(0);
+});
+
+it("offers nothing when that is found out after the page was left", async () => {
+  const known = Promise.withResolvers<void>();
+  const { leave } = signIn("google", known.promise);
+  leave();
+  known.resolve();
+  expect(await screen.findByText("It stays yours.")).toBeDefined();
+  expect(button()).toBeNull();
 });
 
 it("offers nothing for what can't be given", async () => {

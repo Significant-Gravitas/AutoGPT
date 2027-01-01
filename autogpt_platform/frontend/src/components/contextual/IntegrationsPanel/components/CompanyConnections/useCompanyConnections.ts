@@ -2,7 +2,11 @@
 
 import { useState } from "react";
 
-import { firstName, joinNames } from "@/app/(platform)/teams/people";
+import {
+  firstName,
+  joinNames,
+  personName,
+} from "@/app/(platform)/teams/people";
 import { useTeamRights } from "@/app/(platform)/teams/useTeamRights";
 import { useGetV1ListSharedCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import {
@@ -46,6 +50,9 @@ export function useCompanyConnections({ id: orgID }: Org) {
     teams.length > 0 ? orgID : null,
     teams[0]?.id ?? null,
   );
+  const managers = (members ?? [])
+    .filter((member) => member.is_owner || member.is_admin)
+    .sort((a, b) => Number(b.is_owner) - Number(a.is_owner));
   const connections = (query.data ?? [])
     .filter(({ owner_type }) => owner_type === "ORG")
     .sort((a, b) => serviceName(a).localeCompare(serviceName(b)));
@@ -56,13 +63,14 @@ export function useCompanyConnections({ id: orgID }: Org) {
     isError: query.isError && !query.data,
     refetch: query.refetch,
     canConnect: isOrgAdmin,
-    /** "Nicholas, Elena and Jonas", for somebody who can't. */
-    whoCan: joinNames(
-      (members ?? [])
-        .filter((member) => member.is_owner || member.is_admin)
-        .sort((a, b) => Number(b.is_owner) - Number(a.is_owner))
-        .map(firstName),
-    ),
+    /** "Nadia, Elena and Jonas connect and remove these.", for somebody who
+     *  can't. */
+    whoConnects:
+      managers.length === 0
+        ? null
+        : managers.length === 1
+          ? `${personName(managers[0])} connects and removes these.`
+          : `${joinNames(managers.map(firstName))} connect and remove these.`,
     teams: isClosed ? [] : teams,
     stopped,
     offReason,
