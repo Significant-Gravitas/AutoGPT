@@ -38,12 +38,14 @@ function notAtRest(container: Element) {
 /**
  * `piece` as the server sends it, which can't know that somebody asked for less
  * motion, and then taken over by a browser that does. `isReduced` is what the
- * test file's mock of `useReducedMotion` answers.
+ * test file's mock of `useReducedMotion` answers, and `sent` what the server left
+ * hidden, blurred or moved.
  *
- * `sent` is what the server left hidden, blurred or moved. Without any, nothing
- * can be left behind, and the browser doesn't take it over.
+ * The browser has to keep what was sent: drawn again there, a piece would start
+ * at rest and show nothing. Both run in the same made-up window, so a difference
+ * that only a missing `window` makes isn't seen.
  */
-export async function loadWithReducedMotion(
+export function loadWithReducedMotion(
   piece: ReactNode,
   isReduced: { current: boolean },
 ) {
@@ -75,7 +77,6 @@ export async function loadWithReducedMotion(
   isReduced.current = false;
   container.innerHTML = renderToString(ui);
   const sent = notAtRest(container);
-  if (sent.length === 0) return { sent, container };
 
   isReduced.current = true;
   // Every entrance jumps to its end, so nothing waits for one.
@@ -83,7 +84,13 @@ export async function loadWithReducedMotion(
   onTestFinished(() => {
     MotionGlobalConfig.skipAnimations = false;
   });
-  render(ui, { container, hydrate: true });
+  const hydrationErrors: string[] = [];
+  render(ui, {
+    container,
+    hydrate: true,
+    onRecoverableError: (error) => hydrationErrors.push(String(error)),
+  });
+  expect(hydrationErrors).toEqual([]);
   return { sent, container };
 }
 

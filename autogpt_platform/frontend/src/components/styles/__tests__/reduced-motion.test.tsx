@@ -35,7 +35,7 @@ it.each([
   ],
   ["FadeIn", <FadeIn key="it">Hello</FadeIn>],
 ])("%s comes to rest with reduced motion", async (_, piece) => {
-  const { sent, container } = await loadWithReducedMotion(piece, isReduced);
+  const { sent, container } = loadWithReducedMotion(piece, isReduced);
   expect(sent).not.toEqual([]);
   await expectToRest(container);
 });
