@@ -100,27 +100,30 @@ export function useRoutineRequests(expert: TeamExpert) {
       changed: ChangedMeanwhile | null,
     ) => boolean = () => false,
   ): Promise<{ answer: Answer } | ChangedMeanwhile | null> {
-    setRunning((before) => [...before, about]);
     let outcome: { answer: Answer } | ChangedMeanwhile | null = null;
     let missing: unknown = null;
+    setRunning((before) => [...before, about]);
     try {
-      outcome = { answer: await send() };
-    } catch (error) {
-      const changed = readChanged(error);
-      outcome = changed;
-      if (changed) keep(about, changed);
-      if (error instanceof ApiError && error.status === 404) missing = error;
-      else if (!isTold(error, changed)) sayFailed(error);
+      try {
+        outcome = { answer: await send() };
+      } catch (error) {
+        const changed = readChanged(error);
+        outcome = changed;
+        if (changed) keep(about, changed);
+        if (error instanceof ApiError && error.status === 404) missing = error;
+        else if (!isTold(error, changed)) sayFailed(error);
+      }
+      // Also after a refusal: somebody else may have changed it.
+      await queryClient.invalidateQueries({ queryKey: listKey });
+      void queryClient.invalidateQueries({
+        queryKey: getListTeamExpertConnectionsQueryKey(...place),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: getGetHomeDashboardQueryKey(),
+      });
+    } finally {
+      setRunning((before) => before.toSpliced(before.indexOf(about), 1));
     }
-    // Also after a refusal: somebody else may have changed it.
-    await queryClient.invalidateQueries({ queryKey: listKey });
-    void queryClient.invalidateQueries({
-      queryKey: getListTeamExpertConnectionsQueryKey(...place),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: getGetHomeDashboardQueryKey(),
-    });
-    setRunning((before) => before.toSpliced(before.indexOf(about), 1));
     if (missing === null) return outcome;
     // The routine, or the expert with it: the list tells.
     if (!isListed(about)) return { now: null };

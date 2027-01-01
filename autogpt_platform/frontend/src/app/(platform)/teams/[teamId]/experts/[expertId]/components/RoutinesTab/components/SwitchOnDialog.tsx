@@ -82,7 +82,11 @@ export function SwitchOnDialog({
   return (
     <Dialog
       title={
-        isOn ? `Take over “${routine.title}”?` : `Switch on “${routine.title}”?`
+        isDone
+          ? `“${routine.title}” is on`
+          : isOn
+            ? `Take over “${routine.title}”?`
+            : `Switch on “${routine.title}”?`
       }
       className="max-w-[34rem] min-w-0"
       controlled={{

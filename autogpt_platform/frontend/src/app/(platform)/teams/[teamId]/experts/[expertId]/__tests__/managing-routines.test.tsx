@@ -65,7 +65,7 @@ const work = vi.hoisted(() => ({
 vi.mock("@/services/org-team/useOrgWork", () => ({ useOrgWork: () => work }));
 
 let routines: TeamExpertRoutine[];
-/** Whether the server's version also stands for the switch. It is to, later. */
+/** Whether the served version also changes with the switch. */
 let isSwitchInVersion = false;
 /** What the server did, and what it was asked for. */
 let sent: { what: string; body: unknown }[];
@@ -1724,13 +1724,18 @@ describe("Managing the routines of a team's expert", () => {
       // The version says nothing about that.
       put("Links", { enabled: false });
       await readAgain();
-      expect(await dialog.findByText(LINE)).toBeDefined();
+      const line = await dialog.findByText(LINE);
       expect(dialog.getByText("Off")).toBeDefined();
       expect(dialog.queryByText("What it does")).toBeNull();
       await remove();
+      // The press has led to the line, and to nothing else.
+      await waitFor(() =>
+        expect(document.activeElement?.contains(line)).toBe(true),
+      );
       expect(sent).toEqual([]);
       await remove();
       expect(await screen.findByText("“Links” was removed")).toBeDefined();
+      expect(sent).toEqual([{ what: "remove", body: { version: "v1" } }]);
     });
 
     it("doesn't tell them of their own removal when the page sees it first", async () => {
@@ -1903,6 +1908,7 @@ describe("Managing the routines of a team's expert", () => {
       await waitFor(() =>
         expect(dialog.queryByText("What you take on")).toBeNull(),
       );
+      expect(await findDialog("“Report” is on")).toBeDefined();
       for (const name of ["Switch it on", "Take it over", "Not now"]) {
         expect(dialog.queryByRole("button", { name })).toBeNull();
       }
@@ -1971,14 +1977,13 @@ describe("Managing the routines of a team's expert", () => {
       }
       routines = routines.slice(1);
       await readAgain();
-      expect(
-        await screen.findAllByText("“Links” was removed while you had it open"),
-      ).toHaveLength(1);
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      await readAgain();
+      await screen.findByText(/was removed/);
       expect(
-        screen.queryAllByText(/was removed while/).length,
-      ).toBeLessThanOrEqual(1);
+        screen
+          .getAllByText(/was removed/)
+          .map(({ textContent }) => textContent),
+      ).toEqual(["“Links” was removed while you had it open"]);
     },
   );
 

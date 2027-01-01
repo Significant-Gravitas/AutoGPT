@@ -5,6 +5,7 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import * as analytics from "@/services/experts/experts-analytics";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   render,
@@ -15,7 +16,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertPage from "../page";
 import {
   EXPERT_URL,
@@ -162,8 +171,14 @@ describe("What a team's expert needs, on its page", () => {
       ),
     ).toBeDefined();
     // The card's is the only one.
+    const tracked = vi.spyOn(analytics, "trackFunnel");
     await userEvent.click(screen.getByRole("button", { name: /^Resume/ }));
     expect(await screen.findByText("Resumed")).toBeDefined();
+    expect(tracked).toHaveBeenCalledWith("home_attention_actioned", {
+      kind: "paused",
+      action: "resume",
+      surface: "expert_page",
+    });
     await waitFor(() => expect(queryCards()).toBeNull());
     // The expert was read again too.
     expect(await screen.findByRole("button", { name: "Pause" })).toBeDefined();
@@ -229,6 +244,77 @@ describe("What a team's expert needs, on its page", () => {
     expect(await screen.findByText("Approved")).toBeDefined();
     await waitFor(() => expect(queryCards()).toBeNull());
     expect(calls).toContain("approve");
+  });
+
+  it("takes a routine over from its card, which then goes", async () => {
+    let orphan = routine("Links", {
+      responsible_user_id: null,
+      stopped_by: "nobody_responsible",
+      version: "v7",
+    });
+    const enabled: unknown[] = [];
+    serveExpert(MANAGER, { needs_someone_responsible: true });
+    server.use(
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({
+          routines: [orphan, routine("Mentions")],
+          permissions: MANAGER,
+        }),
+      ),
+      http.post(
+        `${EXPERT_URL}/routines/:id/enable`,
+        async ({ request, params }) => {
+          enabled.push([params.id, await request.json()]);
+          orphan = routine("Links");
+          serveExpert();
+          return HttpResponse.json({
+            routine: orphan,
+            notice: "It runs on your usage.",
+          });
+        },
+      ),
+    );
+    renderPage();
+    await userEvent.click(
+      await within(await findCards()).findByRole("button", {
+        name: "Take it over: “Links” needs someone responsible",
+      }),
+    );
+    expect(enabled).toEqual([]);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Take over “Links”?",
+    });
+    const take = within(dialog).getByRole("button", { name: "Take it over" });
+    await waitFor(() => expect(take.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(take);
+    expect(await screen.findByText("It's yours now")).toBeDefined();
+    expect(enabled).toEqual([["Links", { version: "v7" }]]);
+    await waitFor(() => expect(queryCards()).toBeNull());
+  });
+
+  it("resumes nobody who is being fired", async () => {
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    servePaused(BY_BUDGET);
+    server.use(
+      http.delete(EXPERT_URL, async () => {
+        await isHeld;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderPage();
+    const resume = within(await findCards()).getByRole("button", {
+      name: /^Resume/,
+    });
+    expect(resume.hasAttribute("disabled")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Fire Maria" }));
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(true));
   });
 
   it("names each routine nobody is responsible for, after the pause", async () => {

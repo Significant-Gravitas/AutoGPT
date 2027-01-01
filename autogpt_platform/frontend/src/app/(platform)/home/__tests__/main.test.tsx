@@ -365,7 +365,7 @@ test("approving an item one-tap sends the review decision", async () => {
     expect(
       funnelCalls().find((body) => body.type === "home_attention_actioned")
         ?.data,
-    ).toEqual({ kind: "approval", action: "approve" }),
+    ).toEqual({ kind: "approval", action: "approve", surface: "home" }),
   );
 });
 
@@ -407,7 +407,7 @@ test("declining an item records the confirmed decline", async () => {
     expect(
       funnelCalls().find((body) => body.type === "home_attention_actioned")
         ?.data,
-    ).toEqual({ kind: "approval", action: "decline" }),
+    ).toEqual({ kind: "approval", action: "decline", surface: "home" }),
   );
 });
 

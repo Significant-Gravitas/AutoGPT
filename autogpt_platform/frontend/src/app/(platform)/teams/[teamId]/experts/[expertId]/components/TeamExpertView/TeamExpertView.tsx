@@ -33,6 +33,7 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
+import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 import { TeamElsewhere } from "../../../../components/TeamElsewhere/TeamElsewhere";
 import { getWayBack } from "../../helpers";
@@ -192,6 +193,8 @@ function Shown({
     if (window.location.pathname === pathname) router.push(back.href);
   }
 
+  const actions = useTeamExpertActions(expert, { onFired: leave });
+
   // Each opening is a panel of its own, also while the last one slides away.
   function openSoul() {
     if (isSoulOpen) return;
@@ -229,7 +232,7 @@ function Shown({
           limitsUsed={limitsUsed}
           isSoulWaiting={keptSoul.kept !== null && !isSoulOpen}
           onEditSoul={openSoul}
-          onFired={leave}
+          actions={actions}
         />
         {/* Not for somebody who has nothing here that could be off. */}
         {permissions.can_manage ? (
@@ -242,6 +245,7 @@ function Shown({
             canManage={permissions.can_manage}
             limitsUsed={limitsUsed}
             waitsForApproval={waitsForApproval}
+            isFiring={actions.isFiring}
           />
         ) : null}
         {isInTeam ? (

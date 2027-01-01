@@ -17,6 +17,10 @@ interface Props {
   expertName: string;
   /** Null for a pause that nobody wanted, or while that isn't known. */
   whoPausedIt: string | null;
+  /** Where the button stands. */
+  surface: "home" | "expert_page";
+  /** While the expert is being fired. */
+  isBlocked?: boolean;
   action: HomeTeamExpertAction;
   // Why it can't be done now; the button is then off.
   offReason: string | null;
@@ -26,10 +30,12 @@ export function TeamExpertActions({
   item,
   expertName,
   whoPausedIt,
+  surface,
+  isBlocked = false,
   action,
   offReason,
 }: Props) {
-  const { act, isPending } = useTeamExpertAction(item.kind);
+  const { act, isPending } = useTeamExpertAction(item.kind, surface);
   const [isAsking, setIsAsking] = useState(false);
   const label = TEAM_EXPERT_LABELS[action.action].ask;
   const isPersonsPause =
@@ -49,7 +55,7 @@ export function TeamExpertActions({
           variant="secondary"
           size="row"
           loading={isPending}
-          disabled={offReason !== null}
+          disabled={offReason !== null || isBlocked}
           aria-label={`${label}: ${item.title}`}
           onClick={() => (asksFirst ? setIsAsking(true) : void act(action))}
         >

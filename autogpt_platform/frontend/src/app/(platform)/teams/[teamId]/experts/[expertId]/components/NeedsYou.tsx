@@ -36,6 +36,7 @@ interface Props {
   canManage: boolean;
   limitsUsed: TeamExpertLimitsUsed | null;
   waitsForApproval: boolean;
+  isFiring: boolean;
 }
 
 /** Over the tabs: what the expert waits for. Only somebody who manages it can
@@ -57,6 +58,7 @@ function Cards({
   team,
   limitsUsed,
   waitsForApproval,
+  isFiring,
 }: Omit<Props, "canManage">) {
   const { offReason } = useOrgWork(expert.organization_id);
   const lacksSomeone = expert.needs_someone_responsible ?? false;
@@ -87,6 +89,8 @@ function Cards({
               item={need}
               expertName={expert.name}
               whoPausedIt={sayWhoPaused(expert.pause)}
+              surface="expert_page"
+              isBlocked={isFiring}
               action={need.action}
               offReason={offReason}
             />

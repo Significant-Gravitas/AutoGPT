@@ -98,7 +98,7 @@ test.each([
     expect(calls).toHaveLength(1);
     expect(tracked).toHaveBeenCalledWith(
       "home_attention_actioned",
-      expect.objectContaining({ action }),
+      expect.objectContaining({ action, surface: "home" }),
     );
   },
 );

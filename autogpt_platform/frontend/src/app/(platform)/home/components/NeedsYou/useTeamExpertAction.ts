@@ -28,7 +28,10 @@ export interface TakeOver {
 }
 
 /** What someone who manages a team's experts does about one of the items. */
-export function useTeamExpertAction(kind: HomeAttentionItem["kind"]) {
+export function useTeamExpertAction(
+  kind: HomeAttentionItem["kind"],
+  surface: "home" | "expert_page",
+) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isPending, setIsPending] = useState(false);
@@ -40,6 +43,7 @@ export function useTeamExpertAction(kind: HomeAttentionItem["kind"]) {
       trackFunnel("home_attention_actioned", {
         kind,
         action: action.action,
+        surface,
       });
       toast({
         title: TEAM_EXPERT_LABELS[action.action].done,
