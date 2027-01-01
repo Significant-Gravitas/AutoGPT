@@ -1,9 +1,12 @@
+import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import {
   formatCredentialName,
   serviceName,
 } from "@/components/contextual/IntegrationsPanel/helpers";
+
+import { withoutWhat } from "./google-parts";
 
 type Account = Pick<
   SharedCredentialMeta,
@@ -15,11 +18,16 @@ type Account = Pick<
   | "username"
   | "host"
   | "is_managed"
+  | "scopes"
 >;
 
 /** Which account or key a connection is: "Signs in as design@acme.com",
- *  "Acme payments · a key". */
-export function accountLine(connection: Account) {
+ *  "Signs in as design@acme.com · without Calendar", "Acme payments · a key".
+ *  `workflows`: whose needs count, for what is only partly allowed. */
+export function accountLine(
+  connection: Account,
+  workflows: ExpertWorkflowRef[] = [],
+) {
   if (connection.is_managed) return "Looked after by AutoGPT";
   const title = connection.title
     ? formatCredentialName(connection.title, connection.provider)
@@ -28,7 +36,7 @@ export function accountLine(connection: Account) {
   switch (connection.type) {
     case "oauth2":
     case "device_code":
-      return account ? `Signs in as ${account}` : "A sign-in";
+      return `${account ? `Signs in as ${account}` : "A sign-in"}${withoutWhat(connection, workflows)}`;
     case "user_password":
       return [title ?? connection.username, "a username and password"]
         .filter(Boolean)
@@ -79,6 +87,11 @@ export function whoCanUseIt({ kind, name, memberCount }: Users) {
   return memberCount === 1
     ? `You're the only one ${place} so far. Everyone who joins can use it.`
     : `All ${memberCount} members of ${name} can use it.`;
+}
+
+/** What a connection made for a team is for, where it has none yet. */
+export function whatOneIsFor(inSentence: string, canChoose: boolean) {
+  return `A connection made for ${inSentence} can be used by everyone in it${canChoose ? ", and by the experts you choose" : ""}.`;
 }
 
 /** "Design's team admins, and Acme's owner and admins in this team": they

@@ -33,6 +33,7 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 
 const connecting = vi.hoisted(() => ({
   isForOthers: false,
+  scopesToAsk: () => Promise.resolve(["wallet", "profile"]),
   hold: () => () => {},
   readyToMake: () => Promise.resolve(),
 }));
@@ -449,6 +450,12 @@ describe("useDeviceAuthConnect", () => {
       expect(onSuccess).toHaveBeenCalledWith(
         expect.objectContaining({ id: "cred-new" }),
       ),
+    );
+    // All of it at once: it can't be widened later.
+    expect(initiate).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { scopes: "wallet,profile" },
+      expect.anything(),
     );
     expect(upsertSpy).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();

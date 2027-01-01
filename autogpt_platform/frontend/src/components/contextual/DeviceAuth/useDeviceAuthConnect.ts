@@ -13,6 +13,7 @@ import {
   useConnectingFor,
   useHoldWhile,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
+import { saidNotBegun } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/sign-in-not-begun";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
@@ -49,7 +50,7 @@ export function useDeviceAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [phase, setPhase] = useState<Phase>("idle");
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold, readyToMake } = useConnectingFor();
+  const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
   useHoldWhile(phase === "awaiting_user" || phase === "polling");
   const [userCode, setUserCode] = useState("");
   const [verificationUrl, setVerificationUrl] = useState("");
@@ -219,10 +220,15 @@ export function useDeviceAuthConnect({
     const request = pinToOpenOrg();
     setPhase("awaiting_user");
     try {
+      let wanted = scopes;
+      if (isForOthers) {
+        wanted = await scopesToAsk(provider);
+        if (isUnmountedRef.current || runId !== runIdRef.current) return;
+      }
       const response = await postV1InitiateDeviceCodeOauthFlow(
         provider,
         {
-          ...(scopes?.length ? { scopes: scopes.join(",") } : {}),
+          ...(wanted?.length ? { scopes: wanted.join(",") } : {}),
           ...(credentialID ? { credential_id: credentialID } : {}),
         },
         request,
@@ -257,6 +263,7 @@ export function useDeviceAuthConnect({
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
       setPhase("error");
       if (toastIfConnectPlanRequired(error, provider)) return;
+      if (saidNotBegun(error)) return;
       if (onError) {
         onError(error);
         return;

@@ -7,6 +7,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import type { SignInScopes } from "@/app/api/__generated__/models/signInScopes";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
@@ -108,6 +109,8 @@ interface ServedExperts {
   uses?: Record<string, string[]>;
   // Of every expert: a title, and the ids of the connections it may use.
   routines?: Record<string, string[]>;
+  // What a sign-in for the team asks each service for.
+  asks?: SignInScopes[];
 }
 
 /** The team's experts and connections as the server answers for them. Gives
@@ -118,6 +121,7 @@ export function serveTeamExperts({
   connections = [],
   uses = {},
   routines = {},
+  asks = [],
 }: ServedExperts = {}) {
   const used: Record<string, string[]> = { ...uses };
   const routinesNow = { ...routines };
@@ -148,6 +152,9 @@ export function serveTeamExperts({
     ),
     http.get("*/api/integrations/shared-credentials", () =>
       HttpResponse.json(connections),
+    ),
+    http.get("*/api/integrations/shared-credentials/sign-in-scopes", () =>
+      HttpResponse.json(asks),
     ),
     http.get("*/api/orgs/:orgId/workspaces/:teamId/experts/:id/routines", () =>
       HttpResponse.json({

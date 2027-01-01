@@ -72,9 +72,13 @@ export function useConnectionsColumn({
   function detailOf(connection: SharedCredentialMeta, nobody: string | null) {
     const users = usersOf(connection);
     const isKnown = users && (users.length > 0 || unknownUsers.length === 0);
+    const account = accountLine(
+      connection,
+      experts.flatMap(({ workflows }) => workflows),
+    );
     return isKnown && nobody
-      ? `${accountLine(connection)} · ${whoUsesIt(users, nobody)}`
-      : accountLine(connection);
+      ? `${account} · ${whoUsesIt(users, nobody)}`
+      : account;
   }
 
   function ownerOf(connection: SharedCredentialMeta): ConnectionOwner {

@@ -23,6 +23,7 @@ import { pinToOpenOrg } from "@/services/org-team/headers";
 
 import { getOAuthErrorMessage } from "./helpers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
+import { saidNotBegun } from "../../owner/sign-in-not-begun";
 
 interface Args {
   provider: string;
@@ -69,7 +70,7 @@ export function useOAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold, readyToMake } = useConnectingFor();
+  const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -130,11 +131,16 @@ export function useOAuthConnect({
     const preOpenedWindow = preOpenOAuthPopup();
     preOpenedWindowRef.current = preOpenedWindow;
     try {
+      let wanted = connectRequest?.scopes ?? scopes;
+      if (isForOthers) {
+        wanted = await scopesToAsk(provider);
+        if (isUnmountedRef.current) return;
+      }
       // Without the scopes the consent screen grants provider defaults, and
       // a credential missing a required scope never satisfies the caller.
       const initiateResponse = await initiateLogin({
         provider,
-        scopes: connectRequest?.scopes ?? scopes,
+        scopes: wanted,
         credentialID: upgradeID,
         // An upgrade signs in on its connection's own server, which the
         // backend reads from the connection; a typed one would only clash.
@@ -231,6 +237,7 @@ export function useOAuthConnect({
         return;
       }
       if (toastIfConnectPlanRequired(error, provider)) return;
+      if (saidNotBegun(error)) return;
       if (onError) {
         onError(error);
         return;

@@ -6,7 +6,7 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 
 import { OAuthServerField } from "@/components/contextual/OAuthServerField/OAuthServerField";
 
-import { useConnectLabel } from "../../owner/ConnectOwner";
+import { useConnectLabel, useConnectOwner } from "../../owner/ConnectOwner";
 import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useOAuthConnect } from "./useOAuthConnect";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
@@ -40,6 +40,9 @@ export function OAuthConnectButton({
     buttonLabel ?? `Continue with ${providerName}`,
   );
 
+  // It says first what the service is going to ask for.
+  const isAskLoading = useConnectOwner()?.areAsksLoading ?? false;
+
   return (
     <div className="flex flex-col gap-3">
       <Text variant="body" tone="body">
@@ -47,13 +50,14 @@ export function OAuthConnectButton({
         finish connecting.
       </Text>
       <OAuthServerField server={server} />
-      <ConnectOwnerField isSignIn />
+      <ConnectOwnerField isSignIn provider={provider} />
       <Button
         type="button"
         variant="primary"
         size="large"
         onClick={connect}
         loading={isPending}
+        disabled={isAskLoading}
         rightIcon={<Icon icon={LinkSquare01Icon} size={18} />}
       >
         {label}

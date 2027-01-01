@@ -1,6 +1,11 @@
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";
+import {
+  missingParts,
+  nameParts,
+} from "@/components/contextual/SharedConnections/google-parts";
 
 /** The services an expert's workflows need that it can't use now. */
 export function neededProviders(
@@ -14,33 +19,39 @@ export function neededProviders(
   );
 }
 
-/** "Needs Google", "Needs Google and Webflow", "Needs 3 connections". */
-function describeNeeds(providers: string[]) {
-  if (providers.length === 0) return null;
-  if (providers.length > 2) return `Needs ${providers.length} connections`;
-  return `Needs ${providers.map(serviceLabelFromIcon).join(" and ")}`;
+/** "Needs Google", "Needs Google Calendar and Webflow", "Needs 3
+ *  connections". */
+function describeNeeds(names: string[]) {
+  if (names.length === 0) return null;
+  if (names.length > 2) return `Needs ${names.length} connections`;
+  return `Needs ${names.join(" and ")}`;
 }
 
-/** "Month end waits for it." */
-export function whatWaits(workflows: ExpertWorkflowRef[], provider: string) {
-  const waiting = workflows
-    .filter((workflow) => workflow.integration_providers?.includes(provider))
-    .map((workflow) => workflow.name);
-  if (waiting.length > 2) return `${waiting.length} workflows wait for it.`;
+export function thatUse(workflows: ExpertWorkflowRef[], provider: string) {
+  return workflows.filter((workflow) =>
+    workflow.integration_providers?.includes(provider),
+  );
+}
+
+/** "Month end waits for it.", of the workflows that do. */
+export function whatWaits(workflows: ExpertWorkflowRef[], what: "it" | "them") {
+  const waiting = workflows.map((workflow) => workflow.name);
+  if (waiting.length > 2)
+    return `${waiting.length} workflows wait for ${what}.`;
   if (waiting.some((name) => !name))
     return waiting.length === 1
-      ? "A workflow waits for it."
-      : `${waiting.length} workflows wait for it.`;
+      ? `A workflow waits for ${what}.`
+      : `${waiting.length} workflows wait for ${what}.`;
   return waiting.length === 2
-    ? `${waiting[0]} and ${waiting[1]} wait for it.`
-    : `${waiting[0]} waits for it.`;
+    ? `${waiting[0]} and ${waiting[1]} wait for ${what}.`
+    : `${waiting[0]} waits for ${what}.`;
 }
 
 /** "Nadia can connect it.", "Nadia or Lee can turn it on.": for somebody who
  *  can't. */
 export function whoCan(
   adminNames: string[],
-  what: "connect it" | "turn it on",
+  what: "connect it" | "turn it on" | "connect one that allows it",
 ) {
   const names =
     adminNames.length === 0 || adminNames.length > 2
@@ -61,15 +72,23 @@ export function whichRoutinesUseIt(titles: string[]) {
   return `${nameRoutines(titles)} ${titles.length === 1 ? "uses" : "use"} it`;
 }
 
+interface LostArgs {
+  expertName: string;
+  titles: string[] | null;
+  service: string;
+  isBack: boolean;
+}
+
 /** "“Month end” can't use Google any more.", for the routines that lost a
  *  connection; `isBack` once the expert itself has it again. */
-export function whatRoutinesLost(
-  titles: string[] | null,
-  service: string,
-  isBack: boolean,
-) {
+export function whatRoutinesLost({
+  expertName,
+  titles,
+  service,
+  isBack,
+}: LostArgs) {
   if (!titles)
-    return `We couldn't check which routines used ${service}. They don't have it any more.`;
+    return `Any of ${expertName}'s routines that used ${service} can't use it any more. We couldn't check which ones.`;
   if (isBack)
     return titles.length === 1
       ? `“${titles[0]}” doesn't have ${service} back.`
@@ -78,26 +97,37 @@ export function whatRoutinesLost(
 }
 
 interface NeedsArgs {
-  needed: string[];
-  /** The services the team or the organization has. */
-  connected: string[];
+  expert: Pick<TeamExpert, "workflows" | "connected_providers">;
+  /** What the team and the organization have. */
+  connected: SharedCredentialMeta[];
+  /** What of it the expert uses; null while that isn't known. */
+  used: SharedCredentialMeta[] | null;
   adminNames: string[];
   canChoose: boolean;
   canConnect: boolean;
 }
 
-/** "Needs Google", and for one service who can help with it, when the person
- *  can't. */
+/** "Needs Google", "Needs Google Calendar", and for one of them who can help
+ *  with it, when the person can't. */
 export function describeNeedsFor({
-  needed,
+  expert,
   connected,
+  used,
   adminNames,
   canChoose,
   canConnect,
 }: NeedsArgs) {
-  const needs = describeNeeds(needed);
-  if (!needs || needed.length > 1) return needs;
-  const isThere = connected.includes(needed[0]);
+  const services = neededProviders(expert);
+  const parts = missingParts(expert.workflows, used ?? []);
+  const needs = describeNeeds([
+    ...(parts.length > 0 ? [nameParts(parts)] : []),
+    ...services.map(serviceLabelFromIcon),
+  ]);
+  if (!needs || services.length + parts.length > 1) return needs;
+  const isThere =
+    parts.length > 0
+      ? missingParts(expert.workflows, connected).length === 0
+      : connected.some(({ provider }) => provider === services[0]);
   if (isThere ? canChoose : canConnect) return needs;
   return `${needs}. ${whoCan(adminNames, isThere ? "turn it on" : "connect it")}`;
 }
