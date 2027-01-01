@@ -16,13 +16,17 @@ interface TypedField {
  *  There is one answer to what the server has, the newest: of every read and
  *  every save that went through, as the server gave it. A read that failed says
  *  nothing. And there is one rule for when typed text goes: no save is on its
- *  way, and the server has it. Otherwise only the person throws it away. */
+ *  way, and the server is known to have it. Otherwise only the person throws it
+ *  away. */
 export interface SoulState {
   saved: { soul: ExpertSoulUpdate; at: number } | null;
   /** What was typed and isn't saved: only the fields that were changed. */
   typed: Partial<Record<SoulField, TypedField>>;
   /** The saves on their way, each with what it sent. */
   sent: { saveID: number; soul: ExpertSoulUpdate }[];
+  /** Two saves were on their way at once. Their answers don't tell which of them
+   *  the server did last; only a read after both does. */
+  isOrderUnknown: boolean;
   /** How many panels show it. */
   panels: number;
 }
@@ -46,6 +50,7 @@ export const UNKNOWN_SOUL: SoulState = {
   saved: null,
   typed: {},
   sent: [],
+  isOrderUnknown: false,
   panels: 0,
 };
 
@@ -66,7 +71,11 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
     case "read":
       // A page may still show what it read earlier.
       if (saved && event.at <= saved.at) return state;
-      return { ...state, saved: { soul: soulOf(event.soul), at: event.at } };
+      return {
+        ...state,
+        saved: { soul: soulOf(event.soul), at: event.at },
+        isOrderUnknown: state.isOrderUnknown && sent.length > 0,
+      };
     case "typed": {
       if (!saved) return state;
       const { field, text } = event;
@@ -77,6 +86,7 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
       return {
         ...state,
         sent: [...sent, { saveID: event.saveID, soul: event.soul }],
+        isOrderUnknown: state.isOrderUnknown || sent.length > 0,
         typed: mapTyped(typed, (field, kept) => ({
           ...kept,
           isSent: kept.text === event.soul[field],
@@ -114,8 +124,8 @@ function without(sent: SoulState["sent"], saveID: number) {
 // The server has a text without the spaces around it. In an open panel the one
 // just typed stays, since a word may follow.
 function settle(state: SoulState): SoulState {
-  const { saved, typed, sent, panels } = state;
-  if (!saved || sent.length > 0) return state;
+  const { saved, typed, sent, isOrderUnknown, panels } = state;
+  if (!saved || sent.length > 0 || isOrderUnknown) return state;
   return {
     ...state,
     typed: mapTyped(typed, (field, kept) => {

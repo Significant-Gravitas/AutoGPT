@@ -77,6 +77,9 @@ function run(story: string[]) {
   };
 }
 
+// The first save's text stands there again when both are on their way.
+const TWO_SAVES = ["type B", "send", "type D", "send", "type B"];
+
 describe("a Soul's text, in the order things happen", () => {
   it.each<[string, string[], string, { waits?: true; clashes?: true }]>([
     ["nothing typed: it follows the server", ["read C"], "C", {}],
@@ -192,6 +195,30 @@ describe("a Soul's text, in the order things happen", () => {
       "the same, answered the other way round",
       ["type B", "send", "type D", "send", "type B", "saved 2", "saved"],
       "B",
+      { waits: true },
+    ],
+    [
+      "and the server did the second save last",
+      [...TWO_SAVES, "saved 2", "saved", "read D"],
+      "B",
+      { waits: true, clashes: true },
+    ],
+    [
+      "and the server did the first save last",
+      [...TWO_SAVES, "saved 2", "saved", "read B"],
+      "B",
+      {},
+    ],
+    [
+      "a read between the two answers doesn't tell yet",
+      [...TWO_SAVES, "saved 2", "read B", "saved"],
+      "B",
+      { waits: true },
+    ],
+    [
+      "a save after that is told apart again",
+      [...TWO_SAVES, "saved 2", "saved", "read D", "send", "saved"],
+      "B",
       {},
     ],
   ])("%s", (_, story, shows, { waits = false, clashes = false }) => {
@@ -213,7 +240,8 @@ describe("a Soul's text, in every order of up to six events", () => {
   // The promise in plain words, without the store's own state: what was typed
   // last stands there until the person cancels, or until the server has it and
   // no save is on its way. The server saves it without the spaces around it,
-  // which counts as having it once the person has sent it like that.
+  // which counts as having it once the person has sent it like that. After two
+  // saves at once only a read tells what the server has.
   const STEPS = [
     "type B",
     "type B ",
@@ -230,6 +258,7 @@ describe("a Soul's text, in every order of up to six events", () => {
     let server = "A";
     let typed: string | null = null;
     let isSent = false;
+    let isUnclear = false;
     const sent: string[] = [];
     for (const step of story) {
       const [what] = step.split(" ");
@@ -238,8 +267,12 @@ describe("a Soul's text, in every order of up to six events", () => {
         typed = said;
         isSent = false;
       }
-      if (what === "read") server = said;
+      if (what === "read") {
+        server = said;
+        if (sent.length === 0) isUnclear = false;
+      }
       if (what === "send") {
+        if (sent.length > 0) isUnclear = true;
         sent.push(typed ?? server);
         isSent = true;
       }
@@ -247,7 +280,7 @@ describe("a Soul's text, in every order of up to six events", () => {
       if (what === "refused") sent.shift();
       if (what === "cancel") typed = null;
       const isThere = typed === server || (isSent && typed?.trim() === server);
-      if (sent.length === 0 && isThere) typed = null;
+      if (sent.length === 0 && !isUnclear && isThere) typed = null;
     }
     return { shows: typed ?? server, waits: typed !== null };
   }
