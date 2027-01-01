@@ -1798,7 +1798,7 @@ class LocalPCShim(LocalPCExecutorMarker):
         # A case-insensitive macOS volume can name the same folder with a
         # different case. Use that alias only when exactly one root matches,
         # so two POSIX folders that differ only by case stay distinct.
-        if self.platform in ("darwin", "macos"):
+        if self.platform.lower() in ("darwin", "macos"):
             aliased = _deepest_folder(self, key.casefold(), fold_case=True)
             if aliased is not None:
                 return aliased

@@ -35,6 +35,8 @@ class _World:
         self.present = list(FOLDERS)
         # Listed in the browser, but the computer refuses to share them.
         self.unshareable: set[str] = set()
+        # Listed under one path, shared by the computer as another (a symlink).
+        self.links: dict[str, str] = {}
         self.rows: dict[str, ChatSession] = {}
         self.attached: dict[str, MachineSessionBinding] = {}
         self.projects: dict[str, tuple[str, LocalProject]] = {}
@@ -70,7 +72,7 @@ class _World:
                 raise MachineControlError("DIRECTORY_REFERENCE_INVALID", "unknown")
             binding = MachineSessionBinding(
                 session_id=session_id,
-                allowed_root=path,
+                allowed_root=self.links.get(path, path),
                 fingerprint="a" * 64,
                 revision=1,
                 root_grant=f"grant-for-{session_id}",
@@ -336,6 +338,20 @@ async def test_no_folder_found_refuses_and_says_which(world: _World):
 
 
 # ---- per-user isolation ---- #
+
+
+@pytest.mark.asyncio
+async def test_two_paths_to_one_folder_start_the_chat_with_it_once(world: _World):
+    world.links["/work/web"] = "/work/api"
+    world.add_project()
+
+    session = await world.start()
+
+    assert _roots(session) == ["/work/api", "/work/docs"]
+    target = session.metadata.execution_target
+    assert isinstance(target, LocalExecutionTargetMetadata)
+    assert target.project is not None
+    assert target.project.missing_folders == []
 
 
 @pytest.mark.asyncio

@@ -135,14 +135,22 @@ export function useLocalProjects(enabled = true) {
     return deleteExperimentalDeleteLocalProject(projectID)
       .then((response) => {
         if (response.status !== 204) {
-          report("Could not delete the project", response.status, "");
+          report(
+            "Could not delete the project",
+            response.status,
+            "Try again in a moment.",
+          );
           return false;
         }
         void refresh();
         return true;
       })
       .catch((error: unknown) => {
-        reportError("Could not delete the project", error, "");
+        reportError(
+          "Could not delete the project",
+          error,
+          "Try again in a moment.",
+        );
         return false;
       })
       .finally(() => setBusy(false));

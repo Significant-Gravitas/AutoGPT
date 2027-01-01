@@ -918,6 +918,10 @@ async def _attach_extra_folders(
                 directory_ref=directory.directory_ref,
             )
             if grant.allowed_root in taken_roots:
+                # Two paths a project saved can be one folder (a symlink, say).
+                if skipped is not None:
+                    await _best_effort_detach_local_session(presence, extra_session_id)
+                    continue
                 raise MachineControlError(
                     "DIRECTORY_ALREADY_ADDED",
                     "That folder is already part of this chat",

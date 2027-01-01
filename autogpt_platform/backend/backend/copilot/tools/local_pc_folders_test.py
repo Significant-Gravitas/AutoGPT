@@ -119,9 +119,10 @@ def test_posix_roots_that_differ_only_by_case_stay_distinct():
     assert first.shim_for_path("/work/Repo/a.txt") is first
 
 
-def test_a_macos_case_alias_reaches_the_only_matching_folder():
-    first = _shim("/work/one", "one")
-    first.add_folder_shim("f1", _shim("/work/Repo", "repo"))
+@pytest.mark.parametrize("platform", ["darwin", "Darwin", "macOS"])
+def test_a_macos_case_alias_reaches_the_only_matching_folder(platform: str):
+    first = _shim("/work/one", "one", platform=platform)
+    first.add_folder_shim("f1", _shim("/work/Repo", "repo", platform=platform))
 
     assert first.shim_for_path("/work/repo/a.txt") is first.folder_shims["f1"]
     assert first.shim_for_path("/work/Repo/a.txt") is first.folder_shims["f1"]
