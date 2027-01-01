@@ -63,7 +63,7 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { useChatExtras } from "../../useChatExtras";
 import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
@@ -332,7 +332,7 @@ export function ChatMessagesContainer({
     ownOrganizationId === undefined
       ? surroundingScope
       : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
-  const { offReason: voiceOffReason } = useOrgWork(organizationId);
+  const { voiceOffReason } = useChatExtras(organizationId);
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
