@@ -2016,6 +2016,8 @@ async def update_graph_in_library(
         graph_model = await _with_credentials_checked(
             graph_model, user_id, organization_id
         )
+        # Only now, so that one that has to be connected again doesn't refuse the
+        # save: the next run says so.
         put_back(graph_model, left_out)
 
     async def save(

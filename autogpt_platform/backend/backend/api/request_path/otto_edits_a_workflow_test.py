@@ -18,7 +18,7 @@ from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.github.pull_requests import GithubListPullRequestsBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.copilot import tools
+from backend.copilot import gate, tools
 from backend.copilot.model import create_chat_session
 from backend.copilot.tools import edit_agent
 from backend.data.db import prisma as db
@@ -58,6 +58,8 @@ def queue(mocker: MockerFixture, no_schedules: None) -> list[GraphExecutionEntry
     on = property(lambda _: False, lambda _, value: None)
     mocker.patch.object(Block, "disabled", on, create=True)
     mocker.patch.object(edit_agent, "require_guide_read", return_value=None)
+    # Whether an edit asks first is another question.
+    mocker.patch.object(gate, "gate_mode", AsyncMock(return_value="off"))
     return handed
 
 
@@ -160,7 +162,10 @@ async def test_the_users_change_to_a_step_leaves_its_connection(
     said = await _edits(scene, written)
 
     assert said["type"] == "agent_builder_saved", said
-    assert await _connections(api, scene) == [scene.key, scene.picker]
+    assert await _connections(api, scene) == {
+        "issues": scene.key,
+        "sheet": scene.picker,
+    }
 
 
 async def test_another_step_doesnt_get_it(api: httpx.AsyncClient, scene: Scene) -> None:
@@ -177,7 +182,7 @@ async def test_another_step_doesnt_get_it(api: httpx.AsyncClient, scene: Scene) 
     saved = await _reads(api, scene, 2)
     for name in ("new", "issues"):
         assert "credentials" not in _step(saved, name)["input_default"]
-    assert await _connections(api, scene) == [scene.picker]
+    assert await _connections(api, scene) == {"sheet": scene.picker}
 
 
 async def test_one_that_was_disconnected_doesnt_come_back(
@@ -189,7 +194,7 @@ async def test_one_that_was_disconnected_doesnt_come_back(
     said = await _edits(scene, _as_otto_reads_it(scene.graph))
 
     assert said["type"] == "agent_builder_saved", said
-    assert await _connections(api, scene) == []
+    assert await _connections(api, scene) == {}
 
 
 @pytest.mark.parametrize("usable", [True, False])
@@ -259,14 +264,16 @@ async def _edits(scene: Scene, written: dict[str, Any]) -> dict[str, Any]:
     return loads(str(answered.output))
 
 
-async def _connections(api: httpx.AsyncClient, scene: Scene) -> list[str]:
-    """Those that the steps of the version Otto saved name."""
-    values = [node["input_default"] for node in (await _reads(api, scene, 2))["nodes"]]
-    return [each["credentials"]["id"] for each in values if each.get("credentials")] + [
-        each["spreadsheet"]["_credentials_id"]
-        for each in values
-        if each.get("spreadsheet")
-    ]
+async def _connections(api: httpx.AsyncClient, scene: Scene) -> dict[str, str]:
+    """Those that the steps of the version Otto saved name, by what a step is called."""
+    named = {}
+    for node in (await _reads(api, scene, 2))["nodes"]:
+        values = node["input_default"]
+        if each := values.get("credentials"):
+            named[node["metadata"]["customized_name"]] = each["id"]
+        if file := values.get("spreadsheet"):
+            named[node["metadata"]["customized_name"]] = file["_credentials_id"]
+    return named
 
 
 async def _reads(api: httpx.AsyncClient, scene: Scene, version: int) -> dict[str, Any]:

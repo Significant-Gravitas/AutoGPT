@@ -1,8 +1,8 @@
 """The connections of a workflow's steps, across an edit Otto makes.
 
 Otto reads a workflow as an export has it (`Node.stripped_for_export`) and can't choose
-a connection, so what it sends back has none. A connection that it wrote itself is made
-up, and taken out before the save (`AgentFixer.fix_credentials`).
+a connection, so what it sends back has none. One that it wrote itself into the input
+`credentials` is made up, and taken out before the save (`AgentFixer.fix_credentials`).
 """
 
 from collections.abc import Mapping
@@ -33,7 +33,8 @@ async def own_connections_left_out(
     """What each step of *graph* that was sent without its connection, or without the
     file picked with one, has as it is stored, if the connection is *user_id*'s own in
     *organization_id*. *stored_ids* says under which id each step is stored
-    (`reassign_ids`).
+    (`reassign_ids`). Only the workflow's own steps: Otto sends none of the workflows
+    that run inside it, and their steps stay as they are.
 
     Read before the connections are checked, which can empty what was sent, and put
     back after: one that has to be reconnected stays too, and a run says so."""
