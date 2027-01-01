@@ -30,6 +30,7 @@ import {
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { MarketplaceSkillDetails } from "@/app/api/__generated__/models/marketplaceSkillDetails";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -353,6 +354,38 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
         screen.getAllByTestId("store-card")[0],
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  describe("when it stops while the page is open", () => {
+    const REASON =
+      "This organization's plan has ended, so you can't use this feature until it's renewed. Ask Nicholas to renew it.";
+    const refuse = () => HttpResponse.json({ detail: REASON }, { status: 402 });
+
+    it.each([
+      ["for oneself", "general", "Hire"],
+      ["for a team", "platform", "Hire for Platform"],
+    ])("says the server's reason for a hire %s", async (_who, team, name) => {
+      setLastUsedTeam("org-acme", team);
+      // The page still thinks that work can start.
+      servePlan("active");
+      server.use(
+        http.post("*/api/experts", refuse),
+        http.post("*/api/orgs/org-acme/workspaces/:id/experts/hire", refuse),
+      );
+      render(
+        <>
+          <ExpertPage />
+          <Toaster />
+        </>,
+      );
+      await userEvent.click(await screen.findByRole("button", { name }));
+
+      expect(
+        await screen.findByText("Hiring an expert needs an active plan"),
+      ).toBeDefined();
+      expect(screen.getByText(REASON)).toBeDefined();
+      expect(screen.queryByText(/try again/i)).toBeNull();
+    });
   });
 
   it("has nobody install a workflow or a skill on an expert they have", async () => {

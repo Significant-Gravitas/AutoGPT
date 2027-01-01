@@ -5,6 +5,7 @@ import {
 } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { HireResult } from "@/app/api/__generated__/models/hireResult";
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import {
   buildVoicePreferences,
@@ -15,6 +16,7 @@ import {
   useExpertsLabels,
 } from "@/services/experts/experts-label";
 import {
+  HIRING_NEEDS_A_PLAN,
   OWN_LIMIT_SENTENCE,
   readActiveLimit,
 } from "@/services/experts/expert-limit";
@@ -102,6 +104,7 @@ export function useHireFlow(expert: Expert | null) {
       }
       finish();
     } catch (error) {
+      if (toastIfPlanRequired(error, HIRING_NEEDS_A_PLAN)) return;
       toast({
         title: `Couldn't hire ${expert.name}`,
         description: readActiveLimit(error)

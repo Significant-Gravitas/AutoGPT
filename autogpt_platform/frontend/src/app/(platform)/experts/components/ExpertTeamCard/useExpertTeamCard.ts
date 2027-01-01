@@ -4,7 +4,9 @@ import {
   useResumeExpertSchedules,
 } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { HIRING_NEEDS_A_PLAN } from "@/services/experts/expert-limit";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -38,7 +40,9 @@ export function useExpertTeamCard(expert: Expert) {
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: getListExpertsQueryKey() });
       },
-      onError: () => {
+      onError: (error) => {
+        // It hires again.
+        if (toastIfPlanRequired(error, HIRING_NEEDS_A_PLAN)) return;
         toast({ title: "Could not retry setup", variant: "destructive" });
       },
     },

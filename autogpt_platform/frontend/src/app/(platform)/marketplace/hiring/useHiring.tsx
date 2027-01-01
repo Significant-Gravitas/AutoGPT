@@ -7,8 +7,15 @@ import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/h
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import {
+  isPaywallError,
+  toastIfPlanRequired,
+} from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { readActiveLimit } from "@/services/experts/expert-limit";
+import {
+  HIRING_NEEDS_A_PLAN,
+  readActiveLimit,
+} from "@/services/experts/expert-limit";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
@@ -135,7 +142,10 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
 
 export type Hiring = ReturnType<typeof useHiring>;
 
-function getRefusal(error: unknown): Pick<HireOutcome, "status" | "limit"> {
+function getRefusal(
+  error: unknown,
+): Pick<HireOutcome, "status" | "limit" | "error"> {
+  if (isPaywallError(error)) return { status: "planless", error };
   const full = readActiveLimit(error);
   return full ? { status: "full", ...full } : { status: "failed" };
 }
@@ -160,6 +170,13 @@ function endHire({
   teamID,
   onRetry,
 }: EndHireArgs) {
+  // Nobody got one, and trying again can't help.
+  if (
+    outcomes.every(({ status }) => status === "planless") &&
+    toastIfPlanRequired(outcomes[0]?.error, HIRING_NEEDS_A_PLAN)
+  ) {
+    return false;
+  }
   const { title, detail, isGood, retry } = describeOutcome(
     expertName,
     outcomes,
