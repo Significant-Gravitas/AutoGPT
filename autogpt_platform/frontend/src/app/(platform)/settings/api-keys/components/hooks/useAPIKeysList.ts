@@ -9,16 +9,20 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export const API_KEYS_QUERY_KEY = getGetV1ListUserApiKeysQueryKey();
 
 export function useAPIKeysList() {
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
+  // Asked before the workspace opens, the list would be asked for again under
+  // another key once it does, and take a key's open dialog away with its row.
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   const query = useGetV1ListUserApiKeys({
-    request: getTenantRequestInit(activeOrgID, activeTeamID),
+    request: getTenantRequestInit(activeOrgID, activeTeamID, isReady),
     query: {
+      enabled: isReady,
       queryKey: getTeamScopedQueryKey(
         API_KEYS_QUERY_KEY,
         activeOrgID,
@@ -32,13 +36,14 @@ export function useAPIKeysList() {
   });
 
   const keys = query.data ?? [];
+  const isLoading = query.isLoading || !isReady;
 
   return {
     keys,
-    isLoading: query.isLoading,
+    isLoading,
     isError: query.isError,
     error: query.error,
     refetch: query.refetch,
-    isEmpty: !query.isLoading && !query.isError && keys.length === 0,
+    isEmpty: !isLoading && !query.isError && keys.length === 0,
   };
 }
