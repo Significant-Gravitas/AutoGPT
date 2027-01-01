@@ -1,3 +1,4 @@
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { UserGroupIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -6,11 +7,11 @@ import { PlanLinkButton } from "./PlanLinkButton";
 
 interface Props {
   companyName: string | null;
-  /** The company's plan has ended: nobody can be hired or created. */
-  isReadOnly: boolean;
+  /** Why nobody can be created. */
+  offReason: string | null;
 }
 
-export function EmptyTeamState({ companyName, isReadOnly }: Props) {
+export function EmptyTeamState({ companyName, offReason }: Props) {
   const { createExpert } = useExpertsLabels();
 
   return (
@@ -29,18 +30,11 @@ export function EmptyTeamState({ companyName, isReadOnly }: Props) {
           : "Hire an expert from the marketplace and they will show up here, ready to work alongside Otto."}
       </Text>
       <div className="flex flex-wrap items-center justify-center gap-2">
-        <PlanLinkButton
-          href="/marketplace"
-          variant="primary"
-          isReadOnly={isReadOnly}
-        >
+        {/* It only leads somewhere to look around, which needs no plan. */}
+        <Button as="NextLink" href="/marketplace" variant="primary" size="small">
           {companyName ? "Browse the Marketplace" : "Browse the marketplace"}
-        </PlanLinkButton>
-        <PlanLinkButton
-          href="/raise"
-          variant="secondary"
-          isReadOnly={isReadOnly}
-        >
+        </Button>
+        <PlanLinkButton href="/raise" variant="secondary" offReason={offReason}>
           {createExpert}
         </PlanLinkButton>
       </div>

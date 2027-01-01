@@ -1,0 +1,223 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  RUNNING,
+  STOPPED,
+  servePlan,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
+  getListExpertSetupItemsMockHandler,
+  getListExpertsMockHandler,
+} from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { Expert } from "@/app/api/__generated__/models/expert";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { render, screen, within } from "@/tests/integrations/test-utils";
+
+import ExpertsPage from "../page";
+
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-lee" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
+}));
+
+const FRANKIE: Expert = {
+  id: "expert-frankie",
+  name: "Frankie",
+  avatar_url: null,
+  role: "Ops",
+  job_title: "Executive Assistant",
+  tagline: null,
+  bio: null,
+  skills: [],
+  identity: "",
+  voice_preferences: "",
+  boundaries: "",
+  protected_soul_rules: [],
+  is_template: false,
+  source_template_id: "template-frankie",
+  setup_status: "failed",
+  schedules_paused_at: new Date("2026-12-20T00:00:00Z"),
+  is_archived: false,
+  workflows: [],
+};
+const COMPUTER = window.innerWidth;
+
+function setScreenWidth(width: number) {
+  window.innerWidth = width;
+  window.dispatchEvent(new Event("resize"));
+}
+
+/** The controls that are off, by the name each has. */
+function whatIsOff() {
+  return screen
+    .queryAllByTestId("read-only-reason")
+    .flatMap((wrapper) => within(wrapper).getAllByRole("button"))
+    .map((button) => {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+      return button.getAttribute("aria-label") ?? button.textContent;
+    });
+}
+
+function theLine() {
+  return screen.queryAllByRole("button", { name: /^Ask Nicholas/ });
+}
+
+beforeEach(() => {
+  // The day the plan ended reads without its year in the same year only.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-23T18:00:00Z"),
+  });
+  window.localStorage.clear();
+  openCompany();
+  server.use(
+    getListExpertsMockHandler([FRANKIE]),
+    getListExpertSetupItemsMockHandler([]),
+    getGetV1ListExecutionSchedulesForAUserMockHandler([]),
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    getGetV2ListOrganizationMembersMockHandler([
+      {
+        id: "member-nicholas",
+        user_id: "user-nicholas",
+        email: "nicholas@example.com",
+        name: "Nicholas",
+        is_owner: true,
+        is_admin: true,
+        is_billing_manager: false,
+        joined_at: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]),
+    http.get("*/api/orgs/org-acme/workspaces/:teamID/experts", () =>
+      HttpResponse.json({ detail: "Organizations are off" }, { status: 403 }),
+    ),
+  );
+});
+
+afterEach(() => {
+  leaveCompany();
+  setScreenWidth(COMPUTER);
+  vi.useRealTimers();
+});
+
+describe("The Experts page of an organization whose plan has stopped", () => {
+  it.each(STOPPED)(
+    "starts nothing new (%s), and says why once",
+    async (state, reason) => {
+      servePlan(state);
+      render(<ExpertsPage />);
+
+      await screen.findByRole("button", { name: "Frankie actions" });
+      await screen.findByRole("button", { name: /^Ask Nicholas/ });
+      expect(whatIsOff()).toEqual([
+        "Create an expert",
+        "Hire expert",
+        "Chat",
+        "Resume schedules",
+        "Chat",
+        "Install workflow",
+      ]);
+      expect(theLine()).toHaveLength(1);
+      await userEvent.hover(screen.getAllByTestId("read-only-reason")[0]);
+      expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
+
+      // Setting up again, firing and the rest of the menu need no plan.
+      expect(
+        screen.getByRole("button", { name: "Retry setup" }),
+      ).toHaveProperty("disabled", false);
+      expect(
+        screen.getByRole("button", { name: "Frankie actions" }),
+      ).toHaveProperty("disabled", false);
+      expect(screen.getByRole("button", { name: "Edit Soul" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    },
+  );
+
+  it.each(RUNNING)("switches nothing off (%s)", async (state) => {
+    servePlan(state);
+    render(<ExpertsPage />);
+
+    await screen.findByRole("button", { name: "Frankie actions" });
+    expect(screen.getByRole("link", { name: "Hire expert" })).toBeDefined();
+    expect(whatIsOff()).toEqual([]);
+    expect(theLine()).toEqual([]);
+  });
+
+  it("leaves chats on for somebody whose own AI connection runs them, without a plan", async () => {
+    servePlan("none", { hasOwnConnection: true });
+    render(<ExpertsPage />);
+
+    await screen.findByRole("button", { name: /^Ask Nicholas/ });
+    expect(whatIsOff()).toEqual([
+      "Create an expert",
+      "Hire expert",
+      "Resume schedules",
+      "Install workflow",
+    ]);
+  });
+
+  it("still leads to the Marketplace from an empty page", async () => {
+    server.use(getListExpertsMockHandler([]));
+    servePlan("ended");
+    render(<ExpertsPage />);
+
+    await screen.findByRole("button", { name: /^Ask Nicholas/ });
+    const browse = await screen.findByRole("link", {
+      name: "Browse the Marketplace",
+    });
+    expect(browse.getAttribute("href")).toBe("/marketplace");
+    expect(whatIsOff()).toEqual([
+      "Create an expert",
+      "Hire expert",
+      "Chat",
+      "Create an expert",
+    ]);
+  });
+
+  it("does the same in the rows of a phone", async () => {
+    setScreenWidth(390);
+    servePlan("ended");
+    render(<ExpertsPage />);
+
+    await screen.findByRole("button", { name: /^Ask Nicholas/ });
+    await screen.findByRole("button", { name: "Chat with Frankie" });
+    expect(whatIsOff()).toEqual([
+      "Create an expert",
+      "Hire expert",
+      "Chat with Otto",
+      "Chat with Frankie",
+      "Resume schedules",
+    ]);
+  });
+});
+
+// Onboarding hires somebody's first experts before they choose a plan.
+it("switches nothing off for somebody on their own who has no plan yet", async () => {
+  useOrgTeamStore.setState(({ orgs }) => ({
+    orgs: orgs.map((org) => ({ ...org, name: "lee", isPersonal: true })),
+    personalOrgID: "org-acme",
+  }));
+  servePlan("none");
+  server.use(
+    http.get("*/api/credits/subscription", () =>
+      HttpResponse.json({ tier: "NO_TIER" }),
+    ),
+  );
+  render(<ExpertsPage />);
+
+  await screen.findByRole("button", { name: "Frankie actions" });
+  expect(screen.getByRole("link", { name: "Hire expert" })).toBeDefined();
+  expect(whatIsOff()).toEqual([]);
+  expect(theLine()).toEqual([]);
+});

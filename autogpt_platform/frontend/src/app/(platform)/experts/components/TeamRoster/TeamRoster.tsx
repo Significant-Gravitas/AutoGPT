@@ -26,7 +26,7 @@ interface Props {
   /** Beside Otto when nobody is hired. */
   empty: ReactNode;
   companyName: string | null;
-  isReadOnly: boolean;
+  chatOffReason: string | null;
   /** On a phone, inside a company: rows in place of cards. */
   isRows: boolean;
   schedulesForExpert: (expert: Expert) => GraphExecutionJobInfo[];
@@ -44,7 +44,7 @@ export function TeamRoster({
   heading,
   empty,
   companyName,
-  isReadOnly,
+  chatOffReason,
   isRows,
   schedulesForExpert,
   renderExpert,
@@ -53,14 +53,14 @@ export function TeamRoster({
   // Otto reports on the whole team, so its summary ignores the toolbar.
   const summary = getAutopilotSummary({ experts, schedulesForExpert });
   const otto = isRows ? (
-    <OttoRow isReadOnly={isReadOnly} onChat={onAutopilotChat} />
+    <OttoRow chatOffReason={chatOffReason} onChat={onAutopilotChat} />
   ) : (
     <AutopilotCard
       skillCount={summary.skillCount}
       scheduleCount={summary.scheduleCount}
       workflowCount={summary.workflowCount}
       companyName={companyName}
-      isReadOnly={isReadOnly}
+      chatOffReason={chatOffReason}
       onChat={onAutopilotChat}
     />
   );

@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -8,8 +9,8 @@ interface Props {
   isRetryingSetup: boolean;
   onRetrySetup: () => void;
   isResuming: boolean;
-  /** The company's plan has ended: nothing can be started again. */
-  isReadOnly: boolean;
+  /** Why nothing can be started again. */
+  offReason: string | null;
   onResume: () => void;
 }
 
@@ -19,7 +20,7 @@ export function ExpertNotices({
   isRetryingSetup,
   onRetrySetup,
   isResuming,
-  isReadOnly,
+  offReason,
   onResume,
 }: Props) {
   return (
@@ -27,7 +28,8 @@ export function ExpertNotices({
       <SetupStatus
         expert={expert}
         isRetrying={isRetryingSetup}
-        isReadOnly={isReadOnly}
+        // Setting up hires one's own expert again, which needs no plan.
+        offReason={null}
         onRetry={onRetrySetup}
       />
       {expert.schedules_paused_at ? (
@@ -35,15 +37,17 @@ export function ExpertNotices({
           <Text variant="body" tone="warning">
             Schedules paused
           </Text>
-          <Button
-            variant="secondary"
-            size="small"
-            loading={isResuming}
-            disabled={isReadOnly}
-            onClick={onResume}
-          >
-            Resume schedules
-          </Button>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              loading={isResuming}
+              disabled={offReason !== null}
+              onClick={onResume}
+            >
+              Resume schedules
+            </Button>
+          </ReadOnlyReasonTooltip>
         </div>
       ) : null}
     </>
