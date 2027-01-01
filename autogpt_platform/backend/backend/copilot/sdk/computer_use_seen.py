@@ -42,6 +42,12 @@ _LOOK_TOOL = "get_window_state"
 # The driver's tree format that sends its list of elements beside the tree Otto reads.
 _BOTH = "both"
 _ROLE = re.compile(r"[A-Za-z][A-Za-z ]{0,39}")
+# What the driver writes in the label of an element scrolled out of view, in place of
+# a name where it has none.
+_REMARK = re.compile(
+    r"off-screen: scroll it into view before a pixel action; element actions still "
+    r"reach it\.?"
+)
 
 
 class Window(BaseModel):
@@ -100,8 +106,8 @@ def with_list(
 ) -> dict[str, Any]:
     """*arguments*, asking for the driver's list of elements as well where Otto looks at a
     window without it and the driver can send both. A look at what changed since an
-    earlier one can't carry the list."""
-    if tool != _LOOK_TOOL or "since" in arguments:
+    earlier one can't carry the list, and a full one brings it anyway."""
+    if tool != _LOOK_TOOL or "since" in arguments or arguments.get("full_output"):
         return arguments
     if arguments.get("tree_format", "markdown") != "markdown":
         return arguments
@@ -113,8 +119,10 @@ def with_list(
 def as_asked(
     result: dict[str, Any], asked: dict[str, Any], sent: dict[str, Any]
 ) -> dict[str, Any]:
-    """The driver's answer without the list that only ``with_list`` asked for: Otto reads
-    the tree it asked for, and the list would be about three times its length."""
+    """The driver's answer as it gives it to the look Otto asked for: without the list
+    that only ``with_list`` asked for, which would be about three times the tree's
+    length, and with the line on how to write a token, which only that look's text has.
+    """
     if sent.get("tree_format") == asked.get("tree_format"):
         return result
     structured = result.get("structured_content")
@@ -123,7 +131,61 @@ def as_asked(
     shown = {key: value for key, value in structured.items() if key != "elements"}
     if "tree_format" in shown:
         shown["tree_format"] = asked.get("tree_format", "markdown")
-    return {**result, "structured_content": shown}
+    content = result.get("content")
+    hint = _token_line(structured)
+    if hint is not None and isinstance(content, list) and content:
+        content = [
+            _with_hint(content[0], hint, structured["snapshot_id"]),
+            *content[1:],
+        ]
+    return {**result, "content": content, "structured_content": shown}
+
+
+def _token_line(structured: dict[str, Any]) -> str | None:
+    """The driver's second line of a look's text, in its words; None where its tree is
+    empty, as the driver leaves it out then."""
+    snapshot = structured.get("snapshot_id")
+    listed = structured.get("elements")
+    tree = structured.get("tree_markdown")
+    if not isinstance(snapshot, str) or not isinstance(listed, list):
+        return None
+    if not isinstance(tree, str) or not tree.strip():
+        return None
+    numbers = sorted(
+        {
+            number
+            for each in listed
+            if isinstance(each, dict)
+            and (number := whole(each.get("element_index"))) is not None
+        }
+    )
+    if not numbers:
+        return None
+    row = min((number for number in numbers if number > 0), default=0)
+    line = (
+        f"element_token for row [N] = {snapshot}:N "
+        f'(row [{row}] is "{snapshot}:{row}")'
+    )
+    if structured.get("truncated"):
+        line += (
+            f"; this read stops at row [{numbers[-1]}], so rows past it from a larger "
+            f"read are not in {snapshot}"
+        )
+    return line
+
+
+def _with_hint(block: Any, hint: str, snapshot: str) -> Any:
+    """*block* with *hint* under its first line, where that line is the driver's header
+    for this look."""
+    if not isinstance(block, dict) or block.get("type") != "text":
+        return block
+    text = block.get("text")
+    if not isinstance(text, str) or hint in text:
+        return block
+    first, broken, rest = text.partition("\n")
+    if not broken or f"snapshot_id={snapshot}" not in first:
+        return block
+    return {**block, "text": f"{first}\n{hint}\n{rest}"}
 
 
 def _choices(spec: dict[str, Any] | None, argument: str) -> list[Any]:
@@ -272,9 +334,10 @@ def _listed_elements(listed: list[Any], snapshot: str) -> dict[str, Control]:
 
 def _control(role: Any, label: Any) -> Control:
     """The driver's word for a kind of thing stands outside any quotation, so it is kept
-    only where it is a plain word."""
+    only where it is a plain word. Its remark on where a thing is isn't its name."""
     plain = isinstance(role, str) and _ROLE.fullmatch(role) is not None
-    return Control(role=role if plain else "", label=_text(label))
+    named = _REMARK.sub("", label).strip() if isinstance(label, str) else label
+    return Control(role=role if plain else "", label=_text(named))
 
 
 def _windows_of(structured: dict[str, Any]) -> dict[str, Window]:

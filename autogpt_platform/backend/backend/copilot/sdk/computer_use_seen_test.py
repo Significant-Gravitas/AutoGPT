@@ -143,6 +143,8 @@ def test_a_look_asks_for_the_list_as_well(arguments):
         # A driver that can't send both.
         ({"name": "get_window_state", "input_schema": {}}, "get_window_state", {}),
         (None, "get_window_state", {"pid": 7}),
+        # A full look brings the list anyway.
+        (_SPEC, "get_window_state", {"pid": 7, "full_output": True}),
     ],
 )
 def test_other_calls_go_as_they_are(spec, tool, arguments):
@@ -171,6 +173,88 @@ def test_a_list_otto_asked_for_is_handed_to_otto():
     result = _window_state(elements=[_element(4, "button", "Send")])
 
     assert seen.as_asked(result, asked, asked) is result
+
+
+# A native dialog read with tree_format "both", as the driver answered it.
+_DIALOG_TREE = (
+    '- alert = "Question"\n'
+    '        - label = "The last session did not end normally. Restore it?"\n'
+    '        - [0] button "No" [actions=[click]]\n'
+    '        - [1] button "Yes" [actions=[click]]\n'
+)
+_HEADER = "window_id=4194307 pid=41 elements=2 walk_ms=18 snapshot_id=s00000002"
+_STALE = "Invalidated snapshots s00000001: their element_tokens are stale."
+
+
+def _dialog(*, truncated: bool = False, tree: str = _DIALOG_TREE) -> dict[str, Any]:
+    return {
+        "is_error": False,
+        "content": [
+            {"type": "text", "text": f"{_HEADER}\n\n{tree}"},
+            {"type": "text", "text": _STALE},
+        ],
+        "structured_content": {
+            "snapshot_id": "s00000002",
+            "tree_format": "both",
+            "tree_markdown": tree,
+            "truncated": truncated,
+            "elements": [
+                _element(0, "button", "No", "s00000002"),
+                _element(1, "button", "Yes", "s00000002"),
+            ],
+        },
+    }
+
+
+def test_otto_reads_the_line_the_default_look_gives_on_writing_a_token():
+    asked = {"pid": 41}
+
+    shown = seen.as_asked(_dialog(), asked, seen.with_list(_SPEC, _LOOK["tool"], asked))
+
+    hint = 'element_token for row [N] = s00000002:N (row [1] is "s00000002:1")'
+    assert [block["text"] for block in shown["content"]] == [
+        f"{_HEADER}\n{hint}\n\n{_DIALOG_TREE}",
+        _STALE,
+    ]
+    assert "elements" not in shown["structured_content"]
+
+
+def test_a_cut_look_says_where_it_stops():
+    asked = {"pid": 41}
+
+    shown = seen.as_asked(
+        _dialog(truncated=True), asked, seen.with_list(_SPEC, _LOOK["tool"], asked)
+    )
+
+    assert shown["content"][0]["text"].splitlines()[1] == (
+        'element_token for row [N] = s00000002:N (row [1] is "s00000002:1"); this '
+        "read stops at row [1], so rows past it from a larger read are not in "
+        "s00000002"
+    )
+
+
+def test_an_empty_tree_gets_no_line_on_tokens():
+    asked = {"pid": 41}
+    empty = _dialog(tree="")
+
+    shown = seen.as_asked(empty, asked, seen.with_list(_SPEC, _LOOK["tool"], asked))
+
+    assert shown["content"] == empty["content"]
+
+
+async def test_the_drivers_remark_on_a_thing_out_of_view_is_no_name(redis):
+    remark = (
+        "off-screen: scroll it into view before a pixel action; element actions "
+        "still reach it"
+    )
+    elements = [_element(3, "button", remark), _element(4, "button", f"Send {remark}")]
+
+    kept = await _looked(_window_state(elements=elements))
+
+    assert [kept.element(f"s1:{n}") for n in (3, 4)] == [
+        (kept.looks[0], Control(role="button", label="")),
+        (kept.looks[0], Control(role="button", label="Send")),
+    ]
 
 
 async def test_a_role_that_is_no_word_is_left_out_and_a_long_label_is_cut(redis):
