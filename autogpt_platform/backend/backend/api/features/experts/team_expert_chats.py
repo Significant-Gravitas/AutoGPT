@@ -14,6 +14,7 @@ from backend.api.features.experts.experts_db import (
     to_model,
 )
 from backend.api.features.experts.models import CheckedExpert, Expert
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.db import prisma
 from backend.data.expert_access import team_expert_at_work_where
@@ -34,6 +35,23 @@ async def check_team_expert(user_id: str, expert_id: str) -> CheckedExpert:
     return CheckedExpert(
         expert=to_model(row), organization_id=row.organizationId, team_id=row.teamId
     )
+
+
+async def team_experts_to_answer(
+    user_id: str, organization_id: str, expert_ids: set[str]
+) -> list[Expert]:
+    """Those of *expert_ids*, experts of the organization's teams, whose chats *user_id*
+    can go on with now: their next message in one would get a turn."""
+    if not expert_ids or not await team_expert_chats_enabled(user_id):
+        return []
+    rows = await prisma.expert.find_many(
+        where={
+            **team_expert_at_work_where(user_id),
+            "id": {"in": sorted(expert_ids)},
+            "organizationId": organization_id,
+        }
+    )
+    return [to_model(row) for row in rows]
 
 
 async def team_expert_with_workflows(user_id: str, expert_id: str) -> Expert | None:

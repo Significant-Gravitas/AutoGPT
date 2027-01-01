@@ -14,6 +14,7 @@ from backend.api.features.experts.team_expert_attention import (
     TeamExpertNeed,
     list_team_expert_needs,
 )
+from backend.api.features.experts.team_expert_chats import team_experts_to_answer
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.library import db as library_db
 from backend.copilot import db as chat_db
@@ -97,7 +98,12 @@ async def build_home_dashboard(
     )
     # All depend on the gathered data (graph ids / session ids / timezone) but
     # not on each other, so these reads cost no extra round-trip.
-    library_refs, persisted_briefing, session_titles = await asyncio.gather(
+    (
+        library_refs,
+        persisted_briefing,
+        session_titles,
+        team_experts_asking,
+    ) = await asyncio.gather(
         # Removed agents keep naming their past runs on the Recent work card.
         library_db.get_library_agent_refs_by_graph_ids(
             user_id,
@@ -113,6 +119,11 @@ async def build_home_dashboard(
             now=now,
         ),
         _get_session_titles(user_id=user_id, session_ids=work_session_ids),
+        _get_team_experts_asking(
+            user_id=user_id,
+            organization_id=None if personal_workspace else organization_id,
+            questions=data.questions,
+        ),
     )
 
     return compose_home_dashboard(
@@ -131,6 +142,7 @@ async def build_home_dashboard(
         session_titles=session_titles,
         paused_chats=data.paused_chats,
         team_expert_needs=data.team_expert_needs,
+        team_experts_asking=team_experts_asking,
         schedules_unavailable=data.schedules_unavailable,
     )
 
@@ -429,6 +441,30 @@ async def _get_pending_questions(
         logger.warning(
             "Home could not load pending questions for user %s",
             user_id[:_LOG_ID_CHARS],
+        )
+        return []
+
+
+async def _get_team_experts_asking(
+    *, user_id: str, organization_id: str | None, questions: list[ChatSessionInfo]
+) -> list[Expert]:
+    """The teams' experts behind *questions*, which aren't among the person's own.
+    One they can't answer any more is left out, and its question with it."""
+    if organization_id is None:
+        return []
+    expert_ids = {
+        session.expert_id
+        for session in questions
+        if session.expert_id and session.metadata.team_expert
+    }
+    # Fail-soft like the questions: a broken read costs these, not the page.
+    try:
+        return await team_experts_to_answer(user_id, organization_id, expert_ids)
+    except Exception:
+        logger.warning(
+            "Home could not load the teams' experts that ask user %s",
+            user_id[:_LOG_ID_CHARS],
+            exc_info=True,
         )
         return []
 
