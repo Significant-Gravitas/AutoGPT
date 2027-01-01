@@ -218,6 +218,7 @@ function says(words: string) {
 function openTrigger(
   state: OrgPlanResponse["state"],
   schedules: GraphExecutionJobInfo[],
+  selectedID = TRIGGER_ID,
 ) {
   // The line leaves the year out within the plan's own.
   vi.useFakeTimers({
@@ -242,7 +243,7 @@ function openTrigger(
   );
   renderWithInitialParams(
     <NewAgentLibraryView />,
-    `activeTab=triggers&activeItem=${TRIGGER_ID}`,
+    `activeTab=triggers&activeItem=${selectedID}`,
   );
 }
 
@@ -755,6 +756,17 @@ describe("Library agent view — trigger agents", () => {
 
     expect(await screen.findByText(/January 11, 2027/)).toBeDefined();
     expect(screen.queryByText(/^Paused/)).toBeNull();
+  });
+
+  test("the page has the line while the trigger selected is gone", async () => {
+    openTrigger("ended", [], "gone");
+
+    await screen.findByText("Trigger not found");
+    expect(
+      await screen.findAllByText(
+        says("Acme's plan ended on Dec 20. It's read-only"),
+      ),
+    ).toHaveLength(1);
   });
 
   test("a trigger workflow without a schedule has the page's line", async () => {

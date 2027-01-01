@@ -87,6 +87,10 @@ export function NewAgentLibraryView() {
     [activeTemplate?.inputs],
   );
 
+  const isTriggerMissing =
+    activeTab === "triggers" &&
+    (selectedTriggerKind === "error" || selectedTriggerKind === "not-found");
+
   const newTaskButton = (
     <Button
       variant="outline"
@@ -302,8 +306,8 @@ export function NewAgentLibraryView() {
               initialTriggerConfigValues={activeTemplateInputs.triggerConfig}
               initialInputCredentials={activeTemplate?.credentials}
             />
-            {/* What is selected has the line itself. */}
-            {activeItemId ? null : (
+            {/* What is selected has the line itself, once it is found. */}
+            {activeItemId && !isTriggerMissing ? null : (
               <PlanLine
                 organizationID={agent.organization_id ?? null}
                 className="mt-3"
