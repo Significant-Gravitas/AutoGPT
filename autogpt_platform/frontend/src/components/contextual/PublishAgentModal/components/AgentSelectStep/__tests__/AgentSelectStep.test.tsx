@@ -1,5 +1,6 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import { http, HttpResponse } from "msw";
@@ -215,6 +216,95 @@ describe("AgentSelectStep", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open builder" }));
     expect(onOpenBuilder).toHaveBeenCalled();
+  });
+
+  describe("with nothing to submit", () => {
+    const ACME = {
+      id: "org-acme",
+      name: "Acme",
+      slug: "acme",
+      avatarUrl: null,
+      isPersonal: false,
+      memberCount: 12,
+    };
+    const OWN_BOX = "No publishable workflows yet";
+    const ACME_BOX = "Nothing to submit from Acme";
+
+    function open() {
+      installHandler(0);
+      render(
+        <AgentSelectStep
+          onSelect={onSelect}
+          onCancel={onCancel}
+          onNext={onNext}
+          onOpenBuilder={onOpenBuilder}
+        />,
+      );
+    }
+
+    afterEach(() =>
+      useOrgTeamStore.setState(useOrgTeamStore.getInitialState()),
+    );
+
+    it("says in an organization whose workflows can be submitted", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        orgs: [ACME],
+        isLoaded: true,
+      });
+      open();
+
+      expect(await screen.findByText(ACME_BOX)).toBeDefined();
+      expect(
+        screen.getByText(
+          "Only a workflow of your own can be submitted to the Marketplace. The ones made in Acme belong to its teams. To submit one of yours, switch to your personal account.",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText(OWN_BOX)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open builder" })).toBeNull();
+    });
+
+    it("leads to the builder in a personal account", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: "org-lee",
+        orgs: [{ ...ACME, id: "org-lee", name: "Lee", isPersonal: true }],
+        isLoaded: true,
+      });
+      open();
+
+      expect(await screen.findByText(OWN_BOX)).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Open builder" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/Nothing to submit from/)).toBeNull();
+    });
+
+    it("says neither until the organization is known", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        orgs: [],
+        isLoaded: false,
+        isOrgOpen: true,
+      });
+      const answered = vi.fn();
+      server.events.on("response:mocked", ({ request }) => {
+        if (request.url.includes("my-unpublished-agents")) answered();
+      });
+      open();
+      await waitFor(() => expect(answered).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("region", { name: "Scrollable list of workflows" })
+            .getAttribute("aria-busy"),
+        ).toBe("false"),
+      );
+      expect(screen.queryByText(OWN_BOX)).toBeNull();
+      expect(screen.queryByText(/Nothing to submit from/)).toBeNull();
+
+      act(() => useOrgTeamStore.setState({ orgs: [ACME], isLoaded: true }));
+      expect(await screen.findByText(ACME_BOX)).toBeDefined();
+    });
   });
 
   it("passes the debounced search query to the unpublished agents request", async () => {

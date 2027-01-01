@@ -73,6 +73,14 @@ export function useAgentSelectStep({
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const openOrg = useOrgTeamStore((state) =>
+    state.orgs.find((org) => org.id === state.activeOrgID),
+  );
+  // Until the list of organizations is in, whose place this is isn't known.
+  const isOrgUnknown = useOrgTeamStore(
+    (state) =>
+      state.activeOrgID !== null && !state.isLoaded && openOrg === undefined,
+  );
 
   React.useEffect(() => {
     setPage(1);
@@ -188,8 +196,12 @@ export function useAgentSelectStep({
   return {
     myAgents,
     // The list waits for the workspace, and a query that waits reports it
-    // isn't loading: "no workflows yet" would show before it was asked.
-    isLoading: isLoading || !isTenantReady,
+    // isn't loading: "no workflows yet" would show before it was asked. What an
+    // empty one says depends on the organization.
+    isLoading:
+      isLoading || !isTenantReady || (totalItems === 0 && isOrgUnknown),
+    /** The open organization's; null in the person's own account. */
+    orgName: openOrg && !openOrg.isPersonal ? openOrg.name : null,
     isFetching,
     error,
     selectedAgentId,

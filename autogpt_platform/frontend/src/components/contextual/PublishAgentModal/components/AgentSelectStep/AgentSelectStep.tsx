@@ -8,6 +8,7 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import { StepHeader } from "../StepHeader";
 import { StepFooter } from "../StepFooter";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { NothingToSubmit } from "./NothingToSubmit";
 import { useAgentSelectStep } from "./useAgentSelectStep";
 import { LISTING_CHECK_FAILED_MESSAGE } from "../../helpers";
 import { scrollbarStyles } from "@/components/styles/scrollbars";
@@ -18,7 +19,6 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
-  PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { duration, ease, spring } from "@/components/styles/motion";
@@ -58,6 +58,7 @@ export function AgentSelectStep({
 }: Props) {
   const {
     myAgents,
+    orgName,
     isLoading,
     isFetching,
     error,
@@ -124,19 +125,7 @@ export function AgentSelectStep({
       />
 
       {showLibraryEmpty ? (
-        <div className="mt-5 flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-border-strong bg-surface-muted px-6 py-8 text-center">
-          <div className="flex size-11 items-center justify-center rounded-full bg-surface text-foreground-body shadow-subtle">
-            <Icon icon={PlusSignIcon} size={20} />
-          </div>
-          <Text variant="large" weight="medium">
-            No publishable workflows yet
-          </Text>
-          <Text variant="body" tone="secondary" className="max-w-[460px]">
-            Create and save a workflow in the builder. It will appear here when
-            a version is ready to submit.
-          </Text>
-          <Button onClick={onOpenBuilder}>Open builder</Button>
-        </div>
+        <NothingToSubmit orgName={orgName} onOpenBuilder={onOpenBuilder} />
       ) : (
         <>
           <div className="mt-2 flex flex-col gap-2 px-1 pb-0 sm:flex-row sm:items-center sm:justify-start">
