@@ -28,7 +28,7 @@ function explain(expert: Expert, error: unknown) {
   const status = error instanceof ApiError ? error.status : null;
   // The server names what is gone by its id.
   if (status === 404) {
-    return `This workflow or ${expert.name} isn't there any more.`;
+    return `This workflow or ${expert.name} isn't there any more. Load this page again to see which.`;
   }
   // Not allowed, or changed at the same moment: written for the person.
   if (error instanceof ApiError && (status === 403 || status === 409)) {

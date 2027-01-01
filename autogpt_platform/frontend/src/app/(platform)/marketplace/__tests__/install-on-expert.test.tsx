@@ -203,7 +203,7 @@ describe("Install on Expert from marketplace detail", () => {
       404,
       "Store listing version listing-1 not found",
       "Couldn't install on Maria",
-      "This workflow or Maria isn't there any more.",
+      "This workflow or Maria isn't there any more. Load this page again to see which.",
     ],
     [
       402,

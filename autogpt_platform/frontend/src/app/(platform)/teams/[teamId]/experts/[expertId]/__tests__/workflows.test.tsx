@@ -486,7 +486,7 @@ describe("Adding a workflow to a team's expert", () => {
       "gone",
       404,
       "Store listing version 5f0c not found or invalid",
-      "This workflow or Maria isn't there any more.",
+      "This workflow or Maria isn't there any more. Load this page again to see which.",
     ],
     [
       "a fault of the server's",
