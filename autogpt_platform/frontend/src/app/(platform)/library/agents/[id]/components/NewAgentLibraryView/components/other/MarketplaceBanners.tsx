@@ -3,7 +3,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { ReadOnlyReasonTooltip } from "../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 
 interface Props {
   hasUpdate?: boolean;

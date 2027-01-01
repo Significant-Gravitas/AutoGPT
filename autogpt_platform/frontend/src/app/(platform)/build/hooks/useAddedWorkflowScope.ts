@@ -2,6 +2,7 @@ import { parseAsString, useQueryState } from "nuqs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useGraphStore } from "../stores/graphStore";
 import { useBuilderTenantScope } from "./useBuilderTenantScope";
 
@@ -15,6 +16,7 @@ export function useAddedWorkflowScope() {
   const [flowID] = useQueryState("flowID", parseAsString);
   const loadedGraph = useGraphStore((state) => state.loadedGraph);
   const newWork = useNewWorkScope(organizationId);
+  const { offReason } = useOrgWork(organizationId);
 
   const openGraph = loadedGraph?.id === flowID ? loadedGraph : null;
   // Once it has loaded, its own place counts, which can be no team at all.
@@ -28,6 +30,7 @@ export function useAddedWorkflowScope() {
   // Says why nothing can be added yet, and asks again for teams that couldn't
   // be loaded.
   function canAdd() {
+    if (offReason) return false;
     if (isReady) return true;
     const isMissingTeams = !flowID && newWork.teamsFailed;
     if (isMissingTeams) newWork.retryTeams();
@@ -43,6 +46,7 @@ export function useAddedWorkflowScope() {
 
   return {
     canAdd,
+    offReason,
     addRequest: getTenantRequestInit(organizationId, teamId, isReady),
   };
 }

@@ -10,7 +10,7 @@ import { useLibraryUploadAgentDialog } from "../LibraryUploadAgentDialog/useLibr
 import AgentUploadTab from "./components/AgentUploadTab/AgentUploadTab";
 import ExternalWorkflowTab from "./components/ExternalWorkflowTab/ExternalWorkflowTab";
 import { useExternalWorkflowTab } from "./components/ExternalWorkflowTab/useExternalWorkflowTab";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
