@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "framer-motion";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -90,28 +93,16 @@ it.each([
   await vi.waitFor(() => expect(notAtRest(container)).toEqual([]));
 });
 
-type Page = ComponentType<Record<string, unknown>>;
 // Left out: the staff's and the team's own pages, onboarding, of which the
-// server sends a spinner, and shared pages, which need a token.
-const sources = import.meta.glob<string>(
-  [
-    "../../../app/**/page.tsx",
-    "../../../app/**/layout.tsx",
-    "!../../../app/**/admin/*/**",
-    "!../../../app/**/dev/**",
-    "!../../../app/**/styleguide/**",
-    "!../../../app/**/onboarding/**",
-    "!../../../app/**/share/**",
-  ],
-  { query: "?raw", import: "default", eager: true },
-);
-const modules = import.meta.glob<{ default: Page }>([
-  "../../../app/**/page.tsx",
-  "../../../app/**/layout.tsx",
-]);
-// One that waits for its own data on the server can't be rendered here.
-const pages = Object.keys(sources).filter(
-  (path) => !/export default async /.test(sources[path]),
+// server sends a spinner, and shared pages, which need a token. A page that
+// waits for its own data on the server can't be rendered here.
+const LEFT_OUT = /\/(admin\/[^/]+|dev|styleguide|onboarding|share)\//;
+const APP = path.resolve(import.meta.dirname, "../../../app");
+const pages = readdirSync(APP, { recursive: true, encoding: "utf8" }).filter(
+  (file) =>
+    /\/(page|layout)\.tsx$/.test(file) &&
+    !LEFT_OUT.test(file) &&
+    !/export default async /.test(readFileSync(path.join(APP, file), "utf8")),
 );
 // Read without waiting, as `use` does with one it has seen before.
 const params = Object.assign(Promise.resolve({}), {
@@ -119,10 +110,12 @@ const params = Object.assign(Promise.resolve({}), {
   value: {},
 });
 
-it.each(pages)("%s comes to rest with reduced motion", async (path) => {
-  const { default: Page } = await modules[path]();
+it.each(pages)("%s comes to rest with reduced motion", async (file) => {
+  const { default: Page }: { default: ComponentType<object> } = await import(
+    /* @vite-ignore */ path.join(APP, file)
+  );
   const { container } = await loadWithReducedMotion(
-    <Page params={params} searchParams={params} />,
+    <Page {...{ params, searchParams: params }} />,
   );
   await vi.waitFor(() => expect(notAtRest(container)).toEqual([]));
 });
