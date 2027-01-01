@@ -1,5 +1,9 @@
 import type { IconSvgElement } from "@hugeicons/react";
 
+/** In the address: the tab the page opens on. */
+export const TAB_PARAM = "tab";
+export const COMPANY_WIDE_TAB = "company-wide";
+
 export interface LibraryTab {
   id: string;
   title: string;

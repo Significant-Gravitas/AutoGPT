@@ -43,6 +43,8 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isLoading,
     isUnavailable,
     isError,
+    readAt,
+    isStale,
     refetch,
     canChange,
     dialog,
@@ -144,7 +146,15 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           </TabsLineContent>
         </TabsLine>
       ) : (
-        <NotInTeam orgID={orgID} team={team} />
+        <NotInTeam
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          readAt={readAt}
+          isStale={isStale}
+          onReadAgain={() => void refetch()}
+          onAddPeople={() => setDialog("add-people")}
+        />
       )}
       {dialog === "settings" ? (
         <TeamSettingsDialog

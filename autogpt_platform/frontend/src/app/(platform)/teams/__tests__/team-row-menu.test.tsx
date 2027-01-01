@@ -203,20 +203,16 @@ describe("A team's three dots", () => {
     ).toBe("/teams/team-design?tab=members");
   });
 
-  it("add people to a private team whose page doesn't open for the reader", async () => {
+  it("lead to the people of a private team the reader looks after", async () => {
     openAllTeams([GENERAL, SECRET]);
     const menu = await openMenu("Secret");
+
     expect(
       menu.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Team settings", "Add people"]);
-    await userEvent.click(menu.getByRole("menuitem", { name: "Add people" }));
-
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Add people to Secret" }),
-    );
+    ).toEqual(["Team settings", "Members"]);
     expect(
-      await dialog.findByRole("checkbox", { name: /^Elena Petrova/ }),
-    ).toBeDefined();
+      menu.getByRole("menuitem", { name: "Members" }).getAttribute("href"),
+    ).toBe(`/teams/${SECRET.id}?tab=members`);
   });
 
   it("keep their dialog when the team leaves the list meanwhile", async () => {

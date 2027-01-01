@@ -12,7 +12,6 @@ import { useHasPlaceChip } from "@/app/(platform)/PlatformChrome/components/Plac
 import { cn } from "@/lib/utils";
 
 import { MAX_TEAM_NAME_LENGTH } from "../../helpers";
-import { AddPeopleDialog } from "../AddPeopleDialog/AddPeopleDialog";
 import { AllTeamsHead } from "../AllTeamsHead/AllTeamsHead";
 import { GroupRow } from "../GroupRow/GroupRow";
 import { LeaveTeamDialog } from "../LeaveTeamDialog/LeaveTeamDialog";
@@ -189,14 +188,6 @@ export function AllTeamsView({ orgID, orgName }: Props) {
       ) : null}
       {dialog?.kind === "settings" ? (
         <TeamSettingsDialog
-          orgID={orgID}
-          orgName={orgName}
-          team={dialog.team}
-          onClose={closeDialog}
-        />
-      ) : null}
-      {dialog?.kind === "people" ? (
-        <AddPeopleDialog
           orgID={orgID}
           orgName={orgName}
           team={dialog.team}
