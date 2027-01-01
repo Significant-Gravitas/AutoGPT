@@ -192,23 +192,40 @@ describe("The Routines tab of a team's expert", () => {
   });
 
   it.each([
-    ["ran", 180_000, /^Its runs\s*Last ran today at /],
-    ["never started", 0, /^Its runs\s*Didn't run today at /],
-  ])("says when it last should have, if it %s", async (_, took, name) => {
-    const started = new Date();
+    ["ran", { session_id: "chat" }, /^Its runs\s*Last ran today at /],
+    [
+      "failed, and its chat was deleted",
+      { status: "failed", reason: "It ran out of time." },
+      /^Its runs\s*Last ran today at /,
+    ],
+    ["is still going", { status: "running", ended_at: null }, /Running now$/],
+    [
+      "never started",
+      { status: "failed", ended_at: new Date(0) },
+      /^Its runs\s*Didn't run /,
+    ],
+    [
+      "left nothing to tell by",
+      { status: "failed" },
+      /^Its runs\s*No record of its run today at /,
+    ],
+  ])("says of a routine's latest run that it %s", async (_, over, name) => {
+    const ended = new Date();
+    const started = over.ended_at ?? new Date(ended.getTime() - 1);
     routines = [routine("Posts check")];
     runs = [
       {
         id: "a",
         routine_id: "posts",
         title: "Posts check",
-        status: "failed",
+        status: "succeeded",
         reason: null,
         started_at: started,
-        ended_at: new Date(started.getTime() + took),
+        ended_at: ended,
         responsible_user_id: "nadia",
         result: null,
         session_id: null,
+        ...over,
       },
     ];
     renderPage();

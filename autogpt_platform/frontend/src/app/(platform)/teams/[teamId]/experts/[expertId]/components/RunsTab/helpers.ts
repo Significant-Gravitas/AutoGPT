@@ -21,6 +21,16 @@ export function didNotRun({ status, started_at, ended_at }: Run) {
   );
 }
 
+/** Nothing to open and no reason: it may have run, with its chat deleted since. */
+function hasNoRecord(run: Run) {
+  return (
+    run.status === "failed" &&
+    run.session_id === null &&
+    !run.reason &&
+    !didNotRun(run)
+  );
+}
+
 /** Under the run's name in the list. */
 export function describeRun(run: Run) {
   if (run.status === "running") return "Running now";
@@ -32,14 +42,22 @@ export function describeRun(run: Run) {
   }
   if (didNotRun(run))
     return ["Didn't run.", run.reason].filter(Boolean).join(" ");
-  if (!run.reason && run.session_id === null) return "No record of this run.";
+  if (hasNoRecord(run)) return "No record of this run.";
   return ["Failed.", run.reason].filter(Boolean).join(" ");
 }
 
 /** On the Overview, where there is no second line. */
 export function nameRun(run: Run) {
   if (run.status !== "failed") return run.title;
-  return `${run.title} · ${didNotRun(run) ? "didn't run" : "failed"}`;
+  if (didNotRun(run)) return `${run.title} · didn't run`;
+  return `${run.title} · ${hasNoRecord(run) ? "no record" : "failed"}`;
+}
+
+/** Of a routine's latest run, `when` it was: "Last ran today at 9:00 AM". */
+export function sayLastRun(run: Run, when: string) {
+  if (run.status === "running") return "Running now";
+  if (didNotRun(run)) return `Didn't run ${when}`;
+  return hasNoRecord(run) ? `No record of its run ${when}` : `Last ran ${when}`;
 }
 
 /** Under the Overview's figure. */

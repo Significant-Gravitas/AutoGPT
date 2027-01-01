@@ -18,7 +18,7 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { sayWhen } from "../../../dates";
 import { useTeamExpertTab } from "../../../useTeamExpertTab";
 import { useLastRun } from "../../../useTeamRuns";
-import { didNotRun } from "../../RunsTab/helpers";
+import { sayLastRun } from "../../RunsTab/helpers";
 import { listServices, nameService } from "../services";
 import type { ShownRoutine } from "../useRoutinesTab";
 
@@ -226,7 +226,10 @@ function ItsRuns({ expert, routineID, timeZone }: ItsRunsProps) {
         {runs ? (
           <Text as="span" variant="small" tone="secondary">
             {last
-              ? `${didNotRun(last) ? "Didn't run" : "Last ran"} ${sayWhen(new Date(last.started_at), { timeZone })}`
+              ? sayLastRun(
+                  last,
+                  sayWhen(new Date(last.started_at), { timeZone }),
+                )
               : "Has not run yet"}
           </Text>
         ) : null}

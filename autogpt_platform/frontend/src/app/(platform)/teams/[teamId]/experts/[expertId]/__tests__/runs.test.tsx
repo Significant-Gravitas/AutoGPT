@@ -384,12 +384,15 @@ describe("The Runs tab of a team's expert", () => {
 
   it("tells one that never started from one whose chat was deleted", async () => {
     const reason = "It ran out of time.";
-    runs = [run("a", { status: "failed", session_id: null, reason }), MISSED];
+    const gone = { status: "failed", session_id: null } as const;
+    runs = [run("a", { ...gone, reason }), MISSED, run("b", gone)];
     renderPage("");
     const latest = await screen.findByRole("region", { name: "Latest runs" });
-    const [failed, missed] = await within(latest).findAllByRole("button");
+    const [failed, missed, unknown] =
+      await within(latest).findAllByRole("button");
     expect(failed.textContent).toMatch(/^Posts check · failed/);
     expect(missed.textContent).toMatch(/^Posts check · didn't run/);
+    expect(unknown.textContent).toMatch(/^Posts check · no record/);
     await userEvent.click(failed);
     expect(
       await screen.findByText("Failed. It ran out of time."),
