@@ -18,6 +18,7 @@ import {
   STRIPE,
   connection,
   renderExpertsTab,
+  servePlanStopped,
   serveTeamExperts,
   teamExpert,
 } from "./experts";
@@ -552,6 +553,45 @@ describe("A sign-in to Google that left something out", () => {
       ),
     ).toBeDefined();
     expect(sheet.queryByText(/can't be added/)).toBeNull();
+  });
+
+  it("tells a member what waits while nobody can connect one", async () => {
+    signInAs(GRACE);
+    servePlanStopped();
+    const quinn = expertWith(workflow("Month-end pack", CALENDAR));
+    openTab(
+      {
+        permissions: READS,
+        experts: [quinn],
+        connections: [google(GMAIL)],
+        uses: { [quinn.id]: [GOOGLE.id] },
+      },
+      DESIGN,
+    );
+    const sheet = await openSheet(/Needs Google Calendar$/);
+    expect(
+      await sheet.findByText(
+        "Design's Google is connected without Calendar. Month-end pack waits for it.",
+      ),
+    ).toBeDefined();
+    expect(sheet.queryByText(/can't be added/)).toBeNull();
+  });
+
+  it("gives an admin no advice that is off while the plan has stopped", async () => {
+    servePlanStopped();
+    const quinn = expertWith(workflow("Month-end pack", CALENDAR));
+    openTab({
+      experts: [quinn],
+      connections: [google(GMAIL)],
+      uses: { [quinn.id]: [GOOGLE.id] },
+    });
+    const sheet = await openSheet(/Needs Google Calendar$/);
+    expect(
+      await sheet.findByText(
+        "Design's Google is connected without Calendar. Month-end pack waits for it.",
+      ),
+    ).toBeDefined();
+    await waitFor(() => expect(sheet.queryByText(/can't be added/)).toBeNull());
   });
 
   it("points at another connection that allows it", async () => {

@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import type { PausedScheduledChat } from "@/app/api/__generated__/models/pausedScheduledChat";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -24,6 +26,7 @@ export function PausedChatListItem({ paused }: Props) {
     handleDelete,
     isDeleting,
   } = usePausedChatListItem({ paused });
+  const { offReason } = useOrgWork();
 
   const detail = (
     <>
@@ -62,7 +65,8 @@ export function PausedChatListItem({ paused }: Props) {
         <div className="flex min-w-0 flex-1 items-start gap-3">{detail}</div>
       )}
       <div className="flex flex-shrink-0 items-center gap-2">
-        <Button
+        <WorkButton
+          offReason={offReason}
           variant="secondary"
           size="small"
           loading={isResuming}
@@ -71,7 +75,7 @@ export function PausedChatListItem({ paused }: Props) {
         >
           <Icon icon={PlayIcon} className="mr-1 h-4 w-4" />
           Resume
-        </Button>
+        </WorkButton>
         {canDelete ? (
           <Button
             variant="secondary"

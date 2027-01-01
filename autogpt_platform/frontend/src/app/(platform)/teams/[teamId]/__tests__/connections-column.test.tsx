@@ -17,6 +17,7 @@ import {
   STRIPE,
   connection,
   renderExpertsTab,
+  servePlanStopped,
   serveTeamExperts,
   teamExpert,
 } from "./experts";
@@ -310,6 +311,32 @@ describe("What a team has connected", () => {
     const acme = await list("From Acme");
     expect(
       acme.getByText("Acme's owner and admins can connect one."),
+    ).toBeDefined();
+    expect(acme.queryByRole("button")).toBeNull();
+  });
+
+  it("sends a member to nobody for the first one while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped();
+    openTab({ permissions: READS, connections: [] }, DESIGN);
+    const design = await list("Design's connections");
+    expect(
+      await design.findByText(
+        "A connection made for Design can be used by everyone in it.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/can connect one/)).toBeNull();
+    expect(design.queryByRole("button")).toBeNull();
+  });
+
+  it("sends nobody in General to somebody else, either", async () => {
+    servePlanStopped("none");
+    openTab({ experts: [], connections: [] }, { ...GENERAL, id: DESIGN.id });
+    const acme = await list("From Acme");
+    expect(
+      await acme.findByText(
+        "A connection made for Acme can be used by everyone in it.",
+      ),
     ).toBeDefined();
     expect(acme.queryByRole("button")).toBeNull();
   });

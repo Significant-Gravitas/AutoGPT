@@ -69,15 +69,16 @@ function person(id: string, name: string, isAdmin = false) {
 
 export function serveExpert(
   permissions: TeamExpertPermissions = MANAGER,
-  over: Partial<TeamExpert> = {},
+  /** A function is asked anew for each read. */
+  over: Partial<TeamExpert> | (() => Partial<TeamExpert>) = {},
   rest: Partial<TeamExpertDetail> = {},
 ) {
   server.use(
-    getGetTeamExpertMockHandler({
-      expert: { ...MARIA, ...over },
+    getGetTeamExpertMockHandler(() => ({
+      expert: { ...MARIA, ...(typeof over === "function" ? over() : over) },
       permissions,
       ...rest,
-    }),
+    })),
   );
 }
 

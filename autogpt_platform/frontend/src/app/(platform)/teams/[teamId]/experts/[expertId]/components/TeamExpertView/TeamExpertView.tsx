@@ -5,6 +5,7 @@ import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
   PlayIcon,
+  PlugSocketIcon,
   RepeatIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
@@ -41,6 +42,7 @@ import {
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
 import { BackLink } from "../BackLink";
+import { ConnectionsTab } from "../ConnectionsTab";
 import { LimitsTab } from "../LimitsTab";
 import { NeedsYou } from "../NeedsYou";
 import { NotInTeamBox } from "../NotInTeamBox";
@@ -59,6 +61,7 @@ const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
   routines: { label: "Routines", icon: RepeatIcon },
   runs: { label: "Runs", icon: PlayIcon },
   workflows: { label: "Workflows", icon: WorkflowSquare01Icon },
+  connections: { label: "Connections", icon: PlugSocketIcon },
   limits: { label: "Limits", icon: CoinsDollarIcon },
 };
 
@@ -193,6 +196,7 @@ function Shown({
     <OverviewTab
       expert={expert}
       team={team}
+      orgName={orgName}
       canManage={permissions.can_manage}
       limitsUsed={limitsUsed}
       onReadSoul={openSoul}
@@ -274,6 +278,14 @@ function Shown({
               <WorkflowsTab
                 expert={expert}
                 teamName={team.name}
+                canManage={permissions.can_manage}
+              />
+            </TabsLineContent>
+            <TabsLineContent value="connections">
+              <ConnectionsTab
+                expert={expert}
+                team={team}
+                orgName={orgName}
                 canManage={permissions.can_manage}
               />
             </TabsLineContent>

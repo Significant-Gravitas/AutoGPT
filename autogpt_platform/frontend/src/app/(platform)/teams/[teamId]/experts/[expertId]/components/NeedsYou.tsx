@@ -20,7 +20,7 @@ import { nameManagers } from "@/services/experts/team-managers";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { describePause, describeWaiting } from "../helpers";
-import { listNeeds } from "../needs";
+import { listNeeds } from "../needs-you";
 import { useTeamRoutines } from "../useTeamRoutines";
 
 const ICONS: Record<HomeTeamExpertAction["action"], IconSvgElement> = {

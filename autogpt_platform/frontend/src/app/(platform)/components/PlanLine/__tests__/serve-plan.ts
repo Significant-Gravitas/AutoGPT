@@ -3,7 +3,9 @@ import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { server } from "@/mocks/mock-server";
-import { vi } from "vitest";
+import { act, waitFor } from "@/tests/integrations/test-utils";
+import type { QueryClient } from "@tanstack/react-query";
+import { expect, vi, type Mock } from "vitest";
 
 const DEC_20 = new Date("2026-12-21T00:00:00Z");
 
@@ -62,7 +64,7 @@ export function serveChatConnections(hasOwnConnection: boolean) {
 
 /** Acme's plan, and what the person's chats run on: AutoGPT's own models
  *  unless `hasOwnConnection`. Returns what is called each time the plan is asked
- *  for: until it is, a page where nothing is off proves nothing. */
+ *  for, which `untilPlanDrawn` waits for. */
 export function servePlan(
   state: OrgPlanResponse["state"],
   { hasOwnConnection = false } = {},
@@ -86,4 +88,15 @@ export function servePlan(
   );
   serveChatConnections(hasOwnConnection);
   return asked;
+}
+
+/** Waits until the plan, and all that is asked for once it is known, has come and
+ *  is drawn. Before that nothing is off in any state, so a test that looks earlier
+ *  passes whatever the page does. */
+export async function untilPlanDrawn(asked: Mock, queryClient: QueryClient) {
+  await waitFor(() => expect(asked).toHaveBeenCalled());
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  // What the chats run on is asked for only after the plan is drawn.
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 }
