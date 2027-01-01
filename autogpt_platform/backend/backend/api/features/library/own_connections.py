@@ -7,23 +7,28 @@ a connection, so what it sends back has none. One that it wrote itself into the 
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from typing import Any, cast
+from typing import Any
 
 from prisma.models import AgentNode
 from pydantic import BaseModel
 
 from backend.blocks import get_block_definition
+from backend.blocks.agent import AgentExecutorBlock
 from backend.data.dynamic_fields import sanitize_pin_name
 from backend.data.graph import (
     GraphModel,
     Link,
     Node,
+    NodeModel,
     auto_credentials_field_names,
     selected_discriminator_value,
 )
-from backend.data.model import Credentials
+from backend.data.model import Credentials, CredentialsType
 from backend.integrations.credentials_store import provider_matches
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+
+# Of a login that isn't for one service: it goes to the server that the step names.
+_FOR_ANY_SERVER: tuple[CredentialsType, ...] = ("user_password", "host_scoped")
 
 
 class LeftOut(BaseModel):
@@ -63,17 +68,11 @@ async def own_connections_left_out(
     rows = await AgentNode.prisma().find_many(
         where={"id": {"in": ids}, "agentGraphId": graph.id}, include={"Input": True}
     )
+    # As Otto read them, for what is compared.
+    read = [NodeModel.from_db(row) for row in rows]
     stored = _Steps(
-        by_id={
-            row.id: Node(
-                block_id=row.agentBlockId,
-                input_default=cast(dict[str, Any], row.constantInput),
-            )
-            for row in rows
-        },
-        feeding=_feeding(
-            (Link.from_db(link) for row in rows for link in row.Input or []), {}
-        ),
+        by_id={step.id: step for step in read},
+        feeding=_feeding((link for step in read for link in step.input_links), {}),
     )
     sent = _Steps(
         by_id={stored_ids[step.id]: step for step in graph.nodes},
@@ -127,8 +126,11 @@ def _still_fits(
     connection: Credentials, name: str, step_id: str, sent: _Steps, stored: _Steps
 ) -> bool:
     """Whether the input *name* of a step still is for the service that *connection* is
-    for. Another input can decide that (its discriminator), such as the model or the
-    address, and a key for one service must not be sent to another."""
+    for. A key for one must not be sent to another. Another input can decide which it is
+    (its discriminator), such as the model or the address. A login for any server stays
+    only in a step that nothing of changed: each block has its own way to name one."""
+    if connection.type in _FOR_ANY_SERVER:
+        return _as_stored({step_id}, sent, stored)
     step = sent.by_id[step_id]
     field = step.block.input_schema.get_credentials_fields_info().get(name)
     if field is None or field.is_auto_credential or not field.discriminator:
@@ -148,12 +150,12 @@ def _still_fits(
         return links == before and _as_stored(
             {source for _, source, _ in links}, sent, stored
         )
-    value = selected_discriminator_value(step, field)
-    if value == selected_discriminator_value(stored.by_id[step_id], field):
-        return True
-    if not field.discriminator_mapping:
-        return False
     try:
+        value = selected_discriminator_value(step, field)
+        if value == selected_discriminator_value(stored.by_id[step_id], field):
+            return True
+        if not field.discriminator_mapping:
+            return False
         now = field.discriminate(value)
     except (TypeError, ValueError):
         # One that there is none of, or that runs without a key.
@@ -175,12 +177,20 @@ def _as_stored(ids: set[str], sent: _Steps, stored: _Steps) -> bool:
             links = sent.feeding.get(id, set())
             if links != stored.feeding.get(id, set()):
                 return False
-            # As it was shown to Otto.
-            if step.input_default != was.stripped_for_export().input_default:
+            if _values(step) != _values(was.stripped_for_export()):
                 return False
             ids = ids | {source for _, source, _ in links}
         seen |= ahead
     return True
+
+
+def _values(step: Node) -> dict[str, Any]:
+    """Without the owner's id, which a save writes into a step that runs a workflow."""
+    if step.block_id != AgentExecutorBlock().id:
+        return step.input_default
+    return {
+        name: each for name, each in step.input_default.items() if name != "user_id"
+    }
 
 
 def _connections(step: Node) -> dict[str, str]:
