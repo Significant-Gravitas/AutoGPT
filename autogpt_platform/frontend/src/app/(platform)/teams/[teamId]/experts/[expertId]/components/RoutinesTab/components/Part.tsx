@@ -21,8 +21,9 @@ export function Part({ title, size = "text", ref, children }: Props) {
       className={cn(
         "flex flex-col gap-1.5",
         // Also after a press with a pointer: else nothing shows when it was in
-        // sight already.
-        ref && "-m-2 rounded-lg p-2 outline-none focus:ring-2 focus:ring-focus",
+        // sight already. On a phone the drawer cuts off what stands outside.
+        ref &&
+          "-my-2 rounded-lg py-2 outline-none focus:ring-2 focus:ring-focus max-sm:mx-0.5 max-sm:focus:px-2 sm:-mx-2 sm:px-2",
       )}
     >
       <Text
