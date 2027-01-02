@@ -12,6 +12,10 @@ import { seedFaker } from "./faker-seed";
 // (lib/auth/client-ip.ts).
 process.env.TRUSTED_PROXIES ??= "127.0.0.1";
 
+// No test reads the developer's own Google Ads tag: one in the shell adds a
+// second `config` command and fails every suite that pins the command list.
+process.env.NEXT_PUBLIC_GOOGLE_ADS_ID = "";
+
 // Sign-ups and auth emails look up their domain's mail server
 // (lib/auth/email-deliverability.ts); no test does that on the network. Every
 // domain answers with no MX but an A record, so it takes mail.

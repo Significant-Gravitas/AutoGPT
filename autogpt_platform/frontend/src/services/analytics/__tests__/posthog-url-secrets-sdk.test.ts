@@ -48,6 +48,10 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // shutdown() leaves heatmaps' document listeners installed; turning it off removes them.
+  for (const client of clients.filter((c) => c.config.capture_heatmaps)) {
+    client.set_config({ capture_heatmaps: false });
+  }
   await Promise.all(clients.map((client) => client.shutdown()));
   clients = [];
   for (const listener of lifecycleListeners) {
@@ -190,6 +194,25 @@ test("posthog-js sends a reset link's token nowhere: not in an event, its person
   expect(
     flagRequestsIn(sent).at(-1).person_properties.$initial_current_url,
   ).toBe(maskedLink);
+  expect(pathsHolding(sent, TOKEN)).toEqual([]);
+});
+
+test("posthog-js sends a reset link's token in no heatmap, whose data it keys by the page's URL", async () => {
+  const sent = recordRequestsTo(HOST);
+  visit(RESET_PAGE);
+  startPostHog({ persistence: "memory", capture_heatmaps: true });
+
+  document.body.click();
+  window.dispatchEvent(new Event("beforeunload"));
+
+  const heatmapsIn = () =>
+    eventsIn(sent).filter((event) => event.event === "$$heatmap");
+  await vi.waitFor(() => expect(heatmapsIn()).not.toEqual([]), {
+    timeout: 10_000,
+  });
+  expect(Object.keys(heatmapsIn()[0].properties.$heatmap_data)).toEqual([
+    `${window.location.origin}/reset-password?token=${REDACTED}`,
+  ]);
   expect(pathsHolding(sent, TOKEN)).toEqual([]);
 });
 
