@@ -55,6 +55,7 @@ from backend.integrations.oauth.sign_in import (
 )
 from backend.integrations.providers import ProviderName
 from backend.util.encryption import JSONCryptor
+from backend.util.exceptions import InvalidInputError
 from backend.util.product_analytics import track_integration_connected
 from backend.util.settings import Settings
 
@@ -404,7 +405,10 @@ async def _keep_in_this_scope(
             credentials=credentials,
         )
         return "skipped"
-    await creds_manager.create(user_id, credentials)
+    try:
+        await creds_manager.create(user_id, credentials)
+    except InvalidInputError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     track_integration_connected(
         user_id=user_id,
         provider=credentials.provider,

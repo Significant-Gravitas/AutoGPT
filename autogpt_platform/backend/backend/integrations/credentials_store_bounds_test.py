@@ -5,6 +5,7 @@ routes and the OAuth callbacks all reach.
 """
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import SecretStr
@@ -358,3 +359,65 @@ def _yielding(value):
             return False
 
     return _Ctx()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_user_credential_id_refused(store, mocker):
+    """Duplicate user credential ID raises InvalidInputError in add_creds."""
+    mocker.patch.object(
+        store,
+        "_get_persisted_user_creds_unlocked",
+        AsyncMock(
+            return_value=[
+                APIKeyCredentials(
+                    id="existing-id",
+                    provider="openai",
+                    title="Existing Key",
+                    api_key=SecretStr("sk-existing"),
+                )
+            ]
+        ),
+    )
+
+    with pytest.raises(InvalidInputError, match="Can not re-create existing"):
+        await store.add_creds(
+            "user-1",
+            APIKeyCredentials(
+                id="existing-id",
+                provider="openai",
+                title="Existing Key",
+                api_key=SecretStr("sk-existing"),
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_system_credential_id_refused(store, mocker):
+    """Duplicate system credential ID raises InvalidInputError in add_creds."""
+    mocker.patch.object(
+        store,
+        "_get_persisted_user_creds_unlocked",
+        AsyncMock(
+            return_value=[
+                APIKeyCredentials(
+                    id="openai-default",
+                    provider="openai",
+                    title="Platform Key",
+                    api_key=SecretStr("sk-platform"),
+                    is_managed=False,
+                )
+            ]
+        ),
+    )
+
+    with pytest.raises(InvalidInputError, match="Can not re-create existing"):
+        await store.add_creds(
+            "user-1",
+            APIKeyCredentials(
+                id="openai-default",
+                provider="openai",
+                title="Platform Key",
+                api_key=SecretStr("sk-platform"),
+                is_managed=False,
+            ),
+        )

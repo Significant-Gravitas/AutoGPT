@@ -34,7 +34,7 @@ from backend.integrations.credential_input import (
 from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
-from backend.util.exceptions import NeedConfirmation
+from backend.util.exceptions import InvalidInputError, NeedConfirmation
 from backend.util.product_analytics import track_integration_connected
 
 from ..models import CredentialCreateRequest, CredentialInfo
@@ -165,7 +165,16 @@ async def create_credential(
         )
 
     async with _credential_action(auth):
-        await creds_manager.create(auth.user_id, credentials)
+        try:
+            await creds_manager.create(auth.user_id, credentials)
+        except InvalidInputError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except Exception:
+            logger.exception("Failed to store credentials")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to store credentials",
+            )
     track_integration_connected(
         user_id=auth.user_id,
         provider=credentials.provider,

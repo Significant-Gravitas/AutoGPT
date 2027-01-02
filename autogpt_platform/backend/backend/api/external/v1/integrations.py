@@ -567,7 +567,16 @@ async def complete_oauth(
                 detail=f"OAuth2 callback failed to exchange code for tokens: {str(e)}",
             )
 
-        await creds_manager.create(auth.user_id, credentials)
+        try:
+            await creds_manager.create(auth.user_id, credentials)
+        except InvalidInputError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except Exception:
+            logger.exception("Failed to store credentials")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to store credentials",
+            )
         track_integration_connected(
             user_id=auth.user_id,
             provider=credentials.provider,

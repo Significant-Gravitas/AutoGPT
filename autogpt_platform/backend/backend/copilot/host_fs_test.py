@@ -385,6 +385,35 @@ async def test_local_edit_file(cwd, outside, monkeypatch):
     assert _unchanged(outside)
 
 
+def test_getattr_fallback_when_os_O_DIRECTORY_missing(monkeypatch, tmp_path):
+    """Test that host_fs uses 0 fallback when os.O_DIRECTORY is missing.
+
+    The _DIR_FLAGS is computed at module import time using
+    getattr(os, "O_DIRECTORY", 0), so we re-import the module
+    after monkeypatching to test the fallback path.
+    """
+    import importlib
+
+    import backend.copilot.host_fs as host_fs_module
+
+    # Remove O_DIRECTORY so getattr(os, "O_DIRECTORY", 0) falls back to 0
+    monkeypatch.delattr("os.O_DIRECTORY", raising=False)
+
+    try:
+        importlib.reload(host_fs_module)
+
+        # Verify open_no_follow still works with the fallback flags
+        (tmp_path / "test.txt").write_text("hello")
+        fd = host_fs_module.open_no_follow(
+            str(tmp_path / "test.txt"), host_fs_module.os.O_RDONLY
+        )
+        os.close(fd)
+    finally:
+        # Restore O_DIRECTORY and reload the module back to its normal state
+        monkeypatch.undo()
+        importlib.reload(host_fs_module)
+
+
 @pytest.mark.parametrize("use_e2b", [False, True])
 def test_cli_file_built_ins_are_off(use_e2b):
     allowed = set(get_copilot_tool_names(use_e2b=use_e2b))

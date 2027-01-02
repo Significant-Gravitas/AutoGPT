@@ -26,7 +26,7 @@ from backend.integrations.managed_providers.ayrshare import (
     AyrshareProvisioningError,
 )
 from backend.integrations.providers import ProviderName
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import InvalidInputError, NotFoundError
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -531,6 +531,59 @@ class TestCreateScopedUserPasswordCredential:
 
         assert resp.status_code == 422
         create.assert_not_called()
+
+
+class TestCreateCredentialInvalidInputError:
+    """POST /{provider}/credentials returns HTTP 400 when creds_manager.create
+    raises InvalidInputError."""
+
+    @staticmethod
+    def _post(body: dict) -> tuple[httpx.Response, AsyncMock]:
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.create = AsyncMock(side_effect=InvalidInputError("invalid input"))
+            resp = client.post("/openai/credentials", json=body)
+        return resp, mock_mgr.create
+
+    def test_returns_400_when_create_raises_invalid_input_error(
+        self,
+    ):
+        resp, create = self._post(
+            {
+                "provider": "openai",
+                "type": "api_key",
+                "title": "New Key",
+                "api_key": "sk-newsecret",
+            }
+        )
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "invalid input"
+        create.assert_awaited_once()
+
+
+class TestCreateCredentialSystemCredentialRejected:
+    """POST /{provider}/credentials rejects system credential IDs with HTTP 403."""
+
+    def test_system_credential_id_rejected(self):
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.create = AsyncMock()
+            resp = client.post(
+                "/openai/credentials",
+                json={
+                    "id": "openai-default",
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "Sneaky",
+                    "api_key": "sk-evil",
+                },
+            )
+
+        assert resp.status_code == 403
+        mock_mgr.create.assert_not_called()
 
 
 class TestCreateCredentialRejectsBlankSecrets:

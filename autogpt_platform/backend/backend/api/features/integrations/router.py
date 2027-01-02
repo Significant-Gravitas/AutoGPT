@@ -17,11 +17,7 @@ from typing import (
 )
 from uuid import uuid4
 
-from autogpt_libs.auth import (
-    RequestContext,
-    get_optional_user_id,
-    get_request_context,
-)
+from autogpt_libs.auth import RequestContext, get_optional_user_id, get_request_context
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
@@ -1493,6 +1489,11 @@ def check_new_credentials(provider: ProviderName, credentials: Credentials) -> N
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot create credentials with a reserved ID",
         )
+    if is_system_credential(credentials.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot create credentials with a system credential ID",
+        )
     if provider == ProviderName.CODEX:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2467,7 +2468,12 @@ async def _merge_or_create_credential(
             # the new credential covers the scopes the card asked for; the
             # mismatch here is with the *existing* record's wider scope set,
             # which the explicit-upgrade path tried to preserve via union.
-            await creds_manager.create(user_id, credentials)
+            try:
+                await creds_manager.create(user_id, credentials)
+            except InvalidInputError as e:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+                )
             return credentials
         return await _upgrade_existing_credential(user_id, credential_id, credentials)
 
@@ -2476,7 +2482,10 @@ async def _merge_or_create_credential(
     # non-None username on both sides where the username is what matches, so
     # we never accidentally merge unrelated credentials.
     if credentials.username is None and credentials.provider not in MICROSOFT_PROVIDERS:
-        await creds_manager.create(user_id, credentials)
+        try:
+            await creds_manager.create(user_id, credentials)
+        except InvalidInputError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
         return credentials
 
     existing_creds = await creds_manager.store.get_creds_by_provider(user_id, provider)
@@ -2503,7 +2512,10 @@ async def _merge_or_create_credential(
         if set(credentials.scopes).issuperset(set(matching.scopes)):
             return await _upgrade_existing_credential(user_id, matching.id, credentials)
 
-    await creds_manager.create(user_id, credentials)
+    try:
+        await creds_manager.create(user_id, credentials)
+    except InvalidInputError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return credentials
 
 
