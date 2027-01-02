@@ -2113,7 +2113,7 @@
     "mcp_server": {
       "server_url": "https://logbrew.co/mcp",
       "documentation_url": "https://docs.logbrew.co/guides/mcp",
-      "setup_instructions": "Sign in to LogBrew and choose the projects to share. Approve the write scope only if AutoPilot should resolve, assign, or archive issues or create projects and keys; without it, the connection can only read.",
+      "setup_instructions": "Sign in to LogBrew and choose the projects to share. For a read-only connection, leave write access unchecked. With write access, Otto can change issues, create projects, create or revoke project keys, send test events, and load or remove sample data.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
