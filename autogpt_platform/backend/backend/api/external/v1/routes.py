@@ -22,7 +22,6 @@ from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.search.hybrid_search import bound_search_query
 from backend.api.utils.json_body import json_body_response
 from backend.blocks._base import AnyBlockSchema
-from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
@@ -42,16 +41,18 @@ from backend.executor.direct_block_execution import (
     DirectBlockExecutionLimitError,
     DirectBlockExecutionTimeoutError,
     DirectBlockNeedsCredentialsError,
+    block_requires_graph_run,
     check_direct_block_credentials,
     claim_direct_block_execution_slot,
     run_block_in_child,
+    validate_direct_block_input,
 )
 from backend.executor.utils import (
     add_graph_execution,
     charge_for_direct_block_execution,
 )
 from backend.integrations.webhooks.graph_lifecycle_hooks import before_graph_activate
-from backend.util.exceptions import InsufficientBalanceError
+from backend.util.exceptions import BlockInputError, InsufficientBalanceError
 from backend.util.models import MAX_PAGE, GraphVersion
 from backend.util.settings import Settings
 
@@ -160,9 +161,8 @@ async def _execute_graph_block_live(
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
         raise HTTPException(status_code=403, detail=obj.disabled_message())
-    # The blocks CoPilot won't run standalone need a workflow around them here too;
-    # one shared predicate keeps the two boundaries from drifting apart.
-    if is_graph_only_block(obj):
+    # Refuse graph-only blocks and blocks whose run() requires graph/execution IDs.
+    if block_requires_graph_run(obj):
         raise HTTPException(
             status_code=403,
             detail=f"Block #{block_id} can only run inside a workflow.",
@@ -210,6 +210,13 @@ async def _run_direct_block(
         organization_id=auth.organization_id,
         team_id=auth.team_id_restriction,
     )
+    try:
+        validate_direct_block_input(obj, data)
+    except BlockInputError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
+
     try:
         async with live_resource_access_barrier(
             auth.user_id, auth.organization_id, auth.team_id_restriction, "execute"
