@@ -923,11 +923,14 @@ def _pending_state(
     states: list[OAuthState], token: str, provider: str
 ) -> OAuthState | None:
     now = datetime.now(timezone.utc).timestamp()
+    # Compared as bytes: compare_digest refuses a non-ASCII str outright,
+    # and the token here is whatever the callback submitted.
+    submitted = token.encode()
     return next(
         (
             state
             for state in states
-            if secrets.compare_digest(state.token, token)
+            if secrets.compare_digest(state.token.encode(), submitted)
             and provider_matches(state.provider, provider)
             and state.expires_at > now
         ),
