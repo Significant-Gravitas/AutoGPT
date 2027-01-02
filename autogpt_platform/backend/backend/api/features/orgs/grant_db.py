@@ -3,6 +3,7 @@
 import logging
 
 from prisma.enums import GrantCapability, GrantCredentialMode, GrantPrincipalType
+from prisma.types import AgentGraphGrantWhereUniqueInput
 
 from backend.data.db import prisma
 from backend.data.tenancy import agent_graph_attachment_mutation_barrier
@@ -103,6 +104,13 @@ async def _upsert_grant_locked(
             + (f" v{graph_version}" if graph_version is not None else "")
             + " not found in this organization"
         )
+    this_share: AgentGraphGrantWhereUniqueInput = {
+        "agentGraphId_principalType_principalId": {
+            "agentGraphId": graph_id,
+            "principalType": GrantPrincipalType.TEAM,
+            "principalId": principal_id,
+        }
+    }
     await require_may_share(
         graph,
         org_id,
@@ -110,16 +118,12 @@ async def _upsert_grant_locked(
         sharer_is_org_admin,
         "share it",
         sharing=True,
+        with_team_id=principal_id,
+        shared=await prisma.agentgraphgrant.find_unique(where=this_share),
     )
 
     grant = await prisma.agentgraphgrant.upsert(
-        where={
-            "agentGraphId_principalType_principalId": {
-                "agentGraphId": graph_id,
-                "principalType": GrantPrincipalType.TEAM,
-                "principalId": principal_id,
-            }
-        },
+        where=this_share,
         data={
             "create": {
                 "agentGraphId": graph_id,
@@ -163,7 +167,7 @@ async def list_grants_for_graph(
     )
     if graph is None:
         raise NotFoundError(f"Workflow #{graph_id} not found")
-    may_share, cannot_share_reason, team_to_join = await require_may_see_shares(
+    sharing = await require_may_see_shares(
         graph, org_id, requested_by_user_id, requester_is_org_admin
     )
     grants = await prisma.agentgraphgrant.find_many(
@@ -171,10 +175,16 @@ async def list_grants_for_graph(
         order={"createdAt": "asc"},
     )
     return GrantListResponse(
-        grants=[GrantResponse.from_db(g) for g in grants],
-        may_share=may_share,
-        cannot_share_reason=cannot_share_reason,
-        team_to_join=team_to_join,
+        grants=[
+            GrantResponse.from_db(
+                grant, may_stop=sharing.may_stop(grant, requested_by_user_id)
+            )
+            for grant in grants
+        ],
+        may_share=sharing.may_share,
+        only_own_teams=sharing.only_own_teams,
+        cannot_share_reason=sharing.cannot_share_reason,
+        team_to_join=sharing.team_to_join,
     )
 
 
@@ -249,6 +259,8 @@ async def _revoke_grant_locked(
             revoker_is_org_admin,
             "stop sharing it",
             sharing=False,
+            with_team_id=grant.principalId,
+            shared=grant,
         )
 
     deleted = await prisma.agentgraphgrant.delete_many(

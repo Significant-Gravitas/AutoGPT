@@ -48,6 +48,7 @@ def mock_prisma(mocker):
     mock.agentgraph.find_first = AsyncMock(return_value=_graph())
     mock.agentgraphgrant.upsert = AsyncMock(return_value=_grant_row())
     mock.agentgraphgrant.find_first = AsyncMock(return_value=_grant_row())
+    mock.agentgraphgrant.find_unique = AsyncMock(return_value=None)
     mock.agentgraphgrant.find_many = AsyncMock(return_value=[])
     mock.agentgraphgrant.delete = AsyncMock()
     mock.agentgraphgrant.delete_many = AsyncMock(return_value=1)

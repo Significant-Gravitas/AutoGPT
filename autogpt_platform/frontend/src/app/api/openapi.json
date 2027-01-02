@@ -36489,6 +36489,12 @@
             "title": "May Share",
             "description": "Whether the caller may share the workflow, or change a share"
           },
+          "only_own_teams": {
+            "type": "boolean",
+            "title": "Only Own Teams",
+            "description": "Whether they may share it only with teams they are in: they made it, and aren't one of its team's admins",
+            "default": false
+          },
           "cannot_share_reason": {
             "anyOf": [
               { "$ref": "#/components/schemas/CannotShareReason" },
@@ -36531,6 +36537,12 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "may_stop": {
+            "type": "boolean",
+            "title": "May Stop",
+            "description": "Whether the caller may stop it and, if they may share the workflow, change it",
+            "default": true
           }
         },
         "type": "object",

@@ -38,9 +38,14 @@ class GrantResponse(BaseModel):
     org_id: str
     created_by_user_id: str
     created_at: datetime
+    may_stop: bool = Field(
+        default=True,
+        description="Whether the caller may stop it and, if they may share the "
+        "workflow, change it",
+    )
 
     @staticmethod
-    def from_db(grant) -> "GrantResponse":
+    def from_db(grant, *, may_stop: bool = True) -> "GrantResponse":
         return GrantResponse(
             id=grant.id,
             agent_graph_id=grant.agentGraphId,
@@ -55,6 +60,7 @@ class GrantResponse(BaseModel):
             org_id=grant.organizationId,
             created_by_user_id=grant.createdByUserId,
             created_at=grant.createdAt,
+            may_stop=may_stop,
         )
 
 
@@ -85,6 +91,11 @@ class GrantListResponse(BaseModel):
     grants: list[GrantResponse]
     may_share: bool = Field(
         description="Whether the caller may share the workflow, or change a share"
+    )
+    only_own_teams: bool = Field(
+        default=False,
+        description="Whether they may share it only with teams they are in: they made "
+        "it, and aren't one of its team's admins",
     )
     cannot_share_reason: CannotShareReason | None = Field(
         default=None, description="Why the caller may not share it, when they may not"
