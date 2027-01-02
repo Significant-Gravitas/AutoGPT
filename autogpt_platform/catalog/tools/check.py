@@ -244,7 +244,7 @@ def _path_error(path: str) -> str | None:
 
 
 def _check_experts(slugs: set[str], errors: list[str]) -> int:
-    """Validate every experts/<key>.yml against the release schema 2 roster."""
+    """Validate every experts/<key>.yml against the roster schema."""
     if not EXPERTS_DIR.is_dir():
         errors.append("experts/: directory is missing")
         return 0

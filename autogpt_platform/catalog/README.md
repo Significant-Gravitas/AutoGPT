@@ -3,20 +3,21 @@
 The complete skill packages and the whole marketplace expert roster the AutoGPT
 Platform publishes as platform-authored listings. `catalog.yml` describes each
 package; `experts/<key>.yml` defines each expert (persona, voice, day-one rows,
-preloads, routines and the ordered skills it bundles); `release.json` binds the
-exact bytes of both. The database is the serving copy of a published release.
+preloads, routines and the ordered skills it bundles); `release.json` lists the
+executable files and what is retired. The database is the serving copy of a
+published release.
 
 ## Layout
 
 ```
 catalog.yml            what gets published, with categories and provenance
 experts/<key>.yml      one marketplace expert: persona, voice, routines, bundled skills
-release.json           exact package and expert-file hashes, ordered skills, retirements
+release.json           executable files, retired skills and experts, provenance
 skills/<slug>/SKILL.md the skill itself: frontmatter + instructions
 skills/<slug>/...      supporting docs the instructions reference
 skills/<slug>/LICENSE  upstream licence, for vendored skills
 tools/vendor.py        pulls a skill from a public GitHub repo into skills/
-tools/release.py       checks or refreshes a release's content hashes
+tools/release.py       checks release.json against the files and git
 tools/check.py         validates skills and expert files the way the platform will
 ```
 
@@ -29,7 +30,7 @@ frontmatter with `name`, `description` and optional `triggers`, then markdown.
 1. Create `skills/<slug>/SKILL.md`.
 2. Add an entry to `catalog.yml` with `source: platform`.
 3. Add the slug to the `skills` list of the appropriate `experts/<key>.yml`, if applicable.
-4. Stage the new files, run `python tools/release.py refresh`, and open a PR.
+4. List any executable file in `release.json` (see below), and open a PR.
 
 ## Adding a skill from an open-source repo
 
@@ -40,11 +41,25 @@ frontmatter with `name`, `description` and optional `triggers`, then markdown.
    tool tables and links into folders it did not copy, and records the source repo,
    URL and commit in the frontmatter. Anything else that does not fit our product
    gets edited by hand.
-5. Add any intended expert assignment to `experts/<key>.yml`, stage the files,
-   run `python tools/release.py refresh`, and open a PR.
+5. Add any intended expert assignment to `experts/<key>.yml`, list any executable
+   file in `release.json` (see below), and open a PR.
 
 Re-running the script on a slug refreshes it from upstream HEAD and overwrites any
 hand edits, so keep those minimal or upstream them.
+
+## Executable files
+
+An executable file in a package needs two things, and CI fails when they disagree: the executable bit in git (`git update-index --chmod=+x <file>`) and an
+entry in `executable_files` in `release.json`, written by hand as `<slug>/<path>`.
+The publisher reads the list, because file modes are lost on Windows and in images
+built there.
+
+## Retiring a skill
+
+Delete its folder and its `catalog.yml` entry, remove it from every expert's `skills`
+and its files from `executable_files`, and add its slug to `retirements` in
+`release.json`. CI fails when a package or an expert file is removed without being
+listed as retired.
 
 ## Editing an expert
 
@@ -55,9 +70,9 @@ never renames the key. The file holds every field the platform shows or runs:
 `identity`, `voice_preferences`, `voice_samples`, `boundaries`, `day_one`,
 `preloads`, `routines` and the ordered `skills` it bundles, plus the optional
 `status` and `access_flag` described below. See
-[the release contract](RELEASE.md) for the exact schema. Edit the file, stage it,
-run `python tools/release.py refresh`, and open a PR. To retire an expert, delete
-its file and add its key to `retired_experts` in `release.json`.
+[the release contract](RELEASE.md) for the exact schema. Edit the file and open a
+PR. To retire an expert, delete its file and add its key to `retired_experts` in
+`release.json`.
 
 ## Drafts and access flags
 
@@ -94,16 +109,14 @@ two experts sharing a display name. The `Skills Catalog CI` workflow
 (`.github/workflows/platform-catalog-ci.yml`) runs it on every PR that touches
 this folder, and backend CI loads the catalog with the publisher's own checks.
 
-`python tools/release.py check` also checks every package byte, file path and Git
-executable mode, catalogue metadata, every expert file's bytes, that every expert
-file is listed and every listed expert has a file, and ordered skill references.
-`python -m unittest discover -s tools -p test_release.py` tests rejection of modified
-packages and expert files, unsafe paths, inconsistent assignments and unintended
-retirements.
+`python tools/release.py check` checks that `release.json` has the right fields, that
+`executable_files` matches the executable bits git records, and that nothing retired
+is still in the catalog. With `--base <commit>`, as CI runs it, it also checks that
+every package and expert file removed since that commit is retired.
+`python -m unittest discover -s tools -p test_release.py` tests those checks.
 
-The release hash binds exact bytes. Text files are checked out with LF endings;
-do not build an upload by converting line endings. Stage new files and executable
-mode changes before refreshing the hashes.
+A package's version is the hash of its exact bytes. Text files are checked out with
+LF endings; do not build an upload by converting line endings.
 
 ## Publishing
 
@@ -132,8 +145,12 @@ uses it: production gets catalog changes on merge, but code only at a release.
   new version; an edited copy is three-way merged against the version it was
   installed from, with the user's side winning conflicts.
 
-The publisher only accepts release schema 2 and fails closed on anything it does
-not recognise. `release.json` contains no user or organisation IDs and no personal
-skill data.
+To publish a local checkout, pass its catalog folder to `publish-skills-catalog
+--path` or set `SKILLS_CATALOG_PATH`. The release log records its commit, so in a git
+checkout the publisher refuses uncommitted changes under that folder, ignored files
+included. Commit, stash or delete them first.
+
+The publisher fails closed on any release schema it does not recognise.
+`release.json` contains no user or organisation IDs and no personal skill data.
 
 See [the release contract](RELEASE.md) for the exact format and baseline provenance.

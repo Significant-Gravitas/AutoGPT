@@ -4,7 +4,7 @@ an install would accept it."""
 
 import json
 import re
-import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -99,6 +99,109 @@ def test_an_image_names_the_commit_it_was_built_from(
     assert bundled_catalog().revision == (revision or built_from)
 
 
+def test_the_bundled_catalog_loads():
+    assert load_release(BUNDLED_CATALOG).packages
+
+
+def _committed_catalog(root: Path, repo: Path | None = None) -> Path:
+    write_catalog(root, {"demo": {}})
+    (root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+    for command in (
+        ["init", "--quiet"],
+        ["add", "."],
+        [*identity, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "catalog"],
+    ):
+        subprocess.run(
+            ["git", *command],
+            cwd=repo or root,
+            env=skill_catalog_release._git_env(),
+            check=True,
+        )
+    return root
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param("catalog.yml", id="edited"),
+        pytest.param("skills/demo/notes.md", id="untracked"),
+        pytest.param("skills/demo/__pycache__/run.pyc", id="ignored"),
+    ],
+)
+def test_a_local_publish_refuses_uncommitted_changes(
+    nothing_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    changed: str,
+):
+    root = _committed_catalog(tmp_path)
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(root))
+    path = root / changed
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("changed\n", encoding="utf-8")
+
+    with pytest.raises(CatalogError, match="commit or remove"):
+        resolve_catalog(tmp_path)
+    assert catalog_checkout().root == root
+
+
+def test_a_local_publish_of_a_clean_checkout_names_its_commit(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    root = _committed_catalog(tmp_path)
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(root))
+    (root / "tools/__pycache__").mkdir(parents=True)
+    (root / "tools/__pycache__/check.pyc").write_bytes(b"")
+
+    assert re.fullmatch(r"[0-9a-f]{40}", resolve_catalog(tmp_path).revision)
+
+
+def test_a_local_publish_of_a_folder_outside_git_is_marked_local(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv(
+        "SKILLS_CATALOG_PATH", str(write_catalog(tmp_path, {"demo": {}}))
+    )
+
+    assert resolve_catalog(tmp_path).revision == "local"
+
+
+def test_a_local_publish_ignores_changes_outside_the_catalog(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    root = _committed_catalog(tmp_path / "catalog", repo=tmp_path)
+    (tmp_path / "elsewhere.md").write_text("changed\n", encoding="utf-8")
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(root))
+
+    assert re.fullmatch(r"[0-9a-f]{40}", resolve_catalog(tmp_path).revision)
+
+
+def test_a_local_publish_refuses_a_checkout_git_cannot_read(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    root = _committed_catalog(tmp_path)
+    monkeypatch.setattr(skill_catalog_release, "_git_head", lambda path: None)
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(root))
+
+    with pytest.raises(CatalogError, match="git could not read"):
+        resolve_catalog(tmp_path)
+
+
+def test_a_local_publish_checks_its_own_checkout_when_git_points_elsewhere(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    clean = _committed_catalog(tmp_path / "clean")
+    dirty = _committed_catalog(tmp_path / "dirty")
+    (dirty / "catalog.yml").write_text("changed\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_DIR", str(clean / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(clean))
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(dirty))
+
+    with pytest.raises(CatalogError, match="commit or remove"):
+        resolve_catalog(tmp_path)
+
+
 def test_a_release_loads_its_packages_experts_and_retirements(tmp_path: Path):
     write_catalog(
         tmp_path,
@@ -167,23 +270,6 @@ def test_a_manifest_that_disagrees_with_the_catalog_fails(tmp_path: Path):
 
     with pytest.raises(CatalogError, match="disagree"):
         load_release(tmp_path)
-
-
-def test_the_bundled_catalog_loads_the_same_without_hashes(tmp_path: Path):
-    root = tmp_path / "catalog"
-    shutil.copytree(BUNDLED_CATALOG, root)
-    hashed = load_release(BUNDLED_CATALOG)
-
-    unhashed = load_release(drop_hashes(root))
-
-    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
-    assert manifest["executable_files"] == [
-        "partner-co-marketing/tools/clis/crossbeam.js",
-        "partner-co-marketing/tools/clis/partnerstack.js",
-    ]
-    assert unhashed.model_dump(exclude={"manifest_sha256"}) == hashed.model_dump(
-        exclude={"manifest_sha256"}
-    )
 
 
 def test_without_hashes_the_list_decides_what_is_executable(tmp_path: Path):

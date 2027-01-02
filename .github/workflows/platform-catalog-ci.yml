@@ -23,7 +23,8 @@ concurrency:
 
 jobs:
   # The catalog's own checks: every skill and expert file the way the platform
-  # will read it, and the release manifest against every byte and file mode.
+  # will read it, and the release manifest against git's file modes and what
+  # the change removes.
   # Backend CI loads the same catalog with the publisher's own checks.
   check:
     permissions:
@@ -39,6 +40,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          # A PR is checked out as its merge commit and a merge group as one commit
+          # on its base, so HEAD^ is the base for both.
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Python 3.11
@@ -53,7 +57,11 @@ jobs:
         run: python tools/check.py
 
       - name: Check the release manifest
-        run: python tools/release.py check
+        env:
+          # A push to master or dev was already checked as a PR and in the merge
+          # queue, and a manual run has no base to compare with.
+          BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'HEAD^' || '' }}
+        run: python tools/release.py check ${BASE:+--base "$BASE"}
 
       - name: Test the release tool
         run: python -m unittest discover -s tools -p "test_*.py"

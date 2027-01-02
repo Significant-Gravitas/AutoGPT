@@ -13,7 +13,8 @@ a revert, deployed like any other change, or a run against an older checkout
 (with ``--ref``) downloads one from GitHub instead. See
 :mod:`backend.api.features.store.skill_catalog_release` for the environment
 variables and :mod:`backend.api.features.store.skill_catalog` for what a
-publish does and does not touch.
+publish does and does not touch. A local checkout with uncommitted changes is
+refused.
 """
 
 import argparse
@@ -37,7 +38,7 @@ from backend.api.features.store.skill_catalog_release import (
     download_target,
     fetch_catalog,
     load_release,
-    local_revision,
+    local_catalog,
     resolve_catalog,
 )
 from backend.data import db as database
@@ -117,10 +118,7 @@ async def _run(args: argparse.Namespace) -> int:
 
 def _source(args: argparse.Namespace, into: Path) -> CatalogSource:
     if args.path:
-        root = Path(args.path)
-        return CatalogSource(
-            repository=f"file:{root}", revision=local_revision(root), root=root
-        )
+        return local_catalog(Path(args.path))
     if args.repo or args.ref:
         target = download_target(
             args.repo or os.environ.get("SKILLS_CATALOG_REPO"),

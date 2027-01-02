@@ -2,16 +2,17 @@
 
 ``autogpt_platform/catalog`` holds ``catalog.yml`` (each package's
 categories and required integrations), ``skills/<slug>/`` (the package),
-``experts/<key>.yml`` (each roster template) and ``release.json``, which binds
-every file to a SHA-256. :func:`load_release` verifies all of it: every byte
-the manifest names is hashed and compared, every package passes the checks
-an upload gets, every expert file parses. Nothing here touches the database;
+``experts/<key>.yml`` (each roster template) and ``release.json``, which lists
+the executable files and what is retired. :func:`load_release` verifies all of
+it: every package passes the checks an upload gets, every expert file parses,
+and a schema 2 manifest's hashes match. Nothing here touches the database;
 :mod:`backend.api.features.store.skill_catalog` publishes what this returns.
 
 Environment, none of it needed to publish the bundled catalog:
 
 ``SKILLS_CATALOG_PATH``
-    A local checkout to use instead.
+    A local checkout to use instead. A publish refuses one with uncommitted
+    changes.
 ``SKILLS_CATALOG_REPO`` / ``SKILLS_CATALOG_REF``
     A repo (``owner/name``) to download instead, at a branch, tag or commit
     (default ``main``). A ref without a repo is refused: another commit of the
@@ -490,10 +491,7 @@ def resolve_catalog(into: Path) -> CatalogSource:
     catalog."""
     local = os.environ.get("SKILLS_CATALOG_PATH")
     if local:
-        root = Path(local)
-        return CatalogSource(
-            repository=f"file:{root}", revision=local_revision(root), root=root
-        )
+        return local_catalog(Path(local))
     target = download_target(
         os.environ.get("SKILLS_CATALOG_REPO"), os.environ.get("SKILLS_CATALOG_REF")
     )
@@ -607,6 +605,20 @@ def resolve_ref(repo: str, ref: str, headers: dict[str, str]) -> str:
     return sha
 
 
+def local_catalog(root: Path) -> CatalogSource:
+    """The checkout at *root*, to publish: refused when its commit, which the
+    release log records, isn't what the folder holds."""
+    revision = local_revision(root)
+    resolved = root.resolve()
+    if revision == "local" and any(
+        (folder / ".git").exists() for folder in (resolved, *resolved.parents)
+    ):
+        raise CatalogError(f"git could not read the commit checked out at {root}")
+    if revision != "local" and (changes := _uncommitted(root)):
+        raise CatalogError(f"commit or remove these catalog changes first:\n{changes}")
+    return CatalogSource(repository=f"file:{root}", revision=revision, root=root)
+
+
 def local_revision(root: Path) -> str:
     """The commit checked out at *root*, a folder anywhere in a git checkout,
     else a marker."""
@@ -618,6 +630,7 @@ def _git_head(path: Path) -> str | None:
         head = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=path,
+            env=_git_env(),
             capture_output=True,
             text=True,
             timeout=10,
@@ -626,6 +639,33 @@ def _git_head(path: Path) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return head if _SHA_RE.fullmatch(head) else None
+
+
+def _uncommitted(root: Path) -> str:
+    """Git's list of changes under *root*. Ignored files count, because a
+    package is published with every file in its folder; only the bytecode that
+    running the catalog's tools leaves is let through."""
+    try:
+        return subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal", "--ignored"]
+            + ["--", ".", ":(exclude)tools/__pycache__"],
+            cwd=root,
+            env=_git_env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout.rstrip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CatalogError("could not check the catalog for changes") from exc
+
+
+def _git_env() -> dict[str, str]:
+    """This process's environment without git's own variables, which could
+    point a command at another repository than the folder it runs in."""
+    return {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
 
 
 def _extract_catalog_archive(archive: tarfile.TarFile, into: Path) -> None:
