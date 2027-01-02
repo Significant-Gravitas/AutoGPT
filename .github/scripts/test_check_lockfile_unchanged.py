@@ -814,6 +814,60 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate section"):
             compare_lockfiles(trailing_empty, single)
 
+    def test_rejects_aliased_v9_dep_switch_between_concrete_snapshots(self) -> None:
+        # Lockfile v9 writes aliased deps in snapshots: as `alias: name@ver(...)`
+        # without an `npm:` prefix. parse_dep_ref must resolve those to the real
+        # target snapshot key so the bijection check catches switches.
+        def lock(root_dep_key: str, w_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                f"      {root_dep_key}: {w_ref}\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0(p@1.0.0)):\n"
+                "    dependencies:\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0(p@1.0.0(q@1.0.0))):\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  p@1.0.0(q@1.0.0)(x@1.0.0):\n"
+                "    dependencies:\n"
+                "      x: 1.0.0(p@1.0.0)\n"
+                "\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        before = lock("walias", "w@1.0.0(x@1.0.0(p@1.0.0))")
+        after = lock("walias", "w@1.0.0(x@1.0.0(p@1.0.0(q@1.0.0)))")
+        self.assertIsNotNone(compare_lockfiles(before, after))
+        self.assertIsNotNone(compare_lockfiles(after, before))
+
+    def test_parse_dep_ref_handles_v9_aliases_and_versions(self) -> None:
+        parse_ref = check_lockfile_unchanged.parse_dep_ref
+        self.assertEqual(
+            parse_ref("web-vitals-soft-navs", "web-vitals@6.2.1").base,
+            "web-vitals@6.2.1",
+        )
+        scoped = parse_ref("my-alias", "@scope/pkg@1.2.3(a@1.0.0)")
+        self.assertEqual(scoped.base, "@scope/pkg@1.2.3")
+        self.assertEqual(scoped.peers[0].base, "a@1.0.0")
+        self.assertEqual(
+            parse_ref("my-alias", "npm:@scope/pkg@1.2.3").base, "@scope/pkg@1.2.3"
+        )
+        self.assertEqual(parse_ref("plain", "1.0.0(peer@2.0.0)").base, "plain@1.0.0")
+        self.assertEqual(
+            parse_ref("git-pkg", "git+ssh://git@github.com/org/repo").base,
+            "git-pkg@git+ssh://git@github.com/org/repo",
+        )
+        self.assertEqual(parse_ref("bad-alias", "@@1.0.0").base, "bad-alias@@@1.0.0")
+
     def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
         node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")
         self.assertEqual(node.base, "@scope/pkg@1.2.3")

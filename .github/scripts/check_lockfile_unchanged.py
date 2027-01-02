@@ -82,6 +82,11 @@ def parse_dep_ref(alias: str, raw_value: str) -> DepNode:
     value = unquote_yaml_scalar(raw_value)
     if value.startswith("npm:"):
         return parse_dep_node(value[4:])
+    head = value.split("(", 1)[0]
+    start = 1 if head.startswith("@") else 0
+    sep = head.find("@", start)
+    if sep > start and ":" not in head[:sep]:
+        return parse_dep_node(value)
     return parse_dep_node(f"{alias}@{value}")
 
 
