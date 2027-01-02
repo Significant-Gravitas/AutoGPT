@@ -208,6 +208,23 @@ describe("Sentry client instrumentation", () => {
     expect(mirrorEvent).toHaveBeenCalledTimes(2);
   });
 
+  it("drops DataFast's failed beacon log before it reaches Sentry or PostHog", async () => {
+    await import("../../instrumentation-client");
+
+    const { beforeSend } = initMock.mock.calls[0][0];
+    const failedBeacon = {
+      message: "DataFast: Failed to track pageview - HTTP 400",
+      logger: "console",
+      extra: {
+        arguments: ["DataFast:", "Failed to track pageview - HTTP 400"],
+      },
+    };
+
+    mirrorEvent.mockClear();
+    expect(beforeSend(failedBeacon, {})).toBeNull();
+    expect(mirrorEvent).not.toHaveBeenCalled();
+  });
+
   it("traces every transaction but profiles one session in ten", async () => {
     vi.resetModules();
     initMock.mockClear();

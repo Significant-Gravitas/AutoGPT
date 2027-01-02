@@ -66,6 +66,26 @@ export function isPostHogResetConsentWarning(event: Event) {
   );
 }
 
+// DataFast's script logs this when its own beacon to datafa.st gets no 2xx:
+// blocked by an ad blocker or the network (HTTP 0), or refused by DataFast
+// (400, 403). The visitor sees nothing, our code has nothing to retry, and
+// each status would open an issue of its own.
+const DATAFAST_LOG_PREFIX = "DataFast:";
+const DATAFAST_TRACKING_FAILURE = /^Failed to track \S+ - HTTP \d+$/;
+
+/** True for that console error, matched on DataFast's own arguments. */
+export function isDataFastTrackingFailure(event: Event) {
+  if (event.logger !== "console") return false;
+  const args = event.extra?.arguments;
+  if (!Array.isArray(args)) return false;
+  const [prefix, message] = args;
+  return (
+    prefix === DATAFAST_LOG_PREFIX &&
+    typeof message === "string" &&
+    DATAFAST_TRACKING_FAILURE.test(message)
+  );
+}
+
 /**
  * True for a fetch our code caught after the network dropped ("Failed to
  * fetch", "Load failed", "network error"), or a request it cancelled and

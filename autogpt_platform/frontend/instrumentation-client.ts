@@ -7,6 +7,7 @@ import { reloadOnUnhandledChunkLoadError } from "@/lib/chunk-load-reload";
 import { toleratePageTranslators } from "@/lib/page-translator-guard";
 import {
   CLIENT_IGNORE_ERRORS,
+  isDataFastTrackingFailure,
   isFromBot,
   isHandledTransientFailure,
   isInjectedIframeProbe,
@@ -60,7 +61,8 @@ initSentryOnce({
   // would otherwise arrive again from the HttpClient integration (BUILDER-95D).
   // Some browsers inject a script that logs every cross-origin iframe it may
   // not read (BUILDER-943). posthog-js warns on every consented sign-out that
-  // reset() dropped the opt-in, which we give straight back (BUILDER-9A7). A
+  // reset() dropped the opt-in, which we give straight back (BUILDER-9A7).
+  // DataFast's script logs every beacon an ad blocker or DataFast refused. A
   // fetch our code caught after the network dropped is not a bug; minified
   // frames and per-browser messages would open a new issue for each. URLs are
   // masked last: the request logger's match needs the URL as it was requested.
@@ -70,6 +72,7 @@ initSentryOnce({
     if (isLoggedRequestFailure(event)) return null;
     if (isInjectedIframeProbe(event)) return null;
     if (isPostHogResetConsentWarning(event)) return null;
+    if (isDataFastTrackingFailure(event)) return null;
     if (isNextRSCNavigationFallback(event)) return null;
     if (isHandledTransientFailure(event, hint)) return null;
     // Mirror last: after our filters (an integration would run before
