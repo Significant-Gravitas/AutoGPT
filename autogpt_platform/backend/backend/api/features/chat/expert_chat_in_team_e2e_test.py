@@ -71,6 +71,7 @@ class World(BaseModel):
 
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
+    monkeypatch.setattr(transports.settings.config, "behave_as", BehaveAs.CLOUD)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     set_platform_payment(True)
     pin_usage_clock(monkeypatch)

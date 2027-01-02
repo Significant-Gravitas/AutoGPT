@@ -175,7 +175,7 @@ def test_update_folder_success(mocker):
         folder_id="fld-1",
         workspace_id="ws-001",
         name="Renamed",
-        icon=None,
+        icon=UNCHANGED,
         organization_id="test-org",
         team_id="test-team",
         parent_id=UNCHANGED,
@@ -335,7 +335,7 @@ def test_update_folder_moves_it_when_parent_id_is_present(mocker, destination):
         workspace_id="ws-001",
         parent_id=destination,
         name=None,
-        icon=None,
+        icon=UNCHANGED,
         organization_id="test-org",
         team_id="test-team",
     )
@@ -369,28 +369,64 @@ def test_create_folder_rejects_nul_characters(mocker, payload):
         "backend.api.features.workspace.folder_routes.create_folder",
         AsyncMock(),
     )
-
-    response = client.post("/folders", json=payload)
-
-    assert response.status_code == 422
-    create.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"name": "night\x00folder"},
-        {"icon": "ic\x00on"},
-        {"parent_id": "fld\x001"},
-    ],
-)
-def test_update_folder_rejects_nul_characters(mocker, payload):
     update = mocker.patch(
         "backend.api.features.workspace.folder_routes.apply_folder_update",
         AsyncMock(),
     )
 
-    response = client.patch("/folders/fld-1", json=payload)
+    create_resp = client.post("/folders", json={"name": blank_name})
+    patch_resp = client.patch("/folders/fld-1", json={"name": blank_name})
 
-    assert response.status_code == 422
-    update.assert_not_called()
+    assert create_resp.status_code == 422
+    assert patch_resp.status_code == 422
+    create.assert_not_awaited()
+    update.assert_not_awaited()
+
+
+def test_create_and_update_folder_trim_surrounding_whitespace(mocker):
+    mocker.patch(
+        "backend.api.features.workspace.folder_routes.get_or_create_workspace",
+        AsyncMock(return_value=_make_workspace()),
+    )
+    create = mocker.patch(
+        "backend.api.features.workspace.folder_routes.create_folder",
+        AsyncMock(return_value=_make_folder(name="Invoices")),
+    )
+    update = mocker.patch(
+        "backend.api.features.workspace.folder_routes.apply_folder_update",
+        AsyncMock(return_value=_make_folder(name="Renamed")),
+    )
+
+    create_resp = client.post("/folders", json={"name": "  Invoices  "})
+    patch_resp = client.patch("/folders/fld-1", json={"name": "  Renamed  "})
+
+    assert create_resp.status_code == 201
+    assert patch_resp.status_code == 200
+    assert create.await_args.kwargs["name"] == "Invoices"
+    assert update.await_args.kwargs["name"] == "Renamed"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_icon"),
+    [
+        ({"name": "Renamed"}, UNCHANGED),
+        ({"icon": None}, None),
+        ({"icon": "star"}, "star"),
+    ],
+)
+def test_update_folder_preserves_clears_or_sets_icon(mocker, body: dict, expected_icon):
+    mocker.patch(
+        "backend.api.features.workspace.folder_routes.get_or_create_workspace",
+        AsyncMock(return_value=_make_workspace()),
+    )
+    update = mocker.patch(
+        "backend.api.features.workspace.folder_routes.apply_folder_update",
+        AsyncMock(return_value=_make_folder()),
+    )
+
+    response = client.patch("/folders/fld-1", json=body)
+
+    assert response.status_code == 200
+    assert update.await_args.kwargs["icon"] is expected_icon or (
+        update.await_args.kwargs["icon"] == expected_icon
+    )

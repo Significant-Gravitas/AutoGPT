@@ -13,6 +13,7 @@ import fastapi
 from autogpt_libs.auth.dependencies import get_request_context, requires_user
 from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
+from pydantic import BaseModel, Field, field_validator
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from backend.api.utils.address_text import AddressText
@@ -58,6 +59,11 @@ async def _run_scoped(
         raise fastapi.HTTPException(status_code=404, detail="Folder not found") from exc
 
 
+def _clean_folder_name(value: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError("Folder name cannot be blank")
+    return trimmed
 _FIELD_LABELS = {
     "name": "Name",
     "icon": "Icon",
@@ -84,6 +90,10 @@ class WorkspaceFolderCreateRequest(BaseModel):
     # truthiness-based ownership check (422 instead of a foreign-key error).
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
+    @field_validator("name")
+    @classmethod
+    def _strip_non_blank_name(cls, value: str) -> str:
+        return _clean_folder_name(value)
     _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
@@ -95,6 +105,12 @@ class WorkspaceFolderUpdateRequest(BaseModel):
     # ``model_fields_set`` to tell them apart.
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
+    @field_validator("name")
+    @classmethod
+    def _strip_non_blank_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _clean_folder_name(value)
     _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
@@ -134,6 +150,7 @@ async def list_workspace_folders_route(
     operation_id="createWorkspaceFolder",
     status_code=fastapi.status.HTTP_201_CREATED,
     responses={
+        400: {"description": "Validation error"},
         404: {"description": "Parent folder not found"},
         409: {"description": "A folder with this name already exists"},
     },
@@ -172,6 +189,13 @@ async def update_workspace_folder(
     folder_id: AddressText,
     payload: WorkspaceFolderUpdateRequest,
 ) -> WorkspaceFolder:
+    """Rename a folder, change or clear its icon, and/or move it.
+
+    Sending ``parent_id: null`` moves the folder to the workspace root, and
+    sending ``icon: null`` clears its icon; leaving either field out keeps its
+    current value. Move and rename are applied together or not at all, and the
+    new name is checked for a clash against the destination.
+    """
     workspace = await get_or_create_workspace(ctx.user_id)
     return await _run_scoped(
         ctx,
@@ -180,7 +204,7 @@ async def update_workspace_folder(
             folder_id=folder_id,
             workspace_id=workspace.id,
             name=payload.name,
-            icon=payload.icon,
+            icon=payload.icon if "icon" in payload.model_fields_set else UNCHANGED,
             parent_id=(
                 payload.parent_id
                 if "parent_id" in payload.model_fields_set
