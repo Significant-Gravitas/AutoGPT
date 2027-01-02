@@ -150,8 +150,12 @@ jobs:
         run: >-
           pnpm install --resolution-only --no-frozen-lockfile
           --store-dir "$RUNNER_TEMP/pnpm-trust-check-store"
+      # npm can mark a locked version deprecated after it was published, and a
+      # fresh resolve then adds a `deprecated:` note. That is not a resolution
+      # change, so hunks made only of such lines don't fail; any other line does.
       - name: Check the lockfile is unchanged
-        run: git diff --exit-code -- pnpm-lock.yaml package.json
+        run: |
+          git diff --exit-code -I '^    deprecated: ' -- pnpm-lock.yaml package.json
 
   knip:
     runs-on: ubuntu-latest
