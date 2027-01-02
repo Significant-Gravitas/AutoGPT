@@ -18,7 +18,11 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.credential_scope import credential_user_id
-from backend.api.features.mcp.client_metadata_document import not_approved_message
+from backend.api.features.mcp.client_metadata_document import (
+    CLIENT_METADATA_PATH,
+    get_client_metadata_document,
+    not_approved_message,
+)
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
 from backend.integrations.creds_manager import create_mcp_oauth_handler
 from backend.integrations.oauth.base import SIGN_IN_NOT_FINISHED
@@ -176,6 +180,34 @@ async def test_server_without_registration_signs_in_with_the_document(
     sign_in.registration_post.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "frontend",
+    [
+        "https://platform.agpt.co",
+        "https://dev-builder.agpt.co",
+        "https://autogpt.example.com:8443",
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_sign_in_sends_the_client_id_and_redirect_uri_the_document_names(
+    client, sign_in, frontend
+):
+    # Both read the deployment's frontend address, as in production.
+    sign_in.settings.config.frontend_base_url = frontend
+    with patch(
+        "backend.api.features.mcp.client_metadata_document.settings"
+    ) as document_settings:
+        document_settings.config.frontend_base_url = frontend
+        login = await _login(client)
+        document = await get_client_metadata_document()
+
+    query = _query(login)
+    assert query["client_id"] == [document.client_id]
+    assert query["redirect_uri"][0] in document.redirect_uris
+    # What the authorization server fetches is the document it names.
+    assert document.client_id == f"{frontend}{CLIENT_METADATA_PATH}"
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_registration_comes_before_the_document(client, sign_in):
     sign_in.metadata["registration_endpoint"] = f"{ISSUER}/register"
@@ -301,6 +333,7 @@ async def test_a_server_awaiting_its_app_here_takes_the_document_meanwhile(
     [
         pytest.param("http://localhost:3000", id="local"),
         pytest.param("https://platform.agpt.co:443", id="default-port"),
+        pytest.param("https://autogpt.example.com:08443", id="padded-port"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
@@ -410,19 +443,27 @@ async def test_the_document_client_redeems_refreshes_and_revokes_without_a_secre
     assert credentials.metadata["mcp_token_endpoint_auth_method"] == "none"
 
 
+# What the connect panel reads as "no OAuth here", so it offers the token form.
+_NOT_APPROVED = {
+    "code": NO_OAUTH_CODE,
+    "message": f"{not_approved_message('mcp.vendor.example')} "
+    "You may need to provide an auth credential manually.",
+}
+
+
 @pytest.mark.parametrize(
     "answer,uses_document,detail",
     [
         pytest.param(
             HTTPClientError("HTTP 401", 401, b'{"error": "invalid_client"}'),
             True,
-            not_approved_message("mcp.vendor.example"),
+            _NOT_APPROVED,
             id="document-not-approved",
         ),
         pytest.param(
             HTTPClientError("HTTP 400", 400, b'{"error": "unauthorized_client"}'),
             True,
-            not_approved_message("mcp.vendor.example"),
+            _NOT_APPROVED,
             id="document-not-allowed",
         ),
         pytest.param(

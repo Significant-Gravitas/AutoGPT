@@ -453,6 +453,9 @@ OPEN_WHILE_PAYWALLED = {
     # endpoints. A webhook's runs check their owner (add_graph_execution).
     "GET /.well-known/oauth-authorization-server",
     "GET /.well-known/oauth-protected-resource/api/v2/mcp",
+    # AutoGPT's client metadata document, which MCP servers' authorization
+    # servers fetch through the frontend.
+    "GET /api/mcp/oauth/client-metadata",
     "POST /api/auth/email/ban-record",
     "POST /api/auth/email/send",
     "POST /api/auth/email/suppression",

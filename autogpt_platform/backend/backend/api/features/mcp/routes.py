@@ -21,6 +21,7 @@ from backend.api.features.integrations.router import (
 )
 from backend.api.features.mcp.client_metadata_document import (
     accepts_metadata_document_client,
+    mcp_redirect_uri,
     metadata_document_client_id,
     not_approved_message,
     refuses_client,
@@ -403,7 +404,7 @@ async def mcp_oauth_login(
             status_code=500,
             detail="Frontend base URL is not configured.",
         )
-    redirect_uri = f"{frontend_base_url}/auth/integrations/mcp_callback"
+    redirect_uri = mcp_redirect_uri(frontend_base_url)
     client = await _sign_in_client(
         details, server_url, redirect_uri, scopes, frontend_base_url, revoke_url
     )
@@ -514,7 +515,7 @@ async def mcp_oauth_callback(
                 status_code=500,
                 detail="Frontend base URL is not configured.",
             )
-        redirect_uri = f"{frontend_base_url}/auth/integrations/mcp_callback"
+        redirect_uri = mcp_redirect_uri(frontend_base_url)
 
         handler = MCPOAuthHandler(
             client_id=meta["client_id"],
@@ -540,12 +541,16 @@ async def mcp_oauth_callback(
                 "MCP token exchange failed for "
                 f"{server_host(meta['server_url'])}: {failure}"
             )
-            detail = SIGN_IN_NOT_FINISHED
             # A server that keeps a list of the clients it accepts may turn
-            # AutoGPT's document away only once someone has signed in.
+            # AutoGPT's document away only once someone has signed in. It has
+            # no OAuth for us then, as a login that finds none hasn't.
             if meta.get("uses_client_metadata_document") and refuses_client(e):
-                detail = not_approved_message(server_host(meta["server_url"]))
-            raise fastapi.HTTPException(status_code=400, detail=detail) from e
+                raise _refusal(
+                    not_approved_message(server_host(meta["server_url"]))
+                ) from e
+            raise fastapi.HTTPException(
+                status_code=400, detail=SIGN_IN_NOT_FINISHED
+            ) from e
 
         # Enrich credential metadata for future lookup and token refresh
         if credentials.metadata is None:
@@ -1048,9 +1053,12 @@ async def _sign_in_client(
     registers us keeps doing so, and the document stands in when registration
     fails. Raises the 400 to answer with when none will do."""
     metadata = details.metadata
+    # ("", "") for a server that needs an app registered in advance, on a
+    # deployment without that app's keys.
     preregistered = preregistered_client(server_url, settings.secrets)
-    if preregistered and all(preregistered):
-        return _preregistered_client(server_url, metadata, preregistered, revoke_url)
+    app_keys = preregistered if preregistered and all(preregistered) else None
+    if app_keys:
+        return _preregistered_client(server_url, metadata, app_keys, revoke_url)
     document = _metadata_document_client(metadata, frontend_base_url, revoke_url)
     if metadata.get("registration_endpoint"):
         try:

@@ -65,6 +65,7 @@ import backend.api.features.library.model
 import backend.api.features.library.routes
 import backend.api.features.local_executor.routes as local_executor_routes
 import backend.api.features.mailerlite.routes as mailerlite_routes
+import backend.api.features.mcp.client_metadata_document as mcp_client_metadata
 import backend.api.features.mcp.routes as mcp_routes
 import backend.api.features.memory.routes as memory_routes
 import backend.api.features.oauth
@@ -677,6 +678,11 @@ app.include_router(
 )
 app.include_router(
     mcp_routes.router,
+    tags=["v2", "mcp"],
+    prefix="/api/mcp",
+)
+app.include_router(
+    mcp_client_metadata.router,
     tags=["v2", "mcp"],
     prefix="/api/mcp",
 )

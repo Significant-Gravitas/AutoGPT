@@ -47,16 +47,19 @@ const WINDOW_LEFT: ReadonlySet<string> = new Set([
 ]);
 
 /** A sign-in that named AutoGPT by its client metadata document and came back
- *  without a code. A server that keeps a list of approved apps may turn others
- *  away on its own page, which this page can't see, so a closed or abandoned
- *  window says as much as an error sent back. A cancel stays a cancel. */
+ *  without a code or a reason. A server that keeps a list of approved apps may
+ *  turn others away on its own page, which this page can't see, so a closed or
+ *  abandoned window says as much as an unexplained error sent back. A cancel,
+ *  an account the service refused, and an error that says why stay as they
+ *  are. */
 export function asNotApprovedYet(error: unknown) {
-  if (error instanceof OAuthCallbackError && error.reason === "canceled")
-    return error;
-  const ended =
-    error instanceof OAuthCallbackError ||
-    (error instanceof Error && WINDOW_LEFT.has(error.message));
-  return ended ? new OAuthCallbackError("failed", NOT_APPROVED_YET) : error;
+  const unexplained =
+    error instanceof OAuthCallbackError
+      ? error.reason === "failed" && !error.explanation
+      : error instanceof Error && WINDOW_LEFT.has(error.message);
+  return unexplained
+    ? new OAuthCallbackError("failed", NOT_APPROVED_YET)
+    : error;
 }
 
 export async function connectMCPOAuth({
@@ -130,30 +133,50 @@ export async function connectMCPOAuth({
     signal.throwIfAborted();
     await beforeExchange?.();
     signal.throwIfAborted();
-    if (exchange) {
-      const credential = await exchange(result.code, state_token, result.iss);
+    return await exchangeCode(result, state_token, {
+      exchange,
+      request,
+      signal,
+    }).catch((error: unknown) => {
       signal.throwIfAborted();
-      return {
-        ...credential,
-        title: credential.title ?? null,
-        scopes: credential.scopes ?? null,
-        username: credential.username ?? null,
-      };
-    }
-    const exchanged = await postV2ExchangeOauthCodeForMcpTokens(
-      {
-        code: result.code,
-        state_token,
-        iss: result.iss,
-      },
-      { ...request, signal },
-    );
-    signal.throwIfAborted();
-    if (exchanged.status !== 200)
-      throw getAPIResponseError(exchanged.status, exchanged.data);
-    return exchanged.data;
+      // A server that turned AutoGPT away at its token endpoint has no OAuth
+      // for us either, so the caller offers what a login without it would.
+      if (getErrorCode(error) !== NO_OAUTH_CODE) throw error;
+      return { reason: getErrorMessage(error), noOAuth: true } as const;
+    });
   } finally {
     signal.removeEventListener("abort", cancel);
     if (!abortPopup) cancel();
   }
+}
+
+interface ExchangeArgs {
+  exchange: Args["exchange"];
+  request: RequestInit;
+  signal: AbortSignal;
+}
+
+async function exchangeCode(
+  result: { code: string; iss?: string },
+  stateToken: string,
+  { exchange, request, signal }: ExchangeArgs,
+) {
+  if (exchange) {
+    const credential = await exchange(result.code, stateToken, result.iss);
+    signal.throwIfAborted();
+    return {
+      ...credential,
+      title: credential.title ?? null,
+      scopes: credential.scopes ?? null,
+      username: credential.username ?? null,
+    };
+  }
+  const exchanged = await postV2ExchangeOauthCodeForMcpTokens(
+    { code: result.code, state_token: stateToken, iss: result.iss },
+    { ...request, signal },
+  );
+  signal.throwIfAborted();
+  if (exchanged.status !== 200)
+    throw getAPIResponseError(exchanged.status, exchanged.data);
+  return exchanged.data;
 }

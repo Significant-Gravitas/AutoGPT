@@ -1,13 +1,32 @@
+from unittest.mock import patch
+
+import fastapi
+import httpx
 import pytest
+import pytest_asyncio
 
 from backend.api.features.mcp.client_metadata_document import (
     CLIENT_METADATA_PATH,
     accepts_metadata_document_client,
+    client_metadata_document,
+    mcp_redirect_uri,
     metadata_document_client_id,
     not_approved_message,
     refuses_client,
+    router,
 )
 from backend.util.request import HTTPClientError, HTTPServerError
+
+app = fastapi.FastAPI()
+app.include_router(router)
+
+
+@pytest_asyncio.fixture(scope="module")
+async def client():
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        yield client
 
 
 def test_the_document_is_served_where_the_frontend_route_is():
@@ -36,19 +55,74 @@ def test_each_environment_is_its_own_client(frontend_base_url):
     [
         # A client ID must be an https URL (the draft's section 3).
         pytest.param("http://localhost:3000", id="plain-http"),
-        # The frontend names itself by its origin as a browser writes it, so
-        # any other spelling would make the two IDs differ.
+        # A client ID is compared as a string, so only the one spelling of an
+        # origin that a URL parser writes back makes one.
         pytest.param("https://platform.agpt.co:443", id="default-port"),
+        pytest.param("https://autogpt.example.com:08443", id="padded-port"),
         pytest.param("https://Platform.agpt.co", id="uppercase-host"),
         pytest.param("https://example.com/autogpt", id="path"),
         pytest.param("https://user@example.com", id="userinfo"),
         pytest.param("https://example.com.", id="trailing-dot"),
+        pytest.param("https://example.com:99999", id="port-out-of-range"),
     ],
 )
 def test_an_address_that_cannot_name_the_document_gives_no_client(
     frontend_base_url,
 ):
     assert metadata_document_client_id(frontend_base_url) is None
+    assert client_metadata_document(frontend_base_url) is None
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://platform.agpt.co", "https://dev-builder.agpt.co"]
+)
+def test_each_environment_publishes_its_own_document(origin):
+    document = client_metadata_document(origin)
+
+    assert document is not None
+    assert document.model_dump() == {
+        "client_id": f"{origin}/oauth/client-metadata.json",
+        "client_name": "AutoGPT",
+        "client_uri": "https://agpt.co",
+        "logo_uri": f"{origin}/apple-touch-icon.png",
+        # The one sign-in sends, and the only one the document allows.
+        "redirect_uris": [mcp_redirect_uri(origin)],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+        "token_endpoint_auth_methods_supported": ["none"],
+        "application_type": "web",
+    }
+    assert mcp_redirect_uri(origin) == f"{origin}/auth/integrations/mcp_callback"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_route_answers_with_the_deployment_document_whoever_asks(client):
+    with patch(
+        "backend.api.features.mcp.client_metadata_document.settings"
+    ) as settings:
+        settings.config.frontend_base_url = "https://platform.agpt.co"
+        response = await client.get(
+            "/oauth/client-metadata",
+            headers={"Host": "attacker.example", "X-Forwarded-Host": "x.example"},
+        )
+
+    document = client_metadata_document("https://platform.agpt.co")
+    assert document is not None
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == document.model_dump()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_plain_http_deployment_has_no_document(client):
+    with patch(
+        "backend.api.features.mcp.client_metadata_document.settings"
+    ) as settings:
+        settings.config.frontend_base_url = "http://localhost:3000"
+        response = await client.get("/oauth/client-metadata")
+
+    assert response.status_code == 404
 
 
 @pytest.mark.parametrize(

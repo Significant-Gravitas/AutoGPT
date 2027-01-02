@@ -2,105 +2,116 @@
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isProtectedPage } from "@/lib/auth/helpers";
+
+vi.mock("@/services/environment", () => ({
+  environment: { getAGPTServerBaseUrl: vi.fn(() => "https://backend.test") },
+}));
+
 import { GET, dynamic } from "../route";
 
 // Next hands a route its request. This one is written to take none of it.
-const handler: (request: Request) => Response = GET;
+const handler: (request: Request) => Promise<Response> = GET;
 
 // Where Next serves this route: its folder under src/app.
 const SERVED_AT = `/${relative(join(__dirname, "../../.."), dirname(__dirname))}`;
 
-async function documentFor(frontendURL: string) {
-  vi.stubEnv("BETTER_AUTH_URL", frontendURL);
-  return GET().json();
-}
+const BACKEND_DOCUMENT = "https://backend.test/api/mcp/oauth/client-metadata";
+
+// What the backend writes for production.
+const DOCUMENT = {
+  client_id: "https://platform.agpt.co/oauth/client-metadata.json",
+  client_name: "AutoGPT",
+  client_uri: "https://agpt.co",
+  logo_uri: "https://platform.agpt.co/apple-touch-icon.png",
+  redirect_uris: ["https://platform.agpt.co/auth/integrations/mcp_callback"],
+  grant_types: ["authorization_code", "refresh_token"],
+  response_types: ["code"],
+  token_endpoint_auth_method: "none",
+  token_endpoint_auth_methods_supported: ["none"],
+  application_type: "web",
+};
+
+const backend = vi.fn<typeof fetch>();
 
 beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_FRONTEND_BASE_URL", "");
+  backend.mockReset();
+  vi.stubGlobal("fetch", backend);
 });
 
 afterEach(() => {
-  vi.unstubAllEnvs();
-});
-
-describe.each([
-  ["production", "https://platform.agpt.co"],
-  ["dev", "https://dev-builder.agpt.co"],
-])("the %s document", (_, origin) => {
-  it("names AutoGPT, its own address and that deployment's MCP callback", async () => {
-    expect(await documentFor(origin)).toEqual({
-      client_id: `${origin}/oauth/client-metadata.json`,
-      client_name: "AutoGPT",
-      client_uri: "https://agpt.co",
-      logo_uri: `${origin}/apple-touch-icon.png`,
-      redirect_uris: [`${origin}/auth/integrations/mcp_callback`],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
-      token_endpoint_auth_methods_supported: ["none"],
-      application_type: "web",
-    });
-  });
+  vi.unstubAllGlobals();
 });
 
 describe("the client metadata document", () => {
-  it("has the client ID of the URL it is served at", async () => {
-    const document = await documentFor("https://platform.agpt.co");
-
+  it("is served where the client ID points", () => {
     expect(SERVED_AT).toBe("/oauth/client-metadata.json");
-    expect(document.client_id).toBe(`https://platform.agpt.co${SERVED_AT}`);
+    expect(new URL(DOCUMENT.client_id).pathname).toBe(SERVED_AT);
   });
 
-  it("writes the address as a browser does, so the backend's ID matches", async () => {
-    const document = await documentFor("https://Platform.agpt.co:443/");
+  it("serves the backend's document as public JSON that servers may cache", async () => {
+    backend.mockResolvedValue(Response.json(DOCUMENT));
 
-    expect(document.client_id).toBe(
-      "https://platform.agpt.co/oauth/client-metadata.json",
+    const response = await GET();
+
+    expect(backend).toHaveBeenCalledWith(BACKEND_DOCUMENT, expect.anything());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toMatch(/^application\/json/);
+    expect(response.headers.get("Cache-Control")).toBe(
+      "public, max-age=300, s-maxage=300",
     );
-  });
-
-  it("falls back to the frontend's public address", async () => {
-    vi.stubEnv("BETTER_AUTH_URL", "");
-    vi.stubEnv("NEXT_PUBLIC_FRONTEND_BASE_URL", "https://autogpt.example.com");
-
-    const document = await GET().json();
-
-    expect(document.redirect_uris).toEqual([
-      "https://autogpt.example.com/auth/integrations/mcp_callback",
-    ]);
+    expect(await response.json()).toEqual(DOCUMENT);
   });
 
   it("takes nothing from the request that fetches it", async () => {
-    vi.stubEnv("BETTER_AUTH_URL", "https://platform.agpt.co");
+    backend.mockResolvedValue(Response.json(DOCUMENT));
 
-    const response = handler(
+    await handler(
       new Request("https://attacker.example/oauth/client-metadata.json", {
-        headers: { Host: "attacker.example", "X-Forwarded-Host": "x.example" },
+        headers: { Host: "attacker.example", Cookie: "session=secret" },
       }),
     );
 
-    expect((await response.json()).client_id).toBe(
-      "https://platform.agpt.co/oauth/client-metadata.json",
-    );
+    const [url, init] = backend.mock.calls[0];
+    expect(url).toBe(BACKEND_DOCUMENT);
+    expect(init?.headers).toBeUndefined();
   });
 
-  it("is public JSON that servers may cache, with no sign-in asked for", async () => {
-    vi.stubEnv("BETTER_AUTH_URL", "https://platform.agpt.co");
+  it("is not found where the backend has none, as on a plain-http deployment", async () => {
+    backend.mockResolvedValue(new Response(null, { status: 404 }));
 
-    const response = GET();
+    const response = await GET();
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get("Content-Type")).toMatch(/^application\/json/);
-    expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it.each([
+    [
+      "fails",
+      () => backend.mockResolvedValue(new Response(null, { status: 500 })),
+    ],
+    [
+      "can't be reached",
+      () => backend.mockRejectedValue(new TypeError("fetch failed")),
+    ],
+    [
+      "answers something else than JSON",
+      () => backend.mockResolvedValue(new Response("<html>")),
+    ],
+  ])(
+    "is unavailable, and not cached, while the backend %s",
+    async (_, arrange) => {
+      arrange();
+
+      const response = await GET();
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    },
+  );
+
+  it("asks for no sign-in and is read when asked for", () => {
     expect(isProtectedPage(SERVED_AT)).toBe(false);
     expect(dynamic).toBe("force-dynamic");
-  });
-
-  it("stays well under the 5 KB servers are told to read", async () => {
-    vi.stubEnv("BETTER_AUTH_URL", "https://platform.agpt.co");
-
-    const body = await GET().text();
-
-    expect(new TextEncoder().encode(body).length).toBeLessThan(1024);
   });
 });

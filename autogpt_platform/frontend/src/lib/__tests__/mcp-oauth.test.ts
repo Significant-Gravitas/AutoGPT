@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { NOT_APPROVED_YET, connectMCPOAuth } from "../mcp-oauth";
+import { NOT_APPROVED_YET, NO_OAUTH_CODE, connectMCPOAuth } from "../mcp-oauth";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { OAuthCallbackError } from "../oauth-callback";
 import {
@@ -189,7 +189,10 @@ describe("a sign-in that names AutoGPT by its client metadata document", () => {
       new Error(OAUTH_ERROR_WINDOW_CLOSED),
     ],
     ["a window left open", new Error(OAUTH_ERROR_FLOW_TIMED_OUT)],
-    ["an error sent back", new OAuthCallbackError("failed", null)],
+    [
+      "an error sent back with no reason",
+      new OAuthCallbackError("failed", null),
+    ],
   ])(
     "explains %s as the server not having approved AutoGPT",
     async (_, error) => {
@@ -203,10 +206,16 @@ describe("a sign-in that names AutoGPT by its client metadata document", () => {
     },
   );
 
-  it("leaves a cancel as a cancel", async () => {
-    const canceled = new OAuthCallbackError("canceled", null);
-
-    await expect(signInEndingWith(canceled)).rejects.toBe(canceled);
+  it.each([
+    ["a cancel", new OAuthCallbackError("canceled", null)],
+    // The service's own "this account can't sign in here", with its advice.
+    ["an account the service refused", new OAuthCallbackError("refused", null)],
+    [
+      "an error that says why",
+      new OAuthCallbackError("failed", "Your workspace has MCP turned off."),
+    ],
+  ])("leaves %s as it was", async (_, error) => {
+    await expect(signInEndingWith(error)).rejects.toBe(error);
   });
 
   it("leaves failures that say nothing about the server as they were", async () => {
@@ -219,5 +228,79 @@ describe("a sign-in that names AutoGPT by its client metadata document", () => {
     const closed = new Error(OAUTH_ERROR_WINDOW_CLOSED);
 
     await expect(signInEndingWith(closed, false)).rejects.toBe(closed);
+  });
+});
+
+describe("a server that turns AutoGPT away at its token endpoint", () => {
+  const REFUSAL = {
+    detail: {
+      code: NO_OAUTH_CODE,
+      message:
+        "mcp.vendor.example hasn't approved AutoGPT yet, so it refused the sign-in and nothing changed. You may need to provide an auth credential manually.",
+    },
+  };
+
+  function signedIn() {
+    vi.resetAllMocks();
+    vi.mocked(preOpenOAuthPopup).mockReturnValue(null);
+    vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockResolvedValue(login);
+    vi.mocked(openOAuthPopup).mockReturnValue({
+      promise: Promise.resolve({ code: "code", state: "state" }),
+      cleanup: { abort: vi.fn(), signal: new AbortController().signal },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    });
+  }
+
+  it("is answered as a server with no OAuth, so the token form is offered", async () => {
+    signedIn();
+    vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockResolvedValue({
+      status: 400,
+      data: REFUSAL,
+      headers: new Headers(),
+    } as unknown as Awaited<
+      ReturnType<typeof postV2ExchangeOauthCodeForMcpTokens>
+    >);
+
+    const result = await connectMCPOAuth({
+      serverURL: "https://mcp.vendor.example/mcp",
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toEqual({
+      reason: REFUSAL.detail.message,
+      noOAuth: true,
+    });
+  });
+
+  it("is answered the same through a caller's own exchange", async () => {
+    signedIn();
+    // The credentials provider throws the answer's body.
+    const exchange = vi.fn().mockRejectedValue(REFUSAL);
+
+    const result = await connectMCPOAuth({
+      serverURL: "https://mcp.vendor.example/mcp",
+      signal: new AbortController().signal,
+      exchange,
+    });
+
+    expect(result).toEqual({
+      reason: REFUSAL.detail.message,
+      noOAuth: true,
+    });
+  });
+
+  it("leaves every other failed exchange as an error", async () => {
+    signedIn();
+    const failure = { detail: "We couldn't finish the sign-in." };
+    const exchange = vi.fn().mockRejectedValue(failure);
+
+    await expect(
+      connectMCPOAuth({
+        serverURL: "https://mcp.vendor.example/mcp",
+        signal: new AbortController().signal,
+        exchange,
+      }),
+    ).rejects.toBe(failure);
   });
 });
