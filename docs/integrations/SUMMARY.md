@@ -183,6 +183,8 @@
 * [Jobber Clients](block-integrations/jobber/clients.md)
 * [Jobber Work](block-integrations/jobber/work.md)
 * [Linear Comment](block-integrations/linear/comment.md)
+* [Linear Issue Lifecycle](block-integrations/linear/issue_lifecycle.md)
+* [Linear Issue Update](block-integrations/linear/issue_update.md)
 * [Linear Issues](block-integrations/linear/issues.md)
 * [Linear Projects](block-integrations/linear/projects.md)
 * [LLM](block-integrations/llm.md)
