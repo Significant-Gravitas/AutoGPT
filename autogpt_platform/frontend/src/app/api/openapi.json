@@ -43144,7 +43144,7 @@
           "used": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Used",
-            "description": "Credits used this week, for one its weekly budget paused."
+            "description": "Credits used this week, for one its weekly budget paused. Null when it can't be read now."
           },
           "weekly_budget": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
@@ -49965,6 +49965,11 @@
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Approval Threshold",
             "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never. The web app has no field for it yet."
+          },
+          "approval_threshold_default": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Approval Threshold Default",
+            "description": "What `approval_threshold` is when nobody set one for the expert: this installation's default, in credits. Null is never."
           },
           "approval_window": {
             "type": "string",

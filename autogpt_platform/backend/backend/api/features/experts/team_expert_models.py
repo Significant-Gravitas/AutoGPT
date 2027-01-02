@@ -32,7 +32,11 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
-from backend.api.features.experts.spend_approval import approval_window, threshold_of
+from backend.api.features.experts.spend_approval import (
+    approval_threshold,
+    approval_window,
+    threshold_of,
+)
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -116,6 +120,11 @@ class TeamExpertBudgets(BaseModel):
         "manages the team's experts approves more; null is never. The web app has no "
         "field for it yet."
     )
+    approval_threshold_default: int | None = Field(
+        default=None,
+        description="What `approval_threshold` is when nobody set one for the expert: "
+        "this installation's default, in credits. Null is never.",
+    )
     approval_window: Literal["week", "day"] = Field(
         default="week",
         description="What `approval_threshold` counts in, for every expert of this "
@@ -156,7 +165,8 @@ class PauseOfTeamExpert(BaseModel):
     why: Literal["weekly_budget", "by_hand"]
     used: int | None = Field(
         default=None,
-        description="Credits used this week, for one its weekly budget paused.",
+        description="Credits used this week, for one its weekly budget paused. Null "
+        "when it can't be read now.",
     )
     weekly_budget: int | None = Field(
         default=None, description="In credits, for one its weekly budget paused."
@@ -285,6 +295,7 @@ class TeamExpert(BaseModel):
                     daily=expert.daily_budget,
                     five_hour=expert.five_hour_budget,
                     approval_threshold=threshold_of(row),
+                    approval_threshold_default=approval_threshold(),
                     approval_window=approval_window(),
                 )
             ),

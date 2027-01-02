@@ -464,6 +464,7 @@ async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organization
         "daily": 500,
         "five_hour": None,
         "approval_threshold": 250,
+        "approval_threshold_default": 250,
         "approval_window": "day",
     }
     assert budgets == {
