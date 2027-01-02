@@ -1437,12 +1437,14 @@ async def test_a_stop_asked_for_while_a_signal_ends_the_daemon_leaves_its_sessio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ends_with", [OSError("the connection closed"), None])
 async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends_with: Exception | None
 ) -> None:
     """Paused and resumed while its session was still closing, the daemon
     came to the wait before its next connect with the resume already
-    past, forgot it there, and waited the delay out."""
+    past, forgot it there, and waited the delay out. It also counted the
+    session as a failed connect, and worked out a delay after it."""
     _Platform(monkeypatch)
     machine = _Machine(tmp_path, monkeypatch)
     in_session, let_close, connected_again = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -1454,13 +1456,21 @@ async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
         if sessions == 1:
             in_session.set()
             await let_close.wait()
-            raise OSError("the connection closed")
+            if ends_with is not None:
+                raise ends_with
+            return
         connected_again.set()
         await asyncio.Future()
 
     monkeypatch.setattr(machine.daemon, "_session", session)
     # The next try is an hour off.
-    monkeypatch.setattr(machine.daemon, "_backoff_delay", lambda _attempt: 3600)
+    delays_worked_out: list[int] = []
+
+    def an_hour(attempt: int) -> float:
+        delays_worked_out.append(attempt)
+        return 3600
+
+    monkeypatch.setattr(machine.daemon, "_backoff_delay", an_hour)
     said: list[str | None] = []
     report = machine.daemon._report
 
@@ -1479,6 +1489,8 @@ async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
         await asyncio.wait_for(connected_again.wait(), timeout=30)
         # And it was never said to be out of reach: it was resumed.
         assert "retrying" not in said
+        # A session closed for a pause is no failed connect.
+        assert delays_worked_out == []
     finally:
         await machine.stop()
 
