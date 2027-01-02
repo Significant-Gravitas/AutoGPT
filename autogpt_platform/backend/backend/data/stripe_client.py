@@ -29,6 +29,7 @@ import stripe
 
 from backend.data.stripe_object import stripe_dict as stripe_dict
 from backend.monitoring.instrumentation import record_stripe_request
+from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,20 @@ def api_base_override(api_base: str, api_key: str) -> str | None:
         )
         return None
     return api_base
+
+
+def set_up_sdk() -> None:
+    """Give the SDK its API key and base URL."""
+    settings = Settings()
+    stripe.api_key = settings.secrets.stripe_api_key
+    if api_base := api_base_override(
+        settings.config.stripe_api_base, settings.secrets.stripe_api_key
+    ):
+        stripe.api_base = api_base
+
+
+# On import, so whoever calls Stripe through this module has both set.
+set_up_sdk()
 
 
 async def stripe_call(

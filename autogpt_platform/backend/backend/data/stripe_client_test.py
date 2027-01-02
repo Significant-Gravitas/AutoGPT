@@ -2,19 +2,73 @@
 
 import asyncio
 import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 import stripe
 from prometheus_client import REGISTRY
 
+import backend
 from backend.data.stripe_client import (
     api_base_override,
+    set_up_sdk,
     stripe_call,
     stripe_call_timeout,
     stripe_dict,
     stripe_list_items,
 )
+from backend.util.settings import Settings
+
+FAKE_STRIPE = "http://fake-stripe.invalid"
+
+
+@pytest.mark.parametrize(
+    "caller",
+    ["backend.data.posthog_lifecycle_sync", "backend.data.top_up_payment"],
+)
+def test_a_caller_gets_the_key_and_base_url_without_the_credit_module(caller: str):
+    code = (
+        f"import sys\nimport {caller}\nimport stripe\n"
+        "assert 'backend.data.credit' not in sys.modules\n"
+        "assert stripe.api_key == 'sk_test_fake', stripe.api_key\n"
+        f"assert stripe.api_base == {FAKE_STRIPE!r}, stripe.api_base\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(backend.__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "STRIPE_API_KEY": "sk_test_fake",
+            "STRIPE_API_BASE": FAKE_STRIPE,
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "api_key, api_base",
+    [("sk_test_fake", FAKE_STRIPE), ("sk_live_fake", "https://api.stripe.com")],
+)
+def test_setting_up_the_sdk(
+    api_key: str, api_base: str, monkeypatch: pytest.MonkeyPatch
+):
+    settings = Settings()
+    settings.secrets.stripe_api_key = api_key
+    settings.config.stripe_api_base = FAKE_STRIPE
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(stripe, "api_base", "https://api.stripe.com")
+
+    with patch("backend.data.stripe_client.Settings", return_value=settings):
+        set_up_sdk()
+
+    assert (stripe.api_key, stripe.api_base) == (api_key, api_base)
 
 
 def _n(resource: str, method: str, outcome: str) -> float:
