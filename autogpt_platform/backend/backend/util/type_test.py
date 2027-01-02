@@ -592,6 +592,22 @@ class TestCoerceInputsToSchema:
         assert data["inner"] == {"x": 1}
         assert isinstance(data["inner"], dict)
 
+    @pytest.mark.parametrize("value", [{"path": "a.py", "line": 3}, {"path": "a.py"}])
+    def test_union_keeps_a_dict_for_its_model_member(self, value: dict[str, Any]):
+        """A dict for `int | str | Model` stays a dict, complete or not, for pydantic to
+        validate; converting it gave the int `len(value)`."""
+
+        class LineTarget(BaseModel):
+            path: str
+            line: int
+
+        class TargetSchema(BaseModel):
+            target: int | str | LineTarget
+
+        data: dict[str, Any] = {"target": dict(value)}
+        coerce_inputs_to_schema(data, TargetSchema)
+        assert data["target"] == value
+
     def test_literal_field_passes_through(self):
         """Literal-typed fields should not crash coercion."""
 

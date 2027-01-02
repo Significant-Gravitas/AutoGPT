@@ -71,35 +71,37 @@ export const AnyOfField = (props: FieldProps) => {
     null;
 
   const selector = (
-    <Widget
-      id={`${field_id}-variant`}
-      aria-describedby={
-        [accessibility?.descriptionId, accessibility?.errorId]
-          .filter(Boolean)
-          .join(" ") || undefined
-      }
-      name={`${props.name}${schema.oneOf ? "__oneof_select" : "__anyof_select"}`}
-      schema={{ type: "number", default: 0 }}
-      onChange={handleOptionChange}
-      onBlur={props.onBlur}
-      onFocus={props.onFocus}
-      disabled={props.disabled || isEmpty(enumOptions)}
-      multiple={false}
-      value={selectedOption >= 0 ? selectedOption : undefined}
-      options={{ enumOptions }}
-      registry={registry}
-      placeholder={props.placeholder}
-      autocomplete={props.autocomplete}
-      className={cn(
-        "-ml-1 h-[22px] w-fit gap-1 px-1 pl-2 text-caption font-medium",
-        isAnyOfInputBroken &&
-          "border-error bg-error-surface text-error-foreground line-through",
-      )}
-      autofocus={props.autofocus}
-      label={schema.title ? `${schema.title} — variant` : "Variant selector"}
-      hideLabel={true}
-      readonly={props.readonly}
-    />
+    <div title={enumOptions[selectedOption]?.label}>
+      <Widget
+        id={`${field_id}-variant`}
+        aria-describedby={
+          [accessibility?.descriptionId, accessibility?.errorId]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
+        name={`${props.name}${schema.oneOf ? "__oneof_select" : "__anyof_select"}`}
+        schema={{ type: "number", default: 0 }}
+        onChange={handleOptionChange}
+        onBlur={props.onBlur}
+        onFocus={props.onFocus}
+        disabled={props.disabled || isEmpty(enumOptions)}
+        multiple={false}
+        value={selectedOption >= 0 ? selectedOption : undefined}
+        options={{ enumOptions }}
+        registry={registry}
+        placeholder={props.placeholder}
+        autocomplete={props.autocomplete}
+        className={cn(
+          "-ml-1 h-[22px] w-fit max-w-[12rem] gap-1 px-1 pl-2 text-caption font-medium",
+          isAnyOfInputBroken &&
+            "border-error bg-error-surface text-error-foreground line-through",
+        )}
+        autofocus={props.autofocus}
+        label={schema.title ? `${schema.title} — variant` : "Variant selector"}
+        hideLabel={true}
+        readonly={props.readonly}
+      />
+    </div>
   );
 
   return (
