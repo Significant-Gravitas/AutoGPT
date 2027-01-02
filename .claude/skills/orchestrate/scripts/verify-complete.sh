@@ -100,14 +100,26 @@ OWNER=$(echo "$REPO" | cut -d/ -f1)
 REPONAME=$(echo "$REPO" | cut -d/ -f2)
 
 # --- Check 5: no unresolved review threads (checked AFTER CI — bots post after their check) ---
-UNRESOLVED=$(gh api graphql -f query="
-  { repository(owner: \"${OWNER}\", name: \"${REPONAME}\") {
-      pullRequest(number: ${PR_NUMBER}) {
-        reviewThreads(first: 50) { nodes { isResolved } }
+# Threads come oldest first, so read every page: the open ones are usually on the last.
+# Fail closed, as in check 6: a failed gh call is not "0 unresolved".
+UNRESOLVED=$(gh api graphql --paginate \
+  -f owner="$OWNER" -f name="$REPONAME" -F number="$PR_NUMBER" \
+  -f query='
+    query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          reviewThreads(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { isResolved }
+          }
+        }
       }
-    }
-  }
-" --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null || echo "0")
+    }' \
+  --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' \
+  2>/dev/null | awk '{ n += $1 } END { print n + 0 }') || {
+  echo "NOT COMPLETE: unable to fetch review threads for PR #$PR_NUMBER" >&2
+  exit 1
+}
 
 if [ "$UNRESOLVED" -gt 0 ]; then
   echo "NOT COMPLETE: $UNRESOLVED unresolved review threads on PR #$PR_NUMBER" >&2
