@@ -272,14 +272,16 @@ async def test_home_asks_only_those_it_would_run_for_to_take_it_over(
     assert await _needs(api, scene, lead) == []
     approvals.of = {lead.user_id: "off", second.user_id: "off"}
     assert await _needs(api, scene, second) == []
-    # It stays for somebody for whom that can't be read, and promises them nothing.
+    # It stays for somebody for whom that can't be read: taking it over asks again. Only
+    # nothing is promised.
     approvals.of = {lead.user_id: "off", second.user_id: "unread"}
     [item] = await _needs(api, scene, second)
     assert item["why_it_matters"] == "It doesn't run until someone takes it over."
     action = item["team_expert"]
-    assert (action["refused"], action["refusal"]) == (
-        "approvals_unread",
-        COULDNT_CHECK,
+    assert (action["action"], action["refused"], action["refusal"]) == (
+        "take_over",
+        None,
+        None,
     )
     approvals.of = {lead.user_id: "unread"}
     assert await _needs(api, scene, second) == []

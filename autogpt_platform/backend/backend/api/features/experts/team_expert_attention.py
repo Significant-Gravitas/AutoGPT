@@ -26,10 +26,7 @@ from backend.api.features.experts.routine_responsibility import (
 from backend.api.features.experts.spend_approval import approvals_needed_by_teams
 from backend.api.features.experts.team_expert_models import PauseOfTeamExpert
 from backend.api.features.experts.team_expert_pause import pauses_of
-from backend.api.features.experts.team_routine_approvals import (
-    ApprovalsRefusal,
-    refusal_of,
-)
+from backend.api.features.experts.team_routine_approvals import ApprovalsRefusal
 from backend.data import expert_spend
 from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import get_user_team_ids
@@ -57,8 +54,10 @@ class TeamExpertNeed(BaseModel):
     why: WhyStopped | None = None
     # Who is responsible, if they gave a name, for one that can't run for them.
     responsible_name: str | None = None
-    # Why the manager can't take it over either.
+    # Why the manager can't take it over either. Not for lack of an answer, which taking
+    # it over asks for again: then only nothing is promised.
     refused: ApprovalsRefusal | None = None
+    would_run: bool = True
     needs_a_new_time: bool = False
 
 
@@ -154,8 +153,8 @@ async def _stopped_routines(
     ]
     if not stopped:
         return {}
-    refusal = refusal_of(await managers.approvals(user_id))
-    if refusal == "approvals_off":
+    approvals = await managers.approvals(user_id)
+    if approvals == "off":
         stopped = [each for each in stopped if each[2] != "approvals_off"]
     names = await names_of(
         routine.responsibleUserId
@@ -174,7 +173,8 @@ async def _stopped_routines(
                 routine_title=routine.title,
                 why=why,
                 responsible_name=names.get(routine.responsibleUserId or ""),
-                refused=refusal,
+                refused="approvals_off" if approvals == "off" else None,
+                would_run=approvals == "on",
                 needs_a_new_time=time_has_passed(routine),
             )
         )

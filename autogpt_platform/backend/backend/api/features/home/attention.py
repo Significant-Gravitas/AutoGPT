@@ -8,8 +8,8 @@ from backend.api.features.experts.models import Expert
 from backend.api.features.experts.spend_approval import is_spend_review
 from backend.api.features.experts.team_expert_attention import TeamExpertNeed
 from backend.api.features.experts.team_routine_approvals import (
+    cant_run,
     cant_run_for,
-    words_of,
 )
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.briefing.outcome import as_utc, run_link
@@ -259,9 +259,9 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
         with_a_time = " with a new time" if need.needs_a_new_time else ""
         # Promised only when it is known.
         why = (
-            f"It doesn't run until someone takes it over{with_a_time}."
-            if need.refused
-            else f"Take it over{with_a_time}, and it runs for you."
+            f"Take it over{with_a_time}, and it runs for you."
+            if need.would_run
+            else f"It doesn't run until someone takes it over{with_a_time}."
         )
     elif need.action == "take_over":
         id = f"team-routine-{need.routine_id}"
@@ -313,7 +313,7 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             routine_id=need.routine_id,
             needs_a_new_time=need.needs_a_new_time,
             refused=need.refused,
-            refusal=words_of(need.refused, name) if need.refused else None,
+            refusal=cant_run(name) if need.refused else None,
             paused_by_a_person=need.paused_by is not None,
         ),
         primary_action=HomeAction(label="Open team", href="/team"),
