@@ -306,13 +306,9 @@ async def test_the_platform_api_checks_the_token_before_the_body(
     assert (drained, parsed) == (True, False)
 
 
-async def test_the_early_401_carries_the_cors_headers_a_browser_needs(
-    mocker, monkeypatch: pytest.MonkeyPatch
-):
+async def test_the_early_401_carries_the_cors_headers_a_browser_needs(mocker):
     """A browser can read the 401, and refresh its token, only if the response
     carries the CORS headers AgentServer wraps around the app."""
-    # run() turns asyncio debug on under a local app_env; restored afterwards.
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "")
     serve = mocker.patch("backend.api.rest_api.uvicorn.run")
     rest_api.AgentServer().run()
     served = serve.call_args.kwargs["app"]
