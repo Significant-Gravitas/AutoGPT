@@ -1,5 +1,6 @@
 """VideoNarrationBlock - Generate AI voice narration and add to video."""
 
+import asyncio
 import os
 from enum import Enum
 from typing import Literal
@@ -230,8 +231,13 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
 
             await self._check_input_video(video_abspath)
 
-            # Generate narration audio via ElevenLabs
-            audio_content = self._generate_narration_audio(
+            # Generate narration audio via ElevenLabs. The SDK client is
+            # synchronous and streams the response, so run it in a worker
+            # thread: calling it directly would block the executor's shared
+            # event loop (stalling sibling nodes and delaying the block's
+            # time limit / stop handling) until ElevenLabs answers.
+            audio_content = await asyncio.to_thread(
+                self._generate_narration_audio,
                 credentials.api_key.get_secret_value(),
                 input_data.script,
                 input_data.voice_id,
