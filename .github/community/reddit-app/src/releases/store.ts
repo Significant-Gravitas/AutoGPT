@@ -1,4 +1,5 @@
 import { redis } from "@devvit/web/server";
+import type { PingState } from "./pings";
 
 // The release posts' part of the app's Redis, private to each installation,
 // with nothing about any redditor. Every key starts with "releases:".
@@ -36,6 +37,17 @@ export interface ReleaseRecord {
   catchUp?: number;
   // The cause of the last note sent to modmail about this release.
   note?: string;
+  // For a release not posted: the known status of each of its ping records
+  // from AutoGPT's Discord job, by the record's id, with when GitHub made the
+  // record. Only these are kept from a record.
+  pings?: Record<string, KeptPing>;
+}
+
+export interface KeptPing {
+  at: number;
+  // "no known form": the record still had no status in a known form 2 hours
+  // after it was made. It never counts as pinged.
+  state: PingState | "no known form";
 }
 
 // Another subreddit's records, one per home post it crossposted.
@@ -75,6 +87,11 @@ const REFUSED = "releases:github:refused";
 const NOTED = "releases:noted:";
 // The app's account has put on its Bot user flair.
 const BOT_FLAIR_SET = "releases:bot-flair-set";
+// When the app last posted a release by itself.
+const POSTED_BY_ITSELF = "releases:posted-by-itself";
+// The tag the next run with ping reads due starts after, kept by the last
+// run that ran out of them.
+const PING_READS_STOPPED = "releases:ping-reads-stopped-at";
 
 function parse<T>(stored: Record<string, string>): Map<string, T> {
   return new Map(Object.entries(stored).map(([key, json]) => [key, JSON.parse(json) as T]));
@@ -162,4 +179,25 @@ export async function botFlairSet(): Promise<boolean> {
 
 export async function markBotFlairSet(): Promise<void> {
   await redis.set(BOT_FLAIR_SET, "1");
+}
+
+// A stored value that isn't a time reads as none.
+export async function postedByItself(): Promise<number | null> {
+  const value = await redis.get(POSTED_BY_ITSELF);
+  const time = Number(value);
+  return value && Number.isFinite(time) ? time : null;
+}
+
+export async function markPostedByItself(time: number | null): Promise<void> {
+  if (time === null) await redis.del(POSTED_BY_ITSELF);
+  else await redis.set(POSTED_BY_ITSELF, String(time));
+}
+
+export async function pingReadsStoppedAt(): Promise<string | null> {
+  return (await redis.get(PING_READS_STOPPED)) ?? null;
+}
+
+export async function setPingReadsStoppedAt(tag: string | null): Promise<void> {
+  if (tag === null) await redis.del(PING_READS_STOPPED);
+  else await redis.set(PING_READS_STOPPED, tag);
 }

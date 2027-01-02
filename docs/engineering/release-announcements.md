@@ -76,11 +76,13 @@ A release post pings the role in `DISCORD_PING_ROLE_ID` by itself at most once e
 - **A release is held once.** If its post fails after the hold, a later run posts it without the ping.
 - **A newer release ends an older one's hold:** the older one posts at once, without the ping, and then the newer one is held.
 - **Each ping is recorded** as a GitHub deployment with the task `discord-release-ping`, and each hold with the task `discord-release-hold`, in the same record environment. The cap reads the ping records, and one the job couldn't finish writing counts as a ping. A ping still counts after its release is deleted.
+- **A ping also posts the release to r/AutoGPT,** once the Reddit app's posting is on there: by default the app posts the releases this job pinged for (see [Which releases post by themselves](#which-releases-post-by-themselves)). So a 🔔 on a hold line also puts the release on r/AutoGPT, where it takes the highlight and is crossposted to the other subreddits that use the app.
 - **When the ping records can't be read** before a first post, the release isn't posted and the run fails. The release's next run posts it; a `sync` by hand posts it without the ping. When they can't be read again just after the job reserves the ping, the release is posted at once without it; the run summary says which happened.
 - **While a release is held, its other runs wait their turn:** an edit's, a delete's, a `sync` or a `remove`. Each then acts on the release as it is by then, and an edit made during the hold is in the post.
 - **A held run that stops** (cancelled, timed out, or its runner lost) is picked up by the release's next run, which goes on reading the same line until the hour is up. "Re-run failed jobs" does the same. A `sync` by hand posts a stopped hold at once, without the ping, and changes its line to say so. If no run comes, the next release's run tells the team that the release may not be announced, and which sync to run.
 - **To stop the ping for a held release,** clear `DISCORD_PING_ROLE_ID`, then delete the line (the release posts at once, without the ping) or cancel the run. A run that is already holding keeps the role it started with; the run that picks up a cancelled hold reads the variable again.
 - **To stop a held announcement,** move the release back to draft, delete it, or take out its Highlights section. Then react 🔕 or delete the line. The job reads the release again when the hold ends and posts nothing. A `remove` doesn't stop a hold: the release posts first, and the `remove` takes it down when its turn comes. Cancelling the run doesn't stop it either: the release's next run picks the hold up.
+- **To keep a pinged release off r/AutoGPT,** do the same: move it back to draft, delete it, or take out its Highlights section. A `remove`, or deleting the Discord post, doesn't stop it, and the app's **Remove a release post** works only once the post is up. A pause, or posting turned off, only delays it: turned back on within about a day of the release and of the ping, the release posts.
 - Manual runs never ping and are never held.
 
 ## Setup
@@ -140,6 +142,9 @@ A release runs the workflow file from its own tag, so older tags start the curre
 - the branch name `master`;
 - the input names `tag`, `target`, `action`, `event` and `release_id`;
 - the script's path, and the variables its check mode reads: `ANNOUNCE_MODE=check`, `ANNOUNCE_TAG`, `ANNOUNCE_EVENT`, `ANNOUNCE_ENVIRONMENT` and `GH_TOKEN`. If the job is ever retired, leave a script at that path that exits 0.
+- the ping records' shape, which the Reddit app reads (see [Which releases post by themselves](#which-releases-post-by-themselves)): the environment `discord-announcements-record`, the task `discord-release-ping`, the release's tag as `ref` and its id as `payload.release_id`, `v1 pinged <message id>` and `v1 unpinged` as the statuses' descriptions, of which the newest in a known form decides, and `github-actions[bot]`, the workflow's own token, as the maker of each record and status.
+- the run that makes a ping record also writes its status, in a `post` job limited to under 2 hours (90 minutes now): the Reddit app stops reading a record that still has no known status 2 hours after it was made (see [Which releases post by themselves](#which-releases-post-by-themselves)).
+- a ping at most about 25 hours after its release: a hold begins only while the release is within `FRESH_WINDOW` (24 hours), and a held release's ping goes out only within `HOLD_WINDOW` (1 hour) of its hold line. The Reddit app counts only ping records made within 26 hours of the release, so raising either constant means raising the app's window too (see [Which releases post by themselves](#which-releases-post-by-themselves)).
 
 New inputs need defaults.
 
@@ -178,12 +183,27 @@ Reddit differs in what Reddit needs:
 
 - The app follows GitHub's 30 newest releases. An edit to an older one needs a sync from the subreddit's moderator menu.
 - A release moved back to draft loses its post until it's published again. On Discord the post stays.
-- There is no ping.
+- There is no ping, and every post lands in members' feeds. So by default r/AutoGPT gets by itself only the releases this job pinged for (below).
 - Its notes go to the subreddit's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
-- When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives, and a release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out. A pause, or posting turned off, isn't a failure: a release that comes out then waits for a sync once it's over 24 hours old.
+- When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives. A release this job pinged for is looked for on its next due run after that: each run in its first 2 hours, then the run at :07, until it's 29 hours old. Once its ping is found, it posts while the ping is under 24 hours old and the release under 48, one release a day at most. With every release posting, a release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out; a pause, or posting turned off, isn't a failure, so a release that comes out then waits for a sync once it's over 24 hours old.
 - **The app never approves its own posts.** Devvit's rules forbid an app to get round Reddit's or Devvit's enforcement, including any against the app itself. A post or crosspost that AutoModerator or Reddit's filters hold waits for a moderator, and modmail hears once. By itself, the app puts back only a post it took down; a sync also puts back another moderator's removal. Neither puts back one by Reddit.
 - Other subreddits find r/AutoGPT's post among the app account's 100 newest posts, and each crosspost is one of them. At around 100 crossposting subreddits, r/AutoGPT's post can fall out of that window before every install has crossposted it.
 - The footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt`.
+
+### Which releases post by themselves
+
+r/AutoGPT's moderators choose in the setting "Which releases post by themselves": the releases this job pinged for, the default, or every release with highlights published in the last 24 hours. **Sync a release post** posts any release either way.
+
+By default a release posts by itself at the app's next run after one of its ping records says the ping went out:
+
+- A record counts when `github-actions[bot]` made it in `discord-announcements-record` with the task `discord-release-ping`, its `ref` is the release's tag, its `payload.release_id` is the release's id, and it was made within 26 hours after the release was published.
+- Its newest status in a known form decides, among the statuses `github-actions[bot]` made, newest by the highest id: `v1 pinged <message id>` posts the release, and `v1 unpinged` doesn't. Any other text is passed over.
+- The record must be under 24 hours old, and the release published in the last 48 hours. There is no 7-day catch-up.
+- The app posts at most one release by itself a day. When two are due, the older posts, and the other posts once the day is over if its record is still under 24 hours old.
+
+For a release with highlights and no post, a run reads the ping records on the release's tag: on every run for the first 2 hours after it was published, then on the run at :07, until 29 hours after it, so a record made at the end of its 26 hours is read. The newest release is read first, then the statuses of its records, newest first, and a run makes 4 of these reads at most, after its edits and take-downs. A run that runs out of reads keeps a tag for the next run with reads due to start after: the release it stopped at, or the one before it when none of that release's statuses was read. A run that finishes them clears it, unless it passed over a waiting release that wasn't due. The app keeps each record's known status, with its id and time, until the release posts, and reads again only records with none. A record that still has no known status 2 hours after it was made is kept as having none, and isn't read again. A read that fails is never taken as no ping: the release waits for a later run.
+
+Modmail hears once when a release this job pinged for couldn't go up in time. It also hears once when the app can't tell: more than 5 records for one release, a full page of records on its tag, or a record with no status in a known form 30 minutes after it was made, with none of the release's records left unread.
 
 ### Who owns it
 
@@ -285,6 +305,8 @@ npx devvit settings set testRepository   # asks for Significant-Gravitas/reddit-
 
 In that subreddit the app acts as r/AutoGPT: it reads that repository, and posts without the moderators' switch. Everywhere else the two settings change nothing. Setting `testRepository` to `off` ends test mode.
 
+It also reads that repository's ping records, in `discord-announcements-record` as in AutoGPT's, and never `discord-announcements-test-record`, where this job's test runs write. A test ping is a ping record there, written as this job writes one.
+
 `npx devvit logs <subreddit>` streams the app's log: one JSON line per decision, such as `posted`, `edited`, `gone`, `crossposted`, `noted` and `github_refused`. Each read of GitHub logs the running count of reads and refusals.
 
 Crossposts, a post removed by hand and a reinstall are covered by the unit tests only.
@@ -301,7 +323,7 @@ While it's paused, the schedule, **Check releases now** and **Sync a release pos
 
 ### If GitHub limits reads
 
-Only r/AutoGPT's install reads GitHub, 4 times an hour, with no token. If the log shows `github_refused` more than now and then, make a fine-grained token under a team GitHub account, with read-only access to public repositories and nothing else, and give it to the app as its one secret:
+Only r/AutoGPT's install reads GitHub, 4 times an hour, with no token. A release with highlights that waits for its ping adds up to 4 reads a run: on every run for its first 2 hours, then hourly until 29 hours after it came out, about 35 in all when no ping comes. If the log shows `github_refused` for more than about one read in twenty over a week, or a refusal ever keeps a pinged release off Reddit past its day, make a fine-grained token under a team GitHub account, with read-only access to public repositories and nothing else, and give it to the app as its one secret:
 
 ```sh
 npx devvit settings set githubToken

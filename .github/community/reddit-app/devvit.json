@@ -77,6 +77,22 @@
         "label": "Release post footer, used in r/AutoGPT only",
         "helpText": "Markdown, below the release notes link. Only r/AutoGPT writes release posts; other subreddits crosspost them. {subreddit} becomes the subreddit's name, in lowercase.",
         "defaultValue": "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-{subreddit}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT)."
+      },
+      "releasesByThemselves": {
+        "type": "select",
+        "label": "Which releases post by themselves, used in r/AutoGPT only",
+        "helpText": "Either way, Sync a release post posts any release. Other subreddits crosspost r/AutoGPT's posts.",
+        "options": [
+          {
+            "label": "Those AutoGPT's Discord announcement pinged for, about one a week",
+            "value": "pinged"
+          },
+          {
+            "label": "Every release with highlights",
+            "value": "every"
+          }
+        ],
+        "defaultValue": "pinged"
       }
     },
     "global": {

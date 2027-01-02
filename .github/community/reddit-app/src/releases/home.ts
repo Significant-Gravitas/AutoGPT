@@ -1,8 +1,9 @@
-import { DAY, errorText, log } from "../env";
+import { DAY, HOUR, MINUTE, errorText, log } from "../env";
 import { GitHubError } from "../github";
 import type { PostState } from "../reddit";
 import { PAGE_SIZE, listReleases, releaseByTag, type Release } from "./github";
 import * as notes from "./notes";
+import { listPingRecords, newestKnown, parsePingRecord, readPingStatuses, type PingRecord } from "./pings";
 import { compareVersions, isPlatformTag, render, versionOf, type Rendered } from "./render";
 import {
   FRESH_WINDOW,
@@ -21,11 +22,16 @@ import {
   countRead,
   markFailedRead,
   markGoodRead,
+  markPostedByItself,
+  pingReadsStoppedAt,
+  postedByItself,
   readPauses,
   readRecords,
   saveRecord,
+  setPingReadsStoppedAt,
   setWaitUntil,
   waitUntil,
+  type KeptPing,
   type ReleaseRecord,
 } from "./store";
 
@@ -149,6 +155,8 @@ export async function checkHome(base: Run): Promise<string[]> {
   for (const [tag, record] of [...run.records]) {
     if (!liveTags.has(tag)) await guard(run, tag, () => missing(run, tag, record, releases));
   }
+  // Last, after the run's edits and take-downs.
+  if (config.followPings) await postPinged(run, live, pauses);
   log("check_done", { releases: releases.length, test: config.testMode, actions: run.done.length });
   return run.done.length ? run.done : ["Nothing to do: the release posts match their notes."];
 }
@@ -186,7 +194,8 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
   const rendered = renderFor(run, release);
 
   if (!record || record.status === "seen") {
-    const byItself = postsByItself(run, release, record, failingSince, pauses);
+    // With the default setting, the ping checks at the end of the run decide.
+    const byItself = run.config.followPings ? null : postsByItself(run, release, record, failingSince, pauses);
     if (rendered.highlights && byItself) {
       // Marked first: if this run fails before the post, a later one still
       // catches the release up, though the read that found it is over. That
@@ -203,7 +212,7 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
         };
         await save(run, tag, previous);
       }
-      await firstPost(run, release, rendered, previous);
+      await firstPost(run, release, rendered, previous, true);
       return;
     }
     // A release the app doesn't post still gets a record, so a later change
@@ -217,8 +226,11 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
       digest: rendered.digest,
       // Another GitHub release under this tag doesn't inherit the mark.
       catchUp: record?.releaseId === release.id ? record.catchUp : undefined,
+      // Nor what was kept of the last one's ping records.
+      pings: record?.releaseId === release.id ? record.pings : undefined,
     };
-    if (changed && rendered.highlights && !byItself) {
+    // With the default setting, most releases would get this note, so none does.
+    if (changed && rendered.highlights && !byItself && !run.config.followPings) {
       run.done.push(`${name(tag)} has highlights now, but it came out over 24 hours ago, so it takes a sync.`);
       await note(run, tag, seen, "late", notes.late(tag, run.config.repository));
     } else {
@@ -289,9 +301,267 @@ function agedOut(record: ReleaseRecord, releases: Release[]): boolean {
   return Date.parse(record.createdAt) < oldest;
 }
 
+// --- Releases Discord pinged for ----------------------------------------------
+
+// With the default setting, a release posts by itself when AutoGPT's Discord
+// announcement pinged for it: one of its ping records has "pinged" as its
+// newest known status, that record is under 24 hours old (FRESH_WINDOW), and
+// the release was published in the last 48 hours.
+const PINGED_WINDOW = 48 * HOUR;
+// A record counts only when GitHub made it this soon after the release was
+// published.
+const RECORD_WINDOW = 26 * HOUR;
+// A release's records are read until this long after it was published, so a
+// run at :07 comes after any record that can count.
+const READ_WINDOW = 29 * HOUR;
+// A release's records are read on every run this long after it was
+// published, and after that on the run at :07 only.
+const EVERY_RUN = 2 * HOUR;
+// A record with no status in a known form this long after it was made is
+// kept as "no known form" and not read again: the Discord job writes a
+// record's status in the run that makes it, and its workflow stops the run at
+// 90 minutes.
+const SETTLED_AFTER = 2 * HOUR;
+// No post by itself within this long of the last one.
+const FLOOR = 24 * HOUR;
+// A record with no status in a known form is noted this long after it was made.
+const UNCONFIRMED_AFTER = 30 * MINUTE;
+// With more records than this for one release, the app can't tell.
+const MOST_RECORDS = 5;
+// The reads of records and of their statuses a run makes, in all. The rest wait.
+const PING_READS = 4;
+const PINGS_DOWN =
+  "GitHub didn't answer when the app checked which releases AutoGPT's Discord announcement pinged for. It tries again by itself.";
+
+// A release with highlights and no post, for this run's ping checks.
+interface Waiting {
+  release: Release;
+  rendered: Rendered;
+  published: number;
+  // Known statuses, kept and read this run, by record id.
+  kept: Record<string, KeptPing>;
+  // This run read a known status.
+  read: boolean;
+  // The release's records on this run's page, or null when it wasn't read.
+  records: PingRecord[] | null;
+  // The records whose statuses this run read.
+  readIds: Set<number>;
+  // GitHub's page of records says the app can't tell.
+  cantTell: boolean;
+  // When the oldest record read this run with no status in a known form was made.
+  unconfirmedSince: number | null;
+}
+
+function inRecordWindow(at: number, published: number): boolean {
+  return at >= published && at - published < RECORD_WINDOW;
+}
+
+// The run at :07 is the schedule's first of the hour (devvit.json), and still
+// is when it starts late.
+function recordsDue(published: number, now: number): boolean {
+  if (now - published < EVERY_RUN) return true;
+  const minute = new Date(now).getUTCMinutes();
+  return minute >= 7 && minute < 22;
+}
+
+// Every one of the release's records on this run's page has a known status
+// kept, or had its statuses read on this run.
+function allRead(item: Waiting): boolean {
+  return item.records !== null && item.records.every((record) => Object.hasOwn(item.kept, String(record.id)) || item.readIds.has(record.id));
+}
+
+// What the release's record keeps, for this GitHub release only.
+function keptPings(record: ReleaseRecord, release: Release, published: number): Record<string, KeptPing> {
+  if (record.releaseId !== release.id) return {};
+  return Object.fromEntries(Object.entries(record.pings ?? {}).filter(([, kept]) => inRecordWindow(kept.at, published)));
+}
+
+// When the newest record that says pinged was made, or null for none.
+function pingedAt(kept: Record<string, KeptPing>): number | null {
+  const times = Object.values(kept)
+    .filter((kept) => kept.state === "pinged")
+    .map((kept) => kept.at);
+  return times.length ? Math.max(...times) : null;
+}
+
+// The releases with highlights and no post, oldest first.
+async function postPinged(run: Home, live: Release[], pauses: number): Promise<void> {
+  const now = run.deps.now();
+  const waiting: Waiting[] = [];
+  for (const release of [...live].reverse()) {
+    const record = run.records.get(release.tag);
+    if (record?.status !== "seen") continue;
+    const published = Date.parse(release.publishedAt ?? "");
+    const kept = keptPings(record, release, published);
+    // A release with no ping kept can post by itself only while its records are read.
+    if (pingedAt(kept) === null && !(now - published < READ_WINDOW)) continue;
+    const rendered = renderFor(run, release);
+    if (!rendered.highlights) continue;
+    waiting.push({ release, rendered, published, kept, read: false, records: null, readIds: new Set(), cantTell: false, unconfirmedSince: null });
+  }
+  await askGitHub(run, waiting.filter((item) => pingedAt(item.kept) === null), live);
+  // As after the release list: a run that found the app paused, or posting
+  // off, while these reads were under way means this one posts nothing.
+  if ((await readPauses()) !== pauses) {
+    log("check_voided", { reason: "paused while reading ping records" });
+    run.done.push("The app was paused while it read the ping records, so no release was posted by itself.");
+    return;
+  }
+  for (const item of waiting) await guard(run, item.release.tag, () => postIfPinged(run, item));
+}
+
+// Newest first, or, after a run that ran out of reads, from the release after
+// the one it stopped at, going round.
+async function readingOrder(asking: Waiting[], live: Release[]): Promise<Waiting[]> {
+  const order = [...asking].reverse();
+  const stoppedAt = await pingReadsStoppedAt();
+  const position = new Map(live.map((release, index) => [release.tag, index]));
+  const stop = stoppedAt === null ? undefined : position.get(stoppedAt);
+  if (stop === undefined) return order;
+  const start = order.findIndex((item) => (position.get(item.release.tag) ?? -1) > stop);
+  return start <= 0 ? order : [...order.slice(start), ...order.slice(0, start)];
+}
+
+// For releases with no ping known yet, in readingOrder: the ping records on
+// the release's tag when they're due, then the statuses of those with no
+// known status, newest record first, PING_READS reads in all. A run that runs
+// out of reads keeps the tag the next run starts after: the release it
+// stopped at, or the one before it when none of that release's statuses was
+// read. One that finishes them clears it, unless it passed over a waiting
+// release that wasn't due. A read that fails ends this run's reads, and is
+// never taken as no ping.
+async function askGitHub(run: Home, asking: Waiting[], live: Release[]): Promise<void> {
+  const { deps, config } = run;
+  let reads = 0;
+  let due = false;
+  let passedOver = false;
+  // The release of the run's last read.
+  let last: string | null = null;
+  for (const item of await readingOrder(asking, live)) {
+    const { release, published } = item;
+    if (!recordsDue(published, deps.now())) {
+      passedOver = true;
+      continue;
+    }
+    due = true;
+    if (reads === PING_READS) {
+      await setPingReadsStoppedAt(last);
+      return;
+    }
+    const before = last;
+    reads += 1;
+    last = release.tag;
+    let page: { items: unknown[]; full: boolean };
+    try {
+      page = await listPingRecords(deps, config.repository, release.tag, config.githubToken);
+    } catch (error) {
+      if (!(error instanceof GitHubError)) throw error;
+      await pingsRefused(run, error, "ping records");
+      return;
+    }
+    log("github_read", { read: "ping records", ...(await countRead(false)) });
+    const now = deps.now();
+    const own = page.items
+      .map((record) => parsePingRecord(record, now))
+      .filter((record): record is PingRecord => record !== null && record.tag === release.tag && record.releaseId === release.id && inRecordWindow(record.at, published));
+    // Too many records, or a full page that may have left some out.
+    item.cantTell = own.length > MOST_RECORDS || page.full;
+    if (item.cantTell) {
+      log("ping_unclear", { tag: release.tag, records: own.length, full: page.full });
+      continue;
+    }
+    item.records = own;
+    for (const record of own) {
+      if (item.kept[String(record.id)]?.state === "no known form") item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
+    }
+    const unread = own.filter((record) => !Object.hasOwn(item.kept, String(record.id))).sort((a, b) => b.id - a.id);
+    for (const [index, record] of unread.entries()) {
+      if (reads === PING_READS) {
+        await setPingReadsStoppedAt(index === 0 ? before : last);
+        return;
+      }
+      reads += 1;
+      let statuses: unknown[];
+      try {
+        statuses = await readPingStatuses(deps, config.repository, record.id, config.githubToken);
+      } catch (error) {
+        if (!(error instanceof GitHubError)) throw error;
+        await pingsRefused(run, error, "ping statuses");
+        return;
+      }
+      log("github_read", { read: "ping statuses", ...(await countRead(false)) });
+      const state = newestKnown(statuses);
+      log("ping_read", { tag: release.tag, record: record.id, state });
+      item.readIds.add(record.id);
+      if (state) {
+        item.kept[String(record.id)] = { at: record.at, state };
+        item.read = true;
+      } else {
+        item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
+        if (deps.now() - record.at >= SETTLED_AFTER) {
+          item.kept[String(record.id)] = { at: record.at, state: "no known form" };
+          item.read = true;
+        }
+      }
+    }
+  }
+  if (due && !passedOver) await setPingReadsStoppedAt(null);
+}
+
+// As for the release list: counted, and GitHub's wait kept. It marks no
+// release for catch-up.
+async function pingsRefused(run: Home, error: GitHubError, read: string): Promise<void> {
+  const counts = await countRead(true);
+  if (error.retryAt !== null) await setWaitUntil(error.retryAt);
+  log("github_refused", { read, status: error.status, retryAt: error.retryAt, ...counts });
+  run.done.push(PINGS_DOWN);
+}
+
+// The windows and the floor are checked here, as the post goes out.
+async function postIfPinged(run: Home, item: Waiting): Promise<void> {
+  const { release } = item;
+  const tag = release.tag;
+  let record = run.records.get(tag) as ReleaseRecord;
+  if (item.read) {
+    // Another GitHub release under this tag keeps nothing of the last one's.
+    if (record.releaseId !== release.id) record = { ...record, releaseId: release.id, createdAt: release.createdAt, catchUp: undefined };
+    record = { ...record, pings: item.kept };
+    await save(run, tag, record);
+  }
+  const now = run.deps.now();
+  const at = pingedAt(item.kept);
+  if (at !== null) {
+    if (now - at < FRESH_WINDOW && now - item.published < PINGED_WINDOW) {
+      const last = await postedByItself();
+      if (last !== null && now - last < FLOOR) {
+        log("ping_waits", { tag });
+        run.done.push(`${name(tag)} waits: the app posts at most one release by itself a day.`);
+        return;
+      }
+      await firstPost(run, release, item.rendered, record, true);
+      return;
+    }
+    if (record.note !== "missed") {
+      log("ping_missed", { tag });
+      run.done.push(`AutoGPT's Discord announcement pinged for ${name(tag)}, but it couldn't be posted in time, so it takes a sync.`);
+    }
+    await note(run, tag, record, "missed", notes.missed(tag, run.config.repository));
+    return;
+  }
+  // A record not read this run may say pinged, so it holds the note back.
+  if (item.cantTell || (allRead(item) && item.unconfirmedSince !== null && now - item.unconfirmedSince >= UNCONFIRMED_AFTER)) {
+    if (record.note !== "unconfirmed") {
+      log("ping_unconfirmed", { tag });
+      run.done.push(`The app couldn't tell whether AutoGPT's Discord announcement pinged for ${name(tag)}, so it hasn't posted it.`);
+    }
+    await note(run, tag, record, "unconfirmed", notes.unconfirmed(tag, run.config.repository));
+  }
+}
+
 // --- Posts --------------------------------------------------------------------
 
-async function firstPost(run: Home, release: Release, rendered: Rendered, previous?: ReleaseRecord): Promise<void> {
+// `byItself`: the schedule posts it, not a moderator's sync.
+async function firstPost(run: Home, release: Release, rendered: Rendered, previous?: ReleaseRecord, byItself = false): Promise<void> {
   const tag = release.tag;
   const { reddit } = run.deps;
   const record: ReleaseRecord = {
@@ -301,6 +571,7 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
     missing: 0,
     catchUp: undefined,
     note: undefined,
+    pings: undefined,
   };
 
   // A post with this title may already be up: one made before a reinstall
@@ -322,8 +593,18 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
   }
 
   const flair = await postFlair(run);
+  // From before the post, so one whose answer is lost counts too. When the
+  // pending record can't be saved, nothing was sent, so the day's slot goes
+  // back to what it was.
+  const slot = byItself ? await postedByItself() : null;
+  if (byItself) await markPostedByItself(run.deps.now());
   Object.assign(record, { status: "pending", digest: rendered.digest });
-  await save(run, tag, record);
+  try {
+    await save(run, tag, record);
+  } catch (error) {
+    if (byItself) await markPostedByItself(slot);
+    throw error;
+  }
   let postId: string;
   try {
     postId = await reddit.submit(run.where.subredditName, rendered.title, rendered.body, flair.id);

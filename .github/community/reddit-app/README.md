@@ -1,6 +1,6 @@
 # AutoGPT release posts
 
-A Reddit app that shares each new release of the AutoGPT Platform. When AutoGPT publishes a release whose notes on GitHub have a "Highlights" section, the app posts those highlights in r/AutoGPT and keeps the post in step with the notes. Any other subreddit that installs the app gets a crosspost of that post.
+A Reddit app that shares new releases of the AutoGPT Platform. When AutoGPT's Discord announcement pings for a release whose notes on GitHub have a "Highlights" section, the app posts those highlights in r/AutoGPT and keeps the post in step with the notes. Any other subreddit that installs the app gets a crosspost of that post.
 
 It posts as its own account, u/autogpt-official-bot, and posts nothing until a moderator turns it on. Moderators can sync or remove any release post from the subreddit's moderator menu. The AutoGPT team runs it, and it stores nothing about any redditor.
 
@@ -9,7 +9,8 @@ It posts as its own account, u/autogpt-official-bot, and posts nothing until a m
 **In r/AutoGPT**, the app writes the release posts:
 
 - **Posts each release once.** A release is posted when its notes have a `## ✨ Highlights` section. The post copies that section.
-- **Only new releases post by themselves.** A release published in the last 24 hours posts within about 15 minutes. An older one waits for a moderator to run **Sync a release post**.
+- **About one release a week posts by itself.** A release posts by itself when AutoGPT's Discord announcement pinged for it: within about 15 minutes of a ping in the release's first 2 hours, and within about an hour of a later one. The app looks for the ping until 29 hours after the release. The post has a day from the ping, and two days from the release, to go up. The app posts at most one release by itself a day. Any other release waits for a moderator to run **Sync a release post**.
+- **Or every new release, if you choose.** With "Which releases post by themselves" set to every release with highlights, a release published in the last 24 hours posts within about 15 minutes.
 - **Keeps the post in step.** Editing the release notes edits the post. If the Highlights section is taken out, the post is cut down to its links; putting it back restores it.
 - **Takes the post down when the release goes.** If the release is deleted on GitHub, or moved back to a draft, the app removes its post as a moderator, which can be undone. Publishing the release again under the same tag brings the same post back.
 - **Never posts** prereleases, drafts, or anything that isn't an AutoGPT Platform release.
@@ -41,12 +42,13 @@ Moderators change these in the app's settings for their subreddit.
 | Highlight each release post for this many days | 0 | 0 turns highlighting off. r/AutoGPT uses 14. |
 | Release post flair | `Release` | The text of an existing post flair. |
 | Release post footer, used in r/AutoGPT only | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. A footer too long for a post of 10,000 characters is left out. Other subreddits' crossposts show r/AutoGPT's post, footer and all. |
+| Which releases post by themselves, used in r/AutoGPT only | Those AutoGPT's Discord announcement pinged for | The other choice is every release with highlights, published in the last 24 hours. Sync a release post works either way. |
 
 The footer's link to agpt.co is tagged `utm_content=r-autogpt`, so AutoGPT can count visits from Reddit. It names the subreddit, not anyone in it.
 
 **Updates are yours to press.** A new version of the app never installs itself. When one is out, a moderator presses Update on the app's page in the App Directory. Until then the version you installed keeps working.
 
-**To stop the app at once,** turn off "Post releases automatically". A release that comes out while it's off still posts by itself if you turn it back on within 24 hours of the release; after that, it takes a sync. Uninstalling also stops the app, but deletes its records.
+**To stop the app at once,** turn off "Post releases automatically". Once it's back on, a ping the app has found, or finds while the release is under 29 hours old, still posts its release while the ping is under 24 hours old and the release under 48, one release a day at most. With every release posting, a release published in the last 24 hours posts. Any other release takes a sync. Uninstalling also stops the app, but deletes its records.
 
 ## Moderator menu
 
@@ -62,11 +64,13 @@ The app sends a note to the subreddit's modmail, once per release and cause, or 
 
 | What happened | What the app does | The note says |
 | --- | --- | --- |
-| GitHub doesn't answer | Waits until the time GitHub gives, or 15 minutes, and tries again. A release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out | Nothing: the app catches up by itself |
+| GitHub doesn't answer | Waits until the time GitHub gives, or 15 minutes, and tries again. A release Discord pinged for is looked for on its next due run after that: each run in its first 2 hours, then the run at :07, until it's 29 hours old. Once its ping is found, it posts while the ping is under 24 hours old and the release under 48, one release a day at most. With every release posting, a release published while reads fail posts on the first read that works, up to 7 days after it came out | Nothing: the app catches up by itself |
 | AutoModerator or Reddit's filters hold a new post or crosspost | Leaves it for a moderator to approve, and highlights it once approved | That it's waiting for approval |
 | A moderator or Reddit removes a release post in r/AutoGPT | Leaves it removed | Which post. A sync puts back a moderator's removal, never Reddit's |
 | Posting fails, or the app can't tell whether it posted | Stops for that release | Check the subreddit, then sync |
-| A release gets highlights after its first 24 hours | Nothing | Run a sync to post it |
+| A release Discord pinged for couldn't go up within a day of the ping and two days of the release | Nothing | Run a sync to post it |
+| The app can't tell from GitHub whether Discord's announcement pinged for a release | Doesn't post it by itself | Run a sync if it should be on Reddit |
+| With every release posting, a release gets highlights after its first 24 hours | Nothing | Run a sync to post it |
 | The subreddit has no post flair with the setting's text | Posts without flair | Sent once in all |
 | Six highlights are already up | Adds no highlight | Sent once in all |
 | Reddit refuses a crosspost, as in a subreddit that doesn't allow them | Tries again while r/AutoGPT's post is under 24 hours old | Sent once in all |
@@ -76,14 +80,14 @@ The app sends a note to the subreddit's modmail, once per release and cause, or 
 
 The app requests one domain:
 
-- `api.github.com`: in r/AutoGPT only, the app reads the public list of releases of [Significant-Gravitas/AutoGPT](https://github.com/Significant-Gravitas/AutoGPT/releases) every 15 minutes, and one release by its tag when a moderator syncs it or a release goes missing. That's GitHub's public REST API, read without a token unless GitHub limits the app's reads; then the AutoGPT team gives it a GitHub token with no permissions. The app only reads, and sends GitHub nothing about anyone on Reddit. Installs in other subreddits never call it.
+- `api.github.com`: in r/AutoGPT only, the app reads the public list of releases of [Significant-Gravitas/AutoGPT](https://github.com/Significant-Gravitas/AutoGPT/releases) every 15 minutes, and one release by its tag when a moderator syncs it or a release goes missing. For a release with highlights and no post, it also reads the repository's public deployment records of AutoGPT's Discord announcements on that release's tag, and their statuses, to see whether the announcement pinged for it: every 15 minutes in the release's first 2 hours, then hourly until 29 hours after it came out, and 4 more reads a run at most. That's GitHub's public REST API, read without a token unless GitHub limits the app's reads; then the AutoGPT team gives it a GitHub token with no permissions. The app only reads, and sends GitHub nothing about anyone on Reddit. Installs in other subreddits never call it.
 
 ## Data
 
 The app keeps, in its own storage on Reddit, separate for each subreddit:
 
-- in r/AutoGPT, one record per release: the release's id, tag and creation date; the id of its post and when it went up; a hash of the post's text; the post's state; how many runs in a row the release was missing from GitHub; whether the app highlighted the post and whether Reddit's filters hold it; and the last note it sent;
-- in r/AutoGPT also: when it last read GitHub, since when reads have failed, when GitHub asked it to wait, and how many reads it made and how many GitHub refused;
+- in r/AutoGPT, one record per release: the release's id, tag and creation date; the id of its post and when it went up; a hash of the post's text; the post's state; how many runs in a row the release was missing from GitHub; whether the app highlighted the post and whether Reddit's filters hold it; the last note it sent; and, until the release is posted, for each of its Discord announcement's records on GitHub, the record's id, when GitHub made it, and whether it says the ping went out, says it didn't, or still says neither 2 hours after it was made;
+- in r/AutoGPT also: when it last read GitHub, since when reads have failed, when GitHub asked it to wait, how many reads it made and how many GitHub refused, when it last posted a release by itself, and, when a run runs out of reads of those records, the tag of the release the next run starts after;
 - in other subreddits, one record per crosspost: the post's title, the ids of r/AutoGPT's post and of the crosspost, the crosspost's state, when it went up, whether the app highlighted it and whether Reddit's filters hold it, and the last note it sent about it;
 - which one-time notes it has sent, and whether its account wears the Bot flair.
 
@@ -93,7 +97,7 @@ Nothing about any redditor is stored. Uninstalling the app deletes all of it.
 
 ## For the AutoGPT team
 
-**The code.** `src/` holds what every feature of the app shares: the server (`index.ts`, `router.ts`), the developer settings (`config.ts`), the Reddit and GitHub clients and a lock. Each feature has a folder beside it. Release posts are `src/releases/`: `home.ts` runs in r/AutoGPT, `crossposts.ts` everywhere else, and `render.ts` turns release notes into a post by the same rules as the AutoGPT repository's Discord announcement script. Each feature's Redis keys and settings start with its name.
+**The code.** `src/` holds what every feature of the app shares: the server (`index.ts`, `router.ts`), the developer settings (`config.ts`), the Reddit and GitHub clients and a lock. Each feature has a folder beside it. Release posts are `src/releases/`: `home.ts` runs in r/AutoGPT, `crossposts.ts` everywhere else, `render.ts` turns release notes into a post by the same rules as the AutoGPT repository's Discord announcement script, and `pings.ts` reads that script's records of its pings. Each feature's Redis keys and settings start with its name.
 
 ```sh
 pnpm install

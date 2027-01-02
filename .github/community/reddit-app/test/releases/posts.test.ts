@@ -8,17 +8,19 @@ import { ENDPOINTS } from "../../src/router";
 import { NOTES, NOW, TAG, highlightsNotes, makeWorld, menu, tick, type World } from "../world";
 
 // r/AutoGPT's install, the home: it reads GitHub and writes the release posts.
-// It has the settings r/AutoGPT uses.
+// It has the settings r/AutoGPT uses, but with every release with highlights
+// posting by itself; pings.test.ts has the default, the releases Discord
+// pinged for.
 const test = createDevvitTest({
   subredditName: "AutoGPT",
   subredditId: "t5_autogpt",
-  settings: { releasesAutoPost: true, releasesHighlightDays: 14 },
+  settings: { releasesAutoPost: true, releasesHighlightDays: 14, releasesByThemselves: ["every"] },
 });
 // Devvit's private test subreddit, in test mode.
 const inTestSubreddit = createDevvitTest({
   subredditName: "TestSub",
   subredditId: "t5_testsub",
-  settings: { testSubreddit: "r/testsub", testRepository: "someone/scratch" },
+  settings: { testSubreddit: "r/testsub", testRepository: "someone/scratch", releasesByThemselves: ["every"] },
 });
 const TAG_2 = "autogpt-platform-beta-v0.12.6";
 const NO_HIGHLIGHTS = "## 🔥 What's New?\n\n- **#3** - Fix a typo\n";
