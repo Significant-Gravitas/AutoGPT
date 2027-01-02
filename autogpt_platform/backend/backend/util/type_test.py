@@ -116,10 +116,63 @@ def test_the_error_and_its_causes_quote_little_of_a_long_value(target):
 
 @pytest.mark.parametrize(
     ("value", "target", "expected"),
-    [("abc", bool, False), ("", bool, False), (True, int, 1), (True, float, 1.0)],
+    [(True, int, 1), (True, float, 1.0)],
 )
 def test_bool_conversion_is_unchanged(value, target, expected):
     assert convert(value, target) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("True", True),
+        (" true ", True),
+        ("1", True),
+        (" 1 ", True),
+        ("false", False),
+        ("False", False),
+        (" false ", False),
+        ("0", False),
+        (" 0 ", False),
+        (True, True),
+        (False, False),
+        (1, True),
+        (0, False),
+    ],
+)
+def test_recognized_boolean_values_convert(value, expected):
+    assert convert(value, bool) is expected
+
+
+@pytest.mark.parametrize(
+    "value", ["maybe", "yes", "no", "on", "off", "", "   ", "2", "truthy"]
+)
+def test_unrecognized_boolean_string_raises(value: str):
+    with pytest.raises(ConversionError):
+        convert(value, bool)
+
+
+@pytest.mark.parametrize("target", [bool | str, Optional[bool]])
+def test_union_keeps_an_unrecognized_boolean_string(target):
+    assert convert("maybe", target) == "maybe"
+
+
+def test_unrecognized_boolean_element_raises():
+    with pytest.raises(ConversionError):
+        convert(["maybe"], list[bool])
+
+
+def test_coerce_inputs_raises_for_unrecognized_boolean_and_names_the_field():
+    class Inputs(BaseModel):
+        resolve: bool
+
+    data: dict[str, Any] = {"resolve": "maybe"}
+
+    with pytest.raises(ConversionError, match="`resolve`"):
+        coerce_inputs_to_schema(data, Inputs)
+
+    assert data == {"resolve": "maybe"}
 
 
 @pytest.mark.parametrize(
