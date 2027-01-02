@@ -41,7 +41,8 @@ See `backend/.env.default` for the full list with documentation. Minimum setup:
 | `AUTOPILOT_BOT_SLACK_TOKEN` + `AUTOPILOT_BOT_SLACK_SIGNING_SECRET` | Slack bot token + signing secret — set **both** to mount the Slack (webhook / Events API) adapter on the main backend API |
 | `AUTOPILOT_BOT_TELEGRAM_TOKEN` + `AUTOPILOT_BOT_TELEGRAM_WEBHOOK_SECRET` | Telegram BotFather token + webhook secret — set **both** to mount the Telegram (webhook / Bot API) adapter, then register the webhook once with `setWebhook` (see `.env.default`). Also disable group privacy mode via BotFather `/setprivacy` or the bot can't see @mentions in groups, and register the domain of `PLATFORM_LINK_BASE_URL` with BotFather `/setdomain`: a group's setup link is a Telegram sign-in button, which needs it |
 | `MICROSOFT_CLIENT_ID` + `MICROSOFT_CLIENT_SECRET` + `MICROSOFT_TENANT_ID` | Azure Bot registration — set **all three** to mount the Teams (webhook / Bot Connector) adapter, and point the bot's messaging endpoint at `/api/copilot-webhooks/teams/messages`. The tenant id is mandatory: new registrations are single-tenant only since 2025-07-31 |
-| `FRONTEND_BASE_URL` | Frontend base URL for link confirmation pages (shared with the rest of the backend) |
+| `PLATFORM_LINK_BASE_URL` | Base URL for the one-time platform-link URLs posted by the bot |
+| `FRONTEND_BASE_URL` | Shared frontend base URL, including OAuth redirect URLs; it does not set the bot platform-link URL |
 | `REDIS_HOST` / `REDIS_PORT` | Session + thread subscription state + copilot stream subscription (inherited from the shared backend config) |
 | `PLATFORMLINKINGMANAGER_HOST` | DNS name of the `PlatformLinkingManager` service pod (cluster-internal RPC) |
 
