@@ -368,6 +368,7 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
     for allowed in EVERY_ALLOWED:
         words += welcome(signed_in=True, starts_at_login=False, allowed=allowed).text.split("\n\n")
         words += [said for said in [model.settings_not_read(allowed)] if said]
+        words += [said for said in [model.service_not_read(allowed)] if said]
     words += local_state.NO_COMPUTER_USE.values()
     words += [model.UPDATE_TITLE, *model.UPDATE_TEXT.split("\n\n")]
     words += model.UPDATE_UNSURE_TEXT.split("\n\n")

@@ -769,14 +769,16 @@ def test_the_release_names_itself_to_the_builds_and_ci_names_none() -> None:
         re.MULTILINE,
     )
     assert "with:" not in _job(_workflow(CI), "standalone")
-    # Through the environment, to the build and to the check of it, and on
-    # Windows to the step that makes Setup and the one that proves it.
-    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 5
+    # Through the environment, to the build and to the check of it, on
+    # Windows to the step that makes Setup and the one that proves it, and
+    # on a Mac with Apple silicon to the step that opens the app.
+    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 6
     assert "${{ inputs.release }}" not in build.replace("RELEASE: ${{ inputs.release }}", "")
     assert 'python scripts/build_standalone.py --out dist --release "$RELEASE"\n' in build
     assert "python scripts/build_standalone.py --out dist\n" in build
-    assert build.count('made_for=(--release "$RELEASE")') == 4
+    assert build.count('made_for=(--release "$RELEASE")') == 5
     assert build.count('check_standalone.py "$ARCHIVE" "${made_for[@]}"') == 2
+    assert build.count('check_macos_app.py dist/AutoGPT-macos-arm64.zip "${made_for[@]}"') == 1
 
 
 def test_a_build_records_its_release_where_the_shim_reads_it(
@@ -1691,8 +1693,9 @@ def test_the_windows_build_is_made_into_setup_after_it_was_run() -> None:
         assert "        if: runner.os == 'Windows'" in after, step
     # A release's build takes the release's version, and any other build one
     # that is no release's, in the step that makes Setup and the one that
-    # proves it alike.
-    assert build.count('made_for=(--release "$RELEASE")') == 4
+    # proves it alike. (The other three are the two that run a build and
+    # the one that opens the Mac's app.)
+    assert build.count('made_for=(--release "$RELEASE")') == 5
     assert build.count('--build-number "$BUILD_NUMBER"') == 2
 
 
