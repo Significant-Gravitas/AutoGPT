@@ -355,10 +355,11 @@ function useScopedCredentials({
   const pendingUpsertsRef = useRef<
     Partial<Record<CredentialsProviderName, CredentialsMetaResponse[]>>
   >({});
-  const deletedRef = useRef(new Set<string>());
   // Only the newest list request may publish or retire; an older one can
   // resolve last with a response that predates an upsert.
   const loadGenerationRef = useRef(0);
+  // The newest of them that was answered, or a deletion, which says as much.
+  const lastReadRef = useRef(0);
   // The handlers the published provider entries close over. A load may keep an
   // entry whose credentials did not change only while these are the same, so
   // a reused entry never calls a stale handler.
@@ -413,18 +414,20 @@ function useScopedCredentials({
   );
 
   /** Adds what a sign-in made, where the person's list has it. A list that
-   *  can't be read doesn't undo it: it is shown until the next one decides. */
+   *  can't be read doesn't undo it: it is shown until the next one decides,
+   *  and not where a later one has decided already. */
   const addIfListed = useCallback(
     async (
       provider: CredentialsProviderName,
       credentials: CredentialsMetaResponse,
     ) => {
+      const generation = loadGenerationRef.current;
       try {
         const saved = await api.listCredentials();
         if (!saved.some(({ id }) => id === credentials.id)) return;
         upsertCredentials(provider, credentials);
       } catch {
-        if (deletedRef.current.has(credentials.id)) return;
+        if (lastReadRef.current > generation) return;
         setProviders((prev) =>
           upsertProviderCredentials(prev, provider, credentials),
         );
@@ -589,8 +592,7 @@ function useScopedCredentials({
         }
         // A list request that started before the delete would otherwise
         // resolve afterwards with the deleted credential and republish it.
-        loadGenerationRef.current += 1;
-        deletedRef.current.add(id);
+        lastReadRef.current = loadGenerationRef.current += 1;
         // A credential deleted while still pending would otherwise be merged
         // straight back into the picker by the next load.
         const pendingForProvider = pendingUpsertsRef.current[provider];
@@ -666,6 +668,7 @@ function useScopedCredentials({
         // Stale: publishing would overwrite fresher state, and retiring from
         // it would strand credentials the newer response has not returned.
         if (generation !== loadGenerationRef.current) return;
+        lastReadRef.current = generation;
         const credentialsByProvider = response.reduce(
           (acc, cred) => {
             if (!acc[cred.provider]) {

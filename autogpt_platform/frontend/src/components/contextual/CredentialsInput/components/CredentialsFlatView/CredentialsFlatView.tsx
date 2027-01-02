@@ -14,7 +14,7 @@ import { CredentialsProvidersContext } from "@/providers/agent-credentials/crede
 import { useContext, useState } from "react";
 import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectButton";
 import { getCredentialDisplayName } from "../../helpers";
-import { ConnectionPicker } from "../../run-place/ConnectionPicker";
+import { RunConnection } from "../../run-place/RunConnection";
 import { whoseIs, whoseLabel } from "../../run-place/helpers";
 import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { CredentialRow } from "../CredentialRow/CredentialRow";
@@ -160,12 +160,13 @@ export function CredentialsFlatView({
 
   if (place && showAddAction && variant === "default")
     return (
-      <ConnectionPicker
+      <RunConnection
         place={place}
         provider={provider}
         serviceName={serviceLabelFromIcon(provider)}
         connections={credentials}
         allConnections={allProviderCredentials}
+        types={schema.credentials_types}
         scopes={schema.credentials_scopes}
         selected={selectedCredential}
         isOptional={isOptional}

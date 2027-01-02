@@ -100,6 +100,9 @@ it("doesn't wait for the team's, which it never uses", async () => {
     await held;
     return HttpResponse.json([]);
   });
-  expect(await screen.findByRole("button", { name: CHOOSE })).toBeDefined();
-  answer();
+  try {
+    expect(await screen.findByRole("button", { name: CHOOSE })).toBeDefined();
+  } finally {
+    answer();
+  }
 });

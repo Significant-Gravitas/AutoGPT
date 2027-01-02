@@ -19,6 +19,7 @@ import {
   filterConnectableProviders,
   popularProviders,
   sortByPopularity,
+  onlyBy,
   toConnectableProviders,
   withoutProviders,
   type ConnectableProvider,
@@ -31,6 +32,7 @@ interface Args {
   initialProviderId?: string | null;
   /** Opens with the service search already filled in. */
   initialQuery?: string;
+  methods?: string[];
   askWhose?: AskWhose;
   onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
@@ -41,6 +43,7 @@ export function useConnectServiceDialog({
   onConnected,
   initialProviderId,
   initialQuery,
+  methods,
   askWhose,
   onGiven,
 }: Args) {
@@ -102,7 +105,10 @@ export function useConnectServiceDialog({
   // debounce, so the full list never flashes before the filtered one.
   const filterQuery =
     initialQuery && query === initialQuery ? query : debouncedQuery;
-  const allProviders = toConnectableProviders(providersQuery.data ?? []);
+  const allProviders = onlyBy(
+    methods,
+    toConnectableProviders(providersQuery.data ?? []),
+  );
   const isSearching = filterQuery.trim().length > 0;
   const popular = isSearching ? [] : popularProviders(allProviders);
   const providers = isSearching

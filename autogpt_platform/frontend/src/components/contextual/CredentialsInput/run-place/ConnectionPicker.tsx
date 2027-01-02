@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
+import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 
@@ -30,7 +31,7 @@ import {
   type RunPlace,
 } from "./helpers";
 
-interface Props {
+export interface ConnectionPickerProps {
   place: RunPlace;
   provider: string;
   serviceName: string;
@@ -45,6 +46,9 @@ interface Props {
   onClear: () => void;
   /** Connects one more of the person's own. */
   onAdd: () => void;
+  /** Whether others could be given a connection that serves here. */
+  isShareable: boolean;
+  onConnectFor: (owner: ConnectOwner) => void;
 }
 
 const GROUPS = ["yours", "team", "organization", "platform"] as const;
@@ -63,7 +67,9 @@ export function ConnectionPicker({
   onSelect,
   onClear,
   onAdd,
-}: Props) {
+  isShareable,
+  onConnectFor,
+}: ConnectionPickerProps) {
   // The server connects nothing new once the plan has stopped.
   const { offReason } = useOrgWork(place.orgID);
   const short = whatFallsShort({
@@ -84,7 +90,9 @@ export function ConnectionPicker({
         isOptional={isOptional}
         short={short?.sentence}
         offReason={offReason}
+        isShareable={isShareable}
         onAdd={onAdd}
+        onConnectFor={onConnectFor}
       />
     );
 

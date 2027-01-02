@@ -24,8 +24,8 @@ export function useGiveConnection() {
 
   // It isn't the person's any more, also where they pick one for a step.
   async function refresh() {
-    credentialsActions?.reload();
     await refreshConnections(queryClient);
+    credentialsActions?.reload();
   }
 
   async function give(

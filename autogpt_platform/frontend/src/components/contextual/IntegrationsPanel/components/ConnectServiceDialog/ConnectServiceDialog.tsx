@@ -34,6 +34,8 @@ interface Props {
   /** Opens with the service search already filled in. */
   initialQuery?: string;
   preferMcp?: boolean;
+  /** The ways to connect it that a step can use. Without them, all. */
+  methods?: string[];
   /** Asks whose the connection will be. Without it, it is the person's own. */
   askWhose?: AskWhose;
   /** After it was given to a team or the organization, in place of the
@@ -77,6 +79,7 @@ export function ConnectServiceDialog({
   initialProviderId,
   initialQuery,
   preferMcp,
+  methods,
   askWhose,
   onGiven,
 }: Props) {
@@ -108,6 +111,7 @@ export function ConnectServiceDialog({
     onConnected,
     initialProviderId,
     initialQuery,
+    methods,
     askWhose,
     onGiven,
   });
