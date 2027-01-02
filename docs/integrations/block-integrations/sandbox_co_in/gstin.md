@@ -10,7 +10,7 @@ layout:
 Check GST registrations on India's GST Network through Sandbox.co.in.
 <!-- END MANUAL -->
 
-## Find India GSTIN By PAN
+## Find India GSTINs By PAN
 
 ### What it is
 Find the GSTINs (GST registrations) an Indian business holds under its PAN in one state, with each one's names and status.

@@ -81,6 +81,15 @@ async def test_one_return_can_be_picked_however_it_is_written(asked: str):
     assert outputs["latest"] == {"GSTR-3B": "2022-02"}
 
 
+async def test_a_period_that_cannot_be_read_is_listed_but_never_latest():
+    odd = filing("GSTR1", "Q4FY22", "30-04-2022", "AA33Q4220000001")
+    with fake_sandbox() as sandbox:
+        sandbox.on(TRACK, envelope({"status_cd": "1", "data": {"EFiledlist": [odd]}}))
+        outputs = await track(financial_year="2021-22")
+    assert [r["period"] for r in outputs["returns"]] == ["Q4FY22"]
+    assert outputs["latest"] == {}
+
+
 async def test_no_returns_filed_is_an_empty_list():
     no_record = {
         "error": {"error_code": "RET13510", "message": "No Record found"},

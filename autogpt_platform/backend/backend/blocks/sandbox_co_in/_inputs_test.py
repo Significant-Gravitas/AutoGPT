@@ -127,13 +127,15 @@ def test_a_date_that_is_not_one_is_refused(typed: str):
 
 
 def test_a_lookup_about_a_person_needs_their_consent_and_a_reason():
-    with pytest.raises(ValueError, match="needs the PAN holder's consent"):
-        _inputs.reason_with_consent(
-            False, "Checking a new supplier", "the PAN holder's"
-        )
+    holder = {"whose": "the PAN holder's", "field": "Holder Consented"}
+    with pytest.raises(
+        ValueError,
+        match="needs the PAN holder's consent.*then turn on Holder Consented",
+    ):
+        _inputs.reason_with_consent(False, "Checking a new supplier", **holder)
     with pytest.raises(ValueError, match="at least 20 characters"):
-        _inputs.reason_with_consent(True, "  vendor   check  ", "the PAN holder's")
+        _inputs.reason_with_consent(True, "  vendor   check  ", **holder)
     assert (
-        _inputs.reason_with_consent(True, " Checking a  new supplier ", "x")
+        _inputs.reason_with_consent(True, " Checking a  new supplier ", **holder)
         == "Checking a new supplier"
     )

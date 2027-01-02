@@ -99,6 +99,14 @@ def call_refusal(
     )
 
 
+def unreadable() -> HTTPServerError:
+    """A reply Sandbox sent that can't be read as what it should be. It is
+    never quoted: it can hold people's details."""
+    return HTTPServerError(
+        f"Sandbox sent a reply that could not be read. {TRY_LATER}", 502
+    )
+
+
 def one_line(text: str, secrets: tuple[str, ...] = ()) -> str:
     """Text from Sandbox or a government portal, safe to show: one line, short,
     and with anything that could be a credential taken out."""

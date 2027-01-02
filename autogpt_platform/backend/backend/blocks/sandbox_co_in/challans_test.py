@@ -51,6 +51,14 @@ async def test_a_paid_challan_says_the_day_in_india():
     assert outputs == {"status": "paid", "paid": True, "paid_on": "2026-09-12"}
 
 
+async def test_a_paid_status_in_capitals_is_still_paid():
+    answer = {"status": "PAID", "paid_date_epoch": 1789151400000}
+    with fake_sandbox() as sandbox:
+        sandbox.on(STATUS, envelope(answer))
+        outputs = await check()
+    assert outputs == {"status": "PAID", "paid": True, "paid_on": "2026-09-12"}
+
+
 @pytest.mark.parametrize(
     "status", ["payment_not_initiated", "payment_failed", "expired", "a_new_one"]
 )
@@ -123,7 +131,7 @@ async def test_an_unknown_crn_is_refused_with_sandboxs_reason():
 @pytest.mark.parametrize(
     ("changes", "says"),
     [
-        ({"taxpayer_consented": False}, "needs the taxpayer's consent"),
+        ({"taxpayer_consented": False}, "consent.*then turn on Taxpayer Consented"),
         ({"crn": "2611"}, "14 digits"),
         ({"pan_or_tan": "AB12"}, "neither a PAN"),
         ({"reason": "advance tax"}, "at least 20 characters"),

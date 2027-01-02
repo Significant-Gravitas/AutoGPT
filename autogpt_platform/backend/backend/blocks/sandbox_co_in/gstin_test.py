@@ -14,7 +14,7 @@ from backend.blocks.sandbox_co_in._fake_sandbox_test import (
 )
 from backend.blocks.sandbox_co_in.gstin import (
     _TEST_TAXPAYER,
-    FindIndiaGSTINByPANBlock,
+    FindIndiaGSTINsByPANBlock,
     LookUpIndiaGSTINBlock,
 )
 
@@ -175,6 +175,19 @@ async def test_another_refusal_from_the_gst_network_is_passed_on():
             await look_up()
 
 
+async def test_a_gst_network_refusal_never_repeats_the_key():
+    # The key run into the word before it, which only the key itself matches.
+    echoed = {
+        "error": {"error_cd": "SWEB_1", "message": "apikey_test_mock refused"},
+        "status_cd": "0",
+    }
+    with fake_sandbox() as sandbox:
+        sandbox.on(SEARCH, envelope(echoed))
+        with pytest.raises(ValueError, match=r"api\[hidden\] refused") as failed:
+            await look_up()
+    assert "key_test_mock" not in str(failed.value)
+
+
 async def test_a_cached_answer_is_asked_for_when_accepted():
     with fake_sandbox() as sandbox:
         sandbox.on(SEARCH, envelope(REGISTERED))
@@ -230,7 +243,7 @@ UNDER_PAN = [
 
 
 async def find(pan: str = "GSPTN9771G", state_code: str = "33") -> dict:
-    return await run(FindIndiaGSTINByPANBlock(), pan=pan, state_code=state_code)
+    return await run(FindIndiaGSTINsByPANBlock(), pan=pan, state_code=state_code)
 
 
 @pytest.mark.parametrize(

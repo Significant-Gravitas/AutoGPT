@@ -62,6 +62,12 @@ class TestClassNameToDisplayName:
     def test_no_block_suffix(self):
         assert class_name_to_display_name("SomeClass") == "Some Class"
 
+    def test_a_plural_acronym_is_not_split(self):
+        assert (
+            class_name_to_display_name("FindIndiaGSTINsByPANBlock")
+            == "Find India GSTINs By PAN"
+        )
+
 
 class TestTypeToReadable:
     """Tests for type_to_readable function."""

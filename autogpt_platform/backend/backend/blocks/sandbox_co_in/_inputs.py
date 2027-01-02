@@ -111,13 +111,14 @@ def date_of_birth(value: str) -> str:
     )
 
 
-def reason_with_consent(consented: bool, reason: str, whose: str) -> str:
+def reason_with_consent(consented: bool, reason: str, whose: str, field: str) -> str:
     """Sandbox takes these lookups only with the consent of the person they are
-    about, and a reason of at least 20 characters."""
+    about, and a reason of at least 20 characters. *field* is the consent
+    input's label on the form."""
     if not consented:
         raise ValueError(
             f"Sandbox needs {whose} consent for this lookup. Ask them first, then "
-            "turn on the consent input."
+            f"turn on {field}."
         )
     cleaned = " ".join(reason.split())
     if len(cleaned) < MIN_REASON_LENGTH:

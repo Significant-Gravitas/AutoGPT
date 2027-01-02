@@ -71,7 +71,9 @@ async def test_the_check_goes_as_sandbox_asks_and_comes_back_in_plain_words():
         ("y", "yes"),
         ("n", "no"),
         ("na", "not_applicable"),
-        ("NA", "not_applicable"),
+        ("Y", "yes"),
+        # Text reads a capital NA as a blank; Sandbox sends a small na.
+        ("NA", "unknown"),
         (None, "unknown"),
     ],
 )
@@ -130,7 +132,7 @@ async def test_a_pan_that_is_not_valid_says_so():
 @pytest.mark.parametrize(
     ("changes", "says"),
     [
-        ({"holder_consented": False}, "needs the PAN holder's consent"),
+        ({"holder_consented": False}, "consent.*then turn on Holder Consented"),
         ({"reason": "vendor check"}, "at least 20 characters"),
         ({"name": " "}, "Give the name as it is on the PAN card"),
         ({"date_of_birth": "10th Nov 1999"}, "is not a date"),

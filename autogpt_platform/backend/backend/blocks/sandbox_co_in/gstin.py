@@ -25,15 +25,8 @@ from ._config import (
     accept_cached_field,
     sandbox_credentials_field,
 )
-from ._records import (
-    GSTPlace,
-    GSTTaxpayer,
-    Text,
-    gstn_data,
-    parsed,
-    taxpayer,
-    unreadable,
-)
+from ._errors import unreadable
+from ._records import GSTPlace, GSTTaxpayer, Text, gstn_data, parsed, taxpayer
 
 # Sandbox's test GSTIN for a registered business, with its documented answer.
 _TEST_GSTIN = "29AFSPB9500E1ZY"
@@ -119,10 +112,11 @@ class LookUpIndiaGSTINBlock(Block):
     async def look_up(
         credentials: SandboxCredentials, gstin: str, cached: bool
     ) -> GSTTaxpayer | None:
-        data = await SandboxAPI(credentials).post(
+        api = SandboxAPI(credentials)
+        data = await api.post(
             "/gst/compliance/public/gstin/search", {"gstin": gstin}, cached=cached
         )
-        found = gstn_data(data, not_found="FO8000")
+        found = gstn_data(data, not_found="FO8000", secrets=api.secrets)
         if found is None:
             return None
         record = taxpayer(found)
@@ -149,7 +143,7 @@ class LookUpIndiaGSTINBlock(Block):
             yield "taxpayer", found
 
 
-class FindIndiaGSTINByPANBlock(Block):
+class FindIndiaGSTINsByPANBlock(Block):
     """https://developer.sandbox.co.in/api-reference/gst/compliance/endpoints/public/search_pan_state_code"""
 
     person_use = PersonUse.CANT_TELL
@@ -179,8 +173,8 @@ class FindIndiaGSTINByPANBlock(Block):
                 "under its PAN in one state, with each one's names and status."
             ),
             categories={BlockCategory.DATA},
-            input_schema=FindIndiaGSTINByPANBlock.Input,
-            output_schema=FindIndiaGSTINByPANBlock.Output,
+            input_schema=FindIndiaGSTINsByPANBlock.Input,
+            output_schema=FindIndiaGSTINsByPANBlock.Output,
             test_credentials=TEST_CREDENTIALS,
             test_input={
                 "credentials": TEST_CREDENTIALS_INPUT,
@@ -199,13 +193,14 @@ class FindIndiaGSTINByPANBlock(Block):
     async def find(
         credentials: SandboxCredentials, pan: str, state_code: str, cached: bool
     ) -> list[GSTTaxpayer]:
-        data = await SandboxAPI(credentials).post(
+        api = SandboxAPI(credentials)
+        data = await api.post(
             "/gst/compliance/public/pan/search",
             {"pan": pan},
             params={"state_code": state_code},
             cached=cached,
         )
-        found = gstn_data(data, not_found="NOGSTIN")
+        found = gstn_data(data, not_found="NOGSTIN", secrets=api.secrets)
         if found is None:
             return []
         registrations = parsed(_Registrations, found).root

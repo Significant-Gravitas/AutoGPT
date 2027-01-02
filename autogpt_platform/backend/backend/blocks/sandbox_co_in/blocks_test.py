@@ -4,6 +4,8 @@ import pytest
 
 from backend.blocks._base import Block
 from backend.blocks.sandbox_co_in import challans, gst_returns, gstin, pan
+from backend.blocks.sandbox_co_in.challans import GetIndiaTaxChallanStatusBlock
+from backend.blocks.sandbox_co_in.pan import VerifyIndiaPANBlock
 from backend.util.test import execute_block_test
 
 BLOCKS = [
@@ -36,3 +38,16 @@ def test_every_block_uses_the_one_sandbox_connection():
         [info] = cls().input_schema.get_credentials_fields_info().values()
         assert info.provider == frozenset({"sandbox_co_in"}), cls.__name__
         assert info.supported_types == frozenset({"user_password"}), cls.__name__
+
+
+@pytest.mark.parametrize(
+    ("block", "field", "label"),
+    [
+        (VerifyIndiaPANBlock, "holder_consented", "Holder Consented"),
+        (GetIndiaTaxChallanStatusBlock, "taxpayer_consented", "Taxpayer Consented"),
+    ],
+)
+def test_the_consent_error_names_the_switch_as_the_form_shows_it(
+    block: type[Block], field: str, label: str
+):
+    assert block().input_schema.jsonschema()["properties"][field]["title"] == label

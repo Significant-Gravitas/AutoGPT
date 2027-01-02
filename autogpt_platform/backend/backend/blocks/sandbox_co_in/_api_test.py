@@ -92,6 +92,19 @@ async def test_nothing_sandbox_echoes_back_reaches_the_error():
     assert "Bad key [hidden] with [hidden]" in message
 
 
+async def test_the_issued_token_is_hidden_when_echoed():
+    # Not shaped like a JWT, so only the token itself, not a pattern, hides it.
+    issued = "opaque-token-42"
+    with fake_sandbox() as sandbox:
+        sandbox.on(SIGN_IN, envelope({"access_token": issued}))
+        sandbox.on(SEARCH, reply(refusal(403, f"token {issued} has no credits"), 403))
+        with pytest.raises(SandboxError) as refused:
+            await search()
+    assert sandbox.only(SEARCH)["headers"]["authorization"] == issued
+    assert issued not in str(refused.value)
+    assert "(Sandbox said: token [hidden] has no credits)" in str(refused.value)
+
+
 @pytest.mark.parametrize(
     ("key", "secret", "echoed", "shown"),
     [
@@ -236,13 +249,16 @@ async def test_a_test_key_is_told_it_only_gets_the_documented_examples():
 
 
 async def test_a_live_key_is_not_told_about_test_keys():
+    echoed = f"Invalid GSTIN pattern for {LIVE_KEY} and {LIVE_SECRET}"
     with fake_sandbox(LIVE_HOST) as sandbox:
-        sandbox.on(SEARCH, reply(refusal(422, "Invalid GSTIN pattern"), 422))
+        sandbox.on(SEARCH, reply(refusal(422, echoed), 422))
         with pytest.raises(SandboxError) as refused:
             await search(SandboxAPI(LIVE_CREDENTIALS))
-    assert "Test keys" not in str(refused.value)
+    message = str(refused.value)
+    assert "Test keys" not in message
+    assert "(Sandbox said: Invalid GSTIN pattern for [hidden] and [hidden])" in message
     for secret in (LIVE_KEY, LIVE_SECRET):
-        assert secret not in str(refused.value)
+        assert secret not in message
 
 
 async def test_an_unreadable_answer_is_not_quoted():

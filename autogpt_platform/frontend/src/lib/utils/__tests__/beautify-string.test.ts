@@ -27,6 +27,12 @@ describe("beautifyString", () => {
     );
   });
 
+  it("keeps a plural acronym whole", () => {
+    expect(beautifyString("FindIndiaGSTINsByPANBlock")).toBe(
+      "Find India GSTINs By PAN Block",
+    );
+  });
+
   it("splits ordinary camel case into words", () => {
     expect(beautifyString("CompanySearchBlock")).toBe("Company Search Block");
   });

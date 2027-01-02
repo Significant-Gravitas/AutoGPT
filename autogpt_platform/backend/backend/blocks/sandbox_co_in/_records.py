@@ -11,9 +11,7 @@ from typing import Annotated, Any, TypeVar
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
-from backend.util.request import HTTPServerError
-
-from ._errors import TRY_LATER, SandboxError, one_line
+from ._errors import SandboxError, one_line, unreadable
 
 
 def _text(value: object) -> str:
@@ -79,10 +77,10 @@ class GSTReturnFiling(BaseModel):
     valid: bool | None = None
 
 
-def gstn_data(data: Any, not_found: str) -> Any:
+def gstn_data(data: Any, not_found: str, secrets: tuple[str, ...]) -> Any:
     """GSTN's own data, or None for *not_found*, its code for "no record". Any
-    other code of its own is a refusal. A list is data as it is: a search that
-    finds several records answers with them alone."""
+    other code of its own is a refusal, worded without *secrets*. A list is data
+    as it is: a search that finds several records answers with them alone."""
     if isinstance(data, list):
         return data
     reply = parsed(_GSTNReply, data or {})
@@ -96,7 +94,8 @@ def gstn_data(data: Any, not_found: str) -> Any:
         return None
     raise SandboxError(
         "The GST Network refused the request: "
-        f"{one_line(refusal.message) or 'no reason given'} ({refusal.code or '?'})",
+        f"{one_line(refusal.message, secrets) or 'no reason given'} "
+        f"({refusal.code or '?'})",
         422,
     )
 
@@ -122,12 +121,6 @@ def parsed(model: type[Model], data: Any) -> Model:
     except ValidationError:
         # Validation errors quote the reply, which holds people's details.
         raise unreadable() from None
-
-
-def unreadable() -> HTTPServerError:
-    return HTTPServerError(
-        f"Sandbox sent a reply that could not be read. {TRY_LATER}", 502
-    )
 
 
 class _GSTNError(BaseModel):

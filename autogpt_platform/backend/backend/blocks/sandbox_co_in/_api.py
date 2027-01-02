@@ -20,7 +20,7 @@ from backend.util.request import (
     UnresolvableHostError,
 )
 
-from ._errors import TRY_LATER, call_refusal, signing_in_refusal
+from ._errors import TRY_LATER, call_refusal, signing_in_refusal, unreadable
 from ._keys import HEADER_SAFE, SandboxKeys, sandbox_keys
 
 API_VERSION = "1.0"
@@ -62,7 +62,7 @@ class SandboxAPI:
         )
         if not response.ok:
             raise call_refusal(
-                response.status, response.content, self._secrets, self.keys.environment
+                response.status, response.content, self.secrets, self.keys.environment
             )
         return _data(response)
 
@@ -77,7 +77,7 @@ class SandboxAPI:
             headers=headers,
         )
         if not response.ok:
-            raise signing_in_refusal(response.status, response.content, self._secrets)
+            raise signing_in_refusal(response.status, response.content, self.secrets)
         self._token = _token(response)
         return self._token
 
@@ -89,7 +89,9 @@ class SandboxAPI:
         }
 
     @property
-    def _secrets(self) -> tuple[str, ...]:
+    def secrets(self) -> tuple[str, ...]:
+        """What no text from Sandbox may repeat: the key, the secret and the
+        token this client was issued."""
         return (self.keys.key, self.keys.secret, self._token)
 
     async def _send(
@@ -129,9 +131,7 @@ def _data(response: Response) -> Any:
     try:
         return _Reply.model_validate_json(response.content).data
     except ValidationError:
-        raise HTTPServerError(
-            f"Sandbox sent a reply that could not be read. {TRY_LATER}", 502
-        ) from None
+        raise unreadable() from None
 
 
 def _token(response: Response) -> str:

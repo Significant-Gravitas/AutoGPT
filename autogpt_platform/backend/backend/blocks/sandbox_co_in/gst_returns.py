@@ -1,5 +1,7 @@
 """See which GST returns an Indian business has filed, through Sandbox."""
 
+import re
+
 from backend.blocks._person import PersonUse
 from backend.sdk import (
     Block,
@@ -110,13 +112,14 @@ class TrackIndiaGSTReturnsBlock(Block):
     async def track(
         credentials: SandboxCredentials, gstin: str, year: str, cached: bool
     ) -> list[GSTReturnFiling]:
-        data = await SandboxAPI(credentials).post(
+        api = SandboxAPI(credentials)
+        data = await api.post(
             "/gst/compliance/public/gstrs/track",
             {"gstin": gstin},
             params={"financial_year": year},
             cached=cached,
         )
-        found = gstn_data(data, not_found="RET13510")
+        found = gstn_data(data, not_found="RET13510", secrets=api.secrets)
         return [] if found is None else filings(found)
 
     async def run(
@@ -134,8 +137,15 @@ class TrackIndiaGSTReturnsBlock(Block):
 
 
 def _latest(found: list[GSTReturnFiling]) -> dict[str, str]:
+    """The latest period of each return. A period GSTN didn't send as MMYYYY
+    stays as it came, so it is listed but never compared here."""
     latest: dict[str, str] = {}
     for filing in found:
+        if not _READ_PERIOD.fullmatch(filing.period):
+            continue
         if filing.period > latest.get(filing.return_type, ""):
             latest[filing.return_type] = filing.period
     return latest
+
+
+_READ_PERIOD = re.compile(r"\d{4}-\d{2}")

@@ -118,12 +118,15 @@ class GetIndiaTaxChallanStatusBlock(Block):
             **_inputs.pan_or_tan(input_data.pan_or_tan),
             "consent": "Y",
             "reason": _inputs.reason_with_consent(
-                input_data.taxpayer_consented, input_data.reason, "the taxpayer's"
+                input_data.taxpayer_consented,
+                input_data.reason,
+                whose="the taxpayer's",
+                field="Taxpayer Consented",
             ),
         }
         found = await self.check(credentials, body)
         yield "status", found.status
-        yield "paid", found.status == "paid"
+        yield "paid", found.status.lower() == "paid"
         yield "paid_on", found.paid_on
 
 

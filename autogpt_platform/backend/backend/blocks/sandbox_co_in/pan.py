@@ -171,7 +171,10 @@ def _request(input_data: VerifyIndiaPANBlock.Input) -> dict[str, Any]:
         "date_of_birth": _inputs.date_of_birth(input_data.date_of_birth),
         "consent": "Y",
         "reason": _inputs.reason_with_consent(
-            input_data.holder_consented, input_data.reason, "the PAN holder's"
+            input_data.holder_consented,
+            input_data.reason,
+            whose="the PAN holder's",
+            field="Holder Consented",
         ),
     }
 
@@ -185,7 +188,7 @@ class _RawVerification(BaseModel):
     remarks: Text = ""
     name_as_per_pan_match: bool | None = None
     date_of_birth_match: bool | None = None
-    aadhaar_seeding_status: str | None = None
+    aadhaar_seeding_status: Text = ""
 
     def plain(self) -> PANVerification:
         valid = self.status.lower() == "valid"
@@ -196,9 +199,7 @@ class _RawVerification(BaseModel):
             category=self.category,
             name_matches=self.name_as_per_pan_match,
             date_of_birth_matches=self.date_of_birth_match,
-            aadhaar_linked=_AADHAAR.get(
-                (self.aadhaar_seeding_status or "").strip().lower(), "unknown"
-            ),
+            aadhaar_linked=_AADHAAR.get(self.aadhaar_seeding_status.lower(), "unknown"),
             remarks=self.remarks,
         )
 
