@@ -40,6 +40,7 @@ _CONTEXT_LENGTH_RE = re.compile(
 _MODEL_LIST_URLS = {
     "openai": "https://developers.openai.com/api/docs/models",
     "anthropic": "https://platform.claude.com/docs/en/about-claude/models/overview",
+    "xai": "https://docs.grok.com/developers/models",
 }
 
 

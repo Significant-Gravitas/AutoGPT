@@ -11,6 +11,7 @@ from backend.data.model import APIKeyCredentials
 from backend.integrations.credentials_store import DEFAULT_CREDENTIALS
 from backend.integrations.providers import ProviderName
 from backend.util.llm import providers
+from backend.util.llm.providers import NO_REASONING_MAX_TOKENS, small_call_xai_reasoning
 
 DIRECT_MODELS = ["grok-4.7", "grok-4.3"]
 
@@ -136,8 +137,58 @@ async def test_a_short_call_reasons_as_little_as_the_model_allows(
     assert sent["max_tokens"] == 16
 
 
+@pytest.mark.parametrize("slug, effort", [("grok-4.7", "low"), ("grok-4.3", "none")])
+async def test_a_call_at_the_cut_off_reasons_as_little_as_the_model_allows(
+    xai_client, slug, effort
+):
+    await _ask(slug, NO_REASONING_MAX_TOKENS)
+
+    sent = xai_client.chat.completions.create.call_args.kwargs
+    assert sent["extra_body"] == {"reasoning_effort": effort}
+    assert sent["max_tokens"] == NO_REASONING_MAX_TOKENS
+
+
+@pytest.mark.parametrize("slug", DIRECT_MODELS)
+async def test_a_call_one_token_past_the_cut_off_keeps_the_models_own_reasoning(
+    xai_client, slug
+):
+    await _ask(slug, NO_REASONING_MAX_TOKENS + 1)
+
+    sent = xai_client.chat.completions.create.call_args.kwargs
+    assert "extra_body" not in sent
+    assert sent["max_tokens"] == NO_REASONING_MAX_TOKENS + 1
+
+
 @pytest.mark.parametrize("slug", DIRECT_MODELS)
 async def test_a_long_call_keeps_the_models_own_reasoning(xai_client, slug):
     await _ask(slug, 4000)
 
     assert "extra_body" not in xai_client.chat.completions.create.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("model", "max_tokens", "expected"),
+    [
+        ("grok-4.7", 16, ("low", 16)),
+        ("grok-4.3", 16, ("none", 16)),
+        ("grok-4.7", NO_REASONING_MAX_TOKENS, ("low", NO_REASONING_MAX_TOKENS)),
+        ("grok-4.3", NO_REASONING_MAX_TOKENS, ("none", NO_REASONING_MAX_TOKENS)),
+        (
+            "grok-4.7",
+            NO_REASONING_MAX_TOKENS + 1,
+            (None, NO_REASONING_MAX_TOKENS + 1),
+        ),
+        (
+            "grok-4.3",
+            NO_REASONING_MAX_TOKENS + 1,
+            (None, NO_REASONING_MAX_TOKENS + 1),
+        ),
+        ("grok-4.7", 4000, (None, 4000)),
+        # A model xAI does not list, or another provider's model on the shared
+        # plain OpenAI-compatible branch, goes as it is.
+        ("grok-unknown", 16, (None, 16)),
+        ("v0-1.5-md", 16, (None, 16)),
+    ],
+)
+def test_the_xai_small_call_reasoning_helper(model, max_tokens, expected):
+    assert small_call_xai_reasoning(model, max_tokens) == expected
