@@ -1,6 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { AppEnv, environment } from "@/services/environment";
+import { environment } from "@/services/environment";
 import { Key, storage } from "@/services/storage/local-storage";
 import type { UIMessage } from "ai";
 import { toast as sonnerToast } from "sonner";
@@ -22,13 +22,15 @@ interface FinishedTurn {
 // on the prompt that answer counted, so each prompt counts once.
 const countedPrompts = new Set<string>();
 
-/** Self-hosted installs (app env `local`, never dev or prod) ask for a GitHub
- *  star once Otto has answered five of the user's prompts, in any chat. A turn
- *  that failed, was stopped or dropped counts for nothing, so the ask never
- *  lands beside an error; nor does an expert's kickoff, which the app sends
- *  itself. The count stops at five, so the toast never comes back. */
+/** Self-hosted installs (behave as `LOCAL`, which the all-in-one image sets
+ *  even though its app env bakes `dev`) ask for a GitHub star once Otto has
+ *  answered five of the user's prompts, in any chat. Hosted dev and prod build
+ *  with `BEHAVE_AS=CLOUD`, so they never ask. A turn that failed, was stopped
+ *  or dropped counts for nothing, so the ask never lands beside an error; nor
+ *  does an expert's kickoff, which the app sends itself. The count stops at
+ *  five, so the toast never comes back. */
 export function countAnswerTowardStarToast(turn: FinishedTurn) {
-  if (environment.getAppEnv() !== AppEnv.LOCAL) return;
+  if (!environment.isLocal()) return;
   if (turn.isAbort || turn.isDisconnect || turn.isError) return;
   const prompt = turn.messages.findLast((message) => message.role === "user");
   if (!prompt || isKickoffMessage(prompt) || countedPrompts.has(prompt.id))
