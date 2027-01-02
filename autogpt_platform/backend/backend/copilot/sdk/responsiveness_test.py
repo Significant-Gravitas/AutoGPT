@@ -8,6 +8,7 @@ the per-turn ``mode`` argument.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -112,6 +113,7 @@ async def test_fetch_graphiti_context_uses_expert_session_scope():
 async def test_enqueue_graphiti_turn_uses_expert_session_scope():
     session = _make_session("user-1", expert_id="expert-1")
     enqueue_mock = AsyncMock()
+    written_at = datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)
 
     with patch(
         "backend.copilot.sdk.service.enqueue_conversation_turn",
@@ -122,6 +124,7 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope():
             session,
             "session-1",
             "private prompt",
+            written_at,
         )
 
     enqueue_mock.assert_awaited_once_with(
@@ -131,6 +134,7 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope():
         expert_id="expert-1",
         organization_id=None,
         bridge_origin=False,
+        written_at=written_at,
     )
 
 

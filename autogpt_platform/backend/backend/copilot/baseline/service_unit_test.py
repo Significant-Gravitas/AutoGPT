@@ -155,6 +155,7 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
         expert_id="expert-1",
     )
     enqueue_mock = AsyncMock()
+    written_at = datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)
 
     with patch(
         "backend.copilot.baseline.service.enqueue_conversation_turn",
@@ -165,6 +166,7 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
             session,
             "session-1",
             "private prompt",
+            written_at,
         )
 
     enqueue_mock.assert_awaited_once_with(
@@ -174,6 +176,7 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
         expert_id="expert-1",
         organization_id=None,
         bridge_origin=False,
+        written_at=written_at,
     )
 
 

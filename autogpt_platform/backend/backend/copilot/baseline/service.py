@@ -18,6 +18,7 @@ import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -87,6 +88,7 @@ from backend.copilot.local_context_probe import (
     probe_local_context_window,
 )
 from backend.copilot.markers import append_error_marker
+from backend.copilot.message_time import when_written
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -2180,6 +2182,7 @@ async def _enqueue_graphiti_turn(
     session: ChatSession,
     session_id: str,
     message: str,
+    written_at: datetime,
 ) -> None:
     await enqueue_conversation_turn(
         user_id,
@@ -2188,6 +2191,7 @@ async def _enqueue_graphiti_turn(
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         bridge_origin=session.metadata.source_platform is not None,
+        written_at=written_at,
     )
 
 
@@ -2217,6 +2221,7 @@ async def stream_chat_completion_baseline(
 
     Flow: stream response -> if tool_calls, execute them -> feed results back -> repeat.
     """
+    written_at = when_written(request_arrival_at)
     if session is None:
         session = await get_chat_session(session_id, user_id, participants=True)
 
@@ -2810,6 +2815,10 @@ async def stream_chat_completion_baseline(
                     drained_at_start_pending,
                     turn_text,
                     request_arrival_at=request_arrival_at,
+                )
+                # Memory gets them as one, dated by the last to come in.
+                written_at = max(
+                    written_at, when_written(queued=drained_at_start_pending)
                 )
                 for pm in drained_at_start_pending:
                     openai_messages.append(format_pending_as_user_message(pm))
@@ -3825,6 +3834,7 @@ async def stream_chat_completion_baseline(
                     session,
                     session_id,
                     message,
+                    written_at,
                 ),
                 context=detached_context(),
             )

@@ -28,6 +28,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, cast
 
@@ -92,6 +93,7 @@ from backend.copilot.session_hints import (
     without_stale_send_hints,
 )
 from backend.copilot.markers import append_error_marker, is_error_marker
+from backend.copilot.message_time import when_written
 from backend.copilot.pending_message_recovery import (
     recover_pending_on_failure,
     restore_pending_messages,
@@ -5852,6 +5854,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             model the CLI talks to instead of the deployment's provider
             (``backend/copilot/load_test.py``).
     """
+    written_at = when_written(request_arrival_at, continued_pending)
     if session is None:
         session = await get_chat_session(session_id, user_id, participants=True)
 
@@ -8133,6 +8136,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session,
                     session_id,
                     message,
+                    written_at,
                 ),
                 context=detached_context(),
             )
@@ -8489,6 +8493,7 @@ async def _enqueue_graphiti_turn(
     session: ChatSession,
     session_id: str,
     message: str,
+    written_at: datetime,
 ) -> None:
     await enqueue_conversation_turn(
         user_id,
@@ -8497,6 +8502,7 @@ async def _enqueue_graphiti_turn(
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         bridge_origin=session.metadata.source_platform is not None,
+        written_at=written_at,
     )
 
 
