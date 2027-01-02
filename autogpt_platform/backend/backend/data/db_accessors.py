@@ -516,6 +516,21 @@ def graph_db():
     return graph_db
 
 
+def schedule_versions_db():
+    if db.is_connected():
+        from backend.data import schedule_versions as _schedule_versions
+
+        schedule_versions = _schedule_versions
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # Asked once: who asks can do without, and a service on an older release, which
+        # lacks the call, would be asked for minutes.
+        schedule_versions = get_database_manager_async_client(should_retry=False)
+
+    return schedule_versions
+
+
 def library_db():
     if db.is_connected():
         from backend.api.features.library import db as _library_db

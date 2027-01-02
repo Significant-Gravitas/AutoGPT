@@ -32,6 +32,9 @@ class RunsSkipped(BaseModel):
     # schedule's notice names.
     generation: str
     state: NoticeState
+    # The workflow's version its alert links to. None, as in a notice from before this
+    # was kept, is the schedule's own.
+    linked_version: int | None = None
 
 
 class SkippedRunsView(BaseModel):

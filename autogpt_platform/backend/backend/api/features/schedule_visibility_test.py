@@ -1,9 +1,11 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.schedule_visibility import (
+    as_they_run,
     is_visible_schedule,
     visible_graph_schedules,
 )
@@ -11,6 +13,7 @@ from backend.api.features.schedules.routes import (
     list_all_graphs_execution_schedules,
     list_graph_execution_schedules,
 )
+from backend.data import schedule_versions
 from backend.executor.scheduler import GraphExecutionJobInfo
 
 
@@ -141,3 +144,36 @@ async def test_both_readers_apply_the_same_rule():
     assert is_visible_schedule(paused_archived, hidden) is False
     # No expert and no next run: paused by the owner, and theirs to resume.
     assert is_visible_schedule(paused_owner, hidden) is True
+
+
+@pytest.mark.parametrize("answer", ["an error", "none in time", "too few"])
+@pytest.mark.asyncio
+async def test_schedules_show_as_stored_while_their_versions_cannot_be_asked(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+):
+    async def versions_to_run(_workflows) -> list[int]:
+        if answer == "an error":
+            raise RuntimeError("no such method")
+        if answer == "none in time":
+            await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(schedule_versions, "ASK_TIMEOUT_SECONDS", 0.05)
+    schedule = GraphExecutionJobInfo(
+        id="schedule",
+        name="QA",
+        next_run_time="2026-12-15T09:00:00+00:00",
+        user_id="owner",
+        graph_id="graph",
+        graph_version=1,
+        organization_id="org",
+        cron="0 9 * * *",
+        input_data={},
+    )
+    asked = AsyncMock(side_effect=versions_to_run)
+    with patch(
+        "backend.api.features.schedule_visibility.schedule_versions_db",
+        return_value=MagicMock(versions_to_run=asked),
+    ):
+        assert await as_they_run([schedule]) == [schedule]
+    asked.assert_awaited_once()

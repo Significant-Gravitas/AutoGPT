@@ -53,7 +53,10 @@ from backend.executor.schedule_skip_diagnosis import (
     diagnose_invalid_run,
 )
 from backend.executor.schedule_skip_notice import RunsSkipped
-from backend.notifications.alert_causes import schedule_skipped_key
+from backend.notifications.alert_causes import (
+    ScheduleSkippedCause,
+    schedule_skipped_key,
+)
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import BlockDisabledError, GraphValidationError
 
@@ -88,17 +91,22 @@ _NOTICE_CALL_TIMEOUT_S = 5.0
 
 
 async def skip_invalid_run(
-    args: "GraphExecutionJobArgs", error: GraphValidationError
+    args: "GraphExecutionJobArgs",
+    error: GraphValidationError,
+    tried_version: int | None = None,
 ) -> None:
-    """The run failed the workflow's checks: a key, an input."""
-    await _skip(args, diagnose_invalid_run(error))
+    """The run failed the workflow's checks: a key, an input. *tried_version* is the
+    one it was to run, where that isn't the schedule's own."""
+    await _skip(args, diagnose_invalid_run(error), tried_version)
 
 
 async def skip_run_of_disabled_step(
-    args: "GraphExecutionJobArgs", error: BlockDisabledError
+    args: "GraphExecutionJobArgs",
+    error: BlockDisabledError,
+    tried_version: int | None = None,
 ) -> None:
     """The workflow's version this schedule runs uses a switched-off block."""
-    await _skip(args, diagnose_disabled_step(error))
+    await _skip(args, diagnose_disabled_step(error), tried_version)
 
 
 async def note_run_started(args: "GraphExecutionJobArgs") -> None:
@@ -148,7 +156,9 @@ def _owed_no_more(schedule_id: str) -> None:
         _unreleased.pop(schedule_id, None)
 
 
-async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None:
+async def _skip(
+    args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis, tried_version: int | None
+) -> None:
     schedule_id = args.schedule_id
     if schedule_id is None:
         logger.info(
@@ -167,6 +177,10 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
             f"Skipped a scheduled run of graph #{args.graph_id} (schedule "
             f"{schedule_id}): {diagnosis.problem}; its owner was told"
         )
+        if diagnosis.problem == "step_disabled" and _tried(args, tried_version) != (
+            seen.linked_version or args.graph_version
+        ):
+            await _link_to(args, schedule_id, seen, diagnosis, tried_version)
         return
     logger.warning(
         f"Skipped a scheduled run of graph #{args.graph_id} (schedule "
@@ -178,10 +192,47 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
         and await _ran_since(args, schedule_id, seen)
     ):
         seen = seen.model_copy(update={"state": "released"})
-    notice = _next_notice(seen, diagnosis)
+    notice = _next_notice(seen, diagnosis).model_copy(
+        update={"linked_version": tried_version}
+    )
     if not await _mark(args, notice):
         return  # No notice, so no alert: a run of what it is now tells.
+    # Only now: the notice is written by what the schedule itself holds.
+    args = args.model_copy(update={"graph_version": _tried(args, tried_version)})
     await _raise_and_confirm(args, schedule_id, notice, diagnosis)
+
+
+def _tried(args: "GraphExecutionJobArgs", tried_version: int | None) -> int:
+    return args.graph_version if tried_version is None else tried_version
+
+
+async def _link_to(
+    args: "GraphExecutionJobArgs",
+    schedule_id: str,
+    told: RunsSkipped,
+    diagnosis: SkipDiagnosis,
+    tried_version: int | None,
+) -> None:
+    """Link the alert its owner was told to the version that runs now, which has the
+    same problem: a share can have closed the other one. They are told nothing new. The
+    alert first, so that the next skip does it again where this one stopped."""
+    tried = args.model_copy(update={"graph_version": _tried(args, tried_version)})
+    try:
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            cause = await _alert_cause(tried, schedule_id, diagnosis)
+            await get_database_manager_async_client().update_alert_data(
+                user_id=args.user_id,
+                cause_key=schedule_skipped_key(schedule_id, told.generation),
+                data=cause.model_dump(mode="json"),
+            )
+    except Exception:
+        logger.warning(
+            f"Could not link the alert of schedule {schedule_id} to version "
+            f"{tried.graph_version}; the next skip tries again",
+            exc_info=True,
+        )
+        return
+    await _mark(args, told.model_copy(update={"linked_version": tried_version}))
 
 
 async def _release_owed(
@@ -327,6 +378,18 @@ async def _raise_alert(
     notice: RunsSkipped,
     diagnosis: SkipDiagnosis,
 ) -> None:
+    cause = await _alert_cause(args, schedule_id, diagnosis)
+    await get_database_manager_async_client().raise_alert_condition(
+        user_id=args.user_id,
+        cause=cause.cause,
+        cause_key=schedule_skipped_key(schedule_id, notice.generation),
+        data=cause.model_dump(mode="json"),
+    )
+
+
+async def _alert_cause(
+    args: "GraphExecutionJobArgs", schedule_id: str, diagnosis: SkipDiagnosis
+) -> ScheduleSkippedCause:
     db = get_database_manager_async_client()
     graph = await db.get_graph_metadata(args.graph_id, args.graph_version)
     # The step is replaced in the builder; anything else starts from the
@@ -339,16 +402,10 @@ async def _raise_alert(
             args.user_id, args.graph_id, args.organization_id or None, args.team_id
         )
     )
-    cause = alert_cause(
+    return alert_cause(
         args,
         schedule_id,
         diagnosis,
         graph_name=graph.name if graph else None,
         library_agent_id=library_agent_id,
-    )
-    await db.raise_alert_condition(
-        user_id=args.user_id,
-        cause=cause.cause,
-        cause_key=schedule_skipped_key(schedule_id, notice.generation),
-        data=cause.model_dump(mode="json"),
     )
