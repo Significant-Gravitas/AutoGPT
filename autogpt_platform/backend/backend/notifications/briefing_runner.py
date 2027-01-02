@@ -20,6 +20,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from zoneinfo import available_timezones
 
+from postmarker.exceptions import ClientError
+
 from backend.data.notifications import (
     NotificationEventModel,
     NotificationScope,
@@ -41,6 +43,7 @@ from backend.notifications.dedupe import (
     release_alert_send,
     release_claim,
 )
+from backend.notifications.email import is_permanent_refusal
 from backend.notifications.queue import RunAgain, queue_pass_work
 from backend.notifications.tenancy import (
     authorized_notification_scopes,
@@ -205,18 +208,25 @@ async def _flush_user_alerts(
         await _db().mark_alert_conditions_deferred(built.condition_ids)
         return
     delivered = False
+    refused: ClientError | None = None
     try:
         delivered = await deliver_notification(
             alerts.alert_event(
                 user_id, built.data, built.authorization_scopes, delivery_id
             )
         )
+    except ClientError as e:
+        if not is_permanent_refusal(e):
+            raise
+        refused = e
     finally:
         # A send that raised, or that delivered nothing, gives its claim back.
         if not delivered:
             await release_alert_send(user_id, on_day, delivery_id)
-    if not delivered:
+    if not delivered and refused is None:
         return
+    # A refused alert is settled too: left pending, the next minute's pass
+    # would send it again, and be refused again, without end.
     await _db().finalize_alert_delivery(
         user_id,
         built.condition_ids,
@@ -224,6 +234,9 @@ async def _flush_user_alerts(
         datetime.now(tz=timezone.utc),
         revisions=built.revisions,
     )
+    if refused is not None:
+        # The consumer dead-letters it, as it does any refused notification.
+        raise refused
 
 
 class BriefingScopeLost(RunAgain):

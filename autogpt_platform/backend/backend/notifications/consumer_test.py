@@ -8,6 +8,7 @@ takes its siblings down with it so a restart cannot double-consume.
 
 import asyncio
 import inspect
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -583,17 +584,22 @@ async def test_cancelling_the_service_still_lets_in_flight_handlers_settle():
 
 
 @pytest.mark.parametrize(
-    ("code", "attempts"),
-    [(406, 1), (300, 1), (10, delivery.MAX_CONSUMER_RETRY_ATTEMPTS)],
+    ("code", "attempts", "level"),
+    [
+        (406, 1, logging.WARNING),
+        (300, 1, logging.ERROR),
+        (10, delivery.MAX_CONSUMER_RETRY_ATTEMPTS, logging.ERROR),
+    ],
     ids=["inactive-recipient", "invalid-request", "bad-token-is-transient"],
 )
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_backoff")
 async def test_postmark_rejections_that_cannot_succeed_go_straight_to_the_dlq(
-    code: int, attempts: int
+    code: int, attempts: int, level: int, caplog: pytest.LogCaptureFixture
 ):
     """Classified at the retry boundary, so every consumer that sends mail
-    gets it, not only the user-notification one."""
+    gets it, not only the user-notification one. Only an inactive recipient
+    stays below ERROR: any other refusal can be our own fault."""
     manager = _manager()
     handler = AsyncMock(side_effect=ClientError("no", error_code=code))
     message = _message()
@@ -601,6 +607,7 @@ async def test_postmark_rejections_that_cannot_succeed_go_straight_to_the_dlq(
     await manager._process_message_with_retry(message, handler, "q")
 
     assert handler.await_count == attempts
+    assert max(record.levelno for record in caplog.records) == level
     message.reject.assert_awaited_once_with(requeue=False)
     message.ack.assert_not_awaited()
 

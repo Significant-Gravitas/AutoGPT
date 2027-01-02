@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from postmarker.exceptions import ClientError
 from prisma.enums import BriefingFrequency
 
 from backend.data.alerts import MaturedAlertPage
@@ -451,7 +452,12 @@ async def test_an_alert_over_the_daily_cap_at_delivery_is_deferred(alert_claims)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", [False, ConnectionError("the email service is down")]
+    "outcome",
+    [
+        False,
+        ConnectionError("the email service is down"),
+        ClientError("a bad server token", error_code=10),
+    ],
 )
 async def test_an_alert_not_delivered_gives_its_claim_back(
     alert_claims, outcome: bool | Exception
@@ -472,7 +478,7 @@ async def test_an_alert_not_delivered_gives_its_claim_back(
         patch.object(briefing_runner.alerts, "alert_event", return_value=object()),
     ):
         if isinstance(outcome, Exception):
-            with pytest.raises(ConnectionError):
+            with pytest.raises(type(outcome)):
                 await briefing_runner._flush_user_alerts(
                     "user-1", "delivery-1", deliver
                 )

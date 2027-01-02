@@ -7,7 +7,8 @@ content, so it stays to be reported again. One left as it was is finalized,
 its revision having come through the call unchanged. An email whose
 conditions were all raised again stamps none, so the daily alert cap is
 claimed as each email goes, and the stamps still cap the alerts when that
-claim can't be made. A claim the cap refuses takes none of it, and defers only
+claim can't be made. An alert Postmark refuses for good is finalized like a
+delivered one, so it is sent once. A claim the cap refuses takes none of it, and defers only
 the conditions still pending: one resolved meanwhile stays resolved."""
 
 import asyncio
@@ -20,6 +21,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from postmarker.exceptions import ClientError
 from prisma.enums import AlertCause, AlertConditionStatus, BriefingFrequency
 
 from backend.api.request_path.conftest import Accounts
@@ -181,6 +183,30 @@ async def test_a_briefing_marks_briefed_only_a_condition_still_as_it_was_built(
             "briefed": None,
             "next time": [(condition, 2)],
         }
+
+
+async def test_an_alert_refused_for_good_is_sent_once_and_the_next_still_goes(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Postmark refuses the address: the next minute's flush has nothing left
+    to send, and a condition raised later gets its own email."""
+    user_id = await _a_briefed_account(accounts)
+    refused = await _awaiting_review(user_id, 1)
+    deliver = AsyncMock(side_effect=ClientError("inactive", error_code=406))
+
+    async with _the_notification_service(monkeypatch):
+        with pytest.raises(ClientError):
+            await briefing_runner._flush_user_alerts(user_id, "alerts-1", deliver)
+        await briefing_runner._flush_user_alerts(user_id, "alerts-2", deliver)
+        assert deliver.await_count == 1
+
+        await _awaiting_review(user_id, 1, graph="graph-2")
+        deliver.side_effect = None
+        await briefing_runner._flush_user_alerts(user_id, "alerts-3", deliver)
+        assert deliver.await_count == 2
+
+    row = await prisma.alertcondition.find_unique_or_raise(where={"id": refused})
+    assert row.status == AlertConditionStatus.SENT
 
 
 @pytest.mark.parametrize("raised_again", [2, None], ids=["raised again", "as built"])
