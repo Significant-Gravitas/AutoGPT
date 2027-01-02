@@ -8289,5 +8289,38 @@
       "update_manual_journal",
       "void_invoice"
     ]
+  },
+  "mcp_zoom": {
+    "source": "https://mcp.zoom.us/mcp/zoom/streamable (tools/list after sign-in with every scope the server lists, 2027-01-01)",
+    "read": [
+      "ask",
+      "canvas_list_file_collaborators",
+      "capabilities_describe",
+      "capabilities_discover",
+      "capabilities_invoke_read",
+      "get_file_content",
+      "get_meeting_assets",
+      "get_recording_resource",
+      "hub_get_file_content",
+      "my_notes_get_note_content",
+      "recordings_list",
+      "search",
+      "search_describe_capabilities",
+      "search_meetings"
+    ],
+    "external": [
+      "canvas_modify_file_collaborator_role",
+      "canvas_remove_file_collaborator",
+      "create_new_file_with_markdown",
+      "hub_create_file_from_content",
+      "in_meeting_control"
+    ],
+    "irreversible": [
+      "canvas_add_file_collaborators",
+      "capabilities_invoke_write",
+      "meeting_create",
+      "meeting_delete",
+      "meeting_update"
+    ]
   }
 }

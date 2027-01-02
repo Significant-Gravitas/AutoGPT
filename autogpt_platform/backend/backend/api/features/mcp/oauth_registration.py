@@ -39,6 +39,11 @@ PREREGISTERED_APPS: dict[str, PreregisteredApp] = {
         client_secret_field="asana_mcp_client_secret",
         endpoint_hosts=frozenset({"app.asana.com"}),
     ),
+    "mcp.zoom.us": PreregisteredApp(
+        client_id_field="zoom_mcp_client_id",
+        client_secret_field="zoom_mcp_client_secret",
+        endpoint_hosts=frozenset({"zoom.us"}),
+    ),
     # Xero's MCP server takes the same app as the Xero blocks. Revoking a token
     # at Xero disconnects every organisation the same Xero user connected to
     # the app, the blocks' included.

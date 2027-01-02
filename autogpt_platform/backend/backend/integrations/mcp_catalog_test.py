@@ -721,6 +721,13 @@ def test_ergo_next_quotes_without_an_account():
             "xero",
             ["oauth"],
         ),
+        (
+            "mcp.zoom.us",
+            "https://mcp.zoom.us/mcp/zoom/streamable",
+            "mcp_zoom",
+            None,
+            ["oauth"],
+        ),
     ],
 )
 def test_services_sign_in_through_the_platforms_registered_app(
@@ -781,6 +788,28 @@ def test_xero_effect_map_names_exactly_the_published_tools():
     assert len(XERO_TOOLS) == 39
     assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
         XERO_TOOLS
+    )
+
+
+# What https://mcp.zoom.us/mcp/zoom/streamable listed in tools/list on
+# 2027-01-01, signed in with every scope the server lists.
+ZOOM_TOOLS = """
+ask canvas_add_file_collaborators canvas_list_file_collaborators
+canvas_modify_file_collaborator_role canvas_remove_file_collaborator
+capabilities_describe capabilities_discover capabilities_invoke_read
+capabilities_invoke_write create_new_file_with_markdown get_file_content
+get_meeting_assets get_recording_resource hub_create_file_from_content
+hub_get_file_content in_meeting_control meeting_create meeting_delete
+meeting_update my_notes_get_note_content recordings_list search
+search_describe_capabilities search_meetings
+""".split()
+
+
+def test_zoom_effect_map_names_exactly_the_listed_tools():
+    effects = get_mcp_effect_maps()["mcp_zoom"]
+    assert len(ZOOM_TOOLS) == 24
+    assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
+        ZOOM_TOOLS
     )
 
 

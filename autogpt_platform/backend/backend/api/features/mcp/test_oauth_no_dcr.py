@@ -1,7 +1,8 @@
 """Sign-in to MCP servers that offer no Dynamic Client Registration.
 
-The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10, and
-the Asana and Xero metadata what their servers served on 2026-12-31: no
+The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10, the
+Asana and Xero metadata what their servers served on 2026-12-31, and the Zoom
+metadata what mcp.zoom.us and zoom.us served on 2027-01-01: no
 ``registration_endpoint`` and confidential clients only.
 """
 
@@ -125,6 +126,49 @@ XERO_AUTH_SERVER = {
     ],
     "code_challenge_methods_supported": ["S256"],
 }
+ZOOM_PROTECTED_RESOURCE = {
+    "resource": "https://mcp.zoom.us/mcp/zoom/streamable",
+    "authorization_servers": ["https://zoom.us"],
+    "bearer_methods_supported": ["header"],
+    "scopes_supported": [
+        "cloud_recording:read:list_user_recordings",
+        "meeting:write:meeting",
+        "docs:read:list_file_collaborators",
+        "cloud_recording:read:content",
+        "my_notes:read:content",
+        "meeting:update:in_meeting_controls",
+        "hub:write:content",
+        "meeting:update:meeting",
+        "meeting:read:assets",
+        "docs:read:export",
+        "agentic_search:read:search",
+        "agentic_search:read:ask",
+        "meeting:read:search",
+        "meeting:delete:meeting",
+        "docs:update:collaborator",
+        "hub:read:content",
+        "docs:write:import",
+        "docs:write:collaborator",
+        "docs:delete:collaborator",
+        "workflow:read:definition",
+        "workflow:write:definition",
+        "workflow:read:list_definitions",
+    ],
+}
+ZOOM_AUTH_SERVER = {
+    "issuer": "https://zoom.us",
+    "authorization_endpoint": "https://zoom.us/oauth/authorize",
+    "token_endpoint": "https://zoom.us/oauth/token",
+    "response_types_supported": ["code"],
+    "grant_types_supported": [
+        "authorization_code",
+        "refresh_token",
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+    "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+    "code_challenge_methods_supported": ["S256"],
+}
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -228,6 +272,17 @@ async def test_hubspot_signs_in_with_the_configured_app(client, login):
             None,
             id="xero",
         ),
+        # Zoom advertises no revocation endpoint, so disconnecting only
+        # forgets the tokens.
+        pytest.param(
+            "https://mcp.zoom.us/mcp/zoom/streamable",
+            ZOOM_PROTECTED_RESOURCE,
+            ZOOM_AUTH_SERVER,
+            "zoom_mcp_client_id",
+            "zoom_mcp_client_secret",
+            None,
+            id="zoom",
+        ),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
@@ -270,6 +325,42 @@ async def test_registered_app_signs_in_with_its_configured_keys(
 )
 def test_every_registered_app_reads_settings_that_exist(host, app):
     assert {app.client_id_field, app.client_secret_field} <= Secrets.model_fields.keys()
+
+
+# Zoom's authorization server is on a different host from its MCP server, so the
+# host its metadata names is all that keeps the client secret on zoom.us.
+@pytest.mark.parametrize(
+    "endpoint,url",
+    [
+        pytest.param(
+            "token_endpoint", "https://zoom.example.com/oauth/token", id="token"
+        ),
+        pytest.param(
+            "authorization_endpoint",
+            "https://example.com/oauth/authorize",
+            id="authorize",
+        ),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_registered_app_refuses_endpoints_off_its_hosts(client, endpoint, url):
+    with _discovering(ZOOM_PROTECTED_RESOURCE, ZOOM_AUTH_SERVER, "https://zoom.us") as (
+        auth_server,
+        settings,
+        manager,
+    ):
+        settings.secrets.zoom_mcp_client_id = "registered-client-id"
+        settings.secrets.zoom_mcp_client_secret = "registered-secret"
+        auth_server[endpoint] = url
+
+        response = await client.post(
+            "/oauth/login",
+            json={"server_url": "https://mcp.zoom.us/mcp/zoom/streamable"},
+        )
+
+    assert response.status_code == 400
+    assert "registered-secret" not in response.text
+    manager.store.store_state_token.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")

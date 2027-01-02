@@ -2377,6 +2377,15 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     asana_mcp_client_secret: str = Field(
         default="", description="Client secret of the Asana MCP app"
     )
+    zoom_mcp_client_id: str = Field(
+        default="",
+        description="Client ID of the Zoom app used to sign in to Zoom's MCP "
+        "server (mcp.zoom.us). Zoom does not support dynamic client "
+        "registration, so MCP sign-in to Zoom is unavailable until this is set.",
+    )
+    zoom_mcp_client_secret: str = Field(
+        default="", description="Client secret of the Zoom MCP app"
+    )
     xero_client_id: str = Field(
         default="",
         description="Client ID of the Xero app the Xero blocks sign in with, "

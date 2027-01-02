@@ -367,6 +367,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_wrike",
         "mcp_xero",
         "mcp_zeffy",
+        "mcp_zoom",
     }
 )
 
