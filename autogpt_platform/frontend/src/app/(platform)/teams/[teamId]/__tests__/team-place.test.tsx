@@ -505,14 +505,6 @@ describe("A team place for someone not in the team", () => {
 });
 
 describe("A team place outside a company", () => {
-  it("is not found with organizations off", () => {
-    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
-    openTeam(DESIGN);
-
-    expect(() => renderPage(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");
-    expect(recorded.seen).toHaveLength(0);
-  });
-
   it("is not found in somebody else's personal organization", () => {
     openCompany(true);
     useOrgTeamStore.setState({ personalOrgID: "org-own" });

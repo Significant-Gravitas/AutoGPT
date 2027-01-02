@@ -31,7 +31,7 @@ import {
   APP_TITLE,
   PAGE_TITLES,
   ROUTE_RULES,
-  showsNotFound,
+  showsWithoutFlag,
   type Who,
 } from "./route-table";
 import {
@@ -76,13 +76,12 @@ export interface Visit {
   path: string;
   session: Session;
   landsOn: string;
+  /** Set anew when the visit starts, if the flags its browser is served leave
+   *  the page's own off (route-table.ts's withoutFlag). */
   shows?: string;
   /** What its tab says once it has loaded (route-table.ts's PAGE_TITLES). */
   title: string | RegExp;
   showsErrorCard: boolean;
-  /** It must show the not-found page: set when the visit starts, from the
-   *  flags its browser is served (route-table.ts's onlyWithFlag). */
-  showsNotFound?: boolean;
   expectedResponses: ExpectedResponse[];
   ownSession: boolean;
   clockAheadMs?: number;
@@ -320,7 +319,9 @@ async function visitOnce(
     );
     const checked = await checkWithinTimeout(page, {
       ...visit,
-      showsNotFound: showsNotFound(visit.route, servedFlags(env.flagOverrides)),
+      shows:
+        showsWithoutFlag(visit.route, servedFlags(env.flagOverrides)) ??
+        visit.shows,
     });
     checks.push(...checked.problems);
     phoneMs = checked.phoneMs;
@@ -862,11 +863,6 @@ interface ErrorPage {
   find: (page: Page) => Locator;
 }
 
-const NOT_FOUND_PAGE: ErrorPage = {
-  what: "the not-found page",
-  find: (page) => page.getByText("This page could not be found."),
-};
-
 // The app's error UI: the error card (the error boundaries, global-error and
 // the platform's error.tsx all show it, as do pages whose data failed), the
 // root error.tsx, Next's not-found page and its last-resort exception page.
@@ -875,7 +871,10 @@ const ERROR_PAGES: ErrorPage[] = [
     what: "the error page",
     find: (page) => page.getByText("Oops, something went wrong!"),
   },
-  NOT_FOUND_PAGE,
+  {
+    what: "the not-found page",
+    find: (page) => page.getByText("This page could not be found."),
+  },
   {
     what: "Next.js's exception page",
     find: (page) =>
@@ -893,14 +892,8 @@ async function errorUIProblems(page: Page, visit: Visit) {
       `it shows the error card: ${await textOf(visibleOnly(card))}`,
     );
   }
-  for (const errorPage of ERROR_PAGES) {
-    const { what, find } = errorPage;
-    if (errorPage === NOT_FOUND_PAGE && visit.showsNotFound) {
-      if (!(await isShown(find(page))))
-        problems.push(`it doesn't show ${what}`);
-    } else if (await isVisibleNow(find(page))) {
-      problems.push(`it shows ${what}`);
-    }
+  for (const { what, find } of ERROR_PAGES) {
+    if (await isVisibleNow(find(page))) problems.push(`it shows ${what}`);
   }
   return problems;
 }

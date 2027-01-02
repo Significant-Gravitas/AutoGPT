@@ -56,11 +56,11 @@ export interface RouteRule {
   /** Showing the error card is the page's job. */
   showsErrorCard?: boolean;
   /**
-   * The page is only for people with this flag on: anyone else gets the
-   * not-found page. A visit expects that page while the flags its browser is
-   * served (fixtures.ts) leave the flag off.
+   * The page is only for people with this flag on: anyone else gets a page
+   * that says so. A visit expects these words of it while the flags its
+   * browser is served (fixtures.ts) leave the flag off.
    */
-  onlyWithFlag?: string;
+  withoutFlag?: { flag: string; shows: string };
   /** API responses of 400 or more the page gets by design. */
   expectedResponses?: ExpectedResponse[];
   /** It ends the session it is opened with, so it gets one of its own. */
@@ -145,6 +145,11 @@ const MISSING_OAUTH_PARAMETERS = {
   shows: "Missing required parameters",
 } as const;
 
+const TEAMS_ARE_OFF = {
+  flag: "SHOW_ORG_SETTINGS",
+  shows: "Teams are part of organizations",
+};
+
 export const ROUTE_RULES: Record<string, RouteRule> = {
   "/": {
     reason: "sends a signed-in user on to Home",
@@ -209,18 +214,21 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/settings/organization": {
     reason:
-      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. In their own place it sends them to Home. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
-    onlyWithFlag: "SHOW_ORG_SETTINGS",
+      "Organizations: only a person with them on has the page, and anyone else reads that they are switched off (OrganizationsOff). In their own place it sends them to Home. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
+    withoutFlag: {
+      flag: "SHOW_ORG_SETTINGS",
+      shows: "Organizations aren't switched on for this account",
+    },
   },
   "/teams": {
     reason:
-      "All teams: only a person with organizations on has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account gets the page that says where teams are, so a crawl of the teams themselves would need a company's member",
-    onlyWithFlag: "SHOW_ORG_SETTINGS",
+      "All teams: only a person with organizations on has the page (useTeamPagesGate), and anyone else reads why not (OrganizationsOff). The crawl's people have organizations off, as at Organization settings. With them on, a personal account gets the page that says where teams are, so a crawl of the teams themselves would need a company's member",
+    withoutFlag: TEAMS_ARE_OFF,
   },
   "/teams/[teamId]": {
     reason:
-      "a team's place: as with All teams, only a person with organizations on has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
-    onlyWithFlag: "SHOW_ORG_SETTINGS",
+      "a team's place: as with All teams, only a person with organizations on has it (useTeamPagesGate), and anyone else, the crawl's people included, reads why not",
+    withoutFlag: TEAMS_ARE_OFF,
   },
   "/profile/dashboard": {
     reason: "an old link: the page moved to Settings",
@@ -358,6 +366,8 @@ export const PAGE_TITLES: Record<string, string | RegExp> = {
   // visit is checked; the app's tab-title test holds its layout to it.
   "/profile/dashboard": "Creator Dashboard – AutoGPT Platform",
   "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
+  "/teams": "Teams – AutoGPT Platform",
+  "/teams/[teamId]": "Teams – AutoGPT Platform",
   "/profile/settings": "Settings – AutoGPT Platform",
   "/settings/account": "Account – AutoGPT Platform",
   "/settings/billing": "Billing – AutoGPT Platform",
@@ -421,7 +431,7 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
   "/teams/[teamId]": {
     sampledIn: "own data",
     sample:
-      "an unknown team, which shows what the crawl's people get at any team's place, the not-found page: a real one needs a team organization, which the stack's organizations-off flags can't make",
+      "an unknown team, which shows what the crawl's people get at any team's place, that organizations are off: a real one needs a team organization, which the stack's organizations-off flags can't make",
   },
   "/share/[token]": { sampledIn: "shared", sample: "a run the journey shares" },
   "/share/chat/[token]": {
@@ -496,11 +506,14 @@ export function isDynamic(route: string) {
   return route.includes("[");
 }
 
-/** Whether a visit to `route`, in a browser served `flags`, must find the
- *  not-found page: the page is only for people with a flag those leave off. */
-export function showsNotFound(route: string, flags: Record<string, unknown>) {
-  const flag = ROUTE_RULES[route]?.onlyWithFlag;
-  return flag !== undefined && flags[flag] !== true;
+/** What a visit to `route` must show in a browser served `flags` when the page
+ *  is only for people with a flag those leave off. */
+export function showsWithoutFlag(
+  route: string,
+  flags: Record<string, unknown>,
+) {
+  const rule = ROUTE_RULES[route]?.withoutFlag;
+  return rule && flags[rule.flag] !== true ? rule.shows : undefined;
 }
 
 export function accessOf(route: string): Access {

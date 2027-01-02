@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { ArrowDown01Icon, ArrowLeft02Icon } from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
 import {
   Popover,
@@ -17,7 +18,9 @@ interface Props {
   groups: SectionNavGroup[];
   /** The button names the owner of these pages too: "Acme / Members". */
   namedOwnerID?: string;
+  /** What the button says on a page the list leaves out. */
   sectionName: string;
+  sectionIcon: IconSvgElement;
   showBackLink?: boolean;
 }
 
@@ -25,16 +28,17 @@ export function SectionMobileNav({
   groups,
   namedOwnerID,
   sectionName,
+  sectionIcon,
   showBackLink,
 }: Props) {
   const [open, setOpen] = useState(false);
-  const currentGroup =
-    groups.find(({ items }) => items.some((item) => item.isActive)) ??
-    groups[0];
-  const current =
-    currentGroup.items.find((item) => item.isActive) ?? currentGroup.items[0];
+  // None on a page the list leaves out for this person.
+  const currentGroup = groups.find(({ items }) =>
+    items.some((item) => item.isActive),
+  );
+  const current = currentGroup?.items.find((item) => item.isActive);
   const owner =
-    currentGroup.owner?.id === namedOwnerID ? currentGroup.owner : undefined;
+    currentGroup?.owner?.id === namedOwnerID ? currentGroup?.owner : undefined;
 
   return (
     <div
@@ -57,7 +61,11 @@ export function SectionMobileNav({
           <button
             type="button"
             className="flex max-w-full items-center gap-2 rounded-pill border border-border-base bg-surface px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-action"
-            aria-label={`${sectionName} navigation, current: ${owner ? `${owner.name} / ` : ""}${current.label}`}
+            aria-label={
+              current
+                ? `${sectionName} navigation, current: ${owner ? `${owner.name} / ` : ""}${current.label}`
+                : `${sectionName} navigation`
+            }
           >
             {owner ? (
               <>
@@ -75,7 +83,11 @@ export function SectionMobileNav({
                 </Text>
               </>
             ) : (
-              <UIIcon icon={current.Icon} size={16} tone="base" />
+              <UIIcon
+                icon={current?.Icon ?? sectionIcon}
+                size={16}
+                tone="base"
+              />
             )}
             <Text
               variant="body"
@@ -83,7 +95,7 @@ export function SectionMobileNav({
               weight="medium"
               className="whitespace-nowrap"
             >
-              {current.label}
+              {current?.label ?? sectionName}
             </Text>
             <UIIcon
               icon={ArrowDown01Icon}

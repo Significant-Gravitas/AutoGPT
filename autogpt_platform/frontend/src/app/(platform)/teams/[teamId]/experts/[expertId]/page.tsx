@@ -2,6 +2,7 @@
 
 import { notFound, useParams, useSearchParams } from "next/navigation";
 
+import { OrganizationsOff } from "@/app/(platform)/components/OrganizationsOff/OrganizationsOff";
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 
 import { TeamPagesError } from "../../../components/TeamPagesError";
@@ -23,6 +24,14 @@ export default function TeamExpertPage() {
   const within = search ? `${page}?${search}` : page;
   const gate = useTeamPagesGate();
   if (gate.status === "hidden") notFound();
+  if (gate.status === "off") {
+    return (
+      <>
+        <OrganizationTabTitle page="Experts" otherwise="Teams" />
+        <OrganizationsOff page="teams" />
+      </>
+    );
+  }
   if (gate.status === "loading") {
     return (
       <>

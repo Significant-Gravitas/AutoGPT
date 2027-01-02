@@ -27,7 +27,7 @@ import {
   within,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { Component, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // The flag service goes quiet while someone works in a team: the server
@@ -63,6 +63,8 @@ vi.mock("nuqs/adapters/next/app", async () => ({
   NuqsAdapter: (await import("nuqs/adapters/testing")).NuqsTestingAdapter,
 }));
 
+// What the team pages say with organizations off.
+const SWITCHED_OFF = "Teams are part of organizations";
 // Past the app's 5 s wait for the flag service.
 const LATE_MS = 6_000;
 // The longest the app goes before it asks again.
@@ -112,17 +114,6 @@ function Composer() {
   );
 }
 
-// Next's notFound() page, for the team pages.
-class NotFoundBoundary extends Component<{ children: ReactNode }> {
-  state = { isNotFound: false };
-  static getDerivedStateFromError() {
-    return { isNotFound: true };
-  }
-  render() {
-    return this.state.isNotFound ? "Page not found" : this.props.children;
-  }
-}
-
 function signIn(id: string) {
   useAuthStore.setState({
     user: {
@@ -156,9 +147,7 @@ async function openInTeam() {
       <Providers>
         <AccountMenu userName="Sam" menuItemGroups={[]} />
         <Composer />
-        <NotFoundBoundary>
-          <AllTeamsPage />
-        </NotFoundBoundary>
+        <AllTeamsPage />
       </Providers>,
     );
     await vi.advanceTimersByTimeAsync(0);
@@ -276,7 +265,7 @@ it("keeps the team pages and the organization switcher", async () => {
 
   await answerFlags({});
 
-  expect(screen.queryByText("Page not found")).toBeNull();
+  expect(screen.queryByText(SWITCHED_OFF)).toBeNull();
   expect(screen.getByRole("region", { name: "Your teams" })).toBeDefined();
   const list = await switchList();
   expect(areOrganizationsOff()).toBe(false);
@@ -312,7 +301,7 @@ it("closes everything as soon as the service says off, without a reload", async 
   );
   expect(areOrganizationsOff()).toBe(true);
   expect(picker()).toBeNull();
-  expect(screen.getByText("Page not found")).toBeDefined();
+  expect(screen.getByText(SWITCHED_OFF)).toBeDefined();
   await expectPlainMenu();
   expect(await create()).toEqual({ org: "personal-sam", team: "own-general" });
 });

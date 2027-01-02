@@ -15,7 +15,7 @@ import {
   PAGE_TITLES,
   ROUTE_RULES,
   samplingGaps,
-  showsNotFound,
+  showsWithoutFlag,
 } from "../route-table";
 
 const routes = listAppRoutes();
@@ -134,20 +134,20 @@ describe("the route crawl's table", () => {
   });
 
   it.each(["/settings/organization", "/teams", "/teams/[teamId]"])(
-    "expects the not-found page at %s while the hosted flags leave organizations off, and the page once a test serves them on",
+    "expects %s to say that organizations are off while the hosted flags leave them off, and the page once a test serves them on",
     (route) => {
-      expect(showsNotFound(route, hostedFlags)).toBe(true);
+      expect(showsWithoutFlag(route, hostedFlags)).toMatch(/organizations/i);
       expect(
-        showsNotFound(route, {
+        showsWithoutFlag(route, {
           ...hostedFlags,
           [FrontendFlag.SHOW_ORG_SETTINGS]: true,
         }),
-      ).toBe(false);
+      ).toBeUndefined();
     },
   );
 
-  it("expects no not-found page at a page for everyone signed in", () => {
-    expect(showsNotFound("/settings/profile", hostedFlags)).toBe(false);
+  it("expects a page for everyone signed in whatever the flags", () => {
+    expect(showsWithoutFlag("/settings/profile", hostedFlags)).toBeUndefined();
   });
 
   it("names only flags the app declares", () => {
@@ -156,8 +156,8 @@ describe("the route crawl's table", () => {
       Object.entries(ROUTE_RULES)
         .filter(
           ([, rule]) =>
-            rule.onlyWithFlag !== undefined &&
-            !declared.includes(rule.onlyWithFlag),
+            rule.withoutFlag !== undefined &&
+            !declared.includes(rule.withoutFlag.flag),
         )
         .map(([route]) => route),
     ).toEqual([]);

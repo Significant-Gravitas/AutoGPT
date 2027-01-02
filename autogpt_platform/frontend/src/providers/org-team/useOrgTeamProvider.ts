@@ -10,6 +10,7 @@ import {
   resetQueriesForFirstOrganization,
   resetScopedQueries,
 } from "@/services/org-team/scoped-queries";
+import { isOrganizationPage } from "@/services/org-team/organization-pages";
 import {
   type Org,
   type Team,
@@ -205,11 +206,16 @@ export function useOrgTeamProvider() {
       const { org } = workspace.value;
       // A timed-out flag may yet answer on, so the saved choice is kept, but
       // for the next page load: this one stays in the personal scope it opens
-      // here, since chooseOrg prefers the organization already open.
+      // here, since chooseOrg prefers the organization already open. Only a page
+      // of an organization, which shows nothing here, opens it then
+      // (`orgToStayIn`).
       const last = collaborationAnswered ? readLastOrganization() : null;
       if (collaborationAnswered) forgetSavedScope();
       personalScope.current = { userID: signedInID, org, team };
       useOrgTeamStore.getState().setPersonalScope(org, team);
+      if (!collaborationAnswered) {
+        useOrgTeamStore.getState().setStandIn("waiting");
+      }
       setFailedLookup(null);
       if (last?.id === org.id) forgetLastOrganization(org.id);
       else if (last) tellIfLost(last, wasOpen);
@@ -221,6 +227,7 @@ export function useOrgTeamProvider() {
       const store = useOrgTeamStore.getState();
       if (!list.ok || list.value.length === 0) {
         if (list.ok) store.setOrgs([]);
+        if (store.standIn) store.setStandIn("failed");
         store.setLoaded(true);
         return;
       }
@@ -230,7 +237,7 @@ export function useOrgTeamProvider() {
       store.setOrgs(list.value);
       const fallback = await fallbackOrgs(
         list.value,
-        store.activeOrgID,
+        orgToStayIn(),
         saved,
         () => lookUpPersonalWorkspace(lookupKey),
       );
@@ -238,11 +245,12 @@ export function useOrgTeamProvider() {
       const current = useOrgTeamStore.getState().activeOrgID;
       const target = chooseOrg(
         list.value,
-        current,
+        orgToStayIn(),
         saved,
         fallback.covering,
         fallback.personal,
       );
+      useOrgTeamStore.getState().setStandIn(null);
       const isFirst = isUntouched.current;
       if (target !== current) store.setActiveOrg(target);
       if (last && !list.value.some((org) => org.id === last.id)) {
@@ -350,6 +358,15 @@ export function useOrgTeamProvider() {
       failedLookup === lookupKey && isLoggedIn && !collaborationEnabled,
     retry: retryLookup,
   };
+}
+
+// The organization already open, which a list that comes later leaves open: on a
+// page of an organization, not the personal one that only stands in for it.
+function orgToStayIn() {
+  const { activeOrgID, standIn } = useOrgTeamStore.getState();
+  const isStandIn =
+    standIn !== null && isOrganizationPage(window.location.pathname);
+  return isStandIn ? null : activeOrgID;
 }
 
 // An organization other than the caller's own personal one is active, such as

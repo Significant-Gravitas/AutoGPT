@@ -8,6 +8,7 @@ import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generate
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
@@ -95,6 +96,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   useAuthStore.setState({ user: null, hasLoadedUser: false });
   window.history.replaceState(null, "", "/");
@@ -134,6 +136,17 @@ test("a team of another organization says where it is, and opens there on the sa
   // What the provider does once it is open.
   act(() => useOrgTeamStore.setState({ isLoaded: true }));
   expect(await screen.findByText("You're in Northwind now")).toBeDefined();
+});
+
+test("the staff's own address stays off the page while they act as somebody else", async () => {
+  vi.spyOn(ImpersonationState, "get").mockReturnValue("user-other");
+  inAcme();
+  northwindLists(() => HttpResponse.json([MARKETING]));
+  render(<TeamPlacePage />);
+
+  expect(await screen.findByText("You're in Acme.")).toBeDefined();
+  expect(screen.getByRole("link", { name: "Go to Home" })).toBeDefined();
+  expect(screen.queryByText(/sam@acme\.com/)).toBeNull();
 });
 
 test("somebody added to the team since the list was read is told where it is, and never that it isn't available", async () => {

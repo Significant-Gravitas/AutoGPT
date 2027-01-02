@@ -3,15 +3,10 @@ import { render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  getGetV2GetOrganizationDetailsMockHandler,
-  getGetV2ListOrganizationMembersMockHandler,
-  getGetV2ListOrganizationMembersMockHandler401,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListOrganizationMembersMockHandler401 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 
 import OrganizationSettingsPage from "../page";
 import {
-  OWNER_MEMBER,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,
@@ -74,24 +69,6 @@ describe("OrganizationSettingsPage", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     mockSearchParams.current = new URLSearchParams();
     seedActiveOrg(TEAM_ORG);
-  });
-
-  it("returns not found for a direct link when org settings are disabled", () => {
-    let requests = 0;
-    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
-    server.use(
-      getGetV2GetOrganizationDetailsMockHandler(() => {
-        requests += 1;
-        return TEAM_ORG;
-      }),
-      getGetV2ListOrganizationMembersMockHandler(() => {
-        requests += 1;
-        return [OWNER_MEMBER];
-      }),
-    );
-
-    expect(() => render(<OrganizationSettingsPage />)).toThrow();
-    expect(requests).toBe(0);
   });
 
   it("opens on Members, with the organization's own things above and below", async () => {

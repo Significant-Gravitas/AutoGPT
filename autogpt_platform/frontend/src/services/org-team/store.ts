@@ -89,6 +89,11 @@ interface OrgTeamState {
   missesPersonalOrg: boolean;
   // The server was asked for it and couldn't say, until it is asked again.
   personalOrgFailed: boolean;
+  // The person's own place is open only because nobody could say whether
+  // organizations are on: "waiting" until somebody does and the list of
+  // organizations has come, "failed" when that couldn't be loaded. A page of an
+  // organization waits with it, and then opens the one they had open last.
+  standIn: "waiting" | "failed" | null;
   // The organization the person has lost, while it was open or since, until
   // they have been told.
   lostOrg: LostOrg | null;
@@ -121,6 +126,7 @@ interface OrgTeamState {
   // gave them, in one update. Saves nothing: without organizations there is no
   // choice to remember.
   setPersonalScope(org: Org, team: Team): void;
+  setStandIn(standIn: OrgTeamState["standIn"]): void;
   // Closes the open workspace and leaves the saved choice alone: requests go
   // out with no organization (the personal workspace) until the next opens.
   dropScope(): void;
@@ -183,6 +189,7 @@ function openScope(
     leavingPath: null,
     ...countSwitch(state, orgID),
     awaitingPersonalOrg: false,
+    standIn: null,
   };
 }
 
@@ -207,6 +214,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   awaitingPersonalOrg: false,
   missesPersonalOrg: false,
   personalOrgFailed: false,
+  standIn: null,
   lostOrg: null,
 
   setActiveOrg(orgID: string, leavingPath: string | null = null) {
@@ -282,6 +290,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       lookupRetries: state.lookupRetries + 1,
       missesPersonalOrg: state.missesPersonalOrg || state.personalOrgFailed,
       personalOrgFailed: false,
+      standIn: state.standIn && "waiting",
       isLoaded: state.activeOrgID !== null && state.isLoaded,
     }));
   },
@@ -301,6 +310,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       isLoaded: true,
       personalOrgID: org.id,
     }));
+  },
+
+  setStandIn(standIn: OrgTeamState["standIn"]) {
+    set({ standIn });
   },
 
   dropScope() {
@@ -398,6 +411,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       awaitingPersonalOrg: false,
       missesPersonalOrg: false,
       personalOrgFailed: false,
+      standIn: null,
       lostOrg: null,
     });
   },

@@ -2,6 +2,7 @@
 
 import { notFound, useParams, useSearchParams } from "next/navigation";
 
+import { OrganizationsOff } from "@/app/(platform)/components/OrganizationsOff/OrganizationsOff";
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { TeamPagesError } from "../components/TeamPagesError";
 import { useTeamPagesGate } from "../useTeamPagesGate";
@@ -19,6 +20,13 @@ export default function TeamPlacePage() {
   switch (gate.status) {
     case "hidden":
       return notFound();
+    case "off":
+      return (
+        <>
+          <OrganizationTabTitle page="Team" otherwise="Teams" />
+          <OrganizationsOff page="teams" />
+        </>
+      );
     case "loading":
       return (
         <main className={MAIN_CLASS}>

@@ -58,13 +58,13 @@ describe("AdminMobileNav", () => {
     ).toContain("User Spending");
   });
 
-  it("falls back to the first nav item when the pathname matches nothing", () => {
+  it("names the section, and no page, on one its list leaves out", () => {
     usePathnameMock.mockReturnValue("/admin");
     render(<AdminMobileNav />);
 
     expect(
-      screen.getByRole("button", { name: /admin navigation/i }).textContent,
-    ).toContain(getAdminNavItems()[0].label);
+      screen.getByRole("button", { name: "Admin navigation" }).textContent,
+    ).toBe("Admin");
   });
 
   it("opens a popover listing every admin section", async () => {
