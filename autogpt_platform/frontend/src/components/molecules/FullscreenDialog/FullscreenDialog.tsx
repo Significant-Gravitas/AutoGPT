@@ -1,8 +1,8 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
-import { PropsWithChildren, useLayoutEffect, useRef } from "react";
-import { getOpeners, returnFocus } from "../Dialog/helpers";
+import { PropsWithChildren } from "react";
+import { useReturnFocus } from "../Dialog/useReturnFocus";
 
 interface Props extends PropsWithChildren {
   title: string;
@@ -10,12 +10,8 @@ interface Props extends PropsWithChildren {
 }
 
 export function FullscreenDialog({ title, onClose, children }: Props) {
-  const openersRef = useRef<HTMLElement[]>([]);
+  const { handleCloseAutoFocus } = useReturnFocus(true, false);
 
-  // Runs before Dialog.Portal mounts its content (and any autoFocus field inside it).
-  useLayoutEffect(() => {
-    openersRef.current = getOpeners();
-  }, []);
   return (
     <Dialog.Root
       open
@@ -32,10 +28,7 @@ export function FullscreenDialog({ title, onClose, children }: Props) {
           data-slot="fullscreen-dialog-popup"
           className="fixed inset-0 z-overlay flex flex-col bg-canvas"
           aria-describedby={undefined}
-          onCloseAutoFocus={(event) => {
-            returnFocus(openersRef.current, event);
-            openersRef.current = [];
-          }}
+          onCloseAutoFocus={handleCloseAutoFocus}
         >
           <Dialog.Title data-slot="fullscreen-dialog-title" className="sr-only">
             {title}
