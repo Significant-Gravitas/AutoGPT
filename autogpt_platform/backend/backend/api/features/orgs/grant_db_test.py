@@ -63,7 +63,9 @@ def mock_prisma(mocker):
     mocker.patch(
         "backend.api.features.orgs.grant_db.transaction",
         return_value=MagicMock(
-            __aenter__=AsyncMock(return_value=mock), __aexit__=AsyncMock()
+            __aenter__=AsyncMock(return_value=mock),
+            # Falsy, as the real one: what is raised inside comes out.
+            __aexit__=AsyncMock(return_value=False),
         ),
     )
     return mock

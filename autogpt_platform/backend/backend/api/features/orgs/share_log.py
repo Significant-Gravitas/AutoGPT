@@ -9,6 +9,7 @@ from datetime import timedelta
 from typing import Literal
 
 from prisma import Prisma
+from prisma.enums import GrantPrincipalType
 from prisma.models import AgentGraphGrant, AuditLog
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
@@ -58,7 +59,11 @@ async def record(
     await tx.auditlog.create(
         data={
             "organizationId": share.organizationId,
-            "teamId": share.principalId,
+            "teamId": (
+                share.principalId
+                if share.principalType == GrantPrincipalType.TEAM
+                else None
+            ),
             "actorUserId": actor_user_id,
             "entityType": _ENTITY,
             "entityId": share.id,

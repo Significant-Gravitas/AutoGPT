@@ -116,8 +116,10 @@ found", as their reads do.
   not see.
   Sharing, changing a share and stopping one are audit-logged as
   `GRAPH_SHARED_WITH_TEAM`, `GRAPH_SHARE_CHANGED` and `GRAPH_SHARE_REMOVED`, with the
-  version (`orgs/share_log.py`). Nothing shows these rows; a share's `first_version` is
-  read from them. They name the team, so they are only for those who may see the shares.
+  version (`orgs/share_log.py`), also when the workflow moves to another organization,
+  which ends its shares. One that goes with an account, a membership or an organization
+  leaves no row. Nothing shows these rows; a share's `first_version` is read from them.
+  They name the team, so they are only for those who may see the shares.
 - **Builder chat.** Each member keeps their own chat with Otto in the builder.
   A person's entry points at their chat (`settings.builder_chat_session_id`);
   the team's entry points at no one's, so a member's newest builder chat for

@@ -12,6 +12,7 @@ from prisma.errors import UniqueViolationError
 from prisma.models import TransferRequest
 from prisma.types import TransferRequestWhereInput
 
+from backend.api.features.orgs import share_log
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import graph as graph_db
 from backend.data.db import TRANSACTION_TIMEOUT, execute_raw_with_schema, prisma
@@ -296,6 +297,7 @@ async def _execute_locked_transfer(
             source_org_id=tr.sourceOrganizationId,
             target_org_id=tr.targetOrganizationId,
             target_owner_user_id=target_approver,
+            actor_user_id=user_id,
             client=tx,
         )
 
@@ -486,6 +488,7 @@ async def _move_resource(
     source_org_id: str,
     target_org_id: str,
     target_owner_user_id: str,
+    actor_user_id: str,
     client: Prisma | None = None,
 ) -> None:
     """Move the resource to the target organization."""
@@ -496,6 +499,7 @@ async def _move_resource(
             source_org_id,
             target_org_id,
             target_owner_user_id,
+            actor_user_id,
             db,
         )
 
@@ -508,6 +512,7 @@ async def _move_resource(
             source_org_id,
             target_org_id,
             target_owner_user_id,
+            actor_user_id,
             db,
         )
 
@@ -517,6 +522,7 @@ async def _move_agent_graph(
     source_org_id: str,
     target_org_id: str,
     target_owner_user_id: str,
+    actor_user_id: str,
     db: Prisma,
 ) -> None:
     await db.execute_raw(
@@ -597,12 +603,17 @@ async def _move_agent_graph(
                 "Every StoreListingVersion must belong to the source organization"
             )
 
-    await db.agentgraphgrant.delete_many(
+    shares = await db.agentgraphgrant.find_many(
         where={
             "agentGraphId": graph_id,
             "organizationId": source_org_id,
         }
     )
+    await db.agentgraphgrant.delete_many(
+        where={"id": {"in": [share.id for share in shares]}}
+    )
+    for share in shares:
+        await share_log.record(db, "GRAPH_SHARE_REMOVED", actor_user_id, before=share)
     await db.libraryagent.update_many(
         where={
             "agentGraphId": graph_id,
