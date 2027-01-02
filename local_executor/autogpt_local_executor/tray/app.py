@@ -26,6 +26,7 @@ import contextlib
 import functools
 import json
 import logging
+import logging.handlers
 import os
 import subprocess
 import sys
@@ -57,6 +58,10 @@ START_AGAIN = 75
 QUIT_SECONDS = 30.0
 # Past this size a log is set aside, once, when the tray program starts.
 LOG_BYTES = 5 * 1024 * 1024
+# The size the program gives what holds the lines logged before it has its
+# log (_hold_what_is_logged). It is no bound: with nowhere to write them yet,
+# what holds them lets none go. There are a few at most.
+HELD_RECORDS = 1000
 # No console window for anything the tray program starts (Windows).
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # How long the first start's dialog waits for the daemon to say whether
@@ -1430,6 +1435,34 @@ def _set_large_logs_aside(logs: Path) -> None:
                 os.replace(logs / log, logs / f"{log}.1")
 
 
+def _hold_what_is_logged() -> logging.handlers.MemoryHandler:
+    """Keep what is logged from here on, until the program's log is there
+    to write it into (_write_what_was_held).
+
+    The program has its log only once it holds its lock: a second start
+    of it, and `--quit`, write nothing there. But taking the lock makes
+    the program's own folders where they are not there yet, and what that
+    has to say (a folder Windows would not make for the account by name,
+    local_state._make_for_the_account) was said to nobody: a program with
+    no console has no error stream for it to go to."""
+    held = logging.handlers.MemoryHandler(
+        HELD_RECORDS, flushLevel=logging.CRITICAL + 1, target=None, flushOnClose=False
+    )
+    logging.getLogger().addHandler(held)
+    return held
+
+
+def _write_what_was_held(held: logging.handlers.MemoryHandler, log: logging.Handler | None) -> None:
+    """Write what was held into `log`, in the order it was logged, and
+    hold no more. With no log (a start that ends before it has one), it
+    goes where it went before anything held it: the error stream, where
+    the program has one."""
+    logging.getLogger().removeHandler(held)
+    held.setTarget(log or logging.lastResort)
+    held.flush()
+    held.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """The tray program. It takes the options that say which platform and
     which config file, as `autogpt-shim` does, and hands them on to it."""
@@ -1451,22 +1484,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         return answered
     args = parser.parse_args(given)
     own = local_state.own_folder() / "tray"
-    # One tray program for an account: held until this process ends.
-    lock, free = local_state.take_lock(own / "lock")
-    if args.quit:
-        return _quit_the_one_that_runs(own, free)
-    if not free:
-        return 0
+    # The log comes after the lock, and what is logged on the way to the
+    # lock is kept for it.
+    held = _hold_what_is_logged()
+    try:
+        # One tray program for an account: held until this process ends.
+        lock, free = local_state.take_lock(own / "lock")
+    except BaseException:
+        _write_what_was_held(held, None)
+        raise
+    if args.quit or not free:
+        # Neither writes to the log: it is the one tray program's that runs.
+        _write_what_was_held(held, None)
+        return _quit_the_one_that_runs(own, free) if args.quit else 0
     packaged.restore_environment_for_children()
-    logs = install.default_stdout_log().parent
-    logs.mkdir(parents=True, exist_ok=True)
-    _set_large_logs_aside(logs)
-    logging.basicConfig(
-        filename=logs / "tray.log",
-        encoding="utf-8",
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    try:
+        logs = install.default_stdout_log().parent
+        logs.mkdir(parents=True, exist_ok=True)
+        _set_large_logs_aside(logs)
+        log = logging.FileHandler(logs / "tray.log", encoding="utf-8")
+    except BaseException:
+        # No log to write it into: a start that fails here still says what
+        # was logged before it.
+        _write_what_was_held(held, None)
+        raise
+    log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    # `basicConfig` does nothing while the root logger has a handler, and
+    # what holds the early lines is one: taken off first.
+    logging.getLogger().removeHandler(held)
+    logging.basicConfig(level=logging.INFO, handlers=[log])
+    _write_what_was_held(held, log)
+    if log not in logging.getLogger().handlers:
+        # A program that had a log of its own already (a test's) keeps it,
+        # and this one is not left open.
+        log.close()
     arguments: list[str] = []
     overrides: dict[str, Any] = {}
     config_file: Path | None = None
