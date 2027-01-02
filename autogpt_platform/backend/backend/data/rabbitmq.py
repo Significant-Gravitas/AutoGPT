@@ -8,6 +8,7 @@ from uuid import uuid4
 import aio_pika
 import pika
 import pika.adapters.blocking_connection
+from pika.exceptions import ChannelClosedByBroker
 from pika.spec import BasicProperties
 from pydantic import BaseModel
 
@@ -145,12 +146,33 @@ def reap_shared_queue(
         scratch.queue_delete(queue=queue_name)
         logger.info(f"Deleted retired queue {queue_name}")
         return True
+    except ChannelClosedByBroker as e:
+        logger.debug(f"{queue_name} not reaped: {e}")
+        _discard_channel_closure(channel.connection, e)
+        return False
     except Exception as e:
         logger.debug(f"{queue_name} not reaped: {e}")
         return False
     finally:
         if scratch.is_open:
             scratch.close()
+
+
+def _discard_channel_closure(
+    connection: "pika.adapters.blocking_connection.BlockingConnection",
+    closure: ChannelClosedByBroker,
+) -> None:
+    """Take a handled channel closure off its connection.
+
+    pika raises a closure the broker made a second time, from the connection's
+    next ``process_data_events``: on a shared connection that is the consumer's
+    ``start_consuming``, which would stop over a channel it doesn't use.
+    """
+    try:
+        connection.process_data_events(time_limit=0)
+    except ChannelClosedByBroker as e:
+        if e is not closure:
+            raise
 
 
 class RabbitMQBase(ABC):

@@ -4,17 +4,10 @@ import io
 import logging
 import struct
 import time
-import warnings
 from collections.abc import Awaitable
 from typing import BinaryIO, Optional, Tuple, TypeVar
 
-# Suppress the specific pkg_resources deprecation warning from aioclamd
-with warnings.catch_warnings():
-    warnings.filterwarnings(
-        "ignore", message="pkg_resources is deprecated", category=UserWarning
-    )
-    import aioclamd
-
+import aioclamd
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings
 
@@ -103,7 +96,7 @@ class VirusScannerService:
         )
         async with self._sem:
             try:
-                raw = await self._client.instream(io.BytesIO(content), timeout)
+                raw = await self._client.scan_stream(io.BytesIO(content), timeout)
                 return self._parse_raw(raw)
             except (
                 BrokenPipeError,
@@ -169,11 +162,11 @@ class VirusScannerService:
 
 
 class _DrainingClamdClient(aioclamd.ClamdAsyncClient):
-    """aioclamd 1.0.0 ignores ``timeout``, and its ``instream`` queues the whole buffer
-    unyielding, quadratic on Python 3.12+: it held a copilot turn's loop for minutes."""
+    """aioclamd's ``instream`` gives every scan the client's one timeout, and sends
+    the buffer in 1 KiB chunks. ``scan_stream`` takes each scan's own timeout."""
 
-    async def instream(self, buffer: BinaryIO, timeout: float | None = None) -> dict:
-        return await self._answered(self._stream(buffer), timeout or self.timeout)
+    async def scan_stream(self, buffer: BinaryIO, timeout: float) -> dict:
+        return await self._answered(self._stream(buffer), timeout)
 
     async def ping(self):
         return await self._answered(super().ping(), self.timeout)

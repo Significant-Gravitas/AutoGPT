@@ -26,7 +26,7 @@ from backend.sdk import (
 )
 
 from ._config import exa
-from .helpers import merge_exa_cost, sdk_client
+from .helpers import enum_text, merge_exa_cost, sdk_client
 from .websets_api import ExaWebsetsBlockBase, segment
 from .websets_payloads import options_payload
 
@@ -65,11 +65,7 @@ class WebsetEnrichmentModel(BaseModel):
         return cls(
             id=enrichment.id,
             webset_id=enrichment.webset_id,
-            status=(
-                enrichment.status.value
-                if hasattr(enrichment.status, "value")
-                else str(enrichment.status)
-            ),
+            status=(enum_text(enrichment.status)),
             title=enrichment.title,
             description=enrichment.description,
             # exa_py models use use_enum_values=True, so format arrives as a
@@ -222,11 +218,7 @@ class ExaCreateEnrichmentBlock(ExaWebsetsBlockBase):
         merge_exa_cost(self, sdk_enrichment)
 
         enrichment_id = sdk_enrichment.id
-        status = (
-            sdk_enrichment.status.value
-            if hasattr(sdk_enrichment.status, "value")
-            else str(sdk_enrichment.status)
-        )
+        status = enum_text(sdk_enrichment.status)
 
         # If wait_for_completion is True and apply_to_existing is True, poll for completion
         if input_data.wait_for_completion and input_data.apply_to_existing:
@@ -240,11 +232,7 @@ class ExaCreateEnrichmentBlock(ExaWebsetsBlockBase):
                     webset_id=segment(input_data.webset_id), id=segment(enrichment_id)
                 )
                 merge_exa_cost(self, current_enrich)
-                current_status = (
-                    current_enrich.status.value
-                    if hasattr(current_enrich.status, "value")
-                    else str(current_enrich.status)
-                )
+                current_status = enum_text(current_enrich.status)
 
                 if current_status in ENRICHMENT_DONE_STATUSES:
                     # Estimate items from webset searches
@@ -568,11 +556,7 @@ class ExaCancelEnrichmentBlock(Block):
                     items_enriched += 1
                     break
 
-        status = (
-            canceled_enrichment.status.value
-            if hasattr(canceled_enrichment.status, "value")
-            else str(canceled_enrichment.status)
-        )
+        status = enum_text(canceled_enrichment.status)
 
         yield "enrichment_id", canceled_enrichment.id
         yield "status", status

@@ -147,6 +147,36 @@ async def test_the_retired_queue_is_reaped_only_once_nothing_drains_it() -> None
             pod.disconnect()
 
 
+@rabbit_only
+async def test_a_consumer_outlives_the_check_for_a_retired_queue_that_is_gone() -> None:
+    """The broker closes the channel that asked for a queue it doesn't have.
+    The consumer whose connection asked must go on receiving."""
+    pod = SyncRabbitMQ(create_execution_queue_config())
+    received: list[bytes] = []
+    try:
+        pod.connect()
+        channel = pod.get_channel()
+        queue = declare_broadcast_queue(channel, GRAPH_EXECUTION_CANCEL_EXCHANGE, "pod")
+        channel.basic_consume(
+            queue=queue,
+            on_message_callback=lambda _ch, _method, _props, body: received.append(
+                body
+            ),
+            auto_ack=True,
+        )
+
+        assert reap_shared_queue(channel, f"never_declared_{uuid4().hex[:8]}") is False
+
+        channel.basic_publish(exchange="", routing_key=queue, body=b"cancel")
+        for _ in range(50):
+            channel.connection.process_data_events(time_limit=0.1)
+            if received:
+                break
+        assert received == [b"cancel"]
+    finally:
+        pod.disconnect()
+
+
 def _queue_exists(pod: SyncRabbitMQ, queue_name: str) -> bool:
     """Ask the broker, on a scratch channel: a 404 closes the channel it hits."""
     scratch = pod.get_channel().connection.channel()

@@ -1617,7 +1617,7 @@ class TestURLCreateSpecialCharacters:
     @pytest.mark.parametrize(
         "db_type,expected_driver",
         [
-            (DatabaseType.POSTGRES, "postgresql"),
+            (DatabaseType.POSTGRES, "postgresql+psycopg2"),
             (DatabaseType.MYSQL, "mysql+pymysql"),
             (DatabaseType.MSSQL, "mssql+pymssql"),
         ],
@@ -2232,7 +2232,7 @@ class TestWorkerLimitHitsAreReported:
 def _test_database_url() -> URL:
     url = make_url(os.environ["DATABASE_URL"])
     return URL.create(
-        drivername="postgresql",
+        drivername="postgresql+psycopg2",
         username=url.username,
         password=url.password,
         host=url.host,
@@ -2409,7 +2409,7 @@ class TestExecuteQueryInWorker:
 def _loopback_url() -> URL:
     """A URL the patched exchange never connects to."""
     return URL.create(
-        "postgresql",
+        "postgresql+psycopg2",
         username="u",
         password="p",
         host="127.0.0.1",
@@ -2420,7 +2420,7 @@ def _loopback_url() -> URL:
 
 def _unanswering_url(server: socket.socket) -> URL:
     return URL.create(
-        "postgresql",
+        "postgresql+psycopg2",
         username="u",
         password="p",
         host="127.0.0.1",

@@ -35,6 +35,7 @@ def test_the_model_blocks_accept_an_xai_credential():
         {"provider": "xai", "id": USER_CREDENTIALS.id, "type": "api_key"}
     )
 
+    assert credentials is not None
     assert credentials.provider == ProviderName.XAI
 
 

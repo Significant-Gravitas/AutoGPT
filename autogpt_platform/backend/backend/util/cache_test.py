@@ -1704,8 +1704,8 @@ class TestSharedCacheOnAnEventLoop:
         self, new_loop: NewLoop, monkeypatch: pytest.MonkeyPatch
     ):
         """A connection error leaves redis-py's client due to read the slot
-        map again, and its ``aclose()`` then skips the client, connections and
-        all. Closing the loop must still close them."""
+        map again, its connections still open. Closing the loop must close
+        them."""
 
         @cached(ttl_seconds=30, shared_cache=True)
         async def lookup(key: str) -> str:
@@ -2294,9 +2294,8 @@ class TestSharedCacheOnAnEventLoop:
     async def test_closing_a_client_closes_its_startup_pool_when_its_node_pool_fails_to(
         self, monkeypatch: pytest.MonkeyPatch
     ):
-        """After a connection error, ``aclose()`` skips the client, and only
-        the pools' own closes reach its connections: one failing mustn't spare
-        the other."""
+        """A client closes its node pool, then its startup pool: the first
+        failing mustn't spare the other."""
 
         @cached(ttl_seconds=30, shared_cache=True)
         async def lookup(key: str) -> str:
@@ -2314,16 +2313,14 @@ class TestSharedCacheOnAnEventLoop:
         monkeypatch.setattr(
             async_cluster.ClusterNode, "execute_command", connection_lost
         )
-        close_pool = cache_redis._AsyncNodesManager.aclose
+        close_pool = async_cluster.NodesManager.aclose
 
         async def nodes_fail_to_close(self, attr: str = "nodes_cache") -> None:
             if attr == "nodes_cache":
                 raise RuntimeError("the nodes failed to close")
             await close_pool(self, attr)
 
-        monkeypatch.setattr(
-            cache_redis._AsyncNodesManager, "aclose", nodes_fail_to_close
-        )
+        monkeypatch.setattr(async_cluster.NodesManager, "aclose", nodes_fail_to_close)
 
         def startup_connections(client: Any) -> list[bool]:
             return [
@@ -2656,17 +2653,6 @@ class TestSharedCacheFollowsAShardsRedirect:
     every shard at the address ``address_remap`` gives, redirects included.
     Needs a cluster of several shards, as CI's."""
 
-    def test_redis_py_is_the_release_the_redirect_subclasses_were_written_for(self):
-        """``cache_redis``'s redirect subclasses override redis-py 8.1's
-        ``NodesManager.move_slot`` and ``RedisCluster.get_node``, and
-        ``reinitialize_steps=0`` stands in for its MOVED handling. Another
-        release may change all three."""
-        assert redis.__version__.startswith("8.1."), (
-            f"redis-py is {redis.__version__}. Recheck the redirect subclasses in "
-            "backend/util/cache_redis.py against it, and drop them if it includes "
-            "redis/redis-py#4522; then update this test."
-        )
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("redirect", ["MOVED", "ASK"])
     @pytest.mark.parametrize("caller", ["sync", "async"])
@@ -2757,10 +2743,9 @@ class TestSharedCacheFollowsAShardsRedirect:
     async def test_a_run_of_moved_redirects_keeps_the_clients_connections(
         self, monkeypatch: pytest.MonkeyPatch
     ):
-        """redis-py 8.1's async client closes every connection on every fifth
-        MOVED, failing the other commands in flight on them: during a
-        resharding, a stream of reads failed and were computed instead. The
-        cache's client follows each MOVED on its own."""
+        """Closing connections on a MOVED would fail the other commands in
+        flight on them: during a resharding, a stream of reads computed
+        instead. The cache's client follows each MOVED on its own."""
         sync_redis = await asyncio.to_thread(cache_module._get_redis)
         primaries = sync_redis.get_primaries()
         if len(primaries) < 2:

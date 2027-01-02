@@ -231,9 +231,13 @@ if TYPE_CHECKING:
 
 def _extract_schema_from_url(database_url) -> tuple[str, str]:
     """
-    Extracts the schema from the DATABASE_URL and returns the schema and cleaned URL.
+    Extracts the schema from the DATABASE_URL and returns the schema and cleaned
+    URL for SQLAlchemy, naming psycopg2: the PostgreSQL driver we install, and no
+    longer the one SQLAlchemy picks by default.
     """
     parsed_url = urlparse(database_url)
+    if parsed_url.scheme == "postgresql":
+        parsed_url = parsed_url._replace(scheme="postgresql+psycopg2")
     query_params = parse_qs(parsed_url.query)
 
     # Extract the 'schema' parameter

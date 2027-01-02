@@ -6,6 +6,7 @@ they are re-exported here because blocks and saved imports use these names.
 This module itself holds the cost models, billing helpers and SDK client.
 """
 
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from backend.data.model import NodeExecutionStats
@@ -77,6 +78,7 @@ __all__ = [
     "TextDisabled",
     "TextEnabled",
     "TextVerbosity",
+    "enum_text",
     "extract_exa_cost_usd",
     "merge_exa_cost",
     "parse_cost_dollars",
@@ -221,6 +223,11 @@ def extract_exa_cost_usd(response: Any) -> float | None:
         return max(0.0, float(total))
     except (TypeError, ValueError):
         return None
+
+
+def enum_text(value: Enum | str) -> str:
+    """An SDK enum field's value: the SDK types some as the enum or a plain string."""
+    return str(value.value) if isinstance(value, Enum) else value
 
 
 def merge_exa_cost(block: Block, response: Any) -> None:

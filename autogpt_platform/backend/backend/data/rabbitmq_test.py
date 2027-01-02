@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aio_pika
 import pytest
+from pika.exceptions import ChannelClosedByBroker
 from tenacity import wait_none
 
 from backend.copilot.executor.utils import (
@@ -138,6 +139,31 @@ class TestReapSharedQueue:
 
         assert reap_shared_queue(channel, "old_queue") is False
         scratch.queue_delete.assert_not_called()
+
+    def test_a_missing_queue_does_not_stop_the_consumer_on_its_connection(
+        self,
+    ) -> None:
+        """pika raises the scratch channel's closure again from the
+        connection's next event processing, which would be the consumer's."""
+        channel = MagicMock()
+        scratch = channel.connection.channel.return_value
+        closure = ChannelClosedByBroker(404, "NOT_FOUND")
+        scratch.queue_declare.side_effect = closure
+        channel.connection.process_data_events.side_effect = [closure, None]
+
+        assert reap_shared_queue(channel, "old_queue") is False
+        channel.connection.process_data_events(time_limit=None)
+
+    def test_another_channels_closure_still_reaches_the_consumer(self) -> None:
+        channel = MagicMock()
+        scratch = channel.connection.channel.return_value
+        scratch.queue_declare.side_effect = ChannelClosedByBroker(404, "NOT_FOUND")
+        other = ChannelClosedByBroker(406, "PRECONDITION_FAILED")
+        channel.connection.process_data_events.side_effect = other
+
+        with pytest.raises(ChannelClosedByBroker) as raised:
+            reap_shared_queue(channel, "old_queue")
+        assert raised.value is other
 
 
 def test_copilot_execution_queue_is_quorum_with_consumer_timeout() -> None:

@@ -36,6 +36,7 @@ from sqlalchemy import create_engine, text
 
 from backend.executor import scheduler as sm
 from backend.executor.jobstore import ResilientSQLAlchemyJobStore
+from backend.executor.scheduler import _extract_schema_from_url
 from backend.util.feature_flag import Flag
 
 from . import registry, scope_reconcile
@@ -338,7 +339,9 @@ async def test_no_interleaving_of_a_restore_and_a_delete_leaves_a_cron_unrecorde
 
 def _postgres_url() -> str | None:
     direct = os.getenv("DIRECT_URL") or ""
-    return direct.split("?")[0] if direct.startswith("postgresql") else None
+    if not direct.startswith("postgresql"):
+        return None
+    return _extract_schema_from_url(direct.split("?")[0])[1]
 
 
 @pytest.mark.skipif(_postgres_url() is None, reason="needs the PostgreSQL test DB")

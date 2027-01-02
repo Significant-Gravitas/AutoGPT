@@ -470,7 +470,8 @@ class XeroClient:
         params: dict[str, str] | None = None,
     ) -> list[EntityModel]:
         data = await self._call("GET", f"/{collection}", params=params)
-        return TypeAdapter(list[model]).validate_python(_rows(data, collection))
+        rows: type[list[EntityModel]] = list[model]
+        return TypeAdapter(rows).validate_python(_rows(data, collection))
 
     async def get_one(
         self, model: type[EntityModel], collection: str, record_id: str

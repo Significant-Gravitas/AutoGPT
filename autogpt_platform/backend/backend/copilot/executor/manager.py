@@ -12,6 +12,7 @@ import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from time import sleep
+from typing import cast
 
 from pika.adapters.blocking_connection import BlockingChannel, BlockingConnection
 from pika.exceptions import AMQPChannelError, AMQPConnectionError
@@ -455,7 +456,8 @@ class CoPilotExecutor(AppProcess):
         body: bytes,
     ):
         """Handle run message from DIRECT exchange."""
-        delivery_tag = method.delivery_tag
+        # Always set on a delivered message; only typed as optional.
+        delivery_tag = cast(int, method.delivery_tag)
         # Capture the channel used at message delivery time to ensure we ack
         # on the correct channel. Delivery tags are channel-scoped and become
         # invalid if the channel is recreated after reconnection.

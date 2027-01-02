@@ -28,7 +28,7 @@ from backend.sdk import (
 
 from ._config import exa
 from ._test import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
-from .helpers import merge_exa_cost, sdk_client
+from .helpers import enum_text, merge_exa_cost, sdk_client
 from .websets_api import ExaWebsetsBlockBase, segment
 
 if TYPE_CHECKING:
@@ -65,27 +65,15 @@ class ImportModel(BaseModel):
             entity_type = entity_dict.get("type", "unknown")
 
         # Handle status enum
-        status_str = (
-            import_obj.status.value
-            if hasattr(import_obj.status, "value")
-            else str(import_obj.status)
-        )
+        status_str = enum_text(import_obj.status)
 
         # Handle format enum
-        format_str = (
-            import_obj.format.value
-            if hasattr(import_obj.format, "value")
-            else str(import_obj.format)
-        )
+        format_str = enum_text(import_obj.format)
 
         # Handle failed_reason enum (may be None or enum)
         failed_reason_str = ""
         if import_obj.failed_reason:
-            failed_reason_str = (
-                import_obj.failed_reason.value
-                if hasattr(import_obj.failed_reason, "value")
-                else str(import_obj.failed_reason)
-            )
+            failed_reason_str = enum_text(import_obj.failed_reason)
 
         return cls(
             id=import_obj.id,
@@ -254,9 +242,9 @@ class ExaCreateImportBlock(Block):
         # Create mock SDK import object
         mock_import = MagicMock()
         mock_import.id = "import-123"
-        mock_import.status = MagicMock(value="pending")
+        mock_import.status = "pending"
         mock_import.title = "Test Import"
-        mock_import.format = MagicMock(value="csv")
+        mock_import.format = "csv"
         mock_import.count = 1
         mock_import.upload_url = None
         mock_import.upload_valid_until = None

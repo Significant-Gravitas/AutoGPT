@@ -9,7 +9,7 @@ registers its own handlers over both rather than inheriting either.
 """
 
 import logging
-from typing import Mapping, Optional
+from typing import Any, Mapping, Optional
 
 import fastapi
 import fastapi.responses
@@ -207,7 +207,7 @@ def _handle_validation_error(
     return error_response(
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         f"Invalid data for {request.method} {request.url.path}",
-        details={"errors": pydantic.TypeAdapter(JsonValue).dump_python(errors)},
+        details={"errors": pydantic.TypeAdapter[Any](JsonValue).dump_python(errors)},
     )
 
 
