@@ -467,7 +467,7 @@ def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
             [
                 "Your order from Acme is out for delivery",
                 "Your order from Acme has been delivered",
-                "Your one-time password for delivery is 4821",
+                "Shiprocket: your one-time password for delivery is 4821",
             ],
         ),
         # A payer, and someone a payment was made to.
@@ -496,7 +496,11 @@ def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
         # The guest at a meeting.
         (
             "Cal.com <hello@cal.com>",
-            ["Confirmed: Intro call between Jo and Sam", "New event: Cal.com demo"],
+            [
+                "Confirmed: Intro call between Jo and Sam",
+                "New event: Cal.com demo",
+                "Verify your email to book with Cal.com",
+            ],
         ),
     ],
     ids=["buyer", "payer", "payee", "customer", "applicant", "guest"],
@@ -528,7 +532,7 @@ def test_mail_to_people_outside_a_tool_is_not_their_use_of_it(
         ),
         ("no-reply@cashfree.com", "Reset your Cashfree password", "mcp_cashfree"),
         ("no-reply@post.xero.com", "Verify your Xero account", "xero"),
-        ("no-reply@msg91.com", "Verify your email - MSG91", "mcp_msg91"),
+        ("no-reply@msg91.com", "New login to your MSG91 account", "mcp_msg91"),
         ("billing@xero.com", "Your Xero subscription has been renewed", "xero"),
         ("billing@xero.com", "Your receipt from Xero", "xero"),
         ("billing@ramp.com", "Invoice from Ramp #1042", "mcp_ramp"),

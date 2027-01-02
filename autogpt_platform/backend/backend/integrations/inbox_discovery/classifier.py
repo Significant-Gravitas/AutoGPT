@@ -11,8 +11,8 @@ Precision rules (empirically validated against real work inboxes):
   business's invoices sent through QuickBooks, so tools used by *someone
   else* are not attributed to the user. Any other tool whose vendor mails
   people outside its own accounts (``mails_outsiders``) counts only for its
-  own bill ("Your Shiprocket invoice") or security proof in a subject that
-  names it.
+  own bill ("Your Shiprocket invoice") or for account security in a subject
+  that names it.
 - Drop 1:1 replies/forwards unless they come from an automated local-part with
   explicit transactional proof.
 - Subject proof override: billing or security proof in the subject overrides
@@ -110,15 +110,22 @@ _BILLING_PROOF_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SECURITY_PROOF_RE = re.compile(
-    r"\b("
-    r"verif(?:y|ication)\s+(?:your\s+)?(?:code|email|account|link)|one-?time\s+(?:code|password|passcode)|"
-    r"2fa|two-?factor|multi-?factor|mfa|passkey|security\s+alert|"
+# Security wording that reaches only someone with an account.
+_ACCOUNT_SECURITY = (
+    r"verif(?:y|ication)\s+(?:your\s+)?account|"
+    r"2fa|two-?factor|multi-?factor|mfa|passkey|"
     r"new\s+(?:sign-?in|login|device|ssh\s+key|access\s+token|personal\s+access\s+token|api\s+key)|"
     r"password\s+(?:reset|changed)|reset\s+(?:your\s+)?password|"
-    r"sign-?in\s+(?:code|attempt|link)|"
-    r"magic\s+link|oauth\s+(?:app|application|token)|confirm\s+your\s+email|"
+    r"sign-?in\s+(?:code|attempt|link)|oauth\s+(?:app|application|token)|"
     r"login\s+(?:code|verification|alert)"
+)
+_ACCOUNT_PROOF_RE = re.compile(rf"\b({_ACCOUNT_SECURITY})\b", re.IGNORECASE)
+# The rest can also reach a buyer taking in a parcel or a guest booking a time.
+_SECURITY_PROOF_RE = re.compile(
+    rf"\b({_ACCOUNT_SECURITY}|"
+    r"verif(?:y|ication)\s+(?:your\s+)?(?:code|email|link)|"
+    r"one-?time\s+(?:code|password|passcode)|security\s+alert|"
+    r"magic\s+link|confirm\s+your\s+email"
     r")\b",
     re.IGNORECASE,
 )
@@ -327,7 +334,7 @@ def _classify_message(
         name = _name_pattern(supported.display_name)
         has_billing = bool(_own_bill_pattern(supported.display_name).search(subject))
         has_security = bool(
-            name.search(subject) and _SECURITY_PROOF_RE.search(name.sub("", subject))
+            name.search(subject) and _ACCOUNT_PROOF_RE.search(name.sub("", subject))
         )
         if not (has_billing or has_security):
             return None, None, None
