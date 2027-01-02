@@ -2,7 +2,7 @@
 
 Plan for letting Otto and experts in the mobile app (`autogpt_platform/mobile-app`) ask for, and use, connected services the way the web chat does: a card with sign-in buttons in the chat, and a list of the chat's connections that you can add to by hand. Tracked in [SECRT-3552](https://linear.app/autogpt/issue/SECRT-3552).
 
-Related notes: [OAuth integration flow](../oauth-integration-flow.md) (the web flow this builds on) and [backend handoff](backend-handoff.md) (its "Google and connection handoff" row is the server slice below).
+Related notes: [OAuth integration flow](../../contribute/oauth-integration-flow-documentation.md) (the web flow this builds on) and [backend handoff](backend-handoff.md) (its "Google and connection handoff" row is the server slice below).
 
 ## Mock
 
