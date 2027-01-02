@@ -615,7 +615,7 @@ async def _as_it_is_now(
     )
     now = next((each for each in listed.routines if each.id == routine_id), None)
     refusal = TeamExpertRoutineRefusal(
-        detail=str(refused), code="routine_changed", routine=now
+        detail=str(refused), code=refused.code, routine=now
     )
     return JSONResponse(refusal.model_dump(mode="json"), status_code=409)
 

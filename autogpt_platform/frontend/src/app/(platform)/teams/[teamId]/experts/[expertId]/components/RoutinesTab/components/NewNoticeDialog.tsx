@@ -38,7 +38,7 @@ export function NewNoticeDialog({ shown, requests, onClose }: Props) {
             size="small"
             loading={requests.isPending(routine.id)}
             onClick={async () => {
-              if (await requests.switchOff(routine)) close();
+              if (await requests.switchOff(routine, true)) close();
             }}
           >
             Switch it off

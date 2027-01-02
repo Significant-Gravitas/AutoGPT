@@ -100,7 +100,8 @@ async def test_switching_it_off_needs_no_plan(
 ) -> None:
     await _plan(scene.org_id, days=days)
 
-    answer = await _change(api, scene, {"is_active": False})
+    # A field that is sent empty changes nothing.
+    answer = await _change(api, scene, {"is_active": False, "name": None})
 
     assert answer.status_code == 200, answer.text
     assert answer.json()["is_active"] is False

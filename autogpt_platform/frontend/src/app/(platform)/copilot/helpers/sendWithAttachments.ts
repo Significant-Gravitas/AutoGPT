@@ -37,10 +37,12 @@ interface UploadedFile {
   mime_type: string;
 }
 
+/** False when another turn took the chat first: the message then waits for
+ *  `waitUntilReady` once more. */
 type SendMessageFn = (
   message: SendInput,
   timing?: ReplyTimingStart,
-) => Promise<void>;
+) => Promise<void> | false;
 
 interface SendArgs {
   sessionId: string;
@@ -114,7 +116,7 @@ export async function sendWithAttachments({
   // files goes through, including the flush after session creation.
   const pending = describePendingUpload(message);
   useCopilotStreamStore.getState().setPendingUploadSend(sessionId, pending);
-  let send: Promise<void> | undefined;
+  let send: Promise<void> | false = false;
   try {
     const uploaded = await uploadFiles(files, sessionId, scope);
     let sentParts = [...parts, ...buildFileParts(uploaded)];
@@ -131,8 +133,10 @@ export async function sendWithAttachments({
       }
       sentParts = parts;
     }
-    if (waitUntilReady && !(await waitUntilReady())) return;
-    send = sendMessage(messageInput(text, sentParts, metadata), timing);
+    while (!send) {
+      if (waitUntilReady && !(await waitUntilReady())) return;
+      send = sendMessage(messageInput(text, sentParts, metadata), timing);
+    }
   } finally {
     // `sendMessage` pushes the user bubble into `messages` synchronously,
     // so the placeholder can go in the same tick with no gap between the

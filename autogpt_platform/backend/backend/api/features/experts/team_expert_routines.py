@@ -62,7 +62,11 @@ from backend.data.expert_access import (
     TeamExpertStanding,
     team_experts_where,
 )
-from backend.data.team_expert_connections import ConnectionPlace, granted_rows
+from backend.data.team_expert_connections import (
+    ConnectionPlace,
+    connection_names,
+    granted_rows,
+)
 from backend.data.user import get_user_by_id
 from backend.util.cron import next_run, validate_cron
 from backend.util.exceptions import (
@@ -112,7 +116,8 @@ async def list_team_routines(
     if expert is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
     rows = expert.Routines or []
-    notices = await _notices(prisma_client, standing, expert, rows)
+    timezone = await _timezone(user_id)
+    notices = await _notices(prisma_client, standing, expert, rows, timezone)
     routines = [
         _seen_by(standing, row).model_copy(update={"notice": notices.get(row.id)})
         for row in rows
@@ -248,7 +253,7 @@ async def change_team_routine(
         row = await _changed(change, row, wanted, timezone, refuse)
         moved = before.responsibleUserId != row.responsibleUserId
         theirs = moved and row.responsibleUserId is not None
-        notice = await _notice(change, row) if theirs else None
+        notice = await _notice(change, row, timezone) if theirs else None
     if moved:
         await forget_failures(before)
     return TeamExpertRoutineChanged(routine=TeamExpertRoutine.of(row), notice=notice)
@@ -273,12 +278,12 @@ async def _changed(
         raise
     if not wanted.changed:
         return row
-    if wanted.run_at is not None:
-        _future(wanted.run_at)
-    data: ExpertRoutineUpdateInput = {
-        **_as_stored(change, row, wanted, timezone),
-        "customizedAt": datetime.now(UTC),
-    }
+    data = _as_stored(change, row, wanted, timezone)
+    # Here and not in `_as_stored`, or a change sent again once its time has passed
+    # wouldn't be known as saved.
+    if (at := data.get("runAt")) is not None:
+        _future(at)
+    data["customizedAt"] = datetime.now(UTC)
     if not wanted.only_renames:
         data["asks"] = []
         if TeamExpertRoutine.of(row).enabled:
@@ -383,13 +388,13 @@ async def _switched_on(
         raise RoutineUnansweredAsksError(
             f"'{row.title}' needs answers before it can run: " + "; ".join(row.asks)
         )
-    timezone = row.timezone or timezone
-    crons = _times(row.crons, change.standing.team_id, row.key or row.id, timezone)
+    runs_in = row.timezone or timezone
+    crons = _times(row.crons, change.standing.team_id, row.key or row.id, runs_in)
     if row.runAt is not None:
         _future(row.runAt)
     elif not crons:
         raise ValueError("Say when it runs first.")
-    given = await _given(change.tx, change.standing, str(row.expertId))
+    given = await _given(change.tx, change.standing, str(row.expertId), timezone)
     if connection_ids is None:
         only = [id for id in row.connectionIds if id in given]
     elif unknown := set(connection_ids) - given.keys():
@@ -404,7 +409,7 @@ async def _switched_on(
     ):
         data: ExpertRoutineUpdateInput = {
             "crons": crons,
-            "timezone": timezone if crons else None,
+            "timezone": runs_in if crons else None,
             "enabledAt": datetime.now(UTC),
             "firedAt": None,
             "connectionIds": only,
@@ -413,7 +418,7 @@ async def _switched_on(
             "customizedAt": row.customizedAt or datetime.now(UTC),
         }
         if not was.enabled:
-            data["nextRunAt"] = next_run(crons, row.runAt, timezone)
+            data["nextRunAt"] = next_run(crons, row.runAt, runs_in)
         row = await _write(change, row, data)
         await change.record(
             "TEAM_EXPERT_ROUTINE_SWITCHED_ON",
@@ -421,7 +426,7 @@ async def _switched_on(
             routineId=row.id,
             connectionIds=only,
         )
-    return row, await _notice(change, row)
+    return row, await _notice(change, row, timezone)
 
 
 async def switch_team_routine_off(
@@ -654,27 +659,28 @@ def _seen_by(
 
 
 async def _given(
-    client: Prisma, standing: TeamExpertStanding, expert_id: str
+    client: Prisma, standing: TeamExpertStanding, expert_id: str, timezone: str
 ) -> dict[str, str]:
-    """The expert's connections by id, each with the name it has."""
+    """The expert's connections by id, each with the name it has for somebody in
+    *timezone*."""
     grants = await client.expertcredential.find_many(where={"expertId": expert_id})
     place = ConnectionPlace(
         organization_id=standing.organization_id, team_id=standing.team_id
     )
-    rows = await granted_rows(place, [g.credentialId for g in grants], client)
-    names = {row.id: f"{row.displayName} ({row.provider})" for row in rows}
-    # A sign-in without a title is called after its service, as another one may be.
-    alike = [name for name, times in Counter(names.values()).items() if times > 1]
-    return {
-        id: f"{name[:-1]}, {id[:8]})" if name in alike else name
-        for id, name in names.items()
-    }
+    return connection_names(
+        await granted_rows(place, [g.credentialId for g in grants], client),
+        timezone,
+    )
 
 
-async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
-    """What whoever is responsible for the routine from now on should know."""
+async def _notice(
+    change: TeamExpertChange, row: prisma.models.ExpertRoutine, timezone: str
+) -> str:
+    """What whoever is responsible for the routine from now on, and is in *timezone*,
+    should know."""
     expert = await change.expert(str(row.expertId))
-    return (await _notices(change.tx, change.standing, expert, [row]))[row.id]
+    notices = await _notices(change.tx, change.standing, expert, [row], timezone)
+    return notices[row.id]
 
 
 async def _notices(
@@ -682,12 +688,13 @@ async def _notices(
     standing: TeamExpertStanding,
     expert: prisma.models.Expert,
     rows: list[prisma.models.ExpertRoutine],
+    timezone: str,
 ) -> dict[str, str]:
-    """The same for each of the expert's routines, by its id, for somebody who can
-    become responsible for it."""
+    """The same for each of the expert's routines, by its id, for somebody in *timezone*
+    who can become responsible for it."""
     if not standing.may_manage or not rows:
         return {}
-    given = await _given(client, standing, expert.id)
+    given = await _given(client, standing, expert.id, timezone)
     organization = await client.organization.find_unique_or_raise(
         where={"id": standing.organization_id}
     )
@@ -703,20 +710,24 @@ def _what_to_know(
     # The frontend shows one sentence to a line. It knows where one begins by its
     # first word (`splitNotice` in services/experts/routine-notice.ts): give it any
     # other than It, Before, After, An and Its.
-    uses = [given[id] for id in row.connectionIds if id in given]
+    called = Counter(given[id] for id in row.connectionIds if id in given)
+    uses = [
+        name if times == 1 else f"{times} connections called {name}"
+        for name, times in called.items()
+    ]
     opens = addresses_in(row.prompt)
     return (
         f"It runs on your usage in {organization.name}, and everyone in the team who "
         f"can work with {expert.name} can read its runs. It reads and writes its "
         "result, and sends or changes nothing. "
         + (
-            f"It may use {', '.join(uses)}. Before it uses these accounts it may search "
-            "the web and open pages. After that it can ask each account anything, also "
-            "with what it read in the others. An account that searches or looks things "
-            "up on the web, opens pages or asks a model is closed from then on, like the "
-            "web itself."
+            f"It may use {', '.join(uses)}. Before it uses these connections it may "
+            "search the web and open pages. After that it can ask each one anything, "
+            "also with what it read in the others. Its connections that search or look "
+            "things up on the web, open pages or ask a model are closed from then on, "
+            "like the web itself."
             if uses
-            else "It may use no connected account."
+            else "It may use no connection."
         )
         + (f" Its instructions let it open {', '.join(opens)}." if opens else "")
     )

@@ -33,6 +33,7 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
+import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 import { TeamElsewhere } from "../../../../components/TeamElsewhere/TeamElsewhere";
 import { getWayBack } from "../../helpers";
@@ -44,6 +45,7 @@ import {
 import { BackLink } from "../BackLink";
 import { ConnectionsTab } from "../ConnectionsTab";
 import { LimitsTab } from "../LimitsTab";
+import { NeedsYou } from "../NeedsYou";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
 import { NewNoticeDialog } from "../RoutinesTab/components/NewNoticeDialog";
@@ -87,6 +89,7 @@ export function TeamExpertView({
     expert,
     permissions,
     limitsUsed,
+    waitsForApproval,
     askedAt,
     team,
     isTeamHidden,
@@ -112,6 +115,7 @@ export function TeamExpertView({
         expert={expert}
         permissions={permissions}
         limitsUsed={limitsUsed}
+        waitsForApproval={waitsForApproval}
         askedAt={askedAt}
         team={team}
       />
@@ -151,6 +155,7 @@ interface ShownProps {
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   limitsUsed: TeamExpertLimitsUsed | null;
+  waitsForApproval: boolean;
   askedAt: number;
   team: TeamResponse;
 }
@@ -160,6 +165,7 @@ function Shown({
   expert,
   permissions,
   limitsUsed,
+  waitsForApproval,
   askedAt,
   team,
 }: ShownProps) {
@@ -186,6 +192,8 @@ function Shown({
   function leave() {
     if (window.location.pathname === pathname) router.push(back.href);
   }
+
+  const actions = useTeamExpertActions(expert, { onFired: leave });
 
   // Each opening is a panel of its own, also while the last one slides away.
   function openSoul() {
@@ -224,11 +232,21 @@ function Shown({
           limitsUsed={limitsUsed}
           isSoulWaiting={keptSoul.kept !== null && !isSoulOpen}
           onEditSoul={openSoul}
-          onFired={leave}
+          actions={actions}
         />
         {/* Not for somebody who has nothing here that could be off. */}
         {permissions.can_manage ? (
           <PlanLine organizationID={expert.organization_id} />
+        ) : null}
+        {isInTeam ? (
+          <NeedsYou
+            expert={expert}
+            team={team}
+            canManage={permissions.can_manage}
+            limitsUsed={limitsUsed}
+            waitsForApproval={waitsForApproval}
+            isFiring={actions.isFiring}
+          />
         ) : null}
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>

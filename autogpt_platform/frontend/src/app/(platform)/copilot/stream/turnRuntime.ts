@@ -19,6 +19,7 @@ import {
   getCopilotAuthHeaders,
   isEngineSwitchPart,
 } from "../helpers";
+import { giveBackLastSend, isRefusedSend } from "../helpers/giveBackLastSend";
 import type { CopilotLlmModel } from "../store";
 import { isTokenDevtoolEnabled } from "../tokenDevtool/gate";
 import { createUsageCapturingFetch } from "../tokenDevtool/usageTap";
@@ -948,6 +949,8 @@ export class TurnRuntime {
       this.error = new SendRefusedError(refusalText(end), end.status);
     }
     this.emitNow();
+    if (isRefusedSend(this.error) && giveBackLastSend(this.sessionId))
+      this.dropUnsentUserRow();
     this.handlers.onError?.(this.error, null);
     // No turn ran, so no end-of-turn read will cover a word owed meanwhile.
     this.settleOwedReread();

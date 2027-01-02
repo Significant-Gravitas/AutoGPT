@@ -1,5 +1,6 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
+import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import {
   clearContentCache,
   forgetArtifactContent,
@@ -234,6 +235,11 @@ function persistCompletedSessions(ids: Set<string>) {
   }
 }
 
+export interface RefusedMessage {
+  text: string;
+  attachments: WorkspaceAttachment[];
+}
+
 interface CopilotUIState {
   /** Prompt extracted from URL hash (e.g. /copilot#prompt=...) for input prefill. */
   initialPrompt: string | null;
@@ -244,6 +250,12 @@ interface CopilotUIState {
   recoveredDraft: string | null;
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
+
+  /** Messages the server refused, by chat, oldest first, until that chat's box
+   *  takes them back one by one (`useRefusedMessage`). */
+  refusedMessages: Record<string, RefusedMessage[]>;
+  giveBackRefused: (sessionId: string, message: RefusedMessage) => void;
+  takeRefused: (sessionId: string) => void;
 
   /**
    * Bumped every time the composer actually sends a message. Chain action
@@ -416,6 +428,25 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         : text,
     })),
   clearRecoveredDraft: () => set({ recoveredDraft: null }),
+
+  refusedMessages: {},
+  giveBackRefused: (sessionId, message) =>
+    set(({ refusedMessages }) => ({
+      refusedMessages: {
+        ...refusedMessages,
+        [sessionId]: [...(refusedMessages[sessionId] ?? []), message],
+      },
+    })),
+  takeRefused: (sessionId) =>
+    set(({ refusedMessages }) => {
+      const { [sessionId]: waiting = [], ...others } = refusedMessages;
+      const rest = waiting.slice(1);
+      return {
+        refusedMessages: rest.length
+          ? { ...others, [sessionId]: rest }
+          : others,
+      };
+    }),
 
   sentMessageCount: 0,
   notifyMessageSent: () =>
