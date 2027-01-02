@@ -99,7 +99,6 @@ export default function ExpertDetailPage() {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
-    keptSoul,
     isSoulWaiting,
     openSoul,
     closeSoul,
@@ -299,7 +298,6 @@ export default function ExpertDetailPage() {
       <SoulDrawer
         key={soulDrawerKey}
         expert={isSoulOpen ? expert : null}
-        keptSoul={keptSoul}
         onClose={closeSoul}
       />
       <ExpertChatDrawer

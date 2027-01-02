@@ -8,7 +8,6 @@ import {
   BubbleChatIcon,
   Calendar03Icon,
   FlashIcon,
-  PencilEdit02Icon,
   PlusSignIcon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
@@ -31,6 +30,8 @@ import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/E
 import { ExpertNotices } from "../ExpertNotices";
 import { FireExpertDialog } from "../FireExpertDialog/FireExpertDialog";
 import { FireExpertMenu } from "../FireExpertMenu/FireExpertMenu";
+import { EditSoulButton } from "../SoulDrawer/EditSoulButton";
+import { useIsSoulWaiting } from "../SoulDrawer/useKeptSoul";
 import { useExpertTeamCard } from "./useExpertTeamCard";
 
 interface Props {
@@ -41,6 +42,7 @@ interface Props {
   offReason: string | null;
   chatOffReason: string | null;
   onInstallWorkflow: (expertId: string) => void;
+  isSoulOpen: boolean;
   onEditSoul: (expertId: string) => void;
   onChat: (expertId: string) => void;
 }
@@ -52,9 +54,11 @@ export function ExpertTeamCard({
   offReason,
   chatOffReason,
   onInstallWorkflow,
+  isSoulOpen,
   onEditSoul,
   onChat,
 }: Props) {
+  const isSoulWaiting = useIsSoulWaiting(expert.id);
   const weeklySpend = getWeeklySpend(expert);
   const {
     handleResume,
@@ -83,12 +87,9 @@ export function ExpertTeamCard({
     <div className="relative flex flex-col overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm">
       {/* Floated over the cover so the whole body stays one link target. */}
       <div className="absolute top-4 right-4 z-raised flex items-center gap-1.5">
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          shape="soft"
-          aria-label="Edit Soul"
-          leadingIcon={PencilEdit02Icon}
+        <EditSoulButton
+          isOnCard
+          isWaiting={isSoulWaiting && !isSoulOpen}
           onClick={handleEditSoulClick}
         />
         <FireExpertMenu

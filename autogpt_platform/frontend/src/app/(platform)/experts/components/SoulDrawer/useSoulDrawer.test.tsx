@@ -1,10 +1,17 @@
 import type { Expert } from "@/app/api/__generated__/models/expert";
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import { server } from "@/mocks/mock-server";
+import {
+  forgetKeptSouls,
+  getSoul,
+  soulKey,
+} from "@/services/experts/kept-souls";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { FormEvent, ReactNode } from "react";
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { useSoulDrawer } from "./useSoulDrawer";
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
@@ -33,7 +40,7 @@ function renderSoul() {
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     ),
   });
-  return { ...hook, onClose };
+  return { ...hook, onClose, queryClient };
 }
 
 /** Answers a save only when told to. */
@@ -44,10 +51,11 @@ function holdSave(status: number) {
   });
   const isAsked = new Promise<void>((resolve) => {
     server.use(
-      http.patch("*/api/experts/maria/soul", async () => {
+      http.patch("*/api/experts/maria/soul", async ({ request }) => {
+        const soul = (await request.json()) as ExpertSoulUpdate;
         resolve();
         await isHeld;
-        return HttpResponse.json(MARIA, { status });
+        return HttpResponse.json({ ...MARIA, ...soul }, { status });
       }),
     );
   });
@@ -62,6 +70,8 @@ function getMessages() {
 }
 
 beforeEach(() => {
+  forgetKeptSouls();
+  server.use(http.get("*/api/experts/maria", () => HttpResponse.json(MARIA)));
   toast.mockClear();
 });
 
@@ -92,7 +102,7 @@ test.each([
     ],
   },
   {
-    name: "says that the edits are gone when the panel was closed before that",
+    name: "says where the edits wait when the panel was closed before that",
     status: 500,
     isClosedFirst: true,
     closes: 0,
@@ -104,6 +114,7 @@ test.each([
 ])("$name", async ({ status, isClosedFirst, closes, says }) => {
   const { isAsked, answer } = holdSave(status);
   const { result, unmount, onClose } = renderSoul();
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
   let saving = Promise.resolve();
   act(() => {
     saving = result.current.save(SUBMIT);
@@ -115,6 +126,50 @@ test.each([
 
   expect(getMessages()).toEqual([says]);
   expect(onClose).toHaveBeenCalledTimes(closes);
+});
+
+test("isn't undone by a read that was sent before the save", async () => {
+  let arrive = () => {};
+  const isHeld = new Promise<void>((resolve) => {
+    arrive = resolve;
+  });
+  // Also after a failed check, so that nothing stays open.
+  onTestFinished(() => arrive());
+  let reads = 0;
+  server.use(
+    http.get("*/api/experts/maria", async () => {
+      reads += 1;
+      if (reads > 1) {
+        return HttpResponse.json({ ...MARIA, voice_preferences: "Crisp." });
+      }
+      await isHeld;
+      return HttpResponse.json({ ...MARIA, voice_preferences: "" });
+    }),
+  );
+  const { isAsked, answer } = holdSave(200);
+  const { result, queryClient } = renderSoul();
+  const held = { queryKey: getGetExpertQueryKey("maria") };
+  expect(queryClient.isFetching(held)).toBe(1);
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
+  let saving = Promise.resolve();
+  act(() => {
+    saving = result.current.save(SUBMIT);
+  });
+  await isAsked;
+  act(() => result.current.updateField("voice_preferences", "Friendly."));
+  answer();
+  // Only once the save is known: a read that lands before it changes nothing.
+  await waitFor(() =>
+    expect(getSoul(soulKey(null, "maria")).sent).toHaveLength(0),
+  );
+  arrive();
+  await act(() => saving);
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+  expect(reads).toBe(2);
+  expect(result.current.soul.voice_preferences).toBe("Friendly.");
+  // Nobody else has saved anything.
+  expect(result.current.changedName).toBeNull();
 });
 
 test.each([

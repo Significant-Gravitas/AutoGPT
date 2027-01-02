@@ -36,6 +36,7 @@
   "atoms/TimeInput": "Use for a labelled HH:MM time field on the native time input. Not for a date and time together (use DateTimeInput).",
   "atoms/ToggleChip": "Use for a pill button that toggles a filter or mode via pressed, with icon, label and tooltip. Not for a static label (use Badge).",
   "atoms/Tooltip": "Use for a short hover hint on any trigger; the app root already mounts TooltipProvider. `variant=\"card\"` on TooltipContent is a light panel for a few lines about the thing hovered. Not for an info icon with help text (use InformationTooltip).",
+  "atoms/WaitingDot": "Use for the orange dot on a corner of something that waits for the person: an answer, or text that isn't saved. Decorative, so what it sits on says it in words too. `on` names the ground behind it. Not for a count (use Badge).",
   "layout/AppSidebar": "Use for the app's main left navigation: main links, chats and user actions. Not for sidebar primitives (use Sidebar) or settings and admin menus (use SectionNav).",
   "layout/Navbar": "Use for the account chrome the sidebar shows: AccountMenu (the account dropdown), Wallet (the credits popover) and getAccountMenuItems for its entries.",
   "layout/NotificationSettings": "Use for the browser notification and sound switches, with a note when the browser blocks them.",

@@ -6,7 +6,7 @@ import { invitationRowDetail } from "@/services/org-team/invitation-words";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
-import { WaitingDot } from "./WaitingDot";
+import { WaitingDot } from "@/components/atoms/WaitingDot/WaitingDot";
 
 interface Props {
   /** One was picked: what holds the rows closes, and its sheet opens. */
@@ -27,7 +27,7 @@ export function InvitationRows({ onPick }: Props) {
     >
       <span className="relative inline-flex shrink-0">
         <OrgTile name={invitation.org_name} size="medium" />
-        <WaitingDot className="-top-1 -right-1 ring-surface" />
+        <WaitingDot on="surface" className="-top-1 -right-1" />
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <Text

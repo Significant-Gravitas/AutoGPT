@@ -13,7 +13,10 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { getExpertSchedules, msUntilLimitReset } from "../helpers";
-import { useKeptSoul } from "../components/SoulDrawer/useKeptSoul";
+import {
+  useIsSoulWaiting,
+  useReadSouls,
+} from "../components/SoulDrawer/useKeptSoul";
 import type { OpenSkill } from "./components/useExpertLearning";
 
 interface Args {
@@ -56,7 +59,8 @@ export function useExpertDetailPage({
   const [isFireOpen, setIsFireOpen] = useState(false);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulDrawerKey, setSoulDrawerKey] = useState(0);
-  const keptSoul = useKeptSoul();
+  const isSoulWaiting = useIsSoulWaiting(expertId);
+  useReadSouls(expert ? [expert] : [], expertQuery.dataUpdatedAt);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
@@ -156,9 +160,10 @@ export function useExpertDetailPage({
     // Pending, not loading: the expert waits for the workspace, and a query
     // that waits reports it isn't loading, which read as "not found".
     isLoading: expertQuery.isPending || schedulesQuery.isLoading,
+    // Only while there is nothing to show. A later read that fails, as the open
+    // Soul's own, would take the page away in the middle of a word.
     isError:
-      expertQuery.isError ||
-      schedulesQuery.isError ||
+      schedulesQuery.isLoadingError ||
       (expertQuery.isFetched && expert === null),
     refetch,
     schedules,
@@ -175,9 +180,8 @@ export function useExpertDetailPage({
     closeFire,
     isSoulOpen,
     soulDrawerKey,
-    keptSoul,
     /** Typed, not saved, and out of sight. */
-    isSoulWaiting: keptSoul.kept !== null && !isSoulOpen,
+    isSoulWaiting: isSoulWaiting && !isSoulOpen,
     openSoul,
     closeSoul,
     isChatOpen,

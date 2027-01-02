@@ -4,6 +4,10 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
 import { SETUP_POLL_MS } from "@/services/experts/useTeamExperts";
+import {
+  useIsSoulWaiting,
+  useReadSouls,
+} from "./components/SoulDrawer/useKeptSoul";
 import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
@@ -33,11 +37,16 @@ export function useTeamPage() {
     query: { select: (res) => okData(res) ?? [] },
   });
   const hiredExperts = getHiredExperts(expertsQuery.data ?? []);
+  const isChatSoulWaiting = useIsSoulWaiting(chatTarget?.expertId ?? null);
   const schedules = schedulesQuery.data ?? [];
   const companyExperts = useCompanyExperts({
     hiredCount: hiredExperts.length,
     isLoading: expertsQuery.isPending,
   });
+
+  const { teamSection } = companyExperts;
+  useReadSouls(hiredExperts, expertsQuery.dataUpdatedAt);
+  useReadSouls(teamSection.experts, teamSection.readAt);
 
   function schedulesForExpert(expert: Expert) {
     return getExpertSchedules(expert, schedules);
@@ -59,7 +68,6 @@ export function useTeamPage() {
     setSoulExpertId(null);
   }
 
-  // An open one stays as it is: a new panel would lose what was typed.
   function openSoul(expertId: string) {
     if (soulExpertId === expertId) return;
     setChatTarget(null);
@@ -99,10 +107,12 @@ export function useTeamPage() {
       ) ?? null,
     canEditTeamSoul:
       companyExperts.teamSection.permissions?.can_manage ?? false,
+    openSoulID: soulExpertId,
     soulDrawerKey,
     openSoul,
     closeSoul,
     chatTarget,
+    isChatSoulWaiting,
     chatDrawerKey,
     openChat,
     closeChat,

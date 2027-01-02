@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 
+import { useReadSouls } from "@/app/(platform)/experts/components/SoulDrawer/useKeptSoul";
 import { useGetTeamExpert } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
@@ -47,8 +48,11 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   // Its team says where to look for it, so that has to be read first.
   const isExpertHidden = isHidden(expertQuery.error) && teamQuery.isSuccess;
 
+  const expert = expertQuery.data?.expert ?? null;
+  useReadSouls(expert ? [expert] : [], expertQuery.dataUpdatedAt);
+
   return {
-    expert: expertQuery.data?.expert ?? null,
+    expert,
     permissions: expertQuery.data?.permissions ?? null,
     limitsUsed: expertQuery.data?.limits_used ?? null,
     waitsForApproval: expertQuery.data?.waits_for_spend_approval ?? false,

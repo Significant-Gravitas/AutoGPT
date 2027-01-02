@@ -18,6 +18,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -195,6 +196,14 @@ beforeEach(() => {
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
     getGetPlatformConfigMockHandler({ payment_enabled: false }),
     getGetV2ListOrganizationMembersMockHandler([]),
+    http.get(`${EXPERTS_URL}/:expertID`, ({ params }) =>
+      HttpResponse.json({
+        expert: experts[String(params.teamID)]?.find(
+          ({ id }) => id === params.expertID,
+        ),
+        permissions,
+      }),
+    ),
     http.get(EXPERTS_URL, ({ params }) =>
       HttpResponse.json({
         experts: experts[String(params.teamID)] ?? [],
@@ -205,6 +214,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetKeptSouls();
   useHireTargetStore.getState().forget();
   leaveCompany();
   setScreenWidth(COMPUTER);

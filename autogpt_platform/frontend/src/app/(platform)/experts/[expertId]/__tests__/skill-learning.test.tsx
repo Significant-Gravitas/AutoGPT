@@ -24,6 +24,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { SkillLearningDetail } from "@/app/api/__generated__/models/skillLearningDetail";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import {
   render,
   screen,
@@ -182,6 +183,7 @@ const detail: SkillLearningDetail = {
 };
 
 beforeEach(() => {
+  forgetKeptSouls();
   searchParams.delete("tab");
   searchParams.delete("skill");
   searchParams.delete("version");
@@ -553,6 +555,38 @@ describe("Expert skills — learning", () => {
       );
     },
   );
+
+  test("the Soul's unsaved text waits when a skill takes its place", async () => {
+    searchParams.set("tab", "skills");
+    render(<ExpertDetailPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    const findIdentity = () =>
+      screen.findByRole("textbox", { name: "Identity and personality" });
+    await userEvent.clear(await findIdentity());
+    await userEvent.type(await findIdentity(), "Crisp.");
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Learning details for csv-import-checks",
+      }),
+    );
+    await screen.findByRole("complementary", { name: "csv-import-checks" });
+    await waitFor(() =>
+      expect(screen.getAllByRole("complementary")).toHaveLength(1),
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Edit Soul. Your changes aren't saved yet.",
+      }),
+    );
+    expect(await findIdentity()).toHaveProperty("value", "Crisp.");
+    expect(
+      screen.getByText("Your changes are still here. They aren't saved yet."),
+    ).toBeDefined();
+  });
 
   test("keeps the edit draft when the server answers 200 with a domain rejection", async () => {
     server.use(

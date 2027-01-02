@@ -80,6 +80,13 @@ import {
   refreshSession as refreshSessionHelper,
   validateSession as validateSessionHelper,
 } from "../helpers";
+import {
+  forgetKeptSouls,
+  getSoul,
+  isSoulWaiting,
+  soulKey,
+  tellSoul,
+} from "@/services/experts/kept-souls";
 import { useAuthStore } from "../useAuthStore";
 
 function makeRouter() {
@@ -665,6 +672,77 @@ describe("useAuthStore voice call tickets", () => {
 
     expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBe("{}");
     expect(window.sessionStorage.getItem(ticketKey("user-2"))).toBeNull();
+  });
+});
+
+describe("useAuthStore unsaved Souls", () => {
+  const key = soulKey("org-acme", "expert-maria");
+  const isKept = () => isSoulWaiting(getSoul(key));
+
+  function typeAs(id: string) {
+    useAuthStore.setState({ user: { id } as User });
+    const soul = {
+      name: "Maria",
+      identity: "You help.",
+      voice_preferences: "",
+      boundaries: "",
+    };
+    tellSoul(key, { type: "read", soul, at: 1 });
+    tellSoul(key, { type: "typed", field: "identity", text: "Crisp." });
+    expect(isKept()).toBe(true);
+  }
+
+  afterEach(async () => {
+    forgetKeptSouls();
+    useAuthStore.getState().cleanup();
+    useAuthStore.setState({
+      user: null,
+      hasLoadedUser: false,
+      initializationPromise: null,
+    });
+    await vi.dynamicImportSettled();
+    vi.clearAllMocks();
+  });
+
+  it("are gone when the user signs out", async () => {
+    typeAs("user-1");
+    await useAuthStore.getState().logOut();
+    expect(isKept()).toBe(false);
+  });
+
+  it("are gone when another tab signs out", async () => {
+    vi.mocked(fetchUser).mockResolvedValue({
+      user: { id: "user-1" } as User,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    vi.mocked(handleStorageEvent).mockReturnValue({ shouldLogout: true });
+    useAuthStore.setState({ initializationPromise: null });
+    await useAuthStore.getState().initialize({
+      api: makeApi(),
+      router: makeRouter(),
+      path: "/marketplace",
+    });
+    const [, onStorage] = vi.mocked(setupSessionEventListeners).mock.calls[0];
+    typeAs("user-1");
+
+    onStorage(new StorageEvent("storage", { key: "supabase-logout" }));
+    expect(isKept()).toBe(false);
+  });
+
+  it("stay while a session is dropped, and for the same person after it", () => {
+    typeAs("user-1");
+    useAuthStore.setState({ user: null });
+    expect(isKept()).toBe(true);
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    expect(isKept()).toBe(true);
+  });
+
+  it("are gone for another person, also after a dropped session", () => {
+    typeAs("user-1");
+    useAuthStore.setState({ user: null });
+    useAuthStore.setState({ user: { id: "user-2" } as User });
+    expect(isKept()).toBe(false);
   });
 });
 

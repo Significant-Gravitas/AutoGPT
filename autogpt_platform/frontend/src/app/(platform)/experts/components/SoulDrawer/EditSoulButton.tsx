@@ -2,41 +2,71 @@ import { Button } from "@/components/atoms/Button/Button";
 import {
   Tooltip,
   TooltipContent,
+  TooltipPointerInputContext,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { WaitingDot } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/WaitingDot";
+import { WaitingDot } from "@/components/atoms/WaitingDot/WaitingDot";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { type MouseEvent, useContext } from "react";
 
 interface Props {
   /** Something was typed and isn't saved, and the panel is away. */
   isWaiting: boolean;
-  onClick: () => void;
+  /** Only the pencil, over a card's cover. */
+  isOnCard?: boolean;
+  onClick: (event: MouseEvent) => void;
 }
 
 const WAITING = "Edit Soul. Your changes aren't saved yet.";
 
-export function EditSoulButton({ isWaiting, onClick }: Props) {
-  const button = (
-    <Button
-      variant="secondary"
-      size="small"
-      leadingIcon={PencilEdit02Icon}
-      aria-label={isWaiting ? WAITING : undefined}
-      onClick={onClick}
-    >
-      Edit Soul
-    </Button>
-  );
-  if (!isWaiting) return button;
+/** The same button whether text waits or not, so that pressing it doesn't take
+ *  the keyboard's place away. */
+export function EditSoulButton({ isWaiting, isOnCard, onClick }: Props) {
+  const pointerInput = useContext(TooltipPointerInputContext);
+
+  // A button that is only an icon shows its label by itself.
+  if (isOnCard) {
+    return (
+      <span className="relative inline-flex">
+        <Button
+          variant="secondary"
+          size="icon-sm"
+          shape="soft"
+          leadingIcon={PencilEdit02Icon}
+          aria-label={isWaiting ? WAITING : "Edit Soul"}
+          onClick={onClick}
+        />
+        {isWaiting ? (
+          <WaitingDot on="surface" className="top-0 -right-0.5" />
+        ) : null}
+      </span>
+    );
+  }
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
+      <TooltipTrigger
+        asChild
+        onFocus={(event) => {
+          // Handed back after a click, as the icon buttons do it.
+          if (pointerInput?.current) event.preventDefault();
+        }}
+      >
         <span className="relative inline-flex">
-          {button}
-          <WaitingDot className="top-0 right-1 ring-canvas" />
+          <Button
+            variant="secondary"
+            size="small"
+            leadingIcon={PencilEdit02Icon}
+            aria-label={isWaiting ? WAITING : undefined}
+            onClick={onClick}
+          >
+            Edit Soul
+          </Button>
+          {isWaiting ? (
+            <WaitingDot on="canvas" className="top-0 right-1" />
+          ) : null}
         </span>
       </TooltipTrigger>
-      <TooltipContent>{WAITING}</TooltipContent>
+      {isWaiting ? <TooltipContent>{WAITING}</TooltipContent> : null}
     </Tooltip>
   );
 }

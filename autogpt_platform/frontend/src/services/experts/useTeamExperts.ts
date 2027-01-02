@@ -31,6 +31,8 @@ export function useTeamExperts(orgID: string | null, teamID: string | null) {
     experts: query.data?.experts ?? null,
     /** The server's word on it: draw a control only for what is true here. */
     permissions: query.data?.permissions ?? null,
+    /** When the server said so. */
+    readAt: query.dataUpdatedAt,
     isClosed: isTeamExpertsClosed(query.error),
     isLoading: query.isPending,
     isError: query.isError,

@@ -8,11 +8,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
 import { getTeamExpertHref } from "@/services/experts/team-expert-href";
-import {
-  FlashIcon,
-  PencilEdit02Icon,
-  PlusSignIcon,
-} from "@hugeicons/core-free-icons";
+import { FlashIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { useState } from "react";
 import { getExpertCover } from "../../helpers";
@@ -21,6 +17,8 @@ import { ExpertRow } from "../ExpertRow/ExpertRow";
 import { ExpertCardBody } from "../ExpertTeamCard/components/ExpertCardBody";
 import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons";
 import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
+import { EditSoulButton } from "../SoulDrawer/EditSoulButton";
+import { useIsSoulWaiting } from "../SoulDrawer/useKeptSoul";
 import { TeamExpertDialogs } from "./TeamExpertDialogs";
 import { TeamExpertMenu } from "./TeamExpertMenu";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
@@ -33,6 +31,7 @@ interface Props {
   onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
+  isSoulOpen: boolean;
 }
 
 /** One expert of a team, which opens its page. */
@@ -43,11 +42,13 @@ export function TeamExpertItem({
   offReason,
   onEditSoul,
   isRow,
+  isSoulOpen,
 }: Props) {
   const actions = useTeamExpertActions(expert);
   const [isInstalling, setIsInstalling] = useState(false);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
+  const isSoulWaiting = useIsSoulWaiting(expert.id);
   const { color } = getExpertCover(expert);
 
   const menu = (
@@ -108,12 +109,9 @@ export function TeamExpertItem({
     >
       <div className="absolute top-4 right-4 z-raised flex gap-1.5">
         {permissions.can_manage ? (
-          <Button
-            variant="secondary"
-            size="icon-sm"
-            shape="soft"
-            leadingIcon={PencilEdit02Icon}
-            aria-label="Edit Soul"
+          <EditSoulButton
+            isOnCard
+            isWaiting={isSoulWaiting && !isSoulOpen}
             onClick={() => onEditSoul(expert)}
           />
         ) : null}

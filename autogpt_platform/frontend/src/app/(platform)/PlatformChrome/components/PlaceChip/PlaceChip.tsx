@@ -5,7 +5,7 @@ import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { InitialAvatar } from "@/components/layout/Navbar/components/AccountMenu/components/InitialAvatar";
-import { WaitingDot } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/WaitingDot";
+import { WaitingDot } from "@/components/atoms/WaitingDot/WaitingDot";
 import { useAskForOwnPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useAskForOwnPlace";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
@@ -104,7 +104,7 @@ function Chip({ pathname }: { pathname: string }) {
             aria-hidden
           />
           {news ? (
-            <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
+            <WaitingDot on="canvas" className="-top-0.5 -right-0.5" />
           ) : null}
         </button>
       ) : null}

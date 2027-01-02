@@ -16,6 +16,8 @@ interface Props {
   cancel: () => void;
   /** It shows what was typed before the panel was away. */
   isKept: boolean;
+  /** Whose Soul somebody else has saved since this text was begun. */
+  changedName: string | null;
   /** Under the fields: what else belongs to this expert's Soul. */
   children?: ReactNode;
 }
@@ -28,6 +30,7 @@ export function SoulForm({
   canSave,
   cancel,
   isKept,
+  changedName,
   children,
 }: Props) {
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(
@@ -45,9 +48,11 @@ export function SoulForm({
           <Text variant="small" tone="muted" className="mb-5">
             A living document that shapes every reply.
           </Text>
-          {isKept ? (
+          {isKept || changedName ? (
             <Text variant="small" tone="warning" role="status" className="mb-5">
-              Your changes are still here. They aren&apos;t saved yet.
+              {changedName
+                ? `${changedName}'s Soul has changed since you wrote this. Save Soul replaces the newer text with yours. Cancel throws your text away.`
+                : "Your changes are still here. They aren't saved yet."}
             </Text>
           ) : null}
           <SoulFields soul={soul} updateField={updateField} />

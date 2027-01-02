@@ -1,3 +1,4 @@
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -57,6 +58,7 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
@@ -255,6 +257,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetKeptSouls();
   resetCopilotChatRegistry();
   window.localStorage.removeItem("team-workflows-view");
 
@@ -963,13 +966,14 @@ describe("ExpertDetailPage", () => {
         name: "Identity and personality",
       });
 
-    async function typeCrisp() {
+    async function typeCrisp(queryClient?: QueryClient) {
       const user = userEvent.setup();
       render(
         <>
           <ExpertDetailPage />
           <Toaster />
         </>,
+        { queryClient },
       );
       await user.click(
         await screen.findByRole("button", { name: "Edit Soul" }),
@@ -1017,6 +1021,58 @@ describe("ExpertDetailPage", () => {
       expect(identity().value).toBe("Crisp.");
     });
 
+    test("stays open in its panel while the server fails", async () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: 1, retryDelay: 10 } },
+      });
+      const user = userEvent.setup();
+      render(<ExpertDetailPage />, { queryClient });
+      const edit = await screen.findByRole("button", { name: "Edit Soul" });
+      let refusals = 0;
+      const fail = () => {
+        refusals += 1;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      };
+      server.use(http.get("*/api/experts/:id", fail));
+      await user.click(edit);
+      await user.clear(identity());
+      await user.type(identity(), "Cri");
+      // Its own read has given up, and then everything else the page reads does.
+      await waitFor(() => expect(refusals).toBe(2));
+      server.use(http.get("*/api/schedules", fail));
+      await act(() => queryClient.refetchQueries());
+      await waitFor(() =>
+        expect(
+          queryClient
+            .getQueryCache()
+            .getAll()
+            .filter(({ state }) => state.status === "error").length,
+        ).toBeGreaterThanOrEqual(2),
+      );
+      await user.type(identity(), "sp.");
+      expect(identity().value).toBe("Crisp.");
+      expect(screen.queryByText("We could not load this expert.")).toBeNull();
+    });
+
+    test("is none once the page reads that the server has it", async () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const user = await typeCrisp(queryClient);
+      await user.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("textbox", { name: "Voice" })).toBeNull(),
+      );
+      await screen.findByRole("button", { name: WAITING });
+      server.use(getGetExpertMockHandler({ ...maria, identity: "Crisp." }));
+      await act(() => queryClient.refetchQueries());
+      expect(
+        await screen.findByRole("button", { name: "Edit Soul" }),
+      ).toBeDefined();
+    });
+
     test("is none once it reads as before", async () => {
       const user = await typeCrisp();
       await user.clear(identity());
@@ -1039,9 +1095,10 @@ describe("ExpertDetailPage", () => {
       });
       onTestFinished(() => answer());
       server.use(
-        http.patch("*/api/experts/:expertID/soul", async () => {
+        http.patch("*/api/experts/:expertID/soul", async ({ request }) => {
+          const soul = (await request.json()) as ExpertSoulUpdate;
           await isHeld;
-          return HttpResponse.json(maria, { status });
+          return HttpResponse.json({ ...maria, ...soul }, { status });
         }),
       );
       const user = await typeCrisp();
@@ -1059,7 +1116,9 @@ describe("ExpertDetailPage", () => {
           status === 200 ? "Soul saved" : "Couldn't save Soul",
         ),
       ).toBeDefined();
-      expect(await screen.findByRole("button", { name })).toBeDefined();
+      await user.click(await screen.findByRole("button", { name }));
+      // This server goes on answering with the Soul from before.
+      expect(identity().value).toBe(status === 200 ? maria.identity : "Crisp.");
     });
   });
 

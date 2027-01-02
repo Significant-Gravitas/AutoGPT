@@ -14,6 +14,7 @@ import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__g
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { MemoryFact } from "@/app/api/__generated__/models/memoryFact";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -72,7 +73,10 @@ async function openSoulDrawer() {
   return user;
 }
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  forgetKeptSouls();
+  vi.unstubAllEnvs();
+});
 
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_GRAPH_MEMORY", undefined);
@@ -82,6 +86,7 @@ beforeEach(() => {
     getListExpertCredentialsMockHandler([]),
     getGetV2ListLibraryAgentsMockHandler200(),
     getListExpertsMockHandler([maria]),
+    http.get(`*/api/experts/${maria.id}`, () => HttpResponse.json(maria)),
   );
 });
 
