@@ -26,6 +26,7 @@ from backend.copilot.tools import e2b_sandbox
 from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.data.db import prisma
 from backend.data.redis_client import get_redis_async
+from backend.util import e2b_network
 from backend.util.background import _background_tasks
 from backend.util.e2b_network import forget_sandbox
 
@@ -140,6 +141,8 @@ async def e2b(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeE2B]:
     monkeypatch.setenv("CHAT_E2B_API_KEY", "test-key")
     monkeypatch.setattr(computer, "chat_config", chat_routes.ChatConfig())
     monkeypatch.setattr(e2b_sandbox, "AsyncSandbox", fake)
+    # The fake's boxes have no SDK clients to limit.
+    monkeypatch.setattr(e2b_network, "limit_sandbox_responses", lambda box: box)
     monkeypatch.setattr(e2b_sandbox, "DesktopSession", Screen)
     monkeypatch.setattr(computer, "DesktopSession", Screen)
     monkeypatch.setattr(e2b_sandbox, "ensure_template", AsyncMock())
