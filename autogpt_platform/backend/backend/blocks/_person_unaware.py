@@ -583,7 +583,6 @@ UNAWARE: dict[str, tuple[str, ...]] = {
         "CreateCampaignBlock",
         "SaveCampaignSequencesBlock",
     ),
-    "spreadsheet": ("ReadSpreadsheetBlock",),
     "stripe.triggers": ("StripeSubscriptionTriggerBlock",),
     "stripe_link.mpp": ("StripeLinkGetPaymentChallengeBlock", "StripeLinkMPPPayBlock"),
     "stripe_link.profile": (
