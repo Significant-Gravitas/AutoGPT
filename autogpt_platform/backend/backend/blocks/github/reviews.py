@@ -613,7 +613,9 @@ class GithubResolveReviewDiscussionBlock(Block):
                 for comment in comments.get("nodes") or []
             ):
                 return True
-            cursor = GithubResolveReviewDiscussionBlock._next_cursor(comments, visited_cursors)
+            cursor = GithubResolveReviewDiscussionBlock._next_cursor(
+                comments, visited_cursors
+            )
             if not cursor:
                 return False
             query = """
@@ -687,7 +689,9 @@ class GithubResolveReviewDiscussionBlock(Block):
                     api, graphql_url, thread, comment_id
                 ):
                     return thread["id"]
-            cursor = GithubResolveReviewDiscussionBlock._next_cursor(threads, visited_cursors)
+            cursor = GithubResolveReviewDiscussionBlock._next_cursor(
+                threads, visited_cursors
+            )
             if not cursor:
                 return None
 
