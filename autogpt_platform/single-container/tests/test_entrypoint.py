@@ -477,13 +477,55 @@ class ProxyIsolationTest(unittest.TestCase):
         passes = [line for line in directives if line.startswith("proxy_pass ")]
         forwarded = [line for line in directives if "X-Forwarded-For" in line]
 
-        self.assertEqual(len(passes), 6)
+        self.assertEqual(len(passes), 8)
         self.assertEqual(
-            forwarded, ["proxy_set_header X-Forwarded-For $remote_addr;"] * 6
+            forwarded, ["proxy_set_header X-Forwarded-For $remote_addr;"] * 8
         )
         self.assertIn("include /run/autogpt/nginx/real-ip.conf;", server)
         self.assertIn("export TRUSTED_PROXIES=127.0.0.1,::1\n", entrypoint)
         self.assertNotIn("TRUSTED_PROXY_COUNT", entrypoint)
+
+    def test_local_executor_websocket_upgrade_reaches_the_backend(self) -> None:
+        # The shim connects to /_agpt/ws/local-executor[/{session_id}] on the
+        # REST backend. The generic /_agpt/ location clears Connection, so
+        # without dedicated locations nginx drops the upgrade and the
+        # backend answers the plain GET with 404.
+        nginx = NGINX_CONF_PATH.read_text(encoding="utf-8")
+
+        for location, upstream in (
+            ("= /_agpt/ws/local-executor", "http://autogpt_rest/ws/local-executor"),
+            (
+                "^~ /_agpt/ws/local-executor/",
+                "http://autogpt_rest/ws/local-executor/",
+            ),
+        ):
+            with self.subTest(location=location):
+                marker = f"location {location} {{"
+                self.assertIn(marker, nginx)
+                rest = nginx.split(marker, 1)[1]
+                depth = 1
+                end = None
+                for index, char in enumerate(rest):
+                    if char == "{":
+                        depth += 1
+                    elif char == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end = index
+                            break
+                self.assertIsNotNone(end, f"unclosed location block: {location}")
+                block = rest[:end]
+                directives = [
+                    line.strip()
+                    for line in block.splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                ]
+                self.assertIn(f"proxy_pass {upstream};", directives)
+                self.assertIn("proxy_http_version 1.1;", directives)
+                self.assertIn("proxy_set_header Upgrade $http_upgrade;", directives)
+                self.assertIn(
+                    "proxy_set_header Connection $connection_upgrade;", directives
+                )
 
 
 class TrustedProxiesTest(unittest.TestCase):
