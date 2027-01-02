@@ -90,6 +90,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - &stop-hung-git
+        name: Stop git commands that hang
+        # A connection to GitHub sometimes hangs, and git waits on it for as long
+        # as the job lasts. This keeps running in the background and ends any git
+        # command after a minute, so that actions/checkout tries its fetch again.
+        working-directory: /
+        run: (while sleep 5; do pkill --older 60 '^git(-|$)' || true; done) > /dev/null 2>&1 &
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -157,6 +165,8 @@ jobs:
         working-directory: autogpt_platform/autogpt_libs
 
     steps:
+      - *stop-hung-git
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -209,6 +219,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - *stop-hung-git
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -255,6 +267,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - *stop-hung-git
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -458,7 +472,11 @@ jobs:
           done
           echo "::warning title=Backend test shard running long::This job has run ${WARN_AFTER_MINUTES} minutes and is cancelled at 35, which drops a PR from the merge queue. Refresh .github/scripts/backend-test-durations.json (backend_test_split.py update), give its group more PARTS (backend_test_shard.py), or speed up its slowest tests (the junit report lists their times)."
 
+      - *stop-hung-git
+
       - name: Checkout repository
+        id: checkout
+        continue-on-error: true
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
@@ -469,6 +487,19 @@ jobs:
           # Without it this checkout has been measured at 429s vs 27s for a
           # sibling matrix leg in the same run - enough variance on its own to
           # blow the job budget.
+          fetch-depth: 0
+          filter: blob:none
+          submodules: true
+          persist-credentials: false
+
+      # With the filter above, file contents download during `git checkout`,
+      # and the action retries only `git fetch`. This step is that retry; keep
+      # its inputs the same as the step above.
+      - name: Checkout repository (retry)
+        if: ${{ steps.checkout.outcome == 'failure' }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           filter: blob:none
           submodules: true
@@ -661,7 +692,8 @@ jobs:
 
           if [ -n "$BASE_REF" ]; then
             BASE_BRANCH=${BASE_REF/refs\/heads\//}
-            if ! BASE_LOCK=$(git show "origin/$BASE_BRANCH":./poetry.lock); then
+            # Twice, because this can download the file and the download can hang.
+            if ! BASE_LOCK=$(git show "origin/$BASE_BRANCH":./poetry.lock || git show "origin/$BASE_BRANCH":./poetry.lock); then
               echo "Could not read poetry.lock from ${BASE_REF}" >&2
               exit 1
             fi
@@ -841,6 +873,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - *stop-hung-git
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -908,6 +942,8 @@ jobs:
       run:
         working-directory: .
     steps:
+      - *stop-hung-git
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

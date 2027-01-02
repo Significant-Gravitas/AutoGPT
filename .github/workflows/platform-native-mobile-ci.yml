@@ -62,6 +62,13 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
+      - name: Stop git commands that hang
+        # A connection to GitHub sometimes hangs, and git waits on it for as long
+        # as the job lasts. This keeps running in the background and ends any git
+        # command after a minute, so that actions/checkout tries its fetch again.
+        working-directory: /
+        run: (while sleep 5; do pkill --older 60 '^git(-|$)' || true; done) > /dev/null 2>&1 &
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
