@@ -327,3 +327,36 @@ async def _run_error(
             async for _ in block.run(data, credentials=credentials):
                 pass
     return block, data, requests, str(caught.value)
+
+
+async def test_mismatched_provider_credentials_rejected_before_http_call():
+    """Credentials for one provider must not be sent to another provider's endpoint."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={})
+
+    credentials = llm.TEST_CREDENTIALS.model_copy(
+        update={"provider": "openai"}
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = anthropic.AsyncAnthropic(
+            api_key="test-only", http_client=http, max_retries=0
+        )
+        with (
+            patch(
+                "backend.util.llm.providers.anthropic.AsyncAnthropic",
+                return_value=client,
+            ),
+            pytest.raises(ValueError, match="do not match model"),
+        ):
+            await llm.llm_call(
+                credentials=credentials,
+                llm_model=LLMModel.CLAUDE_4_5_HAIKU,
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=10,
+                on_abandoned=None,
+            )
+
+    assert requests == []

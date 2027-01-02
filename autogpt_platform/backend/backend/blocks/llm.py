@@ -545,6 +545,15 @@ async def _llm_call(
         raise ValueError(
             f"Credentials are required for {provider_key(provider)}/{llm_model.value}."
         )
+    if (
+        credentials is not None
+        and provider != ProviderName.OLLAMA
+        and provider_key(credentials.provider) != provider_key(provider)
+    ):
+        raise ValueError(
+            f"Credentials for provider '{provider_key(credentials.provider)}' "
+            f"do not match model '{llm_model.value}' (requires '{provider_key(provider)}')."
+        )
     api_key = credentials.api_key.get_secret_value() if credentials else ""
 
     # The largest prompt this call may send: under the model's input price
