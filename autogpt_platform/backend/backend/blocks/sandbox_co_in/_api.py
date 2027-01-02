@@ -20,17 +20,12 @@ from backend.util.request import (
     UnresolvableHostError,
 )
 
-from ._errors import (
-    TRY_LATER,
-    SandboxUnavailableError,
-    call_refusal,
-    signing_in_refusal,
-)
+from ._errors import TRY_LATER, call_refusal, signing_in_refusal
 from ._keys import HEADER_SAFE, SandboxKeys, sandbox_keys
 
 API_VERSION = "1.0"
 TIMEOUT = ClientTimeout(total=60)
-# OSError covers TimeoutError and a refused or dropped connection.
+# OSError covers a refused or dropped connection; a timeout is told apart first.
 _UNANSWERED = (ClientError, OSError, ResponseTooLargeError, UnresolvableHostError)
 Params = dict[str, str]
 
@@ -58,10 +53,13 @@ class SandboxAPI:
         if cached:
             headers["x-accept-cache"] = "true"
         response = await self._send(
-            "POST", path, headers=headers, json=body, params=params
+            "POST",
+            path,
+            f"Sandbox did not answer. {TRY_LATER}",
+            headers=headers,
+            json=body,
+            params=params,
         )
-        if response is None:
-            raise SandboxUnavailableError(f"Sandbox did not answer. {TRY_LATER}")
         if not response.ok:
             raise call_refusal(
                 response.status, response.content, self._secrets, self.keys.environment
@@ -72,11 +70,12 @@ class SandboxAPI:
         if self._token:
             return self._token
         headers = {**self._headers(), "x-api-secret": self.keys.secret}
-        response = await self._send("POST", "/authenticate", headers=headers)
-        if response is None:
-            raise SandboxUnavailableError(
-                f"Sandbox did not answer when asked to sign in. {TRY_LATER}"
-            )
+        response = await self._send(
+            "POST",
+            "/authenticate",
+            f"Sandbox did not answer when asked to sign in. {TRY_LATER}",
+            headers=headers,
+        )
         if not response.ok:
             raise signing_in_refusal(response.status, response.content, self._secrets)
         self._token = _token(response)
@@ -93,7 +92,11 @@ class SandboxAPI:
     def _secrets(self) -> tuple[str, ...]:
         return (self.keys.key, self.keys.secret, self._token)
 
-    async def _send(self, method: str, path: str, **request: Any) -> Response | None:
+    async def _send(
+        self, method: str, path: str, unanswered: str, **request: Any
+    ) -> Response:
+        """Sandbox's response. No answer is Sandbox's fault, said as *unanswered*:
+        a 504 when it ran out of time, a 502 when the connection failed."""
         try:
             return await Requests(raise_for_status=False, retry_max_attempts=1).request(
                 method,
@@ -104,8 +107,10 @@ class SandboxAPI:
                 allow_redirects=False,
                 **request,
             )
+        except TimeoutError:
+            raise HTTPServerError(unanswered, 504) from None
         except _UNANSWERED:
-            return None
+            raise HTTPServerError(unanswered, 502) from None
 
 
 class _Reply(BaseModel):

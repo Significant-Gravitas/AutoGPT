@@ -2,7 +2,12 @@
 
 import pytest
 
-from backend.blocks.sandbox_co_in._fake_sandbox_test import envelope, fake_sandbox, run
+from backend.blocks.sandbox_co_in._fake_sandbox_test import (
+    envelope,
+    fake_sandbox,
+    run,
+    service_fault,
+)
 from backend.blocks.sandbox_co_in.pan import VerifyIndiaPANBlock
 
 VERIFY = "POST /kyc/pan/verify"
@@ -50,6 +55,7 @@ async def test_the_check_goes_as_sandbox_asks_and_comes_back_in_plain_words():
     }
     assert outputs == {
         "valid": True,
+        "event_marked": True,
         "status": "Existing and Valid but event marked as Death in ITD database",
         "category": "individual",
         "name_matches": True,
@@ -76,11 +82,32 @@ async def test_the_aadhaar_link_is_named(seeding: str | None, linked: str):
     assert outputs["aadhaar_linked"] == linked
 
 
+@pytest.mark.parametrize(
+    ("changes", "marked"),
+    [
+        ({"status_code": "E", "remarks": None}, False),
+        ({"status_code": "ED", "remarks": "Holder is Deceased"}, True),
+        ({"status_code": "EL", "remarks": "Liquidated"}, True),
+        ({"status_code": "EM", "remarks": "Merger"}, True),
+        ({"status_code": None, "remarks": "Holder is Deceased"}, True),
+        ({"status": "invalid", "status_code": "X", "remarks": "Deactivated"}, False),
+    ],
+    ids=["normal", "died", "liquidated", "merged", "remark alone", "not valid"],
+)
+async def test_a_valid_pan_with_an_event_on_it_is_marked(changes: dict, marked: bool):
+    # A PAN whose holder has died is still "valid", which alone must not read
+    # as safe to pay.
+    with fake_sandbox() as sandbox:
+        sandbox.on(VERIFY, envelope(verified(**changes)))
+        outputs = await verify()
+    assert outputs["event_marked"] is marked
+
+
 @pytest.mark.parametrize("answer", [{}, verified(status=""), verified(status=None)])
 async def test_a_reply_without_a_status_is_not_read_as_an_invalid_pan(answer: dict):
     with fake_sandbox() as sandbox:
         sandbox.on(VERIFY, envelope(answer))
-        with pytest.raises(Exception, match="could not be read"):
+        with service_fault(502, "could not be read"):
             await verify()
 
 

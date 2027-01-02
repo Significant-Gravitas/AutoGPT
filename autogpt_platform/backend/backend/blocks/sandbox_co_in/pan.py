@@ -22,6 +22,7 @@ from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     SandboxCredentials,
+    accept_cached_field,
     sandbox_credentials_field,
 )
 from ._records import Text, parsed
@@ -31,6 +32,7 @@ AadhaarLink = Literal["yes", "no", "not_applicable", "unknown"]
 
 class PANVerification(BaseModel):
     valid: bool
+    event_marked: bool
     status: str
     category: str
     name_matches: bool | None
@@ -49,6 +51,7 @@ _TEST_INPUT = {
 }
 _TEST_RESULT = PANVerification(
     valid=True,
+    event_marked=False,
     status="Existing and Valid",
     category="individual",
     name_matches=True,
@@ -82,15 +85,19 @@ class VerifyIndiaPANBlock(Block):
             description="Why you are checking, in at least 20 characters, such as "
             "verifying a supplier before paying them"
         )
-        accept_cached: bool = SchemaField(
-            default=False,
-            advanced=True,
-            description="Accept an answer Sandbox kept from an earlier check: "
-            "faster, but it may be out of date",
-        )
+        accept_cached: bool = accept_cached_field()
 
     class Output(BlockSchemaOutput):
-        valid: bool = SchemaField(description="Whether the PAN exists and is valid")
+        valid: bool = SchemaField(
+            description="Whether the PAN exists and is valid. A valid PAN can still "
+            "be marked with the holder's death, a liquidation or a merger: check "
+            "event_marked before paying"
+        )
+        event_marked: bool = SchemaField(
+            description="Whether the department marks an event on this valid PAN, "
+            "such as the holder's death, a liquidation or a merger; remarks says "
+            "which"
+        )
         status: str = SchemaField(
             description="The department's words for it, such as Existing and Valid"
         )
@@ -172,6 +179,7 @@ def _request(input_data: VerifyIndiaPANBlock.Input) -> dict[str, Any]:
 class _RawVerification(BaseModel):
     # Without a status there is no answer, so the reply can't be read.
     status: Annotated[Text, Field(min_length=1)]
+    status_code: Text = ""
     status_description: Text = ""
     category: Text = ""
     remarks: Text = ""
@@ -180,8 +188,10 @@ class _RawVerification(BaseModel):
     aadhaar_seeding_status: str | None = None
 
     def plain(self) -> PANVerification:
+        valid = self.status.lower() == "valid"
         return PANVerification(
-            valid=self.status.lower() == "valid",
+            valid=valid,
+            event_marked=valid and self._event_marked(),
             status=self.status_description or self.status,
             category=self.category,
             name_matches=self.name_as_per_pan_match,
@@ -191,6 +201,12 @@ class _RawVerification(BaseModel):
             ),
             remarks=self.remarks,
         )
+
+    def _event_marked(self) -> bool:
+        """The department's code for a valid PAN is E alone; E and another letter
+        marks an event (ED death, EL liquidation, EM merger and more). Remarks
+        name the event when no code comes back."""
+        return self.status_code.upper() not in ("", "E") or bool(self.remarks)
 
 
 _AADHAAR: dict[str, AadhaarLink] = {"y": "yes", "n": "no", "na": "not_applicable"}

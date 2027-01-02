@@ -22,6 +22,7 @@ from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     SandboxCredentials,
+    accept_cached_field,
     sandbox_credentials_field,
 )
 from ._records import GSTPlace, GSTTaxpayer, gstn_data, parsed, taxpayer
@@ -48,12 +49,6 @@ _TEST_TAXPAYER = GSTTaxpayer(
     state_jurisdiction="LGSTO 036 - Bengaluru",
     centre_jurisdiction="RANGE-DED8",
 )
-_CACHED = SchemaField(
-    default=False,
-    advanced=True,
-    description="Accept an answer Sandbox kept from an earlier lookup: faster, but "
-    "it may be out of date",
-)
 
 
 class LookUpIndiaGSTINBlock(Block):
@@ -66,7 +61,7 @@ class LookUpIndiaGSTINBlock(Block):
         gstin: str = SchemaField(
             title="GSTIN", description="The GSTIN to check: 15 letters and digits"
         )
-        accept_cached: bool = _CACHED
+        accept_cached: bool = accept_cached_field()
 
     class Output(BlockSchemaOutput):
         found: bool = SchemaField(
@@ -153,7 +148,7 @@ class FindIndiaGSTINByPANBlock(Block):
             description="The state's two-digit GST code, the first two digits of "
             "its GSTINs: 27 is Maharashtra, 29 Karnataka, 07 Delhi"
         )
-        accept_cached: bool = _CACHED
+        accept_cached: bool = accept_cached_field()
 
     class Output(BlockSchemaOutput):
         registrations: list[GSTTaxpayer] = SchemaField(

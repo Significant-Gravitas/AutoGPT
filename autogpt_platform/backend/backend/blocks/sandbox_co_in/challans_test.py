@@ -3,11 +3,14 @@
 import pytest
 
 from backend.blocks.sandbox_co_in._fake_sandbox_test import (
+    SIGN_IN,
     envelope,
     fake_sandbox,
     refusal,
+    refused,
     reply,
     run,
+    service_fault,
 )
 from backend.blocks.sandbox_co_in.challans import GetIndiaTaxChallanStatusBlock
 
@@ -69,8 +72,35 @@ async def test_an_unpaid_challan_has_no_paid_day(status: str):
 async def test_a_reply_without_a_status_is_not_read_as_any_status(answer: dict):
     with fake_sandbox() as sandbox:
         sandbox.on(STATUS, envelope(answer))
-        with pytest.raises(Exception, match="could not be read"):
+        with service_fault(502, "could not be read"):
             await check()
+
+
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [(429, "25 a minute with test keys"), (400, "Sandbox refused to sign in")],
+)
+async def test_a_sign_in_sandbox_refuses_is_the_users_to_fix(status: int, says: str):
+    with fake_sandbox() as sandbox:
+        sandbox.on(SIGN_IN, reply(refusal(status, "x"), status))
+        with refused(status, says):
+            await check()
+    assert sandbox.sent(STATUS) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "fault"),
+    # A redirect comes back as it is, since no request follows one.
+    [(500, 500), (503, 503), (302, 502)],
+)
+async def test_a_sign_in_that_fails_on_sandboxs_side_is_its_fault(
+    status: int, fault: int
+):
+    with fake_sandbox() as sandbox:
+        sandbox.on(SIGN_IN, reply(refusal(status, "x"), status))
+        with service_fault(fault, f"could not sign in \\(HTTP {status}\\)"):
+            await check()
+    assert sandbox.sent(STATUS) == []
 
 
 async def test_a_tan_is_sent_as_a_tan():
@@ -86,7 +116,7 @@ async def test_a_tan_is_sent_as_a_tan():
 async def test_an_unknown_crn_is_refused_with_sandboxs_reason():
     with fake_sandbox() as sandbox:
         sandbox.on(STATUS, reply(refusal(400, "Invalid CRN"), 400))
-        with pytest.raises(ValueError, match=r"\(Sandbox said: Invalid CRN\)"):
+        with refused(400, r"\(Sandbox said: Invalid CRN\)"):
             await check(crn="26110399999999")
 
 

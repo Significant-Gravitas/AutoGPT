@@ -4,6 +4,7 @@ from backend.sdk import (
     CredentialsMetaInput,
     ProviderBuilder,
     ProviderName,
+    SchemaField,
     SecretStr,
     UserPasswordCredentials,
 )
@@ -32,6 +33,16 @@ def sandbox_credentials_field() -> CredentialsMetaInput:
             "credits; a test key (key_test_...) is free but only answers the "
             "examples in Sandbox's API reference."
         ),
+    )
+
+
+def accept_cached_field() -> bool:
+    """The input for Sandbox's `x-accept-cache`, where an API offers it."""
+    return SchemaField(
+        default=False,
+        advanced=True,
+        description="Accept an answer Sandbox kept from an earlier lookup: faster, "
+        "but it may be out of date",
     )
 
 

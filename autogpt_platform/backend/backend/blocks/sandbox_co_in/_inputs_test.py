@@ -54,19 +54,18 @@ def test_a_crn_has_fourteen_digits():
         _inputs.crn("2609100005432")
 
 
-@pytest.mark.parametrize(
-    ("typed", "sent"),
-    [
-        ("27", "27"),
-        ("7", "07"),
-        (" 07 ", "07"),
-        ("96", "96"),
-        ("97", "97"),
-        ("99", "99"),
-    ],
-)
+@pytest.mark.parametrize(("typed", "sent"), [("27", "27"), ("7", "07"), (" 07 ", "07")])
 def test_a_state_code_has_two_digits(typed: str, sent: str):
     assert _inputs.state_code(typed) == sent
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["96", "97", "99"],
+    ids=["other country", "other territory", "centre jurisdiction"],
+)
+def test_the_special_gst_state_codes_are_accepted(code: str):
+    assert _inputs.state_code(code) == code
 
 
 @pytest.mark.parametrize("typed", ["Maharashtra", "0", "39", "95", "98", "270"])

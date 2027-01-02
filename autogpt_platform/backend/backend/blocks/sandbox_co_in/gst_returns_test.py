@@ -5,7 +5,12 @@ from unittest.mock import patch
 
 import pytest
 
-from backend.blocks.sandbox_co_in._fake_sandbox_test import envelope, fake_sandbox, run
+from backend.blocks.sandbox_co_in._fake_sandbox_test import (
+    envelope,
+    fake_sandbox,
+    run,
+    service_fault,
+)
 from backend.blocks.sandbox_co_in.gst_returns import TrackIndiaGSTReturnsBlock
 
 TRACK = "POST /gst/compliance/public/gstrs/track"
@@ -101,7 +106,7 @@ async def test_a_reply_that_says_nothing_about_filings_is_not_read_as_none(
 ):
     with fake_sandbox() as sandbox:
         sandbox.on(TRACK, envelope(gstn))
-        with pytest.raises(Exception, match="could not be read"):
+        with service_fault(502, "could not be read"):
             await track(financial_year="2021-22")
 
 

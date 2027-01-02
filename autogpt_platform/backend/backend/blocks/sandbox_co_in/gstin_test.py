@@ -10,6 +10,7 @@ from backend.blocks.sandbox_co_in._fake_sandbox_test import (
     refusal,
     reply,
     run,
+    service_fault,
 )
 from backend.blocks.sandbox_co_in.gstin import (
     _TEST_TAXPAYER,
@@ -137,7 +138,7 @@ async def test_a_reply_with_nothing_in_it_is_not_read_as_no_registration(
 ):
     with fake_sandbox() as sandbox:
         sandbox.on(SEARCH, answer)
-        with pytest.raises(Exception, match="could not be read"):
+        with service_fault(502, "could not be read"):
             await look_up()
 
 
@@ -242,6 +243,18 @@ async def test_a_pan_with_no_registrations_gives_an_empty_list():
         )
         assert await find(state_code="7") == {"registrations": []}
     assert sandbox.only(BY_PAN)["params"] == {"state_code": "07"}
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["96", "97", "99"],
+    ids=["other country", "other territory", "centre jurisdiction"],
+)
+async def test_a_special_state_code_is_searched_as_it_is(code: str):
+    with fake_sandbox() as sandbox:
+        sandbox.on(BY_PAN, envelope(UNDER_PAN))
+        await find(state_code=code)
+    assert sandbox.only(BY_PAN)["params"] == {"state_code": code}
 
 
 async def test_a_refused_pan_search_says_why():

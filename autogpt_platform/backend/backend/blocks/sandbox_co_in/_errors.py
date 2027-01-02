@@ -38,10 +38,6 @@ class SandboxError(HTTPClientError, ValueError):
     run reports it as the user's to fix, not as a platform fault."""
 
 
-class SandboxUnavailableError(ValueError):
-    """Sandbox did not answer at all."""
-
-
 def signing_in_refusal(status: int, body: bytes, secrets: tuple[str, ...]) -> Exception:
     """Why POST /authenticate refused the key and secret."""
     said, transaction = _said(body, secrets), _transaction(body)
@@ -88,7 +84,9 @@ def call_refusal(
     if status == 429:
         return SandboxError(_RATE_LIMITED, 429)
     if 400 <= status < 500:
-        return SandboxError(f"Sandbox refused the request{said}.{hint}", status)
+        return SandboxError(
+            f"Sandbox refused the request{said}.{hint}{transaction}", status
+        )
     if status == 503:
         return HTTPServerError(
             f"The government system Sandbox reads from is not answering{said}. "

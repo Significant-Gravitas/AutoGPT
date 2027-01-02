@@ -18,6 +18,7 @@ from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     SandboxCredentials,
+    accept_cached_field,
     sandbox_credentials_field,
 )
 from ._records import GSTReturnFiling, filings, gstn_data, return_type_key
@@ -65,12 +66,7 @@ class TrackIndiaGSTReturnsBlock(Block):
             default="",
             description="Only this return, like GSTR-1 or GSTR-3B. Empty for all",
         )
-        accept_cached: bool = SchemaField(
-            default=False,
-            advanced=True,
-            description="Accept an answer Sandbox kept from an earlier lookup: "
-            "faster, but it may be out of date",
-        )
+        accept_cached: bool = accept_cached_field()
 
     class Output(BlockSchemaOutput):
         returns: list[GSTReturnFiling] = SchemaField(

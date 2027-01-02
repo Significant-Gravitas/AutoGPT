@@ -1,11 +1,12 @@
 """Signing in with a key and secret, and what each refusal tells the user."""
 
 import pytest
-from aiohttp import ClientConnectionError
+from aiohttp import ClientConnectionError, ServerTimeoutError
+from pydantic import SecretStr
 
 from backend.blocks.sandbox_co_in._api import SandboxAPI
 from backend.blocks.sandbox_co_in._config import TEST_CREDENTIALS
-from backend.blocks.sandbox_co_in._errors import SandboxError, SandboxUnavailableError
+from backend.blocks.sandbox_co_in._errors import SandboxError
 from backend.blocks.sandbox_co_in._fake_sandbox_test import (
     LIVE_CREDENTIALS,
     LIVE_HOST,
@@ -17,6 +18,7 @@ from backend.blocks.sandbox_co_in._fake_sandbox_test import (
     refusal,
     reply,
 )
+from backend.sdk import UserPasswordCredentials
 from backend.util.request import HTTPServerError, UnresolvableHostError
 
 SEARCH = "POST /gst/compliance/public/gstin/search"
@@ -90,6 +92,44 @@ async def test_nothing_sandbox_echoes_back_reaches_the_error():
     assert "Bad key [hidden] with [hidden]" in message
 
 
+@pytest.mark.parametrize(
+    ("key", "secret", "echoed", "shown"),
+    [
+        # A secret in a shape no pattern knows, which Sandbox still accepts.
+        (
+            "key_live_abc123",
+            "s3cr3t-Value_9",
+            "secret s3cr3t-Value_9 is wrong",
+            "secret [hidden] is wrong",
+        ),
+        # A key run into the word before it, where no pattern sees it start.
+        (
+            "key_live_abc123",
+            "secret_live_def456",
+            "apikey_live_abc123 is wrong",
+            "api[hidden] is wrong",
+        ),
+    ],
+    ids=["secret", "key"],
+)
+async def test_the_key_and_secret_are_hidden_whatever_their_shape(
+    key: str, secret: str, echoed: str, shown: str
+):
+    credentials = UserPasswordCredentials(
+        provider="sandbox_co_in",
+        username=SecretStr(key),
+        password=SecretStr(secret),
+        title="Sandbox",
+    )
+    with fake_sandbox(LIVE_HOST) as sandbox:
+        sandbox.on(SIGN_IN, reply(refusal(401, echoed), 401))
+        with pytest.raises(SandboxError) as refused:
+            await search(SandboxAPI(credentials))
+    message = str(refused.value)
+    assert f"(Sandbox said: {shown})" in message
+    assert key not in message and secret not in message
+
+
 async def test_a_body_that_is_not_sandboxs_error_is_never_quoted():
     with fake_sandbox() as sandbox:
         sandbox.on(SIGN_IN, reply(f"<html>{SECRET}</html>".encode(), 403))
@@ -118,21 +158,31 @@ async def test_a_sign_in_without_a_usable_token_is_sandboxs_fault(answer: object
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [ClientConnectionError("reset"), UnresolvableHostError("x"), TimeoutError()],
+    ("failure", "status"),
+    [
+        (TimeoutError(), 504),
+        (ServerTimeoutError("slow"), 504),
+        (ClientConnectionError("refused"), 502),
+        (UnresolvableHostError("x"), 502),
+        (ConnectionResetError(), 502),
+    ],
+    ids=["timeout", "aiohttp timeout", "refused", "no address", "reset"],
 )
-async def test_no_answer_says_so(failure: Exception):
+async def test_no_answer_is_sandboxs_fault(failure: Exception, status: int):
     with fake_sandbox() as sandbox:
         sandbox.on(SIGN_IN, failure)
-        with pytest.raises(SandboxUnavailableError, match="did not answer"):
+        with pytest.raises(HTTPServerError, match="did not answer") as failed:
             await search()
+    assert failed.value.status_code == status
+    assert not isinstance(failed.value, ValueError)
 
 
 async def test_a_call_that_gets_no_answer_is_not_sent_again():
     with fake_sandbox() as sandbox:
         sandbox.on(SEARCH, ClientConnectionError("reset"))
-        with pytest.raises(SandboxUnavailableError, match="did not answer"):
+        with pytest.raises(HTTPServerError, match="did not answer") as failed:
             await search()
+    assert failed.value.status_code == 502
     assert len(sandbox.sent(SEARCH)) == 1
 
 
@@ -158,7 +208,12 @@ async def test_each_refusal_says_what_to_do(
 
 @pytest.mark.parametrize(
     ("status", "error"),
-    [(403, SandboxError), (503, HTTPServerError), (500, HTTPServerError)],
+    [
+        (403, SandboxError),
+        (422, SandboxError),
+        (503, HTTPServerError),
+        (500, HTTPServerError),
+    ],
 )
 async def test_a_refusal_support_would_ask_about_names_the_transaction(
     status: int, error: type[Exception]

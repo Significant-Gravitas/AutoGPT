@@ -19,7 +19,7 @@ Verify an Indian PAN (Permanent Account Number) with the Income Tax Department: 
 <!-- MANUAL: how_it_works -->
 Sends the PAN, the name and the date of birth (or of incorporation) to Sandbox's PAN verification, with the holder's consent and the reason for the check, both of which Sandbox requires. The block refuses to run until consent is given and the reason has at least 20 characters.
 
-The reply says whether the PAN is valid, whether the name and date match the department's record, and whether the PAN is linked to Aadhaar. Nothing else the department holds is returned.
+The reply says whether the PAN is valid, whether the name and date match the department's record, and whether the PAN is linked to Aadhaar. A PAN whose holder has died, or whose company was liquidated or merged, is still valid, so `event_marked` flags it and `remarks` names the event. Nothing else the department holds is returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -31,14 +31,15 @@ The reply says whether the PAN is valid, whether the name and date match the dep
 | date_of_birth | Date of birth, or of incorporation for a business: YYYY-MM-DD, or DD/MM/YYYY as on the card | str | Yes |
 | holder_consented | Whether the PAN holder agreed to this check. Sandbox refuses it without their consent | bool | No |
 | reason | Why you are checking, in at least 20 characters, such as verifying a supplier before paying them | str | Yes |
-| accept_cached | Accept an answer Sandbox kept from an earlier check: faster, but it may be out of date | bool | No |
+| accept_cached | Accept an answer Sandbox kept from an earlier lookup: faster, but it may be out of date | bool | No |
 
 ### Outputs
 
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| valid | Whether the PAN exists and is valid | bool |
+| valid | Whether the PAN exists and is valid. A valid PAN can still be marked with the holder's death, a liquidation or a merger: check event_marked before paying | bool |
+| event_marked | Whether the department marks an event on this valid PAN, such as the holder's death, a liquidation or a merger; remarks says which | bool |
 | status | The department's words for it, such as Existing and Valid | str |
 | category | individual, company, trust, firm and so on | str |
 | name_matches | Whether the name matches the department's record | bool |

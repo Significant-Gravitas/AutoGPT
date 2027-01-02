@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Any
 from unittest.mock import Mock, patch
 
+import pytest
 from pydantic import SecretStr
 from pydantic_core import to_jsonable_python
 
@@ -13,9 +14,12 @@ from backend.blocks.sandbox_co_in._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
 )
+from backend.blocks.sandbox_co_in._errors import SandboxError
 from backend.data.execution import ExecutionContext
 from backend.sdk import UserPasswordCredentials
 from backend.util import json
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
+from backend.util.request import HTTPServerError
 
 TEST_HOST = "https://test-api.sandbox.co.in"
 LIVE_HOST = "https://api.sandbox.co.in"
@@ -110,3 +114,23 @@ async def run(
             execution_context=ExecutionContext(),
         )
     }
+
+
+@contextmanager
+def refused(status: int, match: str) -> Iterator[None]:
+    """A block run Sandbox refused: the user's to fix, caused by a SandboxError
+    with *status*."""
+    with pytest.raises(BlockExecutionError, match=match) as failed:
+        yield
+    assert isinstance(failed.value.__cause__, SandboxError)
+    assert failed.value.__cause__.status_code == status
+
+
+@contextmanager
+def service_fault(status: int, match: str) -> Iterator[None]:
+    """A block run that failed on Sandbox's side: a platform fault, caused by an
+    HTTPServerError with *status*."""
+    with pytest.raises(BlockUnknownError, match=match) as failed:
+        yield
+    assert isinstance(failed.value.__cause__, HTTPServerError)
+    assert failed.value.__cause__.status_code == status
