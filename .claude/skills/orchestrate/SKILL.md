@@ -704,7 +704,7 @@ If you see a 403 `abuse` error from an agent's pane:
 2. Do NOT nudge again during the 2-minute wait — a second nudge restarts the clock.
 
 Add this to agent briefings when there are >20 unresolved threads:
-> Post replies with `sleep 3` between each reply. If you hit a 403 abuse error, wait 2 minutes (not 60s — secondary limits take longer to clear) then continue.
+> Post replies with `sleep 5` between each reply. If you hit a 403 abuse error, wait 2 minutes (not 60s — secondary limits take longer to clear) then continue.
 
 ## Key rules
 
