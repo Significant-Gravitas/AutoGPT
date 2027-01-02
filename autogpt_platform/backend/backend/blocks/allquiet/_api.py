@@ -228,7 +228,7 @@ class AllQuietClient:
     ) -> tuple[list[Team], bool]:
         params = {"DisplayName": display_name, "Limit": limit, "Offset": offset}
         data = await self._request("GET", "/team/search/list", params=params)
-        teams = [Team.model_validate(t) for t in (data or {}).get("teams", [])]
+        teams = [Team.model_validate(t) for t in (data or {}).get("teams") or []]
         return teams, bool((data or {}).get("hasMore", False))
 
 

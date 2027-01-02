@@ -345,6 +345,18 @@ class TestOnCallAndTeams:
         assert teams[0].time_zone_id == "UTC"
         assert has_more is False
 
+    async def test_treats_null_teams_as_empty(self):
+        # The Public API marks `teams` nullable; a null list is an empty
+        # result, not a crash (the `[]` default only covers a missing key).
+        client, _ = _client_with(
+            _FakeResponse(payload={"teams": None, "hasMore": False})
+        )
+
+        teams, has_more = await client.list_teams()
+
+        assert teams == []
+        assert has_more is False
+
 
 class TestListShapedErrors:
     """All Quiet returns `errors` as a list for auth failures, not a dict."""
