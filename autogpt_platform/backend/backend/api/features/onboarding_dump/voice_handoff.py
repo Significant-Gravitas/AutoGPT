@@ -86,7 +86,7 @@ from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.util.background import spawn_background_task
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.settings import Settings
-from backend.voice_relay import locks
+from backend.voice_relay import locks, waits
 from backend.voice_relay.locks import CallRecord, CallStatus
 
 logger = logging.getLogger(__name__)
@@ -705,6 +705,6 @@ async def settle(sweeper: asyncio.Task | None, wait_s: float) -> None:
     if not running:
         return
     _, unfinished = await asyncio.wait(running, timeout=wait_s)
-    for task in unfinished:
-        task.cancel()
-    await asyncio.gather(*unfinished, return_exceptions=True)
+    # Cancels again a hand-off still running a second later: one that lost its
+    # cancel would run on, and giving up a claim takes half that at most.
+    await waits.stop(unfinished)
