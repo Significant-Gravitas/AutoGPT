@@ -610,7 +610,9 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
               disabled={loading}
               nameSuffix={service}
               className="grid gap-1"
-              labelClassName="text-caption font-medium text-foreground-body"
+              labelVariant="small"
+              labelWeight="medium"
+              labelTone="body"
               selectClassName="rounded border bg-canvas px-2 py-1.5 text-body"
             />
             <Text

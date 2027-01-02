@@ -13,9 +13,9 @@ interface Props {
   /** Disambiguates the accessible name when several connectors render at once. */
   nameSuffix?: string;
   className?: string;
-  labelClassName?: string;
-  /** Renders the label as a `<Text>` in this variant, in the parent's colour. */
-  labelVariant?: Variant;
+  labelVariant: Variant;
+  /** The parent's colour by default. */
+  labelTone?: TextProps["tone"];
   labelWeight?: TextProps["weight"];
   labelLeading?: TextProps["leading"];
   selectClassName?: string;
@@ -28,8 +28,8 @@ export function MCPAuthSchemeField({
   disabled,
   nameSuffix,
   className,
-  labelClassName,
   labelVariant,
+  labelTone = "inherit",
   labelWeight,
   labelLeading,
   selectClassName,
@@ -41,23 +41,16 @@ export function MCPAuthSchemeField({
 
   return (
     <div className={className}>
-      {labelVariant ? (
-        <Text
-          variant={labelVariant}
-          weight={labelWeight}
-          leading={labelLeading}
-          as="label"
-          tone="inherit"
-          htmlFor={id}
-          className={labelClassName}
-        >
-          Authentication type
-        </Text>
-      ) : (
-        <label htmlFor={id} className={labelClassName}>
-          Authentication type
-        </label>
-      )}
+      <Text
+        variant={labelVariant}
+        weight={labelWeight}
+        leading={labelLeading}
+        as="label"
+        tone={labelTone}
+        htmlFor={id}
+      >
+        Authentication type
+      </Text>
       <select
         id={id}
         aria-label={accessibleName}

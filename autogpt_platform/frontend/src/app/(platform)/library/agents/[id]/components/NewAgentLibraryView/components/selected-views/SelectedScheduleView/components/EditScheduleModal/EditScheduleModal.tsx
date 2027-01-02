@@ -22,6 +22,8 @@ type Props = {
   /** The library's workflow: with it, the dialog edits the schedule's keys. */
   agent?: LibraryAgent;
   triggerClassName?: string;
+  /** `xs` gives the trigger the compact, squarer look. */
+  triggerSize?: "small" | "xs";
   iconOnly?: boolean;
   /** Why nothing can be saved now; Edit and Save are then off. */
   offReason?: string | null;
@@ -32,6 +34,7 @@ export function EditScheduleModal({
   schedule,
   agent,
   triggerClassName,
+  triggerSize = "small",
   iconOnly = false,
   offReason = null,
 }: Props) {
@@ -69,9 +72,10 @@ export function EditScheduleModal({
   ) : (
     <Button
       variant="ghost"
-      size="small"
+      size={triggerSize}
+      shape={triggerSize === "xs" ? "sharp" : undefined}
       disabled={isOff}
-      // oxlint-disable-next-line design-system/require-static-classes -- callers outside library pass layout/size overrides
+      // oxlint-disable-next-line design-system/require-static-classes -- callers outside library pass layout overrides
       className={triggerClassName ?? "absolute -top-2 -right-2"}
     >
       <Icon icon={PencilEdit02Icon} className="size-4" /> Edit schedule

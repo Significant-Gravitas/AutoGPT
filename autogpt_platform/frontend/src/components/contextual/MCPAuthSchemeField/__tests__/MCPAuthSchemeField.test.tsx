@@ -3,22 +3,23 @@ import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 import { MCPAuthSchemeField } from "../MCPAuthSchemeField";
 
 describe("MCPAuthSchemeField", () => {
-  it("renders a plain label with the given class by default", () => {
+  it("gives the label the tone it is asked for", () => {
     render(
       <MCPAuthSchemeField
         value="bearer"
         onChange={vi.fn()}
-        labelClassName="mt-1"
+        labelVariant="small"
+        labelTone="body"
       />,
     );
 
     const label = screen.getByText("Authentication type");
-    expect(label.tagName).toBe("LABEL");
-    expect(label.getAttribute("data-slot")).toBeNull();
-    expect(label.className).toBe("mt-1");
+    expect(label.className).toContain("text-caption");
+    expect(label.className).toContain("text-foreground-body");
+    expect(label.className).not.toContain("text-inherit");
   });
 
-  it("renders the label through Text when given a variant, still naming the select", () => {
+  it("labels the select, in the parent's colour by default", () => {
     const onChange = vi.fn();
     render(
       <MCPAuthSchemeField

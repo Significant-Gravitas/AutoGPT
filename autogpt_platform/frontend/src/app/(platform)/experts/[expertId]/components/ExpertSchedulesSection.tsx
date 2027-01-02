@@ -22,7 +22,6 @@ import {
   getLastRun,
   SCHEDULE_FILTERS,
   ScheduleFilter,
-  ACTION_BUTTON_CLASS,
 } from "../../helpers";
 import { CreateScheduleDialog } from "./CreateScheduleDialog";
 import { ToolbarSearch } from "../../components/ToolbarSearch";
@@ -138,13 +137,14 @@ export function ExpertSchedulesSection({
                 schedule={schedule}
                 className="rounded-2xl border-0 smooth-shadow-ring-sm"
                 iconClassName={accentClassName}
-                actionClassName={ACTION_BUTTON_CLASS}
+                actionSize="xs"
                 editAction={
                   <EditScheduleModal
                     graphId={schedule.graph_id}
                     schedule={schedule}
                     offReason={offReason}
-                    triggerClassName={`${ACTION_BUTTON_CLASS} shrink-0`}
+                    triggerSize="xs"
+                    triggerClassName="shrink-0"
                   />
                 }
               />

@@ -21,11 +21,6 @@ import { creditsToUsdLabel } from "@/lib/credits";
  *  up with the text inside them instead of with the card edge. */
 export const SECTION_INSET_CLASS = "px-4";
 
-/** The Button atom's `xs` size for components that style a raw trigger instead
- *  of taking Button props (schedule rows, the edit-schedule modal trigger). */
-export const ACTION_BUTTON_CLASS =
-  "h-7 min-w-0 !rounded-md px-2.5 text-caption";
-
 interface PodGroup {
   pod: ExpertPod;
   experts: Expert[];
