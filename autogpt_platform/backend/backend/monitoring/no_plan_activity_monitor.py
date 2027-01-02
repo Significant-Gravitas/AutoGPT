@@ -1,14 +1,14 @@
 """Daily report of API activity by accounts without an active plan.
 
 Once a day, posts one system alert listing, for the previous UTC day, the
-accounts the paywall refuses (`is_user_paywalled`) whose requests to the
-internal and external API passed a threshold, and groups of them that signed up
-or signed in from one IP. It reports only: banning stays an admin's click on
-the admin users page, which also shows the emails and IPs this alert leaves out.
+accounts whose requests to the internal and external API, made while the
+paywall refused them (`is_user_paywalled`), passed a threshold, and groups of
+accounts without a plan that signed up or signed in from one IP. It reports
+only: banning stays an admin's click on the admin users page, which also shows
+the emails and IPs this alert leaves out.
 """
 
 import asyncio
-import logging
 from datetime import UTC, date, datetime, time, timedelta
 
 from prisma.enums import SubscriptionTier
@@ -16,17 +16,16 @@ from pydantic import BaseModel
 
 from backend.data.api_activity import (
     APIRequestCounts,
+    find_accounts_without_a_plan,
     find_busy_accounts,
     get_request_counts,
     no_plan_report_enabled,
 )
 from backend.data.db_accessors import auth_ip_events_db, user_db
-from backend.data.entitlement import is_user_paywalled
 from backend.util.clients import get_notification_manager_client
 from backend.util.metrics import DiscordChannel
 from backend.util.settings import Settings
 
-logger = logging.getLogger(__name__)
 settings = Settings()
 
 # Keeps one alert readable; the admin users page has the rest.
@@ -35,7 +34,6 @@ _MAX_GROUPS_LISTED = 5
 # Discord's limit: the block splits longer content mid-line, links included.
 _MAX_MESSAGE_CHARS = 2000
 _OVERFLOW_ROOM = 80
-_PAYWALL_READS_IN_FLIGHT = 10
 # The only tiers `is_user_paywalled` can refuse; the IP query drops the rest first.
 _TIERS_WITHOUT_A_PLAN = [SubscriptionTier.NO_TIER, SubscriptionTier.TRIAL]
 
@@ -77,17 +75,20 @@ async def find_no_plan_activity(day: date) -> NoPlanActivity:
         config.no_plan_activity_min_accounts_per_ip,
         _TIERS_WITHOUT_A_PLAN,
     )
-    no_plan = await _without_plan({*busy, *(uid for group in groups for uid in group)})
+    no_plan = await _without_plan(day, {uid for group in groups for uid in group})
 
-    busy_ids = sorted(
-        (uid for uid in busy if uid in no_plan), key=lambda uid: -busy[uid].total
-    )
+    busy_ids = sorted(busy, key=lambda uid: -busy[uid].total)
     group_ids = _distinct(
         [sorted(uid for uid in group if uid in no_plan) for group in groups],
         config.no_plan_activity_min_accounts_per_ip,
     )
     grouped = {uid for group in group_ids for uid in group}
-    requests = {**await get_request_counts(day, sorted(grouped - busy.keys())), **busy}
+    requests = {
+        **await get_request_counts(
+            day, sorted(grouped - busy.keys()), without_plan=True
+        ),
+        **busy,
+    }
     created = await user_db().get_account_created_at(sorted({*busy_ids, *grouped}))
 
     def account(uid: str) -> NoPlanAccount:
@@ -101,23 +102,16 @@ async def find_no_plan_activity(day: date) -> NoPlanActivity:
     )
 
 
-async def _without_plan(user_ids: set[str]) -> set[str]:
-    in_flight = asyncio.Semaphore(_PAYWALL_READS_IN_FLIGHT)
-
-    async def paywalled(user_id: str) -> bool:
-        async with in_flight:
-            try:
-                return await is_user_paywalled(user_id)
-            except Exception as e:
-                logger.warning(
-                    f"Plan lookup for {user_id} failed; left out of the no-plan "
-                    f"activity report: {e}"
-                )
-                return False
-
+async def _without_plan(day: date, user_ids: set[str]) -> set[str]:
+    """The accounts without a plan on `day`, by the plan each request was made
+    under; one that made no request is judged by its plan as the report runs."""
     ids = sorted(user_ids)
-    results = await asyncio.gather(*(paywalled(uid) for uid in ids))
-    return {uid for uid, refused in zip(ids, results) if refused}
+    made = await get_request_counts(day, ids)
+    made_without_plan = await get_request_counts(day, ids, without_plan=True)
+    idle = {uid for uid in ids if not made[uid].total}
+    return {
+        uid for uid in ids if made_without_plan[uid].total
+    } | await find_accounts_without_a_plan(idle)
 
 
 def _distinct(groups: list[list[str]], min_accounts: int) -> list[list[str]]:

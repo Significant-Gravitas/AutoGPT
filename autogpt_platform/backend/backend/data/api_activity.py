@@ -1,10 +1,14 @@
 """Each account's authenticated API requests per UTC day, counted in Redis for
 the daily report of what accounts without an active plan did.
 
-One sorted set per API surface per day, scored by request count. A request only
+One sorted set per API surface per day, scored by request count, and another
+holding only the requests an account made while it had no plan. A request only
 adds to this process's tally; a background task writes the tally to Redis every
-few seconds while there is something to write. So the request path never
-touches Redis, and a slow or unreachable Redis costs counts, never requests.
+few seconds while there is something to write, reading each account's plan as
+it does. So the request path never touches Redis or the database, and a slow or
+unreachable one costs counts, never requests. A plan read is reused for
+`_PLAN_CACHE_SECONDS`, so a request counts under its account's plan as of at
+most that long before it was written.
 """
 
 import asyncio
@@ -14,12 +18,15 @@ import threading
 import time
 from asyncio import sleep
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
 from typing import Literal
 
 from pydantic import BaseModel
 
+from backend.data.entitlement import is_user_paywalled
 from backend.data.redis_client import get_redis_async
+from backend.util.cache import cached
 from backend.util.platform_payment import is_platform_payment_enabled
 from backend.util.settings import Config
 
@@ -34,6 +41,8 @@ _KEY_TTL_SECONDS = 3 * 24 * 60 * 60
 _FLUSH_INTERVAL_SECONDS = 10.0
 _FLUSH_TIMEOUT_SECONDS = 2.0
 _FAILURE_LOG_INTERVAL_SECONDS = 60
+_PLAN_CACHE_SECONDS = 300
+_PLAN_LOOKUP_TIMEOUT_SECONDS = 5.0
 
 
 class APIRequestCounts(BaseModel):
@@ -66,16 +75,17 @@ async def flush() -> None:
 async def find_busy_accounts(
     day: date, min_requests: int
 ) -> dict[str, APIRequestCounts]:
-    """The accounts whose requests on `day`, both surfaces together, reached
-    `min_requests`."""
+    """The accounts whose requests on `day` made without a plan, both surfaces
+    together, reached `min_requests`; with the counts of those requests."""
     redis = await get_redis_async()
     # A total at the threshold is at least half of it on one surface.
     floor = math.ceil(min_requests / 2)
     candidates: set[str] = set()
     for surface in _SURFACES:
-        members = await redis.zrangebyscore(_day_key(surface, day), floor, "+inf")
+        key = _without_plan_key(_day_key(surface, day))
+        members = await redis.zrangebyscore(key, floor, "+inf")
         candidates.update(str(member) for member in members)
-    counts = await get_request_counts(day, sorted(candidates))
+    counts = await get_request_counts(day, sorted(candidates), without_plan=True)
     return {
         user_id: count
         for user_id, count in counts.items()
@@ -84,33 +94,74 @@ async def find_busy_accounts(
 
 
 async def get_request_counts(
-    day: date, user_ids: list[str]
+    day: date, user_ids: list[str], *, without_plan: bool = False
 ) -> dict[str, APIRequestCounts]:
+    """Each account's requests on `day`, or only those it made without a plan."""
     if not user_ids:
         return {}
+
+    def key(surface: APISurface) -> str:
+        day_key = _day_key(surface, day)
+        return _without_plan_key(day_key) if without_plan else day_key
+
     redis = await get_redis_async()
-    internal = await redis.zmscore(_day_key("internal", day), user_ids)
-    external = await redis.zmscore(_day_key("external", day), user_ids)
+    internal = await redis.zmscore(key("internal"), user_ids)
+    external = await redis.zmscore(key("external"), user_ids)
     return {
         user_id: APIRequestCounts(internal=int(i or 0), external=int(e or 0))
         for user_id, i, e in zip(user_ids, internal, external)
     }
 
 
-async def _write(counts: dict[tuple[str, str], int]) -> None:
+async def find_accounts_without_a_plan(user_ids: set[str]) -> set[str]:
+    """The accounts the paywall refuses now. One whose plan can't be read in
+    time counts as having one: an alert must not name an account it can't."""
+    return await _refused_by(is_user_paywalled, user_ids)
+
+
+async def _refused_by(
+    paywalled: Callable[[str], Awaitable[bool]], user_ids: set[str]
+) -> set[str]:
+    ids = sorted(user_ids)
+    refused = await asyncio.gather(*(_refused(paywalled, uid) for uid in ids))
+    return {user_id for user_id, no_plan in zip(ids, refused) if no_plan}
+
+
+async def _refused(paywalled: Callable[[str], Awaitable[bool]], user_id: str) -> bool:
+    try:
+        return await asyncio.wait_for(paywalled(user_id), _PLAN_LOOKUP_TIMEOUT_SECONDS)
+    except Exception as e:
+        _plan_failures.record(e)
+        return False
+
+
+@cached(maxsize=10_000, ttl_seconds=_PLAN_CACHE_SECONDS)
+async def _is_paywalled(user_id: str) -> bool:
+    return await is_user_paywalled(user_id)
+
+
+async def _write(counts: dict[tuple[str, str], int], without_plan: set[str]) -> None:
     redis = await get_redis_async()
     # Not MULTI/EXEC, which costs ~0.6 ms of CPU on the cluster client; a key
     # a failed write leaves without its TTL gets one from the next flush.
     pipe = redis.pipeline(transaction=False)
+    keys: set[str] = set()
     for (key, user_id), amount in counts.items():
-        pipe.zincrby(key, amount, user_id)
-    for key in {key for key, _ in counts}:
+        written = [key, _without_plan_key(key)] if user_id in without_plan else [key]
+        for each in written:
+            pipe.zincrby(each, amount, user_id)
+        keys.update(written)
+    for key in keys:
         pipe.expire(key, _KEY_TTL_SECONDS)
     await pipe.execute()
 
 
 def _day_key(surface: APISurface, day: date) -> str:
     return f"api_requests:{surface}:{day.isoformat()}"
+
+
+def _without_plan_key(day_key: str) -> str:
+    return f"without_plan:{day_key}"
 
 
 class _Tally:
@@ -137,8 +188,13 @@ class _Tally:
             counts, self._counts = self._counts, Counter()
         if not counts:
             return False
+        without_plan = await _refused_by(
+            _is_paywalled, {user_id for _, user_id in counts}
+        )
         try:
-            await asyncio.wait_for(_write(dict(counts)), _FLUSH_TIMEOUT_SECONDS)
+            await asyncio.wait_for(
+                _write(dict(counts), without_plan), _FLUSH_TIMEOUT_SECONDS
+            )
         except Exception as e:
             _failures.record(e)
         return True
@@ -153,9 +209,10 @@ class _Tally:
 
 
 class _FailureLog:
-    """One warning a minute while writes fail, saying how many it held back."""
+    """One warning a minute while something fails, saying how many it held back."""
 
-    def __init__(self):
+    def __init__(self, what: str):
+        self.what = what
         self.logged_at = -math.inf
         self.held_back = 0
 
@@ -165,11 +222,14 @@ class _FailureLog:
             self.held_back += 1
             return
         logger.warning(
-            f"Writing API request counts to Redis failed, dropping them "
-            f"({self.held_back} more failures since the last warning): {error!r}"
+            f"{self.what} ({self.held_back} more failures since the last warning): "
+            f"{error!r}"
         )
         self.logged_at, self.held_back = now, 0
 
 
 _tally = _Tally()
-_failures = _FailureLog()
+_failures = _FailureLog("Writing API request counts to Redis failed, dropping them")
+_plan_failures = _FailureLog(
+    "Reading an account's plan failed, counting its requests as made with one"
+)

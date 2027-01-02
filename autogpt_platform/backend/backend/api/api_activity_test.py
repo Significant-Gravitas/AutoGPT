@@ -232,7 +232,9 @@ async def test_requests_answer_while_redis_fails_or_hangs(
         "get_redis_async",
         side_effect=unreachable if redis == "fails" else unanswered,
     )
-    mocker.patch.object(api_activity, "_failures", api_activity._FailureLog())
+    mocker.patch.object(
+        api_activity, "_failures", api_activity._FailureLog("Writing counts failed")
+    )
     mocker.patch.object(api_activity, "_FLUSH_TIMEOUT_SECONDS", 2.0)
     # Only this test's own flushes may reach Redis, however slow the runner.
     mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 3600.0)
