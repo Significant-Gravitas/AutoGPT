@@ -123,13 +123,14 @@ async def unpause(user_id: str, schedule_ids: list[str]) -> None:
     await _put_back(get_scheduler_client().resume_schedule, user_id, schedule_ids)
 
 
-async def resume_jobs(user_id: str, schedule_ids: list[str]) -> None:
+async def resume_jobs(user_id: str, schedule_ids: list[str]) -> list[str]:
     """Resume every job, or raise with the ones this call resumed paused
     again, the one it failed on included: a resume whose answer was lost may
-    have landed. A job deleted since the pause has nothing to resume."""
+    have landed. A job deleted since the pause has nothing to resume. Returns
+    the jobs this call resumed."""
     if routine_id := _team_routine(schedule_ids):
-        await _switch_team_routine(user_id, routine_id, on=True)
-        return
+        switched = await _switch_team_routine(user_id, routine_id, on=True)
+        return [team_routine_key(routine_id)] if switched else []
     scheduler = get_scheduler_client()
     resumed: list[str] = []
     for schedule_id in schedule_ids:
@@ -141,8 +142,17 @@ async def resume_jobs(user_id: str, schedule_ids: list[str]) -> None:
         except Exception:
             # Pausing one whose resume never landed changes nothing: it is
             # still paused.
-            await _put_back(scheduler.pause_schedule, user_id, [*resumed, schedule_id])
+            await pause_again(user_id, [*resumed, schedule_id])
             raise
+    return resumed
+
+
+async def pause_again(user_id: str, schedule_ids: list[str]) -> None:
+    """Pause jobs that ``resume_jobs`` resumed, best effort."""
+    if routine_id := _team_routine(schedule_ids):
+        await _switch_team_routine(user_id, routine_id, on=False)
+        return
+    await _put_back(get_scheduler_client().pause_schedule, user_id, schedule_ids)
 
 
 async def jobs_paused(user_id: str, schedule_ids: list[str]) -> bool:
