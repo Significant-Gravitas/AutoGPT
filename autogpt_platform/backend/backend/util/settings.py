@@ -199,7 +199,7 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
     _updated_fields: Set[str] = PrivateAttr(default_factory=set)
 
     def __setattr__(self, name: str, value) -> None:
-        if name in UpdateTrackingModel.model_fields:
+        if name in type(self).model_fields:
             self._updated_fields.add(name)
         super().__setattr__(name, value)
 
@@ -2489,14 +2489,14 @@ class Settings(BaseModel):
         if self.config.updated_fields:
             config_to_save = self.config.get_updates()
             config_path = os.path.join(get_data_path(), "config.json")
+            tmp_path = f"{config_path}.tmp"
             if os.path.exists(config_path):
-                with open(config_path, "r+") as f:
+                with open(config_path, "r", encoding="utf-8") as f:
                     existing_config: Dict[str, Any] = json.load(f)
-                    existing_config.update(config_to_save)
-                    f.seek(0)
-                    json.dump(existing_config, f, indent=2)
-                    f.truncate()
+                existing_config.update(config_to_save)
             else:
-                with open(config_path, "w") as f:
-                    json.dump(config_to_save, f, indent=2)
+                existing_config = config_to_save
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(existing_config, f, indent=2)
+            os.replace(tmp_path, config_path)
             self.config.clear_updates()

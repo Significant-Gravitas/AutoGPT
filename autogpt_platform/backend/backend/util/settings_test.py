@@ -1,10 +1,13 @@
 """What the settings accept for the MCP server's own host (MCP_BASE_URL), and
 for the Muse ownership tokens that host answers."""
 
+import json
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from backend.util.settings import Config
+from backend.util.settings import Config, Settings
 
 PLATFORM = "https://api.example.com"
 FRONTEND = "https://app.example.com"
@@ -134,3 +137,21 @@ def test_muse_tokens_are_read_from_the_environment_as_a_json_list(
 
 def test_no_muse_token_is_listed_out_of_the_box() -> None:
     assert Config.model_fields["muse_challenge_tokens"].default == []
+
+
+def test_settings_save_preserves_utf8_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("backend.util.settings.get_data_path", lambda: str(tmp_path))
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps({"note": "café — 日本語"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    settings = Settings(config=Config(_env_file=None))
+    settings.config.frontend_base_url = FRONTEND
+    settings.save()
+
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved == {"note": "café — 日本語", "frontend_base_url": FRONTEND}
