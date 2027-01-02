@@ -35,6 +35,9 @@ from backend.data.skill_revocations import (
 from backend.data.skill_revocations import (
     latest_independent_version_id as latest_independent_version_id,
 )
+from backend.data.skill_revocations import (
+    list_independent_version_ids as list_independent_version_ids,
+)
 from backend.data.skill_scope import resolve_skill_registry_scope
 from backend.data.skill_version_files import (
     SkillVersionFile,
