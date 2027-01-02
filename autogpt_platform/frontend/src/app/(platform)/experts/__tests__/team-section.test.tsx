@@ -564,6 +564,54 @@ describe("One team's experts on the Experts page", () => {
     ).toEqual(["Resume", "Edit budget", "Fire Maria"]);
   });
 
+  it.each([
+    ["its weekly budget", { why: "weekly_budget" as const }, null],
+    [
+      "a person",
+      { why: "by_hand" as const, paused_by_name: "Nadia" },
+      "Nadia paused it. Once resumed,",
+    ],
+  ])("resumes from the dots after a pause by %s", async (_, pause, asks) => {
+    let resumed = 0;
+    experts.design = [
+      teamExpert("Maria", {
+        paused_at: new Date("2026-12-29T00:00:00Z"),
+        pause,
+      }),
+    ];
+    server.use(
+      http.post(`${EXPERTS_URL}/:expertID/resume`, () => {
+        resumed += 1;
+        experts.design = [teamExpert("Maria")];
+        return HttpResponse.json({ expert: experts.design[0], permissions });
+      }),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    );
+    if (asks) {
+      const dialog = await screen.findByRole("dialog", {
+        name: "Resume Maria?",
+      });
+      expect(dialog.textContent).toContain(asks);
+      expect(resumed).toBe(0);
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Resume" }),
+      );
+    }
+    expect(await screen.findByText("Resumed")).toBeDefined();
+    expect(resumed).toBe(1);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(within(section).queryByText("Paused")).toBeNull();
+    });
+  });
+
   it("changes the limits the team shares", async () => {
     const saved: unknown[] = [];
     experts.design = [

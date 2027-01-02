@@ -2,11 +2,11 @@ import { RepeatIcon } from "@hugeicons/core-free-icons";
 
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { Text } from "@/components/atoms/Text/Text";
 
 import type { Manage } from "../useRoutineManaging";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { listServices } from "../services";
+import { RoutineLine, RoutineState } from "./RoutineLine";
 import { RoutineSwitch } from "./RoutineSwitch";
 
 interface Props {
@@ -33,32 +33,7 @@ export function RoutineRow({ shown, expertName, manage, onOpen }: Props) {
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border-base">
           <Icon icon={RepeatIcon} size={16} tone="muted" />
         </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <Text
-            as="span"
-            variant="body"
-            weight="medium"
-            tone="primary"
-            className="truncate"
-          >
-            {routine.title}
-          </Text>
-          <Text as="span" variant="small" tone="secondary">
-            {words.times}
-            {words.note ? (
-              <>
-                {" · "}
-                <Text
-                  as="span"
-                  variant="small"
-                  tone={words.isStopped ? "warning" : "inherit"}
-                >
-                  {words.note}
-                </Text>
-              </>
-            ) : null}
-          </Text>
-        </span>
+        <RoutineLine shown={shown} />
         <span className="hidden sm:flex">
           <IntegrationIcons
             expertName={expertName}
@@ -66,23 +41,7 @@ export function RoutineRow({ shown, expertName, manage, onOpen }: Props) {
             isTeams
           />
         </span>
-        {hasSwitch ? null : (
-          <Text
-            as="span"
-            variant="small"
-            weight="medium"
-            tone={
-              words.isStopped
-                ? "warning"
-                : routine.enabled
-                  ? "primary"
-                  : "muted"
-            }
-            className="shrink-0"
-          >
-            {words.state}
-          </Text>
-        )}
+        {hasSwitch ? null : <RoutineState shown={shown} />}
       </button>
       {hasSwitch ? (
         <span className="flex shrink-0 py-3 pr-4 pl-1">

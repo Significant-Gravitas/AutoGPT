@@ -13,6 +13,7 @@ import { sayRemoved } from "../services";
 import type { RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useSwitchOn } from "../useSwitchOn";
+import { AsItIsNow, ChangeLine } from "./ChangeLine";
 import { ConnectionTick } from "./ConnectionTick";
 import { Instructions } from "./Instructions";
 import { Part } from "./Part";
@@ -50,23 +51,42 @@ export function SwitchOnDialog({
 }: Props) {
   const { routine, words } = shown;
   const isLoading = !isTakeOver && connections === null && !isConnectionsError;
-  const { ticked, tick, isOtherChoice, removed, time, refusal, switchOn } =
-    useSwitchOn({
-      routine,
-      connections,
-      isTakeOver,
-      timeZone: zone.known,
-      requests,
-      onClose,
-      onNewNotice,
-    });
+  const {
+    ticked,
+    tick,
+    isOtherChoice,
+    removed,
+    time,
+    line,
+    stops,
+    isStandingOther,
+    switchOn,
+  } = useSwitchOn({
+    routine,
+    connections,
+    isTakeOver,
+    timeZone: zone.known,
+    requests,
+    onClose,
+    onNewNotice,
+  });
+  // A colleague may have been faster: then the press takes it from them.
+  const isOn = routine.enabled;
+  // Or they themselves, in another tab. Not while their own press is under way.
+  const isDone =
+    isOn &&
+    shown.isReaders &&
+    !words.isStopped &&
+    !requests.isPending(routine.id);
 
   return (
     <Dialog
       title={
-        isTakeOver
-          ? `Take over “${routine.title}”?`
-          : `Switch on “${routine.title}”?`
+        isDone
+          ? `“${routine.title}” is on`
+          : isOn
+            ? `Take over “${routine.title}”?`
+            : `Switch on “${routine.title}”?`
       }
       className="max-w-[34rem] min-w-0"
       controlled={{
@@ -78,18 +98,15 @@ export function SwitchOnDialog({
     >
       <Dialog.Content>
         <div className="flex flex-col gap-5">
-          {refusal ? (
-            <Text variant="body" weight="medium" role="status">
-              {refusal}
-            </Text>
-          ) : null}
+          {line ? <ChangeLine line={line} stops={stops} /> : null}
+          {isStandingOther ? <AsItIsNow shown={shown} /> : null}
           <Part title="What it does">
             <Instructions text={routine.prompt} />
             <Text variant="small" tone="muted">
               {words.times}
             </Text>
           </Part>
-          {isTakeOver ? null : (
+          {isTakeOver || isDone ? null : (
             <Part title="What it may use">
               {isLoading ? <Skeleton className="h-11 w-full" /> : null}
               {connections && connections.length > 0 ? (
@@ -129,7 +146,7 @@ export function SwitchOnDialog({
               ) : null}
             </Part>
           )}
-          {isOtherChoice || routine.notice ? (
+          {!isDone && (isOtherChoice || routine.notice) ? (
             <Part title="What you take on">
               {isOtherChoice ? (
                 <Text variant="body" tone="secondary">
@@ -142,7 +159,7 @@ export function SwitchOnDialog({
               ) : null}
             </Part>
           ) : null}
-          {time.isNeeded ? (
+          {!isDone && time.isNeeded ? (
             <NewTimeField
               id={`new-time-${routine.id}`}
               field={time.field}
@@ -152,18 +169,20 @@ export function SwitchOnDialog({
         </div>
         <Dialog.Footer>
           <Button variant="secondary" size="small" onClick={onClose}>
-            Not now
+            {isDone ? "Close" : "Not now"}
           </Button>
-          <ReadOnlyReasonTooltip reason={offReason}>
-            <Button
-              size="small"
-              disabled={isLoading || !time.isReady || offReason !== null}
-              loading={requests.isPending(routine.id)}
-              onClick={switchOn}
-            >
-              {isTakeOver ? "Take it over" : "Switch it on"}
-            </Button>
-          </ReadOnlyReasonTooltip>
+          {isDone ? null : (
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                size="small"
+                disabled={isLoading || !time.isReady || offReason !== null}
+                loading={requests.isPending(routine.id)}
+                onClick={switchOn}
+              >
+                {isOn ? "Take it over" : "Switch it on"}
+              </Button>
+            </ReadOnlyReasonTooltip>
+          )}
         </Dialog.Footer>
       </Dialog.Content>
     </Dialog>

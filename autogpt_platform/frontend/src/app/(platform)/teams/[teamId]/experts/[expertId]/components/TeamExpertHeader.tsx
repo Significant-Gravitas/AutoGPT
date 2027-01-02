@@ -18,6 +18,7 @@ import {
   nameInSentence,
   startSentence,
 } from "@/components/molecules/TeamRow/helpers";
+import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
 import { HeaderActions } from "./HeaderActions";
@@ -32,7 +33,7 @@ interface Props {
   limitsUsed: TeamExpertLimitsUsed | null;
   isSoulWaiting: boolean;
   onEditSoul: () => void;
-  onFired: () => void;
+  actions: TeamExpertActions;
 }
 
 /** As on a person's own expert's page, with whose expert it is under the name. */
@@ -43,7 +44,7 @@ export function TeamExpertHeader({
   limitsUsed,
   isSoulWaiting,
   onEditSoul,
-  onFired,
+  actions,
 }: Props) {
   const cover = getExpertCover(expert);
   const topic = expert.categories[0];
@@ -94,7 +95,7 @@ export function TeamExpertHeader({
           permissions={permissions}
           isSoulWaiting={isSoulWaiting}
           onEditSoul={onEditSoul}
-          onFired={onFired}
+          actions={actions}
         />
       </div>
       {isInTeam && expert.budgets ? (
