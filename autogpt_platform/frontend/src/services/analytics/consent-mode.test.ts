@@ -6,6 +6,10 @@ import {
   removeCookiebot,
 } from "@/tests/integrations/cookiebot";
 import {
+  clearGlobalPrivacyControl,
+  setGlobalPrivacyControl,
+} from "@/tests/integrations/global-privacy-control";
+import {
   buildConsentDefaultsScript,
   followConsentForGoogleTag,
 } from "./consent-mode";
@@ -280,5 +284,91 @@ describe("followConsentForGoogleTag", () => {
 
     expect(consentUpdates()).toEqual([]);
     unfollow();
+  });
+});
+
+// Cookiebot's own Consent Mode integration (on in the uc.js tag) pushes its
+// raw answer onto the dataLayer, then fires the consent event.
+function cookiebotPushesItsAnswer(answer: {
+  statistics?: boolean;
+  marketing?: boolean;
+}) {
+  const ads = answer.marketing ? "granted" : "denied";
+  const layer = ((window as DataLayerWindow).dataLayer ??= []);
+  const command = [
+    "consent",
+    "update",
+    {
+      analytics_storage: answer.statistics ? "granted" : "denied",
+      ad_storage: ads,
+      ad_user_data: ads,
+      ad_personalization: ads,
+    },
+  ];
+  layer.push(command as unknown as IArguments);
+  answerCookiebot(answer);
+}
+
+function lastAdSignals() {
+  const last = consentUpdates().at(-1);
+  const signals = (last?.[2] ?? {}) as Record<string, unknown>;
+  return {
+    ad_storage: signals.ad_storage,
+    ad_user_data: signals.ad_user_data,
+    ad_personalization: signals.ad_personalization,
+  };
+}
+
+const ADS_DENIED = {
+  ad_storage: "denied",
+  ad_user_data: "denied",
+  ad_personalization: "denied",
+};
+
+describe("followConsentForGoogleTag with Cookiebot's own Consent Mode integration", () => {
+  let unfollow = () => {};
+
+  afterEach(() => {
+    unfollow();
+    unfollow = () => {};
+    delete (window as DataLayerWindow).dataLayer;
+    removeCookiebot();
+    clearGlobalPrivacyControl();
+    vi.unstubAllEnvs();
+  });
+
+  it("leaves the ad signals denied last under Global Privacy Control, after every Cookiebot event", () => {
+    setGlobalPrivacyControl(true);
+    configureCookiebot();
+    installCookiebot({ statistics: true, marketing: true });
+    unfollow = followConsentForGoogleTag();
+    expect(lastAdSignals()).toEqual(ADS_DENIED);
+
+    cookiebotPushesItsAnswer({ statistics: true, marketing: true });
+    expect(lastAdSignals()).toEqual(ADS_DENIED);
+
+    cookiebotPushesItsAnswer({ statistics: true, marketing: true });
+    expect(lastAdSignals()).toEqual(ADS_DENIED);
+  });
+
+  it("still sends each answer once without Global Privacy Control", () => {
+    configureCookiebot();
+    installCookiebot({ statistics: true, marketing: true });
+    unfollow = followConsentForGoogleTag();
+
+    cookiebotPushesItsAnswer({ statistics: true, marketing: true });
+    cookiebotPushesItsAnswer({ statistics: true, marketing: true });
+
+    const ours = update(true, true);
+    expect(
+      consentUpdates().filter(
+        (entry) => JSON.stringify(entry) === JSON.stringify(ours),
+      ),
+    ).toHaveLength(1);
+    expect(lastAdSignals()).toEqual({
+      ad_storage: "granted",
+      ad_user_data: "granted",
+      ad_personalization: "granted",
+    });
   });
 });

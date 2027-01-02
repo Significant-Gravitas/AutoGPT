@@ -259,7 +259,7 @@ describe("SharePage (execution share viewer)", () => {
       render(<SharePage />);
 
       fireEvent.click(
-        await screen.findByRole("button", { name: "Cookie settings" }),
+        await screen.findByRole("button", { name: "Privacy settings" }),
       );
 
       expect(renew).toHaveBeenCalledOnce();
@@ -278,7 +278,7 @@ describe("SharePage (execution share viewer)", () => {
 
       expect(await screen.findByText(/share link not found/i)).toBeDefined();
       expect(
-        screen.queryByRole("button", { name: "Cookie settings" }),
+        screen.queryByRole("button", { name: "Privacy settings" }),
       ).toBeNull();
     });
   });

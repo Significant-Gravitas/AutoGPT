@@ -6,6 +6,10 @@ import {
   removeCookiebot,
 } from "@/tests/integrations/cookiebot";
 import {
+  clearGlobalPrivacyControl,
+  setGlobalPrivacyControl,
+} from "@/tests/integrations/global-privacy-control";
+import {
   act,
   fireEvent,
   render,
@@ -27,6 +31,7 @@ function getPlayer(container: HTMLElement) {
 
 afterEach(() => {
   removeCookiebot();
+  clearGlobalPrivacyControl();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -187,5 +192,29 @@ describe("YouTubeEmbed", () => {
     expect(
       screen.queryByRole("button", { name: "Cookie settings" }),
     ).toBeNull();
+  });
+});
+
+describe("YouTubeEmbed with Global Privacy Control on", () => {
+  test("doesn't load the player though the visitor allowed marketing cookies, and only loads a video on request", () => {
+    configureCookiebot();
+    setGlobalPrivacyControl(true);
+    installCookiebot({ statistics: true, marketing: true });
+
+    const { container } = renderEmbed();
+
+    expect(getPlayer(container)).toBeNull();
+    expect(screen.getByText(NOTICE)).toBeDefined();
+    // Allowing marketing cookies would change nothing, so the notice doesn't
+    // ask for it.
+    expect(
+      screen.queryByRole("button", { name: "Cookie settings" }),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load video" }));
+
+    expect(getPlayer(container)?.getAttribute("src")).toBe(
+      `https://www.youtube-nocookie.com/embed/${VIDEO_ID}`,
+    );
   });
 });

@@ -6,14 +6,23 @@ import {
 import {
   getConsentAnswer,
   getConsentAnswerIdentity,
+  getCookiebotAnswer,
   isConsentAnswerUnconfirmed,
   subscribeToConsentAnswerPending,
+  toConsentState,
   type ConsentCategory,
   type ConsentState,
 } from "./consent";
 
-// The stored answer whose leftovers were last deleted.
+// The stored answer whose leftovers were last deleted, and the categories
+// deleted for it. Global Privacy Control can decline marketing without a new
+// answer, so the categories say whether that decline was cleaned too.
 const CLEANED_ANSWER_KEY = "agpt_consent_cleanup";
+
+interface CleanedAnswer {
+  identity: string;
+  declined: ConsentCategory[];
+}
 
 interface Tracker {
   category: ConsentCategory;
@@ -41,8 +50,9 @@ const TRACKERS: readonly Tracker[] = [
  * left in the browser, once per answer. The cookies live on `.agpt.co`, shared
  * with agpt.co, where Cookiebot keeps a separate answer: deleting on every
  * page load would keep taking what the visitor allowed there. So an answer
- * given on this page always cleans, and one found on load cleans only if it
- * has not already. Nothing goes while the answer is pending or only the
+ * given on this page always cleans, and one found on load cleans only the
+ * categories it has not cleaned yet (Global Privacy Control can decline
+ * marketing later without a new answer). Nothing goes while the answer is pending or only the
  * stored cookie's until uc.js confirms it, nor without a consent manager.
  * Returns the unsubscribe.
  */
@@ -63,12 +73,17 @@ export function followConsentForTrackerCookies(): () => void {
     if (!answer) return;
 
     const declined = TRACKERS.filter(({ category }) => !answer[category]);
-    if (declined.length === 0) return;
-    if (!answeredOnThisPage && identity && readCleanedAnswer() === identity) {
-      return;
+    const cleaned =
+      !answeredOnThisPage && identity ? readCleanedCategories(identity) : [];
+    const toForget = declined.filter(
+      ({ category }) => !cleaned.includes(category),
+    );
+    if (toForget.length === 0) return;
+    forgetTrackers(toForget);
+    if (identity) {
+      const categories = declined.map(({ category }) => category);
+      rememberCleanedAnswer({ identity, declined: categories });
     }
-    forgetTrackers(declined);
-    if (identity) rememberCleanedAnswer(identity);
   }
 
   sync();
@@ -95,17 +110,52 @@ function forgetTrackers(declined: Tracker[]) {
   removeStorageKeys(() => window.sessionStorage, matches);
 }
 
-function readCleanedAnswer(): string | null {
+// The categories whose leftovers were already deleted for this answer.
+function readCleanedCategories(identity: string): ConsentCategory[] {
+  const cleaned = readCleanedAnswer();
+  return cleaned?.identity === identity ? cleaned.declined : [];
+}
+
+function readCleanedAnswer(): CleanedAnswer | null {
+  let stored: string | null;
   try {
-    return window.localStorage.getItem(CLEANED_ANSWER_KEY);
+    stored = window.localStorage.getItem(CLEANED_ANSWER_KEY);
+  } catch {
+    return null;
+  }
+  if (!stored) return null;
+  return parseCleanedAnswer(stored) ?? readLegacyCleanedAnswer(stored);
+}
+
+function parseCleanedAnswer(stored: string): CleanedAnswer | null {
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    if (!parsed || typeof parsed !== "object") return null;
+    const { identity, declined } = parsed as Record<string, unknown>;
+    if (typeof identity !== "string" || !Array.isArray(declined)) return null;
+    const categories = declined.filter(
+      (category): category is ConsentCategory =>
+        TRACKERS.some((tracker) => tracker.category === category),
+    );
+    return { identity, declined: categories };
   } catch {
     return null;
   }
 }
 
-function rememberCleanedAnswer(identity: string) {
+// A marker written before Global Privacy Control counted is the bare
+// identity: its cleanup followed Cookiebot's answer alone.
+function readLegacyCleanedAnswer(identity: string): CleanedAnswer {
+  const cookiebot = toConsentState(getCookiebotAnswer());
+  const declined = TRACKERS.filter(({ category }) => !cookiebot[category]).map(
+    ({ category }) => category,
+  );
+  return { identity, declined };
+}
+
+function rememberCleanedAnswer(cleaned: CleanedAnswer) {
   try {
-    window.localStorage.setItem(CLEANED_ANSWER_KEY, identity);
+    window.localStorage.setItem(CLEANED_ANSWER_KEY, JSON.stringify(cleaned));
   } catch {
     // Storage blocked: the next page load cleans again.
   }

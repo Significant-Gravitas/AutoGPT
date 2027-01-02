@@ -8,13 +8,23 @@ import {
   type ConsentState,
 } from "./consent";
 import { parseCookieConsentHeader } from "./cookiebot";
+import {
+  GPC_MARKETING_REPORT,
+  GPC_REQUEST_HEADER,
+  isGlobalPrivacyControlHeader,
+  withGlobalPrivacyControl,
+} from "./global-privacy-control";
 import { buildMarketingConsentReport } from "./marketing-consent";
 
 /** The visitor's consent as sent with the current request, for route handlers and server actions. */
 export async function getRequestConsent(): Promise<ConsentState> {
   // The raw header rather than cookies(): that keeps only the last of two
   // same-named cookies, and the client weighs every copy.
-  return readConsentFromCookieHeader((await headers()).get("cookie"));
+  const requestHeaders = await headers();
+  return readConsentFromCookieHeader(
+    requestHeaders.get("cookie"),
+    requestHeaders.get(GPC_REQUEST_HEADER),
+  );
 }
 
 export async function requestHasConsentFor(
@@ -23,11 +33,16 @@ export async function requestHasConsentFor(
   return (await getRequestConsent())[category];
 }
 
+/** The consent a request's `Cookie` and `Sec-GPC` headers carry. */
 export function readConsentFromCookieHeader(
   cookieHeader: string | null | undefined,
+  gpcHeader?: string | null,
 ): ConsentState {
   if (!getCookiebotCBID(cookieHeader)) return NO_CONSENT;
-  return toConsentState(parseCookieConsentHeader(cookieHeader));
+  return withGlobalPrivacyControl(
+    toConsentState(parseCookieConsentHeader(cookieHeader)),
+    isGlobalPrivacyControlHeader(gpcHeader),
+  );
 }
 
 /**
@@ -40,8 +55,12 @@ export function readConsentFromCookieHeader(
  */
 export async function getRequestCookieConsentReport(): Promise<CookieConsentReport | null> {
   try {
-    const cookieHeader = (await headers()).get("cookie");
+    const requestHeaders = await headers();
+    const cookieHeader = requestHeaders.get("cookie");
     if (!getCookiebotCBID(cookieHeader)) return null;
+    if (isGlobalPrivacyControlHeader(requestHeaders.get(GPC_REQUEST_HEADER))) {
+      return { ...GPC_MARKETING_REPORT };
+    }
     const answer = parseCookieConsentHeader(cookieHeader);
     if (!answer) return null;
     return buildMarketingConsentReport(answer.marketing, cookieHeader);

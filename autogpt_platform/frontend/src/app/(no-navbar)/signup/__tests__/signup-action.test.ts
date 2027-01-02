@@ -1,6 +1,7 @@
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { TERMS_VERSION } from "@/lib/legal";
 import { APIError } from "better-auth/api";
+import { configureCookiebot } from "@/tests/integrations/cookiebot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const signUpEmailMock = vi.fn();
@@ -12,6 +13,9 @@ const getOnboardingStatusMock = vi.fn();
 const isWaitlistErrorMock = vi.fn();
 const logWaitlistErrorMock = vi.fn();
 const captureExceptionMock = vi.fn();
+
+// Each test's request headers; none unless a test sets them.
+const request = vi.hoisted(() => ({ headers: {} as Record<string, string> }));
 
 vi.mock("@/lib/auth/auth", () => ({
   auth: {
@@ -57,7 +61,7 @@ vi.mock("@/app/api/auth/utils", () => ({
 }));
 
 vi.mock("next/headers", () => ({
-  headers: vi.fn(async () => new Headers()),
+  headers: vi.fn(async () => new Headers(request.headers)),
 }));
 
 vi.mock("@sentry/nextjs", () => ({
@@ -75,6 +79,7 @@ function signupWithValidPayload() {
 
 beforeEach(() => {
   signUpEmailMock.mockReset();
+  request.headers = {};
   rollbackSessionMock.mockReset();
   postV1GetOrCreateUserMock.mockReset();
   postV1RecordUserConsentMock.mockReset().mockResolvedValue({ status: 200 });
@@ -300,5 +305,69 @@ describe("signup", () => {
 
     expect(result).toEqual({ success: false, error: "Invalid signup payload" });
     expect(signUpEmailMock).not.toHaveBeenCalled();
+  });
+});
+
+// A browser that accepted marketing in Cookiebot, with or without Global
+// Privacy Control on.
+const ACCEPTED_MARKETING = `CookieConsent=${encodeURIComponent(
+  "{stamp:'s1',necessary:true,preferences:true,statistics:true,marketing:true,method:'explicit',ver:1,utc:1765000000000,region:'us-06'}",
+)}`;
+
+describe("signup: the Cookiebot marketing answer sent with the new account", () => {
+  beforeEach(() => {
+    configureCookiebot();
+    signUpEmailMock.mockResolvedValue({
+      token: "session-token",
+      user: { id: "user-1" },
+    });
+    postV1GetOrCreateUserMock.mockResolvedValue({ status: 200, data: {} });
+    getOnboardingStatusMock.mockResolvedValue({ shouldShowOnboarding: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("is a decline when the browser sends Global Privacy Control, whatever Cookiebot stored", async () => {
+    request.headers = { cookie: ACCEPTED_MARKETING, "sec-gpc": "1" };
+
+    await signupWithValidPayload();
+
+    expect(postV1GetOrCreateUserMock).toHaveBeenCalledWith({
+      marketing: false,
+      answered_at: null,
+    });
+  });
+
+  it("is a decline with Global Privacy Control before the visitor answered Cookiebot", async () => {
+    request.headers = { "sec-gpc": "1" };
+
+    await signupWithValidPayload();
+
+    expect(postV1GetOrCreateUserMock).toHaveBeenCalledWith({
+      marketing: false,
+      answered_at: null,
+    });
+  });
+
+  it("is Cookiebot's stored answer without Global Privacy Control", async () => {
+    request.headers = { cookie: ACCEPTED_MARKETING, "sec-gpc": "0" };
+
+    await signupWithValidPayload();
+
+    expect(postV1GetOrCreateUserMock).toHaveBeenCalledWith({
+      marketing: true,
+      answered_at: new Date(1765000000000),
+    });
+  });
+
+  it("is nothing without a Cookiebot domain group, even with Global Privacy Control", async () => {
+    vi.stubEnv("NEXT_PUBLIC_COOKIEBOT_CBID", "");
+    request.headers = { cookie: ACCEPTED_MARKETING, "sec-gpc": "1" };
+
+    await signupWithValidPayload();
+
+    expect(postV1GetOrCreateUserMock).toHaveBeenCalledWith(null);
   });
 });

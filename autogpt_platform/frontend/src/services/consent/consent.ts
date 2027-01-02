@@ -12,6 +12,10 @@ import {
   readCookieConsentIdentity,
   type CookiebotConsent,
 } from "./cookiebot";
+import {
+  isGlobalPrivacyControlOn,
+  withGlobalPrivacyControl,
+} from "./global-privacy-control";
 import { readPwCookiebotCBID } from "./pw-cookiebot";
 
 // Error monitoring is part of running the service (legitimate interest), so
@@ -74,13 +78,20 @@ export function getConsent(): ConsentState {
   return getConsentAnswer() ?? NO_CONSENT;
 }
 
-/** The visitor's answer, or null while there is none to act on. */
+/**
+ * The visitor's answer, or null while there is none to act on. With Global
+ * Privacy Control on, marketing is never allowed, whatever Cookiebot says.
+ */
 export function getConsentAnswer(): ConsentState | null {
   if (typeof window === "undefined") return null;
   if (isPwAnalyticsConsentForced()) return PW_ANALYTICS_CONSENT;
   if (!isConsentManagerConfigured()) return null;
   const answer = readBrowserConsent();
-  return answer ? toConsentState(answer) : null;
+  if (!answer) return null;
+  return withGlobalPrivacyControl(
+    toConsentState(answer),
+    isGlobalPrivacyControlOn(),
+  );
 }
 
 /**

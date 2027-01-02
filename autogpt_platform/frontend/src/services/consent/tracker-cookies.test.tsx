@@ -1,4 +1,8 @@
 import {
+  clearGlobalPrivacyControl,
+  setGlobalPrivacyControl,
+} from "@/tests/integrations/global-privacy-control";
+import {
   answerCookiebot,
   configureCookiebot,
   installCookiebot,
@@ -163,6 +167,7 @@ beforeEach(() => {
 afterEach(() => {
   Reflect.deleteProperty(document, "cookie");
   removeCookiebot();
+  clearGlobalPrivacyControl();
   new Set(cookieNames()).forEach((name) => {
     const expired = `${name}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
     document.cookie = expired;
@@ -346,6 +351,63 @@ describe("trackers after an answer found on page load", () => {
     });
 
     expectAllTrackersGone();
+  });
+});
+
+describe("trackers under Global Privacy Control", () => {
+  const CLEANED_ANSWER_KEY = "agpt_consent_cleanup";
+  const ADVERTISING_STORAGE = ADVERTISING_KEYS;
+
+  it("deletes the advertising trackers once GPC is on, though the answer was already cleaned", () => {
+    storeAnswer({ marketing: true }, "stored-1");
+    render(<TrackerCookieCleanup />).unmount();
+    expectTrackersGone(ANALYTICS_COOKIES, ANALYTICS_KEYS);
+    expectTrackersKept(ADVERTISING_COOKIES, ADVERTISING_STORAGE);
+    seedTrackers();
+
+    setGlobalPrivacyControl(true);
+    render(<TrackerCookieCleanup />);
+
+    expectTrackersGone(ADVERTISING_COOKIES, ADVERTISING_STORAGE);
+    expectTrackersKept(ANALYTICS_COOKIES, ANALYTICS_KEYS);
+  });
+
+  it("deletes them once per answer while GPC stays on", () => {
+    setGlobalPrivacyControl(true);
+    storeAnswer({ marketing: true }, "stored-1");
+    render(<TrackerCookieCleanup />).unmount();
+    expectAllTrackersGone();
+    seedTrackers();
+
+    render(<TrackerCookieCleanup />);
+
+    expectAllTrackersKept();
+  });
+
+  it("does not clean the analytics trackers again once GPC is turned off", () => {
+    setGlobalPrivacyControl(true);
+    storeAnswer({ marketing: true }, "stored-1");
+    render(<TrackerCookieCleanup />).unmount();
+    seedTrackers();
+
+    clearGlobalPrivacyControl();
+    render(<TrackerCookieCleanup />);
+
+    expectAllTrackersKept();
+  });
+
+  it("reads a cleanup stored before GPC counted as covering the answer's own declines", () => {
+    storeAnswer({ marketing: true }, "stored-1");
+    localStorage.setItem(CLEANED_ANSWER_KEY, "stored-1@1700000000000");
+
+    render(<TrackerCookieCleanup />).unmount();
+    expectAllTrackersKept();
+
+    setGlobalPrivacyControl(true);
+    render(<TrackerCookieCleanup />);
+
+    expectTrackersGone(ADVERTISING_COOKIES, ADVERTISING_STORAGE);
+    expectTrackersKept(ANALYTICS_COOKIES, ANALYTICS_KEYS);
   });
 });
 

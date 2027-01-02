@@ -172,7 +172,7 @@ describe("PlatformChrome", () => {
     );
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "Cookie settings" }),
+      await screen.findByRole("button", { name: "Privacy settings" }),
     );
 
     expect(renew).toHaveBeenCalledOnce();

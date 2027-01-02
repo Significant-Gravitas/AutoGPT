@@ -119,10 +119,10 @@ export async function answerBanner(page: Page, answer: Answer) {
   return Number(utc);
 }
 
-/** Opens Settings, Account and its Cookie settings, which asks again. */
+/** Opens Settings, Account and its privacy settings, which asks again. */
 export async function openCookieSettings(page: Page) {
   await page.goto("/settings/account");
-  await page.getByRole("button", { name: "Cookie settings" }).click();
+  await page.getByRole("button", { name: "Privacy settings" }).click();
 }
 
 async function storedStamp(page: Page) {

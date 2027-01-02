@@ -6,6 +6,10 @@ import {
   installCookiebot,
   removeCookiebot,
 } from "@/tests/integrations/cookiebot";
+import {
+  clearGlobalPrivacyControl,
+  setGlobalPrivacyControl,
+} from "@/tests/integrations/global-privacy-control";
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
 import { SetupAnalytics } from "../index";
 
@@ -48,8 +52,23 @@ beforeEach(() => {
 
 afterEach(() => {
   removeCookiebot();
+  clearGlobalPrivacyControl();
   vi.unstubAllEnvs();
+  delete (window as unknown as { dataLayer?: unknown }).dataLayer;
 });
+
+function dataLayerEntries() {
+  const dataLayer = (window as unknown as { dataLayer?: IArguments[] })
+    .dataLayer;
+  return dataLayer?.map((entry) => Array.from(entry)) ?? [];
+}
+
+/** Runs the Google tag's inline init script, as the browser would. */
+function runGoogleTagInit() {
+  const init = queryScript("_custom-ga-init")?.getAttribute("data-inline");
+  if (!init) throw new Error("no Google tag init script");
+  new Function(init)();
+}
 
 describe("without NEXT_PUBLIC_COOKIEBOT_CBID", () => {
   it("loads no analytics, even for a browser holding an old answer", () => {
@@ -165,6 +184,85 @@ describe("Google tag IDs", () => {
 
     const init = queryScript("_custom-ga-init")?.getAttribute("data-inline");
     expect(init).toContain(`gtag('config', "G-TEST"`);
+  });
+});
+
+describe("with Global Privacy Control on", () => {
+  beforeEach(() => {
+    configureCookiebot();
+    vi.stubEnv("NEXT_PUBLIC_GOOGLE_ADS_ID", "AW-TEST");
+    setGlobalPrivacyControl(true);
+  });
+
+  it("denies advertising to the Google tag when the visitor allows everything, and grants analytics", () => {
+    installCookiebot();
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+
+    act(() =>
+      answerCookiebot({ preferences: true, statistics: true, marketing: true }),
+    );
+
+    expect(dataLayerEntries()).toContainEqual([
+      "consent",
+      "update",
+      {
+        analytics_storage: "granted",
+        ad_storage: "denied",
+        ad_user_data: "denied",
+        ad_personalization: "denied",
+        functionality_storage: "granted",
+        personalization_storage: "granted",
+      },
+    ]);
+  });
+
+  it("configures GA4 without Google Ads, kept out of advertising", () => {
+    installCookiebot({ statistics: true, marketing: true });
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+
+    runGoogleTagInit();
+
+    const entries = dataLayerEntries();
+    expect(entries).toContainEqual([
+      "set",
+      {
+        restricted_data_processing: true,
+        allow_google_signals: false,
+        allow_ad_personalization_signals: false,
+      },
+    ]);
+    expect(entries).toContainEqual(["config", "G-TEST"]);
+    expect(entries.some(([, id]) => id === "AW-TEST")).toBe(false);
+  });
+
+  it("still starts DataFast when the visitor allows statistics", () => {
+    installCookiebot();
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+    expect(queryScript(DATAFAST_SRC)).toBeNull();
+
+    act(() => answerCookiebot({ statistics: true, marketing: true }));
+
+    expect(queryScript(DATAFAST_SRC)).not.toBeNull();
+  });
+});
+
+describe("with Global Privacy Control off", () => {
+  it("configures Google Ads beside GA4", () => {
+    configureCookiebot();
+    vi.stubEnv("NEXT_PUBLIC_GOOGLE_ADS_ID", "AW-TEST");
+    setGlobalPrivacyControl(false);
+    installCookiebot({ statistics: true, marketing: true });
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+
+    runGoogleTagInit();
+
+    const entries = dataLayerEntries();
+    expect(entries).toContainEqual([
+      "config",
+      "AW-TEST",
+      { allow_enhanced_conversions: true },
+    ]);
+    expect(entries.some(([command]) => command === "set")).toBe(false);
   });
 });
 
