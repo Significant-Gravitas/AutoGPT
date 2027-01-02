@@ -213,10 +213,7 @@ describe("SubscriptionTierSection", () => {
   });
 
   it("calls changeTier on upgrade click after confirmation dialog", async () => {
-    const mutateFn = vi
-      .fn()
-      .mockResolvedValue({ status: 200, data: { url: "" } });
-    setupMocks({ mutateFn });
+    const { mutateFn } = setupMocks();
     render(<SubscriptionTierSection />);
 
     // Clicking upgrade opens the confirmation dialog first
@@ -249,12 +246,8 @@ describe("SubscriptionTierSection", () => {
   });
 
   it("calls changeTier after downgrade confirmation", async () => {
-    const mutateFn = vi
-      .fn()
-      .mockResolvedValue({ status: 200, data: { url: "" } });
-    setupMocks({
+    const { mutateFn } = setupMocks({
       subscription: makeSubscription({ tier: "PRO" }),
-      mutateFn,
     });
     render(<SubscriptionTierSection />);
 
@@ -500,13 +493,7 @@ describe("SubscriptionTierSection", () => {
   });
 
   it("renders pending-change banner when pending_tier is set", () => {
-    setupMocks({
-      subscription: makeSubscription({
-        tier: "MAX",
-        pendingTier: "PRO",
-        pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
-      }),
-    });
+    setupMocks({ subscription: makeMaxPendingPro() });
     render(<SubscriptionTierSection />);
     expect(screen.getByText(/scheduled to downgrade to/i)).toBeDefined();
     // Banner "Keep Max" button — the only Keep button, since the on-card
@@ -532,15 +519,9 @@ describe("SubscriptionTierSection", () => {
     const mutateFn = vi
       .fn()
       .mockResolvedValue({ status: 200, data: { url: "", tier: "MAX" } });
-    const refetchFn = vi.fn();
-    setupMocks({
-      subscription: makeSubscription({
-        tier: "MAX",
-        pendingTier: "PRO",
-        pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
-      }),
+    const { refetchFn } = setupMocks({
+      subscription: makeMaxPendingPro(),
       mutateFn,
-      refetchFn,
     });
     render(<SubscriptionTierSection />);
 
@@ -586,15 +567,9 @@ describe("SubscriptionTierSection", () => {
     const mutateFn = vi
       .fn()
       .mockRejectedValue(new Error("Stripe webhook failed"));
-    const refetchFn = vi.fn();
-    setupMocks({
-      subscription: makeSubscription({
-        tier: "MAX",
-        pendingTier: "PRO",
-        pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
-      }),
+    const { refetchFn } = setupMocks({
+      subscription: makeMaxPendingPro(),
       mutateFn,
-      refetchFn,
     });
     render(<SubscriptionTierSection />);
 
@@ -622,13 +597,7 @@ describe("SubscriptionTierSection", () => {
     // cancel path stays the banner. Other tier buttons (BASIC here) remain
     // clickable — the user can still overwrite their pending change by
     // picking a different target; backend handles that.
-    setupMocks({
-      subscription: makeSubscription({
-        tier: "MAX",
-        pendingTier: "PRO",
-        pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
-      }),
-    });
+    setupMocks({ subscription: makeMaxPendingPro() });
     render(<SubscriptionTierSection />);
 
     const scheduledBtn = screen.getByRole("button", { name: /scheduled/i });
@@ -648,17 +617,7 @@ describe("SubscriptionTierSection", () => {
     // overwrite the pending schedule — it must open a confirmation dialog.
     // Only after the user explicitly confirms should changeTier (→ its own
     // downgrade confirm for paid→BASIC) fire.
-    const mutateFn = vi
-      .fn()
-      .mockResolvedValue({ status: 200, data: { url: "" } });
-    setupMocks({
-      subscription: makeSubscription({
-        tier: "MAX",
-        pendingTier: "PRO",
-        pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
-      }),
-      mutateFn,
-    });
+    const { mutateFn } = setupMocks({ subscription: makeMaxPendingPro() });
     render(<SubscriptionTierSection />);
 
     // Clicking BASIC while PRO is pending surfaces the replace-pending dialog
@@ -690,17 +649,7 @@ describe("SubscriptionTierSection", () => {
   });
 
   it("dismisses replace-pending dialog on Cancel without mutating", () => {
-    const mutateFn = vi
-      .fn()
-      .mockResolvedValue({ status: 200, data: { url: "" } });
-    setupMocks({
-      subscription: makeSubscription({
-        tier: "MAX",
-        pendingTier: "PRO",
-        pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
-      }),
-      mutateFn,
-    });
+    const { mutateFn } = setupMocks({ subscription: makeMaxPendingPro() });
     render(<SubscriptionTierSection />);
 
     fireEvent.click(
@@ -788,3 +737,11 @@ describe("SubscriptionTierSection", () => {
     expect(screen.queryByText(/scheduled to downgrade to/i)).toBeNull();
   });
 });
+
+function makeMaxPendingPro() {
+  return makeSubscription({
+    tier: "MAX",
+    pendingTier: "PRO",
+    pendingTierEffectiveAt: new Date("2026-11-15T00:00:00Z"),
+  });
+}
