@@ -716,6 +716,82 @@
         }
       }
     },
+    "/api/admin/customer-history/orgs/{org_id}": {
+      "get": {
+        "tags": ["admin", "admin"],
+        "summary": "Get a team organization's history",
+        "description": "Its plan, credits and access, and the setups it was given: who changed what,\nand when, newest first. Admin-only.",
+        "operationId": "getAdminGet a team organization's history",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerHistory" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/customer-history/setups/{setup_id}": {
+      "get": {
+        "tags": ["admin", "admin"],
+        "summary": "Get a customer setup's history",
+        "description": "The same of one customer's setup, waiting or not. Admin-only.",
+        "operationId": "getAdminGet a customer setup's history",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerHistory" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/diagnostics/agents": {
       "get": {
         "tags": ["v2", "admin", "diagnostics", "admin"],
@@ -32316,6 +32392,24 @@
         ],
         "title": "CreditTransactionsExportResponse"
       },
+      "CustomerHistory": {
+        "properties": {
+          "entries": {
+            "items": { "$ref": "#/components/schemas/HistoryEntry" },
+            "type": "array",
+            "title": "Entries",
+            "description": "Newest first."
+          },
+          "is_whole": {
+            "type": "boolean",
+            "title": "Is Whole",
+            "description": "False when older entries were left out."
+          }
+        },
+        "type": "object",
+        "required": ["entries", "is_whole"],
+        "title": "CustomerHistory"
+      },
       "CustomerSetupResult": {
         "properties": {
           "organization": {
@@ -37614,6 +37708,142 @@
         "type": "object",
         "required": ["expert"],
         "title": "HireResult"
+      },
+      "HistoryCredits": {
+        "properties": {
+          "amount": { "type": "integer", "title": "Amount" },
+          "reference": { "type": "string", "title": "Reference" }
+        },
+        "type": "object",
+        "required": ["amount", "reference"],
+        "title": "HistoryCredits"
+      },
+      "HistoryEntry": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "at": { "type": "string", "format": "date-time", "title": "At" },
+          "step": {
+            "type": "string",
+            "enum": [
+              "set_up",
+              "setup_changed",
+              "setup_moved",
+              "setup_canceled",
+              "buyer_signed_in",
+              "started",
+              "plan_changed",
+              "credits_added",
+              "turned_on_for_buyer",
+              "turned_off_for_buyer",
+              "turned_on",
+              "turned_off"
+            ],
+            "title": "Step"
+          },
+          "by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "By User Id",
+            "description": "The member of staff. Null for what the buyer did."
+          },
+          "by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "By Name",
+            "description": "Their name, or their address without one. Null once their account is gone."
+          },
+          "setup_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Setup Id",
+            "description": "The setup it is about."
+          },
+          "setup": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HistorySetup" },
+              { "type": "null" }
+            ],
+            "description": "What the setup gives, when it is saved or changed."
+          },
+          "plan_before": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HistoryPlan" },
+              { "type": "null" }
+            ]
+          },
+          "plan_after": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HistoryPlan" },
+              { "type": "null" }
+            ],
+            "description": "Also what the organization started with."
+          },
+          "credits": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HistoryCredits" },
+              { "type": "null" }
+            ],
+            "description": "Also what the organization started with."
+          },
+          "created": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Created",
+            "description": "Whether the organization was made by the setup it started with."
+          },
+          "buyer_signs_in_with": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Buyer Signs In With",
+            "description": "How the buyer who signed in can sign in now; `credential` is a password.",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": ["id", "at", "step", "by_user_id", "by_name"],
+        "title": "HistoryEntry"
+      },
+      "HistoryPlan": {
+        "properties": {
+          "tier": { "type": "string", "title": "Tier" },
+          "seats": { "type": "integer", "title": "Seats" },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "active"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats"],
+        "title": "HistoryPlan"
+      },
+      "HistorySetup": {
+        "properties": {
+          "tier": { "type": "string", "title": "Tier" },
+          "seats": { "type": "integer", "title": "Seats" },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "credits": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Credits"
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats"],
+        "title": "HistorySetup",
+        "description": "What was sold, as a setup was saved with it."
       },
       "HomeAction": {
         "properties": {

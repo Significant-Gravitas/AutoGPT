@@ -186,14 +186,16 @@ class Shop:
 
     async def clean_up(self) -> None:
         users = self.accounts._user_ids
-        await prisma.orgcustomersetup.delete_many(where={"setByUserId": self.staff})
+        # A test may act as several of the staff.
+        staff = [self.staff, *(id for id in users if id.startswith("staff-"))]
+        await prisma.orgcustomersetup.delete_many(where={"setByUserId": {"in": staff}})
         members = await prisma.orgmember.find_many(where={"userId": {"in": users}})
         self.accounts._org_ids.extend(member.orgId for member in members)
         # The ledger outlives an organization, so it would block its delete.
         await prisma.orgcredittransaction.delete_many(
             where={"orgId": {"in": self.accounts._org_ids}}
         )
-        await prisma.auditlog.delete_many(where={"actorUserId": self.staff})
+        await prisma.auditlog.delete_many(where={"actorUserId": {"in": staff}})
 
 
 @pytest_asyncio.fixture(loop_scope="session")
