@@ -6,6 +6,7 @@ describe("toDisplayName", () => {
     ["sam_gov", "SAM.gov"],
     ["callrail", "CallRail"],
     ["shipstation", "ShipStation"],
+    ["postonce", "PostOnce"],
     ["e2b", "E2B"],
     ["google_maps", "Google Maps"],
   ])("shows %s as %s", (provider, name) => {

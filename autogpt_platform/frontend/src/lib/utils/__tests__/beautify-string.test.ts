@@ -25,6 +25,9 @@ describe("beautifyString", () => {
     expect(beautifyString("ShipStationBuyLabelBlock")).toBe(
       "ShipStation Buy Label Block",
     );
+    expect(beautifyString("PostOnceCreatePostBlock")).toBe(
+      "PostOnce Create Post Block",
+    );
   });
 
   it("splits ordinary camel case into words", () => {

@@ -187,6 +187,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "microsoft",
         "notion",
         "pinecone",
+        "postonce",
         "quickbooks",
         "reddit",
         "rmfg",

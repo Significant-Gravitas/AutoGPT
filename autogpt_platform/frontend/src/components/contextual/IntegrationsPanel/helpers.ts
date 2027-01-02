@@ -62,6 +62,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   ideogram: "Ideogram",
   jina: "Jina",
   linkedin: "LinkedIn",
+  postonce: "PostOnce",
   quickbooks: "QuickBooks",
   shipstation: "ShipStation",
   sam_gov: "SAM.gov",
