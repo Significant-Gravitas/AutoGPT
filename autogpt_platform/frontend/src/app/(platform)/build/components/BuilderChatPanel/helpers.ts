@@ -3,10 +3,7 @@ import type { ChatTransportResponse } from "@/app/api/__generated__/models/chatT
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 export type DeploymentModelStatus =
-  | "checking"
-  | "available"
-  | "missing"
-  | "unknown";
+  "checking" | "available" | "missing" | "unknown";
 
 interface TransportsQuery {
   isPending: boolean;

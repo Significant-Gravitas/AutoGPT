@@ -614,6 +614,12 @@ class E2ECoverageContractTests(unittest.TestCase):
                 self.assertIn(f"{listed}\n", inventory)
                 self.assertIn(ran, run)
         self.assertIn("E2E_MIN_TESTS: ${{ matrix.min_tests }}\n", inventory)
+        # And skips what the run skips: a skipped test moves the shards' bounds.
+        journey_settings = re.findall(r"PLAYWRIGHT_JOURNEY_\w+: .+\n", run)
+        self.assertTrue(journey_settings)
+        for setting in journey_settings:
+            with self.subTest(setting=setting):
+                self.assertIn(setting, inventory)
         # Counted while the stack builds, so a short inventory fails early.
         steps = _e2e_step_names(workflow)
         self.assertLess(steps.index(INVENTORY_STEP), steps.index(STACK_WAIT_STEP))

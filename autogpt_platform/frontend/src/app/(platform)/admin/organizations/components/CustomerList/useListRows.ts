@@ -40,9 +40,10 @@ export function useListRows({ setups, tab, search, limit, newSetupID }: Args) {
   }
 
   function getRows(): { rows: ListRow[]; total: number } {
-    const organizations = customers.customers.map(
-      (customer): ListRow => ({ kind: "customer", customer }),
-    );
+    const organizations = customers.customers.map((customer): ListRow => ({
+      kind: "customer",
+      customer,
+    }));
     switch (tab) {
       case "needs-you":
         return countAll(toSetupRows(find(sorted.stuck)));
@@ -55,9 +56,10 @@ export function useListRows({ setups, tab, search, limit, newSetupID }: Args) {
           rows: [
             ...toSetupRows(stuck),
             ...mergeByLastDay(waiting, customers.customers, customers.isWhole),
-            ...customers.others.map(
-              (customer): ListRow => ({ kind: "customer", customer }),
-            ),
+            ...customers.others.map((customer): ListRow => ({
+              kind: "customer",
+              customer,
+            })),
           ],
           total: stuck.length + waiting.length + customers.total,
         };

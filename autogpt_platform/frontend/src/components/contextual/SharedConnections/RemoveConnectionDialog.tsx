@@ -159,11 +159,10 @@ export function RemoveConnectionDialog({
 
 const ANY_OF = new Intl.ListFormat("en-GB", { type: "disjunction" });
 
-interface FatesArgs
-  extends Pick<
-    Props,
-    "connection" | "owner" | "users" | "unknownUsers" | "kept"
-  > {
+interface FatesArgs extends Pick<
+  Props,
+  "connection" | "owner" | "users" | "unknownUsers" | "kept"
+> {
   service: string;
   // As a sentence says it.
   name: string;

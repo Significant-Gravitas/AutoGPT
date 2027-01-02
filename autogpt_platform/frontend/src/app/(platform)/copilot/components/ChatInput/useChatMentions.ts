@@ -197,19 +197,15 @@ export function useChatMentions({
         .slice(0, SKILL_RESULT_LIMIT)
         .map((skill): MentionOption => ({ kind: "skill", skill }))
     : [
-        ...matchedIntegrations.map(
-          (integration): MentionOption => ({
-            kind: "integration",
-            integration,
-          }),
-        ),
-        ...folders.map(
-          (folder): MentionOption => ({
-            kind: "folder",
-            folder,
-            subfolderCount: subfolderCountOf(allFolders, folder.id),
-          }),
-        ),
+        ...matchedIntegrations.map((integration): MentionOption => ({
+          kind: "integration",
+          integration,
+        })),
+        ...folders.map((folder): MentionOption => ({
+          kind: "folder",
+          folder,
+          subfolderCount: subfolderCountOf(allFolders, folder.id),
+        })),
         ...files.map((file): MentionOption => ({ kind: "file", file })),
         {
           kind: "connect",

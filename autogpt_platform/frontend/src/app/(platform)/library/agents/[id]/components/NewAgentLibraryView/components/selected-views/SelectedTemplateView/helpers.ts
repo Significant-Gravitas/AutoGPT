@@ -17,9 +17,7 @@ import type { CredentialsProvidersContextType } from "@/providers/agent-credenti
 import isEqual from "lodash/isEqual";
 
 type InputSchema =
-  | { properties?: Record<string, BlockIOSubSchema> }
-  | null
-  | undefined;
+  { properties?: Record<string, BlockIOSubSchema> } | null | undefined;
 
 // A credential reload also refreshes the preset. Keep only local edits over
 // the refreshed values so the next save cannot restore untouched old inputs.

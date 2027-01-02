@@ -16,9 +16,7 @@ interface Args {
   expert: Expert;
   /** The expert's: the one that was added, or the one that was there. */
   workflow:
-    | Pick<ExpertWorkflowRef, "name" | "library_agent_id">
-    | null
-    | undefined;
+    Pick<ExpertWorkflowRef, "name" | "library_agent_id"> | null | undefined;
   alreadyThere: InstalledExpertWorkflow["already_there"];
 }
 

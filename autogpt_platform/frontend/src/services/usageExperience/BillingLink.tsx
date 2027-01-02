@@ -5,8 +5,10 @@ import { Button } from "@/components/atoms/Button/Button";
 import type { ButtonProps } from "@/components/atoms/Button/helpers";
 import { BILLING_PATH, useOpenBilling } from "./useOpenBilling";
 
-interface Props
-  extends Pick<ButtonProps, "variant" | "size" | "tone" | "className"> {
+interface Props extends Pick<
+  ButtonProps,
+  "variant" | "size" | "tone" | "className"
+> {
   organizationId?: string | null;
   href?: string;
   onClick?: () => void;

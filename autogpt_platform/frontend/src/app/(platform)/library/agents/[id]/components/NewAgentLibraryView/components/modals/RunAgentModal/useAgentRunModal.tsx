@@ -42,10 +42,7 @@ import {
 import { useSavedNodeCredentials } from "./useSavedNodeCredentials";
 
 export type RunVariant =
-  | "manual"
-  | "schedule"
-  | "automatic-trigger"
-  | "manual-trigger";
+  "manual" | "schedule" | "automatic-trigger" | "manual-trigger";
 
 const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
 

@@ -66,8 +66,7 @@ export function microsoftLoginProvider<
 
 async function keepTokens(provider: ConnectProvider, tokens: OAuth2Tokens) {
   const ctx = tryGetCurrentAuthEndpointContext() as
-    | { path?: string }
-    | undefined;
+    { path?: string } | undefined;
   // Only the provider's redirect: an ID token sent to /sign-in/social comes
   // with whatever tokens the browser chose.
   if (!ctx?.path?.startsWith("/callback/") || !tokens.accessToken) return;

@@ -74,12 +74,10 @@ describe("PostHogProvider", () => {
 
   it("masks the landing PostHog keeps, drops events without consent, masks the secrets their URLs carry, then marks those an admin sends while acting as a user", async () => {
     const { PostHogProvider } = await import("../posthog-provider");
-    const { markImpersonatedEvent } = await import(
-      "@/services/analytics/posthog-request-context"
-    );
-    const { scrubURLSecrets } = await import(
-      "@/services/analytics/posthog-url-secrets"
-    );
+    const { markImpersonatedEvent } =
+      await import("@/services/analytics/posthog-request-context");
+    const { scrubURLSecrets } =
+      await import("@/services/analytics/posthog-url-secrets");
     const { dropWithoutConsent } = await import("../posthog-consent");
 
     render(<PostHogProvider>app</PostHogProvider>);
@@ -123,9 +121,8 @@ describe("PostHogProvider", () => {
 
   it("masks the landing PostHog restored before its first flag request", async () => {
     const { PostHogProvider } = await import("../posthog-provider");
-    const { maskStoredLandingBeforeFlags } = await import(
-      "@/services/analytics/posthog-url-secrets"
-    );
+    const { maskStoredLandingBeforeFlags } =
+      await import("@/services/analytics/posthog-url-secrets");
 
     render(<PostHogProvider>app</PostHogProvider>);
 
@@ -136,9 +133,8 @@ describe("PostHogProvider", () => {
 
   it("masks the secrets in the URLs and attributes a session replay records", async () => {
     const { PostHogProvider } = await import("../posthog-provider");
-    const { maskRecordedAttribute } = await import(
-      "@/services/analytics/posthog-replay-masking"
-    );
+    const { maskRecordedAttribute } =
+      await import("@/services/analytics/posthog-replay-masking");
     const { maskCapturedNetworkRequest } = await import("../posthog-replay");
 
     render(<PostHogProvider>app</PostHogProvider>);

@@ -11,11 +11,10 @@ import {
 import { InvitationAnswer } from "./InvitationAnswer";
 import { InvitedBy } from "./InvitedBy";
 
-interface Props
-  extends Omit<
-    ComponentProps<typeof InvitationAnswer>,
-    "orgName" | "note" | "isStackedOnPhone"
-  > {
+interface Props extends Omit<
+  ComponentProps<typeof InvitationAnswer>,
+  "orgName" | "note" | "isStackedOnPhone"
+> {
   invitation: UserInvitationResponse;
 }
 

@@ -13,11 +13,7 @@ import {
 } from "date-fns";
 
 export type DaysChoice =
-  | "this-month"
-  | "last-month"
-  | "last-30-days"
-  | "since-start"
-  | "chosen";
+  "this-month" | "last-month" | "last-30-days" | "since-start" | "chosen";
 
 export interface ChosenDays {
   from: Date;

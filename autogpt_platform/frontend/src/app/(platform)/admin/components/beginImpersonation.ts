@@ -2,10 +2,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
 
 export type BeginImpersonationOutcome =
-  | "started"
-  | "no-admin"
-  | "audit-failed"
-  | "admin-changed";
+  "started" | "no-admin" | "audit-failed" | "admin-changed";
 
 /**
  * Sends the audit alert, then records the target against the admin who asked.

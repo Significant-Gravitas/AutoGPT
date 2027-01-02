@@ -49,7 +49,7 @@ export interface ProvisionOptions {
 export function reusesJourneyAccount() {
   return Boolean(
     process.env.PLAYWRIGHT_JOURNEY_EMAIL &&
-      process.env.PLAYWRIGHT_JOURNEY_PASSWORD,
+    process.env.PLAYWRIGHT_JOURNEY_PASSWORD,
   );
 }
 

@@ -624,6 +624,10 @@ jobs:
           # The selection "Run Playwright E2E suite" passes.
           E2E_SHARD: ${{ matrix.shard_index }}/${{ matrix.shard_total }}
           E2E_REPEAT_EACH: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each || 1 }}
+          # Playwright leaves skipped tests out when it sizes the shards, and
+          # some journeys skip themselves by these, so the run's values.
+          PLAYWRIGHT_JOURNEY_COST_PER_NODE: ${{ matrix.hosted && '1' || '' }}
+          PLAYWRIGHT_JOURNEY_TIER: ${{ matrix.hosted && 'PRO' || '' }}
         run: |
           # An empty or non-numeric pin would make the floor check below
           # silently pass.

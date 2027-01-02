@@ -4,11 +4,10 @@ import type { ComponentPropsWithoutRef } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { cn } from "@/lib/utils";
 
-interface Props
-  extends Omit<
-    ComponentPropsWithoutRef<"button">,
-    "type" | "role" | "disabled" | "onSelect"
-  > {
+interface Props extends Omit<
+  ComponentPropsWithoutRef<"button">,
+  "type" | "role" | "disabled" | "onSelect"
+> {
   isSelected: boolean;
   /** Can be read and reached, not picked. Its row says why. */
   isDisabled?: boolean;

@@ -72,11 +72,7 @@ export const customMutator = async <
 ): Promise<T> => {
   const requestOptions = options;
   const method = (requestOptions.method || "GET") as
-    | "GET"
-    | "POST"
-    | "PUT"
-    | "DELETE"
-    | "PATCH";
+    "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
   const data = requestOptions.body;
   let headers: Record<string, string> = {
     ...((requestOptions.headers as Record<string, string>) || {}),
@@ -87,8 +83,7 @@ export const customMutator = async <
   // sentinel means "ignore the active-team context and create in org-home";
   // strip it here so an empty value never reaches the backend on any path.
   const requestHeaders = requestOptions.headers as
-    | Record<string, string>
-    | undefined;
+    Record<string, string> | undefined;
   const perRequestOrgId = requestHeaders?.[ORG_HEADER_NAME];
   const perRequestTeamId = requestHeaders?.[TEAM_HEADER_NAME];
   const forcePersonalScope = perRequestOrgId === "";

@@ -646,11 +646,7 @@ export function useChatSession({
       ? sessionQuery.data.data.metadata?.llm_auth_provider
       : null;
   const sessionLlmAuthProvider:
-    | "platform"
-    | "codex"
-    | "microsoft_365_copilot"
-    | "xai"
-    | null = sessionId
+    "platform" | "codex" | "microsoft_365_copilot" | "xai" | null = sessionId
     ? storedLlmAuthProvider === "codex" ||
       storedLlmAuthProvider === "microsoft_365_copilot" ||
       storedLlmAuthProvider === "xai"

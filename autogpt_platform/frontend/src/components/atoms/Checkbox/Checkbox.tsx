@@ -13,8 +13,9 @@ const TONES = {
     "border border-border-strong shadow-none data-[state=checked]:border-none data-[state=checked]:bg-accent-strong data-[state=checked]:text-foreground-on-color",
 } as const;
 
-interface Props
-  extends React.ComponentPropsWithoutRef<typeof CheckboxPrimitive.Root> {
+interface Props extends React.ComponentPropsWithoutRef<
+  typeof CheckboxPrimitive.Root
+> {
   tone?: keyof typeof TONES;
 }
 

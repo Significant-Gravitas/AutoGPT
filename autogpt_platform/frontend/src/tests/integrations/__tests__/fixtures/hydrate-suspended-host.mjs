@@ -19,9 +19,8 @@ for (const name of ["window", "document", "navigator", "Node", "HTMLElement"]) {
 }
 const { default: React } = await import("next/dist/compiled/react/index.js");
 const { hydrateRoot } = await import("next/dist/compiled/react-dom/client.js");
-const { renderToString } = await import(
-  "next/dist/compiled/react-dom/server.node.js"
-);
+const { renderToString } =
+  await import("next/dist/compiled/react-dom/server.node.js");
 
 const h = React.createElement;
 

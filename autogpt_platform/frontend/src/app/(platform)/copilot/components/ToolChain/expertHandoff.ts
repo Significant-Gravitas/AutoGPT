@@ -62,12 +62,7 @@ export function frozenStatusOf(outcome: HandoffOutcome): string | null {
 }
 
 export type HandoffState =
-  | "failed"
-  | "unconfirmed"
-  | "waiting"
-  | "working"
-  | "stopped"
-  | "unknown";
+  "failed" | "unconfirmed" | "waiting" | "working" | "stopped" | "unknown";
 
 /** What the card says now: the thread's live status once the poll has read
  *  it, and the outcome frozen at hire time only until the first read. A poll

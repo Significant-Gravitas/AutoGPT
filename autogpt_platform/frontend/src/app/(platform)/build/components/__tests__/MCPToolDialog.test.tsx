@@ -114,9 +114,8 @@ describe("MCPToolDialog credential binding", () => {
       postV2DiscoverAvailableToolsOnAnMcpServer,
       postV2InitiateOauthLoginForAnMcpServer,
     } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
-    const { openOAuthPopup, preOpenOAuthPopup } = await import(
-      "@/lib/oauth-popup"
-    );
+    const { openOAuthPopup, preOpenOAuthPopup } =
+      await import("@/lib/oauth-popup");
     type LoginResponse = Awaited<
       ReturnType<typeof postV2InitiateOauthLoginForAnMcpServer>
     >;
@@ -285,9 +284,8 @@ describe("MCPToolDialog credential binding", () => {
   });
 
   it("doesn't say that nothing changed when our server's answer got lost", async () => {
-    const { postV2ExchangeOauthCodeForMcpTokens } = await import(
-      "@/app/api/__generated__/endpoints/mcp/mcp"
-    );
+    const { postV2ExchangeOauthCodeForMcpTokens } =
+      await import("@/app/api/__generated__/endpoints/mcp/mcp");
     vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockRejectedValueOnce(
       new TypeError("Failed to fetch"),
     );
@@ -382,9 +380,8 @@ describe("MCPToolDialog credential binding", () => {
       postV2DiscoverAvailableToolsOnAnMcpServer,
       postV2InitiateOauthLoginForAnMcpServer,
     } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
-    const { openOAuthPopup, preOpenOAuthPopup } = await import(
-      "@/lib/oauth-popup"
-    );
+    const { openOAuthPopup, preOpenOAuthPopup } =
+      await import("@/lib/oauth-popup");
 
     vi.mocked(postV2DiscoverAvailableToolsOnAnMcpServer).mockResolvedValueOnce(
       apiResponse(401, { detail: "Authentication required" }),
@@ -502,9 +499,8 @@ describe("MCPToolDialog credential binding", () => {
     // Storing via the endpoint directly leaves the provider map without the
     // credential the node is about to be bound to, and the builder renders
     // that binding as "was removed" until the next page load.
-    const { postV2StoreABearerTokenForAnMcpServer } = await import(
-      "@/app/api/__generated__/endpoints/mcp/mcp"
-    );
+    const { postV2StoreABearerTokenForAnMcpServer } =
+      await import("@/app/api/__generated__/endpoints/mcp/mcp");
     const mcpStoreToken = vi.fn().mockResolvedValue(CREDENTIAL);
     const providers = {
       mcp: { mcpStoreToken, savedCredentials: [] },
@@ -538,9 +534,8 @@ describe("MCPToolDialog credential binding", () => {
       postV2DiscoverAvailableToolsOnAnMcpServer,
       postV2StoreABearerTokenForAnMcpServer,
     } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
-    const { postV2InitiateOauthLoginForAnMcpServer } = await import(
-      "@/app/api/__generated__/endpoints/mcp/mcp"
-    );
+    const { postV2InitiateOauthLoginForAnMcpServer } =
+      await import("@/app/api/__generated__/endpoints/mcp/mcp");
 
     vi.mocked(postV2DiscoverAvailableToolsOnAnMcpServer)
       .mockResolvedValueOnce(
@@ -717,9 +712,8 @@ describe("MCPToolDialog credential binding", () => {
   });
 
   it("does not reuse a credential after changing to a public server", async () => {
-    const { postV2DiscoverAvailableToolsOnAnMcpServer } = await import(
-      "@/app/api/__generated__/endpoints/mcp/mcp"
-    );
+    const { postV2DiscoverAvailableToolsOnAnMcpServer } =
+      await import("@/app/api/__generated__/endpoints/mcp/mcp");
     const onConfirm = vi.fn();
     render(<MCPToolDialog open onClose={() => {}} onConfirm={onConfirm} />);
 
@@ -758,9 +752,8 @@ describe("MCPToolDialog tool list", () => {
   });
 
   it("lists a tool's parameters and marks the required ones", async () => {
-    const { postV2DiscoverAvailableToolsOnAnMcpServer } = await import(
-      "@/app/api/__generated__/endpoints/mcp/mcp"
-    );
+    const { postV2DiscoverAvailableToolsOnAnMcpServer } =
+      await import("@/app/api/__generated__/endpoints/mcp/mcp");
     vi.mocked(postV2DiscoverAvailableToolsOnAnMcpServer).mockResolvedValueOnce(
       apiResponse(200, {
         tools: [

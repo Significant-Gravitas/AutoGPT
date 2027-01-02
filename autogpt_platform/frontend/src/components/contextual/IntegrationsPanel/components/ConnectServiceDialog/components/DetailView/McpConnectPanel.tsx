@@ -96,7 +96,9 @@ export function McpConnectPanel({
               onChange={state.selectScheme}
               disabled={state.isSubmitting}
               className="flex flex-col gap-1"
-              labelClassName="text-body font-medium text-foreground-body"
+              labelVariant="body"
+              labelWeight="medium"
+              labelTone="body"
               selectClassName="rounded-lg border border-border-strong bg-surface px-3 py-2 text-foreground-strong"
             />
           )}

@@ -115,9 +115,8 @@ describe("a marketplace count when the browser and server locales differ", () =>
       return new NumberFormat(locales ?? "de-DE", options);
     } as unknown as typeof Intl.NumberFormat);
     vi.resetModules();
-    const { formatMarketplaceCount } = await import(
-      "../formatMarketplaceCount"
-    );
+    const { formatMarketplaceCount } =
+      await import("../formatMarketplaceCount");
 
     expect(formatMarketplaceCount(1234)).toBe("1,234");
   });

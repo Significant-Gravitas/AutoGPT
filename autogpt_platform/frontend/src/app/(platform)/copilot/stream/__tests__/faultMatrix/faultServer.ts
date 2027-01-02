@@ -49,9 +49,7 @@ export type PostMode =
   | { status: number; body: unknown };
 
 export type ResumeMode =
-  | "stream"
-  | "network-error"
-  | { status: number; body: unknown };
+  "stream" | "network-error" | { status: number; body: unknown };
 
 export interface FaultConnection {
   method: string;

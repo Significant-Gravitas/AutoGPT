@@ -57,9 +57,7 @@ interface Model {
 // A save as the test reads it: the keys it sends, or what kind of error
 // holds it, or nothing for a save that leaves the keys alone
 type Expected =
-  | { credentials: IDs }
-  | { error: string }
-  | Record<string, never>;
+  { credentials: IDs } | { error: string } | Record<string, never>;
 
 const ERROR_KINDS: Record<string, string> = {
   [KEYS_UNREAD_ERROR]: "unread",

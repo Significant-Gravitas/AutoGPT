@@ -124,9 +124,8 @@ async function createAuth({ trustedProxies = "127.0.0.1" } = {}) {
   };
   const { auth } = await import("../auth");
   const { login } = await import("@/app/(no-navbar)/login/actions");
-  const { sendResetEmail } = await import(
-    "@/app/(platform)/reset-password/actions"
-  );
+  const { sendResetEmail } =
+    await import("@/app/(platform)/reset-password/actions");
   return {
     api: auth.api,
     handler: auth.handler as (request: Request) => Promise<Response>,

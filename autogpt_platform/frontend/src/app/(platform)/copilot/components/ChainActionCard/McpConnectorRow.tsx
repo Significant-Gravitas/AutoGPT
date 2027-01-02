@@ -155,7 +155,9 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
             disabled={request.loading}
             nameSuffix={request.service}
             className="grid gap-1"
-            labelClassName="text-caption font-medium text-foreground-body"
+            labelVariant="small"
+            labelWeight="medium"
+            labelTone="body"
             selectClassName="rounded-xl bg-surface-muted px-3 py-2 text-body text-foreground-emphasis ring-1 ring-separator"
           />
           <Text variant="small" leading="4" tone="muted" id={hintId}>

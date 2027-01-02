@@ -230,8 +230,7 @@ export function subscribeToConsentAnswerPending(
 function msSincePageLoaded(): number {
   if (document.readyState !== "complete") return 0;
   const [navigation] = performance.getEntriesByType("navigation") as
-    | PerformanceNavigationTiming[]
-    | [];
+    PerformanceNavigationTiming[] | [];
   if (!navigation) return Number.POSITIVE_INFINITY;
   const loadedAt = navigation.loadEventEnd || navigation.loadEventStart;
   return loadedAt ? performance.now() - loadedAt : 0;

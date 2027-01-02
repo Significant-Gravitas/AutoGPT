@@ -137,8 +137,7 @@ export function getNeighbourID(rows: SuggestedTask[], task: SuggestedTask) {
 }
 
 export type TaskOwner =
-  | { kind: "expert"; expert: ExpertIdentity }
-  | { kind: "otto" };
+  { kind: "expert"; expert: ExpertIdentity } | { kind: "otto" };
 
 // Who has the task. An open one goes to its owner's hire, or to Otto when it
 // has no owner or that expert is not on the team (fired, archived, never

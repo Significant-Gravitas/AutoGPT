@@ -36,8 +36,7 @@ export interface OldButtonStyle {
 }
 
 export type ButtonStyleMigration =
-  | { props: OldButtonStyle }
-  | { conflict: string };
+  { props: OldButtonStyle } | { conflict: string };
 
 function hasOwn<T extends object>(
   table: T,

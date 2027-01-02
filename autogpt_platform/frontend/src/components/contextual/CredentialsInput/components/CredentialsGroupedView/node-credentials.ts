@@ -43,8 +43,7 @@ export function getBoundStepInputs(
   schema?: Record<string, unknown>,
 ): StepInputs {
   const fields = schema?.properties as
-    | Record<string, { credential_bindings?: CredentialBinding[] }>
-    | undefined;
+    Record<string, { credential_bindings?: CredentialBinding[] }> | undefined;
   const inputs = new Map(
     graphs.flatMap((graph) =>
       (graph.nodes ?? []).map((node) => [node.id, node.input_default] as const),

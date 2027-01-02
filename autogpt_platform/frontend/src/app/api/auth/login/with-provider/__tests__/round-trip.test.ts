@@ -193,9 +193,8 @@ async function startApp() {
   };
   const { auth } = await import("@/lib/auth/auth");
   const { POST: startSignIn } = await import("../route");
-  const { GET: landAfterSignIn } = await import(
-    "@/app/(platform)/auth/callback/route"
-  );
+  const { GET: landAfterSignIn } =
+    await import("@/app/(platform)/auth/callback/route");
   return {
     betterAuth: auth.handler as Handler,
     startSignIn,

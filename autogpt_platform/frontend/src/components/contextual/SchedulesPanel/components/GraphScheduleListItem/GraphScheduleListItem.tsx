@@ -27,8 +27,8 @@ interface Props {
   className?: string;
   /** Tint override for the leading icon tile, e.g. an expert's accent. */
   iconClassName?: string;
-  /** Size override for the View/Delete buttons, e.g. compact row actions. */
-  actionClassName?: string;
+  /** `xs` gives the View/Delete buttons the compact, squarer look. */
+  actionSize?: "small" | "xs";
   /** `body-md` inside a profile tab, whose copy reads at 15px. */
   textSize?: "body" | "body-md";
 }
@@ -39,7 +39,7 @@ export function GraphScheduleListItem({
   editAction,
   className,
   iconClassName,
-  actionClassName,
+  actionSize = "small",
   textSize = "body",
 }: Props) {
   const {
@@ -119,9 +119,9 @@ export function GraphScheduleListItem({
         {editAction}
         <Button
           variant="secondary"
-          size="small"
+          size={actionSize}
+          shape={actionSize === "xs" ? "sharp" : undefined}
           onClick={openView}
-          className={actionClassName}
           data-testid="schedule-view-button"
           aria-label="View schedule"
         >
@@ -131,9 +131,9 @@ export function GraphScheduleListItem({
         {canDelete && (
           <Button
             variant="secondary"
-            size="small"
+            size={actionSize}
+            shape={actionSize === "xs" ? "sharp" : undefined}
             onClick={openDelete}
-            className={actionClassName}
             data-testid="schedule-delete-button"
             aria-label="Delete schedule"
           >

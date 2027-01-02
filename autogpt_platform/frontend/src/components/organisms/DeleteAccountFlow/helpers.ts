@@ -3,20 +3,12 @@ import type { SubscriptionStatusResponseTier } from "@/app/api/__generated__/mod
 export type DeletionSource = "settings" | "paywall";
 
 export type ExitReason =
-  | "privacy"
-  | "cost"
-  | "not_using"
-  | "missing_capability"
-  | "limits"
-  | "other";
+  "privacy" | "cost" | "not_using" | "missing_capability" | "limits" | "other";
 
 export type PlanState = "max" | "pro" | "trial" | "none" | "managed";
 
 export type PanelActionKind =
-  | "manage_apps"
-  | "disconnect_all"
-  | "billing"
-  | "keep_account";
+  "manage_apps" | "disconnect_all" | "billing" | "keep_account";
 
 export interface PanelAction {
   kind: PanelActionKind;
@@ -34,8 +26,7 @@ export interface PendingChange {
 }
 
 export type AppsState =
-  | { status: "ready"; names: string[] }
-  | { status: "unavailable" };
+  { status: "ready"; names: string[] } | { status: "unavailable" };
 
 export type DisconnectState =
   | { status: "idle" }

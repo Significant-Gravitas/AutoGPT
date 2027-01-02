@@ -93,6 +93,12 @@ const TRANSFORM =
 const TAILWIND_4_TRANSFORM =
   "var(--tw-rotate-x,) var(--tw-rotate-y,) var(--tw-rotate-z,) var(--tw-skew-x,) var(--tw-skew-y,)";
 
+// Tailwind writes an empty fallback as `var(--x,)` or `var(--x, )`, depending
+// on its version.
+function emptyFallbacks(value) {
+  return value.replace(/,\s*\)/g, ",)");
+}
+
 const ROLE_MIX =
   /color-mix\(in (?:oklab|srgb), rgb\((?:rgb\()?var\((--[\w-]+)\) \/ 1\)(?: \/ 1\))? ([\d.]+)%, transparent\)/g;
 const HEX_MIX =
@@ -232,7 +238,9 @@ function restoreShadows(rule) {
       decl.value = TAILWIND_3_SHADOWS;
     } else if (
       decl.prop === "--tw-ring-shadow" &&
-      decl.value.startsWith("var(--tw-ring-inset,) 0 0 0 calc(") &&
+      emptyFallbacks(decl.value).startsWith(
+        "var(--tw-ring-inset,) 0 0 0 calc(",
+      ) &&
       !rule.nodes.some(
         (n) => n.type === "decl" && n.prop === "--tw-ring-offset-shadow",
       )
@@ -306,7 +314,8 @@ function restoreTransform(rule) {
       decl.prop === "scale" &&
       decl.value === "var(--tw-scale-x) var(--tw-scale-y)";
     const isTransform =
-      decl.prop === "transform" && decl.value === TAILWIND_4_TRANSFORM;
+      decl.prop === "transform" &&
+      emptyFallbacks(decl.value) === TAILWIND_4_TRANSFORM;
     if (isTranslate || isScale || isTransform) {
       decl.prop = "transform";
       decl.value = TRANSFORM;
