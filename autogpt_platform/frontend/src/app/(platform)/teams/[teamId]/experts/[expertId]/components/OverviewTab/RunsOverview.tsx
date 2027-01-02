@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
-import { formatWhen, getWeekStart } from "../../dates";
+import { formatWhen, getWeekStart } from "@/services/experts/reader-dates";
 import { useReader } from "../../useReader";
 import type { useTeamExpertTab } from "../../useTeamExpertTab";
 import { useLatestRuns, useRunCount } from "../../useTeamRuns";

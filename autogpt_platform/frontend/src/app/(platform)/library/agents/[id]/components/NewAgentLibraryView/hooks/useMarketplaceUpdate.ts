@@ -12,7 +12,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { readRefusal } from "@/lib/api-error";
 import { okData } from "@/app/api/helpers";
 import * as React from "react";
 import { useState } from "react";
@@ -69,12 +69,8 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
       onError: (err) => {
         toast({
           title: "Update Failed",
-          // The server's words where they are for the person: they may not, or
-          // it changed at the same moment.
           description:
-            err instanceof ApiError && [403, 409].includes(err.status)
-              ? err.message
-              : "Failed to update workflow to latest version",
+            readRefusal(err) ?? "Failed to update workflow to latest version",
           variant: "destructive",
         });
         console.error("Failed to update agent:", err);

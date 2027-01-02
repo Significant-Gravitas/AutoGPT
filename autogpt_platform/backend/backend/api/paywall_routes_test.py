@@ -23,10 +23,12 @@ from backend.data.entitlement import (
     enforce_payment_paywall_to_read,
 )
 
-# These check in the handler, because whether the request does paid work
-# depends on its input: a chat's model route (the platform needs a plan, a
-# ChatGPT connection needs Max via enforce_codex_access_http), a search with a
-# query to embed, or a skill's proposed change that is applied, not declined.
+# These check in the handler, or in a dependency that reads the body, because
+# whether the request does paid work depends on its input: a chat's model route
+# (the platform needs a plan, a ChatGPT connection needs Max via
+# enforce_codex_access_http), a search with a query to embed, a skill's proposed
+# change that is applied, not declined, or a preset's change that does more than
+# switch its trigger off.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
@@ -36,6 +38,7 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+    "PATCH /api/library/presets/{preset_id}",
     "POST /api/skill-learning/skills/{name}/decisions/{version_id}",
 }
 
@@ -520,6 +523,7 @@ CLOSED_SAMPLES = [
     "POST /api/graphs/g-1/schedules",
     "GET /api/integrations/github/login",
     "POST /api/library/agents/la-1/fork",
+    "PATCH /api/library/presets/p-1",
     "POST /api/library/presets/setup-trigger",
     "POST /api/mcp/discover-tools",
     "POST /api/oauth/apps/a-1/logo/upload",
@@ -536,6 +540,7 @@ CLOSED_SAMPLES = [
 ]
 # What one is sent when its handler checks, which reads the body first.
 SAMPLE_BODIES = {
+    "PATCH /api/library/presets/p-1": {"name": "Orders", "is_active": False},
     "POST /api/skill-learning/skills/digest/decisions/v-1": {"action": "apply"},
 }
 

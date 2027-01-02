@@ -1,7 +1,6 @@
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { AgentOutputs } from "./components/AgentOutputs/AgentOutputs";
@@ -22,11 +21,9 @@ export const BuilderActions = memo(({ isShared = false }: Props) => {
     flowID: parseAsString,
     flowVersion: parseAsInteger,
   });
-  // The workflow's own organization's plan: the warning before the end date
-  // and the grace days only say so. Once it has stopped, the workflow stays
-  // open to read, and what the server would refuse is off.
+  // The workflow's own organization's plan. Once it has stopped, the workflow
+  // stays open to read, and what the server would refuse is off.
   const { organizationId } = useBuilderTenantScope();
-  const { status } = useOrgPlanStatus(organizationId);
   const { offReason, isLoading } = useOrgWork(organizationId);
   // Until these are known, controls the person won't keep can be on the page,
   // and a plan that has stopped looks like none.
@@ -35,7 +32,7 @@ export const BuilderActions = memo(({ isShared = false }: Props) => {
   const isSettled = !isUserLoading && hasOrganizations && !isLoading;
   return (
     <div className="absolute bottom-4 left-[50%] z-canvas-toolbar flex -translate-x-1/2 flex-col items-center gap-2">
-      <BuilderPlanNotice organizationID={organizationId} status={status} />
+      <BuilderPlanNotice organizationID={organizationId} />
       <div
         data-id="builder-actions"
         className="flex items-center gap-4 rounded-pill bg-surface p-2 px-2 shadow-lg"

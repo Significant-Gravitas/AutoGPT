@@ -2,31 +2,27 @@
 
 import { motion, useReducedMotion, Variants } from "framer-motion";
 import { ReactNode } from "react";
-import { duration, ease } from "@/components/styles/motion";
+import { duration, ease, fadeOnly } from "@/components/styles/motion";
+
+const UNBLURRED_SHOW = {
+  opacity: 1,
+  y: 0,
+  transition: { duration: duration.slower, ease: ease.emphasized },
+};
+const SHOW = { ...UNBLURRED_SHOW, filter: "blur(0px)" };
 
 const ITEM: Variants = {
   hidden: { opacity: 0, y: 14, filter: "blur(8px)" },
-  show: {
-    opacity: 1,
-    y: 0,
-    filter: "blur(0px)",
-    transition: { duration: duration.slower, ease: ease.emphasized },
-  },
+  show: SHOW,
 };
 
 const ITEM_UNBLURRED: Variants = {
   hidden: { opacity: 0, y: 14 },
-  show: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: duration.slower, ease: ease.emphasized },
-  },
+  show: UNBLURRED_SHOW,
 };
 
-const ITEM_REDUCED: Variants = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { duration: duration.base } },
-};
+const ITEM_REDUCED = fadeOnly(SHOW);
+const ITEM_UNBLURRED_REDUCED = fadeOnly(UNBLURRED_SHOW);
 
 export function RevealGroup({
   children,
@@ -57,13 +53,13 @@ export function RevealItem({
   blur?: boolean;
 }) {
   const prefersReducedMotion = useReducedMotion();
+  const full = blur ? ITEM : ITEM_UNBLURRED;
+  const reduced = blur ? ITEM_REDUCED : ITEM_UNBLURRED_REDUCED;
 
   return (
     <motion.div
       data-slot="reveal-item"
-      variants={
-        prefersReducedMotion ? ITEM_REDUCED : blur ? ITEM : ITEM_UNBLURRED
-      }
+      variants={prefersReducedMotion ? reduced : full}
       initial="hidden"
       animate="show"
       className={className}

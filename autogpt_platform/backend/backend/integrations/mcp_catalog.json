@@ -444,13 +444,28 @@
     }
   },
   {
+    "name": "mcp_avalara",
+    "display_name": "Avalara",
+    "description": "Work with every Avalara product your account has through one connection: sales tax, returns, e-invoicing, exemption certificates, cross-border duties, product classification, tax registrations and business licenses.",
+    "mcp_server": {
+      "server_url": "https://mcp.avalara.com/mcp-gateway",
+      "documentation_url": "https://developer.avalara.com/mcp-servers/mcp-gateway/",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Otto gets the tools for the products your account has, and your Avalara role decides what it can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and asking for an exemption certificate emails your customer. If you already connected Avalara AvaTax or Avalara Exemption Certificates, keep those connections until you've moved your workflows, and the tools selected in them, to this one. Saved workflows don't switch over by themselves.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "avalara"
+    }
+  },
+  {
     "name": "mcp_avalara_avatax",
     "display_name": "Avalara AvaTax",
     "description": "Calculate sales tax, look up, refund or void recorded sales, check where you need to collect tax, and validate addresses in AvaTax.",
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/avatax",
       "documentation_url": "https://developer.avalara.com/mcp-servers/avatax/",
-      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there.",
+      "setup_instructions": "Sign in with your AvaTax username and approve access. Your AvaTax role decides what Otto can do, so connect with a limited role if you don't want changes. This is your live account: invoices, refunds and voids change your tax records, and adding a place where you collect tax changes the tax AvaTax works out there. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products. If you already use this one, keep it connected until you've moved your workflows, and the tools selected in them, to Avalara.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -469,7 +484,7 @@
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/ecm",
       "documentation_url": "https://developer.avalara.com/mcp-servers/exemption-certificate-management/",
-      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer.",
+      "setup_instructions": "Sign in with your Avalara username and approve access. Your account needs Avalara Exemption Certificate Management (ECM). This is your live account, and asking for a certificate emails your customer. Avalara plans to retire this single-product connection and recommends its newer one, listed here as Avalara, which covers all its products. If you already use this one, keep it connected until you've moved your workflows, and the tools selected in them, to Avalara.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -728,6 +743,21 @@
         "oauth"
       ],
       "icon_id": "canva"
+    }
+  },
+  {
+    "name": "mcp_cashfree",
+    "display_name": "Cashfree",
+    "description": "Look up payments, orders, refunds, settlements and disputes in Cashfree, and create payment links, orders and checkout offers.",
+    "mcp_server": {
+      "server_url": "https://mcp.cashfree.com/mcp",
+      "documentation_url": "https://www.cashfree.com/docs/tools-ai/mcp-server",
+      "setup_instructions": "You need a Cashfree merchant account with owner access. On Cashfree's sign-in page, confirm the connection, then sign in. If it won't connect, check the MCP Server card under Settings → General in your Cashfree dashboard. You can turn off Write tools there if you only want to look things up. Otto works on your live account: with write tools on, it can create real orders, refunds, payment links and offers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "cashfree"
     }
   },
   {
@@ -1356,6 +1386,21 @@
     }
   },
   {
+    "name": "mcp_fleetx",
+    "display_name": "Fleetx",
+    "description": "Check vehicle locations, trips, alarms, fuel, renewals and route profit in Fleetx, and raise tickets, jobs, consignments and reminders.",
+    "mcp_server": {
+      "server_url": "https://mcp.fleetx.io/mcp",
+      "documentation_url": "https://blog.fleetx.ai/fleetx-mcp-bring-your-fleetx-data-into-claude-chatgpt-and-your-own-agents/",
+      "setup_instructions": "For Fleetx customers. Sign in with the Google account whose email matches your Fleetx login; other accounts won't work. Otto has the same permissions you have in Fleetx, and what it can do depends on the modules your company has switched on. Tickets, jobs, consignments and fuel entries it adds are live for your team, and a live tracking link shows a vehicle's location to whoever you send it to.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "fleetx"
+    }
+  },
+  {
     "name": "mcp_flexport",
     "display_name": "Flexport",
     "description": "Track shipments, compare freight rates, ask for quotes and book freight with Flexport.",
@@ -1558,6 +1603,21 @@
         "oauth"
       ],
       "icon_id": "greenhouse"
+    }
+  },
+  {
+    "name": "mcp_handoff",
+    "display_name": "Handoff",
+    "description": "Create construction projects, itemized estimates, change orders, proposals and invoices in Handoff, and log payments.",
+    "mcp_server": {
+      "server_url": "https://api.handoff.ai/core/api/v2/mcp",
+      "documentation_url": "https://help.handoff.ai/en/articles/16414728-how-to-connect-your-ai-assistant-to-handoff-mcp",
+      "setup_instructions": "Sign in with your Handoff account and approve access. You need the Pro or Scale plan, or the 7-day trial, and permission to edit your organization's settings in Handoff. Otto works on your real records with your Handoff permissions: proposals and invoices it sends reach your clients by email or text, and a sent proposal can't be unsent.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "handoff"
     }
   },
   {
@@ -2287,6 +2347,21 @@
     }
   },
   {
+    "name": "mcp_msg91",
+    "display_name": "MSG91",
+    "description": "Send SMS, WhatsApp, email, voice and OTP messages through MSG91, manage message templates and read delivery logs.",
+    "mcp_server": {
+      "server_url": "https://mcp.msg91.com/mcp",
+      "documentation_url": "https://github.com/walkover-mcp/msg91",
+      "setup_instructions": "Sign in to MSG91 with Google or your work email and approve access. Otto can call any MSG91 API on your account. Messages it sends reach real people and can be charged to your MSG91 balance, and it can also change or delete account data. Sending SMS in India needs a sender ID and templates already approved under the DLT rules. Don't paste your MSG91 authkey into the chat; you don't need it here.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "msg91"
+    }
+  },
+  {
     "name": "mcp_neon",
     "display_name": "Neon",
     "description": "Manage Neon Postgres projects: create databases and branches, run SQL, review query performance and apply schema migrations.",
@@ -2731,6 +2806,21 @@
     }
   },
   {
+    "name": "mcp_salarybox",
+    "display_name": "SalaryBox",
+    "description": "See staff details, attendance, shifts, leave balances and payroll from SalaryBox. Read-only.",
+    "mcp_server": {
+      "server_url": "https://mcp.salarybox.in/mcp",
+      "documentation_url": "https://salarybox.in/resources/help-center/connect-salarybox-to-ai-assistants-using-mcp/",
+      "setup_instructions": "Only a SalaryBox admin can connect. Sign in with your registered mobile number and 4-digit SalaryBox PIN, and pick the company if you manage more than one. Otto can read your staff's contact details, attendance, leave and salaries, but can't add, change or delete anything in SalaryBox.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "salarybox"
+    }
+  },
+  {
     "name": "mcp_samsara",
     "display_name": "Samsara",
     "description": "Ask about vehicles, drivers, hours of service, inspections, safety events, routes and fuel across your Samsara fleet.",
@@ -2858,6 +2948,21 @@
         "oauth"
       ],
       "icon_id": "shippo"
+    }
+  },
+  {
+    "name": "mcp_shiprocket",
+    "display_name": "Shiprocket",
+    "description": "Compare courier rates, create and ship orders, schedule pickups, make labels, track parcels and start returns in Shiprocket.",
+    "mcp_server": {
+      "server_url": "https://mcp.shiprocket.in/mcp",
+      "documentation_url": "https://apidocs.shiprocket.in/guides/mcp/",
+      "setup_instructions": "Shiprocket's sign-in page asks for an API user, not your usual login. Create one in Shiprocket under Settings → API, then sign in with its email and password. Untick seller:write if you only want to look things up. Otto works on your live account: orders, pickups, cancellations and returns are real, and shipping an order charges your Shiprocket wallet. If something fails, check the order before trying again, because shipping it twice charges you twice.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "shiprocket"
     }
   },
   {

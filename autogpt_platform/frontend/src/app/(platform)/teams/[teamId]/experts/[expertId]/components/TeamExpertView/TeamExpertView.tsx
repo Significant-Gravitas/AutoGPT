@@ -33,6 +33,7 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
+import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 import { TeamElsewhere } from "../../../../components/TeamElsewhere/TeamElsewhere";
 import { getWayBack } from "../../helpers";
@@ -44,9 +45,12 @@ import {
 import { BackLink } from "../BackLink";
 import { ConnectionsTab } from "../ConnectionsTab";
 import { LimitsTab } from "../LimitsTab";
+import { NeedsYou } from "../NeedsYou";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
+import { NewNoticeDialog } from "../RoutinesTab/components/NewNoticeDialog";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
+import { useRoutineManaging } from "../RoutinesTab/useRoutineManaging";
 import { RunsTab } from "../RunsTab/RunsTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab/WorkflowsTab";
@@ -85,6 +89,7 @@ export function TeamExpertView({
     expert,
     permissions,
     limitsUsed,
+    waitsForApproval,
     askedAt,
     team,
     isTeamHidden,
@@ -110,6 +115,7 @@ export function TeamExpertView({
         expert={expert}
         permissions={permissions}
         limitsUsed={limitsUsed}
+        waitsForApproval={waitsForApproval}
         askedAt={askedAt}
         team={team}
       />
@@ -149,6 +155,7 @@ interface ShownProps {
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   limitsUsed: TeamExpertLimitsUsed | null;
+  waitsForApproval: boolean;
   askedAt: number;
   team: TeamResponse;
 }
@@ -158,12 +165,18 @@ function Shown({
   expert,
   permissions,
   limitsUsed,
+  waitsForApproval,
   askedAt,
   team,
 }: ShownProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
+  const managing = useRoutineManaging({
+    expert,
+    isTabOpen: tab === "routines",
+    openRoutine: (routine) => openTab("routines", { routine }),
+  });
   const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
   // Not for a later way back to Runs, or a link to it.
   useEffect(() => {
@@ -179,6 +192,8 @@ function Shown({
   function leave() {
     if (window.location.pathname === pathname) router.push(back.href);
   }
+
+  const actions = useTeamExpertActions(expert, { onFired: leave });
 
   // Each opening is a panel of its own, also while the last one slides away.
   function openSoul() {
@@ -217,11 +232,21 @@ function Shown({
           limitsUsed={limitsUsed}
           isSoulWaiting={keptSoul.kept !== null && !isSoulOpen}
           onEditSoul={openSoul}
-          onFired={leave}
+          actions={actions}
         />
         {/* Not for somebody who has nothing here that could be off. */}
         {permissions.can_manage ? (
           <PlanLine organizationID={expert.organization_id} />
+        ) : null}
+        {isInTeam ? (
+          <NeedsYou
+            expert={expert}
+            team={team}
+            canManage={permissions.can_manage}
+            limitsUsed={limitsUsed}
+            waitsForApproval={waitsForApproval}
+            isFiring={actions.isFiring}
+          />
         ) : null}
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>
@@ -247,6 +272,7 @@ function Shown({
             <TabsLineContent value="basics">{overview}</TabsLineContent>
             <TabsLineContent value="routines">
               <RoutinesTab
+                managing={managing}
                 expert={expert}
                 team={team}
                 orgName={orgName}
@@ -295,6 +321,13 @@ function Shown({
           </>
         )}
       </div>
+      {managing.dialog?.kind === "new-notice" ? (
+        <NewNoticeDialog
+          shown={managing.dialog}
+          requests={managing.requests}
+          onClose={managing.closeDialog}
+        />
+      ) : null}
       <TeamSoulDrawer
         key={soulKey}
         expert={isSoulOpen ? expert : null}

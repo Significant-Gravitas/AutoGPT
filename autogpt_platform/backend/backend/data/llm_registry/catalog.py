@@ -1124,12 +1124,12 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_reasoning=True,
-                # OpenRouter 2026-12-02, Google AI Studio's own endpoint:
-                # $0.75/$3.75 per 1M.
+                # OpenRouter 2027-01-01, Google AI Studio's own endpoint:
+                # $1.50/$7.50 per 1M (was $0.75/$3.75 until 2026-12-31).
                 cost=CatalogModelCost(
                     run_credits=3,
-                    input_credits_per_1m=112.5,
-                    output_credits_per_1m=562.5,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
                 ),
             ),
             CatalogModel(
@@ -1661,15 +1661,15 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default (mandatory on OpenRouter); a small call
                 # asks for low effort (``small_call_reasoning``).
                 supports_reasoning=True,
-                # Live OpenRouter rate as of 2026-12-17: $0.105/$0.30 per 1M, cache read $0.0125.
-                # OpenRouter applies a 50% launch discount on the Mistral
-                # route, so the list rate may double when it ends; 150 credits
-                # per USD.
+                # Live OpenRouter rate as of 2027-01-01: $0.21/$0.60 per 1M, cache read $0.025.
+                # This is Mistral's list price (OpenRouter's ``mistral/zdr``
+                # route), not the cheaper data-sharing ``contributor`` route;
+                # 150 credits per USD.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=15.75,
-                    output_credits_per_1m=45.0,
-                    cache_read_credits_per_1m=1.875,
+                    input_credits_per_1m=31.5,
+                    output_credits_per_1m=90.0,
+                    cache_read_credits_per_1m=3.75,
                 ),
             ),
             CatalogModel(
@@ -1684,15 +1684,15 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default (mandatory on OpenRouter); a small call
                 # asks for low effort (``small_call_reasoning``).
                 supports_reasoning=True,
-                # Live OpenRouter rate as of 2026-12-17: $0.0525/$0.15 per 1M, cache read $0.00625.
-                # OpenRouter applies a 50% launch discount on the Mistral
-                # route, so the list rate may double when it ends; 150 credits
-                # per USD.
+                # Live OpenRouter rate as of 2027-01-01: $0.105/$0.30 per 1M, cache read $0.0125.
+                # This is Mistral's list price (OpenRouter's ``mistral/zdr``
+                # route), not the cheaper data-sharing ``contributor`` route;
+                # 150 credits per USD.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=7.875,
-                    output_credits_per_1m=22.5,
-                    cache_read_credits_per_1m=0.9375,
+                    input_credits_per_1m=15.75,
+                    output_credits_per_1m=45.0,
+                    cache_read_credits_per_1m=1.875,
                 ),
             ),
             CatalogModel(

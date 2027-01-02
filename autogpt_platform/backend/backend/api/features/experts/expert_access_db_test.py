@@ -295,6 +295,12 @@ CASES = [
         refused=NOT_FOUND,
     ),
     Case(
+        name="remove_skills",
+        call=lambda s: experts_db.remove_skills(s.user_id, s.expert_id, [], keep=[]),
+        found={"live"},
+        refused=NOT_FOUND,
+    ),
+    Case(
         name="add_expert_skill_name",
         call=lambda s: _reached(
             experts_db.add_expert_skill_name(s.user_id, s.expert_id, "brief")

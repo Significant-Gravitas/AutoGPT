@@ -162,6 +162,7 @@ export function useHeldReview({ items }: Args) {
         trackFunnel("home_attention_actioned", {
           kind: item.kind,
           action: approved ? "approve" : "decline",
+          surface: "home",
         }),
       );
     }

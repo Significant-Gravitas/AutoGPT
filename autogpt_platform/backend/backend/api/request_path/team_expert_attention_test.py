@@ -124,7 +124,7 @@ async def test_what_is_taken_over_is_what_was_shown(
 
     first = await shown(second)
     assert "It runs on your usage in" in first["notice"]
-    assert "It may use no connected account." in first["notice"]
+    assert "It may use no connection." in first["notice"]
     assert "let it open https://news.example.com/today" in first["notice"]
     assert (await shown(scene.member))["notice"] is None
 

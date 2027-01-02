@@ -3,17 +3,18 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { OAUTH_ERROR_POPUP_BLOCKED_NO_TAB } from "@/lib/oauth-popup";
+
 import { useOAuthConnect } from "../useOAuthConnect";
 
 vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   preOpenOAuthPopup: vi.fn(() => null),
-  OAUTH_ERROR_POPUP_BLOCKED:
-    "Popup blocked — the sign-in window opened in a new tab instead. If you don't see it, allow popups for this site and retry.",
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
@@ -103,7 +104,7 @@ describe("useOAuthConnect — error toast", () => {
       title: string;
       description: string;
     };
-    expect(arg.title).toBe("OAuth connection failed");
+    expect(arg.title).toBe("The GitHub sign-in didn't work");
     expect(arg.description).not.toBe("[object Object]");
     expect(arg.description).toContain("Field required");
   });
@@ -330,7 +331,7 @@ describe("useOAuthConnect — popup window lifecycle", () => {
 
     await waitFor(() => expect(toastMock).toHaveBeenCalled());
     const arg = toastMock.mock.calls[0][0] as { title: string };
-    expect(arg.title).toBe("Popup blocked");
+    expect(arg.title).toBe("The sign-in opened in a new tab");
   });
 
   it("shows only the failure toast when both popup and fallback tab are blocked", async () => {
@@ -343,11 +344,7 @@ describe("useOAuthConnect — popup window lifecycle", () => {
     vi.mocked(openOAuthPopup).mockImplementation(
       () =>
         ({
-          promise: Promise.reject(
-            new Error(
-              "Popup blocked — allow popups for this site and try again.",
-            ),
-          ),
+          promise: Promise.reject(new Error(OAUTH_ERROR_POPUP_BLOCKED_NO_TAB)),
           cleanup: { abort: vi.fn() },
           popupBlocked: true,
           fallbackBlocked: true,
@@ -367,10 +364,8 @@ describe("useOAuthConnect — popup window lifecycle", () => {
       title: string;
       description: string;
     };
-    expect(arg.title).toBe("OAuth connection failed");
-    expect(arg.description).toBe(
-      "Popup blocked — allow popups for this site and try again.",
-    );
+    expect(arg.title).toBe("Your browser blocked the sign-in window");
+    expect(arg.description).toBe(OAUTH_ERROR_POPUP_BLOCKED_NO_TAB);
   });
 
   it("ignores a re-entrant connect() while a flow is in flight", async () => {

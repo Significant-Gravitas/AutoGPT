@@ -473,6 +473,37 @@ describe("Whose connection a run uses", () => {
     expect(await screen.findByRole("button", { name })).toBeDefined();
   });
 
+  it.each([
+    [
+      "the person's own",
+      [MY_STRIPE],
+      MY_STRIPE.id,
+      "Stripe: Yours, My payments",
+    ],
+    [
+      "the team's without one",
+      [],
+      ANTHROPIC.id,
+      "Anthropic: Design's, Acme payments",
+    ],
+  ])(
+    "starts a field that the platform has a key for, too, on %s",
+    async (_, mine, id, name) => {
+      const { started } = await openRunForm({
+        needs: { model: fieldOf(["anthropic", "stripe"], "api_key") },
+        mine,
+        shared: [ANTHROPIC],
+        // It has one of another kind, which doesn't fit.
+        platform: ["anthropic"],
+      });
+      // The platform's keys can be known later than the team's.
+      await screen.findByRole("button", { name });
+      await clickWhenOn("Start Task");
+      await waitFor(() => expect(started).toHaveLength(1));
+      expect(started[0].credentials_inputs?.model.id).toBe(id);
+    },
+  );
+
   it("keeps to the person's own, and offers the team's and the organization's", async () => {
     const acmes = { ...GOOGLE, id: "google-2", username: "all@acme.test" };
     await openRunForm({
@@ -914,6 +945,22 @@ describe("Whose connection a run uses", () => {
     expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
     // The page knows it by then too.
     expect(await screen.findByText("Design's · Acme payments")).toBeDefined();
+  });
+
+  it("reruns with the team's connection where the team's couldn't be read", async () => {
+    const { started } = openWorkflow({
+      needs: { stripe: field("stripe", "api_key") },
+      mine: [MY_STRIPE],
+      shared: null,
+      ran: { stripe: heldOf(STRIPE) },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Your input" }),
+    );
+    await screen.findByText("Acme payments");
+    await clickWhenOn("Rerun task");
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
   });
 
   it("names the organization's owner for a workflow of General", async () => {

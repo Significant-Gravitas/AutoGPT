@@ -47,7 +47,7 @@ function containsKey(calls: unknown[][], key: readonly unknown[]) {
 }
 
 describe("useFireExpertDialog invalidation", () => {
-  it("invalidates roster, per-expert, home and schedule caches on a successful fire", async () => {
+  it("reads the roster, home and the schedules again on a successful fire, and never the expert", async () => {
     server.use(
       getGetExpertDetachPreviewMockHandler({
         schedule_names: [],
@@ -81,7 +81,9 @@ describe("useFireExpertDialog invalidation", () => {
     const calls = invalidateSpy.mock.calls;
     expect(containsKey(calls, ["/api/experts"])).toBe(true);
     expect(containsKey(calls, getListExpertIdentitiesQueryKey())).toBe(true);
-    expect(containsKey(calls, getGetExpertQueryKey("expert-maria"))).toBe(true);
+    expect(containsKey(calls, getGetExpertQueryKey("expert-maria"))).toBe(
+      false,
+    );
     expect(containsKey(calls, getGetHomeDashboardQueryKey())).toBe(true);
     expect(
       containsKey(calls, getGetV1ListExecutionSchedulesForAUserQueryKey()),

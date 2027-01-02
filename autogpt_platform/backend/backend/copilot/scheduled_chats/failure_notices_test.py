@@ -110,6 +110,7 @@ def test_provider_names_read_as_people_write_them():
     assert provider_name("twitter") == "Twitter"
     assert provider_name("github") == "GitHub"
     assert provider_name("google_drive") == "Google Drive"
+    assert provider_name("agent_mail") == "AgentMail"
     assert provider_name(None) == "a connected service"
 
 
