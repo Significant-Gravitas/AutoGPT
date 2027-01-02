@@ -116,17 +116,19 @@ async def skip_run_of_ended_share(args: "GraphExecutionJobArgs") -> bool:
     workflow, or only view it: then the run is skipped like the others here. Not where
     that can't be asked, also of a database service on an older release."""
     try:
-        # Asked once, as the version a schedule runs is (`scheduled_run.version_now`).
+        # Asked once and not for long, as the version a schedule runs is
+        # (`scheduled_run.version_now`).
         db = get_database_manager_async_client(should_retry=False)
-        ended = await db.ended_share(
-            ScheduledWorkflow(
-                user_id=args.user_id,
-                graph_id=args.graph_id,
-                graph_version=args.graph_version,
-                organization_id=args.organization_id or None,
-                team_id=args.team_id,
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            ended = await db.ended_share(
+                ScheduledWorkflow(
+                    user_id=args.user_id,
+                    graph_id=args.graph_id,
+                    graph_version=args.graph_version,
+                    organization_id=args.organization_id or None,
+                    team_id=args.team_id,
+                )
             )
-        )
     except Exception as e:
         logger.warning(
             f"Could not ask whether the workflow of schedule {args.schedule_id} is "
