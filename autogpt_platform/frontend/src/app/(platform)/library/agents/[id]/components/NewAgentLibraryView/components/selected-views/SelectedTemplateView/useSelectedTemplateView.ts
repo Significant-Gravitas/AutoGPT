@@ -133,13 +133,14 @@ export function useSelectedTemplateView({
     );
   }
 
-  const applySaved = useSeedPresetForm({
-    presetID: templateId,
-    preset: query.data,
-    seed: seedForm,
-    organizationId,
-    teamId,
-  });
+  const { applySaved, onSaveError, needsRetry, resetBaseline, seededPreset } =
+    useSeedPresetForm({
+      presetId: templateId,
+      preset: query.data,
+      seed: seedForm,
+      organizationId,
+      teamId,
+    });
 
   const { updateMutation, executeMutation } = useTemplateMutations({
     templateId,
@@ -147,6 +148,7 @@ export function useSelectedTemplateView({
     organizationId,
     teamId,
     onSaved: applySaved,
+    onSaveError,
     onRunCreated,
     onCredentialsConflict: setConflictID,
   });
@@ -202,6 +204,7 @@ export function useSelectedTemplateView({
     setMaskKey(latest.maskKey);
     setConflictID(undefined);
     setBaseline(query.data);
+    resetBaseline(query.data);
     setCredentialDraft({ ...query.data.credentials });
   }
 
@@ -211,23 +214,30 @@ export function useSelectedTemplateView({
     const storedInputs = readInputs();
     if (!storedInputs) return;
 
+    // Compare with the values that filled the form so a refetch cannot
+    // turn another tab's edits into changes to send back.
+    const base = seededPreset() ?? query.data;
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (query.data.name || "")) {
+    if (needsRetry("name") || name !== (base.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (query.data.description || "")) {
+    if (needsRetry("description") || description !== (base.description || "")) {
       updateData.description = description;
     }
 
     const inputsChanged =
-      JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
+      JSON.stringify(storedInputs) !== JSON.stringify(base.inputs || {});
 
     const credentialsChanged =
-      JSON.stringify(credentials) !==
-      JSON.stringify(query.data.credentials || {});
+      JSON.stringify(credentials) !== JSON.stringify(base.credentials || {});
 
-    if (inputsChanged || credentialsChanged) {
+    if (
+      inputsChanged ||
+      needsRetry("inputs") ||
+      credentialsChanged ||
+      needsRetry("credentials")
+    ) {
       updateData.inputs = storedInputs;
       updateData.credentials = credentials;
     }

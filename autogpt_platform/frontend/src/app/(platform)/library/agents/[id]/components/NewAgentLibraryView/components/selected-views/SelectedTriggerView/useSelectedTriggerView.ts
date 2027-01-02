@@ -102,13 +102,14 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     setCredentials(preset.credentials || {});
   }
 
-  const applySaved = useSeedPresetForm({
-    presetID: triggerId,
-    preset: query.data,
-    seed: seedForm,
-    organizationId,
-    teamId,
-  });
+  const { applySaved, onSaveError, needsRetry, seededPreset } =
+    useSeedPresetForm({
+      presetId: triggerId,
+      preset: query.data,
+      seed: seedForm,
+      organizationId,
+      teamId,
+    });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
     request: getTenantRequestInit(organizationId, teamId),
@@ -138,7 +139,8 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
           });
         }
       },
-      onError: (error: any) => {
+      onError: (error: any, variables) => {
+        onSaveError(error, variables);
         toast({
           title: "Failed to update trigger",
           description: error.message || "An unexpected error occurred.",
@@ -186,12 +188,15 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
       return;
     }
 
+    // Compare with the values that filled the form so a refetch cannot
+    // turn another tab's edits into changes to send back.
+    const base = seededPreset() ?? query.data;
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (query.data.name || "")) {
+    if (needsRetry("name") || name !== (base.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (query.data.description || "")) {
+    if (needsRetry("description") || description !== (base.description || "")) {
       updateData.description = description;
     }
 
@@ -205,13 +210,12 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     });
 
     const inputsChanged =
-      JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
+      JSON.stringify(mergedInputs) !== JSON.stringify(base.inputs || {});
 
     const credentialsChanged = query.data.webhook_id
-      ? JSON.stringify(credentials) !==
-        JSON.stringify(query.data.credentials || {})
+      ? JSON.stringify(credentials) !== JSON.stringify(base.credentials || {})
       : hasPickedLogins({
-          stored: query.data.credentials ?? {},
+          stored: base.credentials ?? {},
           form: credentials,
           allProviders,
         });
@@ -219,7 +223,13 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     // One that stopped is set up again from both, unless a login it needs is gone,
     // or may be: with a login that is gone, not even a new name would be saved.
     const restarts = !query.data.webhook_id && lostLogin === false;
-    if (inputsChanged || credentialsChanged || restarts) {
+    if (
+      inputsChanged ||
+      needsRetry("inputs") ||
+      credentialsChanged ||
+      needsRetry("credentials") ||
+      restarts
+    ) {
       updateData.inputs = mergedInputs;
       updateData.credentials = query.data.webhook_id
         ? credentials
