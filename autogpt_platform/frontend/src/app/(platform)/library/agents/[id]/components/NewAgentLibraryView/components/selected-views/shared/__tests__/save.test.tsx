@@ -100,6 +100,43 @@ describe.each(VIEWS)("the $name view", ({ name, useView }) => {
     }
   });
 
+  test("does not retry a failed save on a different preset", async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const sent: Record<string, unknown>[] = [];
+    server.use(
+      http.patch(PRESET_PATH, async ({ request, params }) => {
+        if (params.presetId === "preset-1") {
+          await promise;
+          return HttpResponse.error();
+        }
+        const body = (await request.json()) as Record<string, unknown>;
+        sent.push(body);
+        return HttpResponse.json(preset(String(params.presetId), body));
+      }),
+    );
+    respondWithPresets({ stored: () => ({ webhook_id: "hook-1" }) });
+    const { result, rerender } = renderView(useView, { presetId: "preset-1" });
+    try {
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+      act(() => result.current.setName("Only for preset-1"));
+      act(() => result.current.handleSaveChanges());
+      rerender({ presetId: "preset-2" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-2"));
+    } finally {
+      resolve();
+    }
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ variant: "destructive" }),
+      ),
+    );
+    act(() => result.current.setDescription("New description"));
+    act(() => result.current.handleSaveChanges());
+    await saveFinished();
+    expect(sent).toEqual([{ description: "New description" }]);
+  });
+
   test("keeps the saved values when a schema arrives before the refetch", async () => {
     storeSavedNames();
     const { release } = respondWithPresets({ answered: 1 });
