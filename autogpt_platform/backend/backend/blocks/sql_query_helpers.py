@@ -65,7 +65,7 @@ _DISALLOWED_KEYWORDS = {
 
 # Map DatabaseType enum values to the expected SQLAlchemy driver prefix.
 _DATABASE_TYPE_TO_DRIVER = {
-    DatabaseType.POSTGRES: "postgresql",
+    DatabaseType.POSTGRES: "postgresql+psycopg2",
     DatabaseType.MYSQL: "mysql+pymysql",
     DatabaseType.MSSQL: "mssql+pymssql",
 }
