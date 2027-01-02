@@ -219,6 +219,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_asana",
         "mcp_atlan",
         "mcp_atlassian",
+        "mcp_atomic_mail",
         "mcp_attio",
         "mcp_avalara_exemption_certificates",
         "mcp_azure_cosmos_db",

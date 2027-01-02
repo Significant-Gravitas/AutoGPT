@@ -22,6 +22,33 @@ from backend.integrations.mcp_catalog import (
 )
 
 
+def test_atomic_mail_inbox_connection_and_send_review():
+    url = "https://mcp.atomicmail.ai/mcp"
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None
+    assert entry.name == "mcp_atomic_mail"
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
+    assert entry.mcp_server.oauth_scopes == ["mail.read", "mail.send"]
+
+    # READ bypasses saved chat rules. Keep the same approval boundary as a
+    # custom connection, including when someone already declined a lookup.
+    for lookup in ("search_messages", "read_message", "read_inbox", "search", "fetch"):
+        assert mcp_tool_effect(url, lookup) == "external"
+
+    # A preset or raw JMAP batch can submit mail just like send_email.
+    for tool in (
+        "send_email",
+        "reply_to_message",
+        "send_invite",
+        "update_invite",
+        "cancel_invite",
+        "respond_to_invite",
+        "run_preset",
+        "jmap_request",
+    ):
+        assert needs_review(tool, catalog_server=True, server_url=url)
+
+
 def test_catalog_loads_validated_entries():
     assert get_mcp_catalog()
 

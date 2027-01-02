@@ -274,6 +274,29 @@
       "delete-object"
     ]
   },
+  "mcp_atomic_mail": {
+    "source": "https://docs.atomicmail.ai/mcp-remote",
+    "external": [
+      "fetch",
+      "help",
+      "list_agents",
+      "list_invites",
+      "read_inbox",
+      "read_message",
+      "search",
+      "search_messages"
+    ],
+    "irreversible": [
+      "cancel_invite",
+      "jmap_request",
+      "reply_to_message",
+      "respond_to_invite",
+      "run_preset",
+      "send_email",
+      "send_invite",
+      "update_invite"
+    ]
+  },
   "mcp_atlassian": {
     "source": "https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/",
     "read": [
