@@ -2648,6 +2648,30 @@ class TestHoldFinalSave:
         assert await service.wait_for_final_save("held-chat", timeout=0.01)
         assert "held-chat" not in service._final_saves
 
+    async def test_a_waiter_on_the_hold_waits_for_the_save_that_replaces_it(self):
+        from backend.copilot.sdk import service
+
+        release = service._hold_final_save("handoff-chat")
+        waiter = asyncio.create_task(
+            service.wait_for_final_save("handoff-chat", timeout=5)
+        )
+        notified = asyncio.Event()
+
+        async def notify() -> None:
+            notified.set()
+
+        service.notify_after_final_save("handoff-chat", notify)
+        await asyncio.sleep(0)
+        save: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        service._track_final_save("handoff-chat", save)
+        release()
+        await asyncio.sleep(0.01)
+        assert not waiter.done()
+        assert not notified.is_set()
+        save.set_result(None)
+        assert await waiter
+        await asyncio.wait_for(notified.wait(), timeout=1)
+
     async def test_the_hold_ends_when_cleanup_is_cancelled_before_the_save(self):
         from backend.copilot.sdk import service
 

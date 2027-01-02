@@ -2342,10 +2342,15 @@ def _hold_final_save(session_id: str) -> Callable[[], None]:
 async def wait_for_final_save(session_id: str, timeout: float = 30.0) -> bool:
     """Wait up to *timeout* for the chat's end-of-turn save to end. False if
     it is still running."""
-    save = _final_saves.get(session_id)
-    if save is not None:
-        await asyncio.wait({save}, timeout=timeout)
-    return save is None or save.done()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    # Reread after each wait: the cleanup's hold is replaced by the save itself.
+    while (save := _final_saves.get(session_id)) is not None and not save.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+        await asyncio.wait({save}, timeout=remaining)
+    return True
 
 
 def notify_after_final_save(
@@ -2353,10 +2358,9 @@ def notify_after_final_save(
 ) -> None:
     """Run *notify* in the background once the chat's end-of-turn save ends,
     however long it takes."""
-    save = _final_saves.get(session_id)
 
     async def _after() -> None:
-        if save is not None:
+        while (save := _final_saves.get(session_id)) is not None and not save.done():
             await asyncio.wait({save})
         try:
             await notify()
