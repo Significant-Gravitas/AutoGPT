@@ -14,7 +14,7 @@ team gets 404.
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Any
 
 from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
@@ -29,6 +29,7 @@ from backend.api.features.experts import (
     team_expert_spending,
     team_expert_workflows,
     team_experts,
+    team_routine_hand_over,
     team_routine_reading,
 )
 from backend.api.features.experts.errors import (
@@ -44,6 +45,7 @@ from backend.api.features.experts.models import (
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
     AddTeamExpertWorkflowRequest,
+    AskToTakeOverRequest,
     ChangeTeamExpertRoutineRequest,
     GiveTeamExpertConnectionRequest,
     HireForTeamRequest,
@@ -62,6 +64,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutineRefusal,
     TeamExpertRoutineSwitchedOn,
     TeamExpertWorkflowAdded,
+    TeamRoutineTakers,
 )
 from backend.api.features.experts.team_routine_reading import (
     TeamExpertRun,
@@ -441,11 +444,108 @@ async def enable_team_expert_routine(
             connection_ids=request.connection_ids if request else None,
             version=request.version if request else None,
             run_at=request.run_at if request else None,
+            hand_over_id=request.hand_over_id if request else None,
         )
     except RoutineChangedError as e:
         return await _as_it_is_now(e, user_id, org_id, ws_id, expert_id, routine_id)
     except RoutineUnansweredAsksError as e:
         raise HTTPException(409, detail=str(e)) from e
+
+
+_OVER: dict[int | str, dict[str, Any]] = {
+    409: {
+        "model": TeamExpertRoutineRefusal,
+        "description": "The question or the routine isn't as it was shown any more",
+    }
+}
+
+
+@router.get(
+    "/{expert_id}/routines/{routine_id}/hand-over",
+    summary="List who can take a team expert's routine over",
+    operation_id="list_team_expert_routine_takers",
+)
+async def list_team_expert_routine_takers(
+    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
+) -> TeamRoutineTakers:
+    """Everybody but the caller who manages the team's experts. For those who do."""
+    return await team_routine_hand_over.list_takers(
+        user_id, org_id, ws_id, expert_id, routine_id
+    )
+
+
+@router.post(
+    "/{expert_id}/routines/{routine_id}/hand-over",
+    summary="Ask a colleague to take a team expert's routine over",
+    operation_id="ask_to_take_over_team_expert_routine",
+    dependencies=[Depends(enforce_payment_paywall)],
+    response_model=TeamExpertRoutine,
+    responses={400: {"description": "That person can't take it over"}, **_OVER},
+)
+async def ask_to_take_over_team_expert_routine(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    request: AskToTakeOverRequest,
+    user_id: Caller,
+) -> TeamExpertRoutine | JSONResponse:
+    """For whoever is responsible for it, which they stay until the colleague agrees:
+    that is switching it on with `hand_over_id`."""
+    place = (user_id, org_id, ws_id, expert_id, routine_id)
+    try:
+        return await team_routine_hand_over.ask_to_take_over(
+            *place, request.user_id, request.version
+        )
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place)
+
+
+# Without the plan's check, as both only end the question.
+@router.post(
+    "/{expert_id}/routines/{routine_id}/hand-over/{hand_over_id}/take-back",
+    summary="Take back a question about a team expert's routine",
+    operation_id="take_back_team_expert_routine_hand_over",
+    response_model=TeamExpertRoutine,
+    responses=_OVER,
+)
+async def take_back_team_expert_routine_hand_over(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    hand_over_id: str,
+    user_id: Caller,
+) -> TeamExpertRoutine | JSONResponse:
+    """For the one who asked."""
+    place = (user_id, org_id, ws_id, expert_id, routine_id)
+    try:
+        return await team_routine_hand_over.take_question_back(*place, hand_over_id)
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place)
+
+
+@router.post(
+    "/{expert_id}/routines/{routine_id}/hand-over/{hand_over_id}/decline",
+    summary="Decline to take a team expert's routine over",
+    operation_id="decline_team_expert_routine_hand_over",
+    response_model=TeamExpertRoutine,
+    responses=_OVER,
+)
+async def decline_team_expert_routine_hand_over(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    hand_over_id: str,
+    user_id: Caller,
+) -> TeamExpertRoutine | JSONResponse:
+    """For the one who was asked. The routine stays with the one who asked."""
+    place = (user_id, org_id, ws_id, expert_id, routine_id)
+    try:
+        return await team_routine_hand_over.decline_to_take_over(*place, hand_over_id)
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place)
 
 
 @router.post(

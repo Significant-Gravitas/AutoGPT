@@ -25,11 +25,16 @@ from backend.data.expert_access import (
     team_experts_where,
 )
 from backend.data.tenancy import lock_live_scope_shared
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    NotAuthorizedError,
+    NotFoundError,
+    RoutineNotFoundError,
+)
 from backend.util.json import SafeJson
 
 TEAM_NOT_FOUND = "Team not found"
 EXPERT_NOT_FOUND = "Expert not found"
+ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_FIRST = "Join this team to manage its experts."
 ROLE_REFUSES = (
     "Your role in this team doesn't let you manage its experts. Ask one of its "
@@ -202,3 +207,24 @@ async def changing_team_experts(
             outside = standing.access is ExpertAccess.VIEW
             raise NotAuthorizedError(JOIN_FIRST if outside else ROLE_REFUSES)
         yield TeamExpertChange(tx, user_id, standing)
+
+
+async def locked_routine(
+    change: TeamExpertChange, expert_id: str, routine_id: str
+) -> prisma.models.ExpertRoutine:
+    """The routine of the team's expert, which stays as it is read until the change
+    is done: a new roster, which writes the row alone, waits too."""
+    await change.lock_expert(expert_id)
+    await query_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"ExpertRoutine" '
+        'WHERE "id" = $1 AND "expertId" = $2 FOR UPDATE',
+        routine_id,
+        expert_id,
+        client=change.tx,
+    )
+    row = await change.tx.expertroutine.find_first(
+        where={"id": routine_id, "expertId": expert_id}
+    )
+    if row is None:
+        raise RoutineNotFoundError(ROUTINE_NOT_FOUND)
+    return row

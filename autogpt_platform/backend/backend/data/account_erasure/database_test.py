@@ -292,8 +292,9 @@ async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
         any(f'"{table}"' in sql for table in org_tables) for sql in in_tx[user + 1 :]
     )
     # First, in the same transaction, another org's runs and chats leave the
-    # sole orgs' teams, whose delete they would refuse; the rest are deletes.
-    unteamed = [sql for sql in in_tx if sql.startswith("UPDATE")]
+    # sole orgs' teams, whose delete they would refuse. Then others' questions to the
+    # account lose its name; the rest are deletes.
+    *unteamed, unnamed = [sql for sql in in_tx if sql.startswith("UPDATE")]
     assert [sql.split('"')[1] for sql in unteamed] == [
         "AgentGraphExecution",
         "ChatSession",
@@ -301,8 +302,9 @@ async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
     assert all(
         'SET "teamId" = NULL, "visibility" = \'PRIVATE\'' in sql for sql in unteamed
     )
-    assert in_tx[: len(unteamed)] == unteamed
-    assert all(sql.startswith("DELETE FROM") for sql in in_tx[len(unteamed) :])
+    assert '"AuditLog"' in unnamed and "TeamRoutineHandOver" in unnamed
+    assert in_tx[: len(unteamed) + 1] == [*unteamed, unnamed]
+    assert all(sql.startswith("DELETE FROM") for sql in in_tx[len(unteamed) + 1 :])
     assert report.status == StepStatus.DONE
     db.invalidate.assert_awaited_once_with(USER_ID, "sam@example.com")
     db.clear_skills.assert_awaited_once_with(USER_ID)

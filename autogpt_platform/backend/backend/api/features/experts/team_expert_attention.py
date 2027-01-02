@@ -1,5 +1,6 @@
 """What the experts of a person's teams need from somebody who manages them: to be
-resumed, to be let spend more, or a routine that needs someone responsible.
+resumed, to be let spend more, or a routine that needs someone responsible. And what a
+colleague asks one of them alone: to take a routine over.
 
 Nothing is sent or stored. It is read from how things are now, by each manager for
 themselves, so everyone who manages them finds it, also somebody who does so only since,
@@ -25,11 +26,23 @@ from backend.api.features.experts.routine_responsibility import (
 from backend.api.features.experts.spend_approval import approvals_needed_by_teams
 from backend.api.features.experts.team_expert_models import PauseOfTeamExpert
 from backend.api.features.experts.team_expert_pause import pauses_of
+from backend.api.features.experts.team_routine_hand_over import asked_to_take_over
 from backend.data import expert_spend
 from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import get_user_team_ids
 
 SOMEONE = "Someone"
+
+
+class AskedBy(BaseModel):
+    """Who wants to hand a routine on, and when it runs."""
+
+    hand_over_id: str
+    name: str
+    organization_name: str
+    crons: list[str]
+    timezone: str | None
+    run_at: datetime | None
 
 
 class TeamExpertNeed(BaseModel):
@@ -51,6 +64,8 @@ class TeamExpertNeed(BaseModel):
     routine_title: str | None = None
     why: WhyNobody | None = None
     needs_a_new_time: bool = False
+    # Or a colleague, who is responsible for it, asks the reader to take it over.
+    asked_by: AskedBy | None = None
 
 
 async def list_team_expert_needs(
@@ -80,9 +95,10 @@ async def list_team_expert_needs(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     now = expert_spend.spend_now()
-    pauses, approvals, _ = await asyncio.gather(
+    pauses, approvals, asked, _ = await asyncio.gather(
         pauses_of(rows, now),
         approvals_needed_by_teams(rows, now),
+        _asked(user_id, organization_id, rows),
         managers.ask_of_responsible(
             (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
         ),
@@ -93,7 +109,83 @@ async def list_team_expert_needs(
         if spending := _spending(row, organization_id, pause, past):
             needs.append(spending)
         needs += await _nobodys_routines(row, organization_id, managers)
+        needs += _handed_on(row, organization_id, asked)
     return needs
+
+
+async def _asked(
+    user_id: str, organization_id: str, rows: list[prisma.models.Expert]
+) -> dict[str, AskedBy]:
+    """Who asks *user_id* to take which routine of the experts over, by its id."""
+    routines = {
+        routine.id: (routine, str(row.teamId))
+        for row in rows
+        for routine in row.Routines or []
+    }
+    asked = await asked_to_take_over(user_id, organization_id, list(routines.values()))
+    if not asked:
+        return {}
+    organization = await prisma.models.Organization.prisma().find_unique_or_raise(
+        where={"id": organization_id}
+    )
+    askers = {str(routines[id][0].responsibleUserId) for id in asked}
+    names = {id: await _called(id, organization_id) for id in askers}
+    return {
+        id: AskedBy(
+            hand_over_id=question.id,
+            name=names[str(routines[id][0].responsibleUserId)],
+            organization_name=organization.name,
+            crons=routines[id][0].crons,
+            timezone=routines[id][0].timezone,
+            run_at=routines[id][0].runAt,
+        )
+        for id, question in asked.items()
+    }
+
+
+async def _called(user_id: str, organization_id: str) -> str:
+    """Their first name, or the whole one where somebody else in the organization has
+    the same first."""
+    user = await prisma.models.User.prisma().find_unique(where={"id": user_id})
+    name = ((user.name if user else None) or "").strip()
+    if not name:
+        return SOMEONE
+    first = name.split()[0]
+    namesake = await prisma.models.OrgMember.prisma().find_first(
+        where={
+            "orgId": organization_id,
+            "status": "ACTIVE",
+            "NOT": [{"userId": user_id}],
+            "User": {
+                "is": {
+                    "OR": [
+                        {"name": {"equals": first, "mode": "insensitive"}},
+                        {"name": {"startswith": f"{first} ", "mode": "insensitive"}},
+                    ]
+                }
+            },
+        }
+    )
+    return name if namesake else first
+
+
+def _handed_on(
+    row: prisma.models.Expert, organization_id: str, asked: dict[str, AskedBy]
+) -> list[TeamExpertNeed]:
+    return [
+        TeamExpertNeed(
+            action="take_over",
+            organization_id=organization_id,
+            team_id=str(row.teamId),
+            expert=to_model(row),
+            routine_id=routine.id,
+            routine_title=routine.title,
+            needs_a_new_time=time_has_passed(routine),
+            asked_by=asked[routine.id],
+        )
+        for routine in row.Routines or []
+        if routine.id in asked
+    ]
 
 
 def _spending(

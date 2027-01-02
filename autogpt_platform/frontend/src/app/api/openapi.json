@@ -20215,6 +20215,295 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/hand-over": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List who can take a team expert's routine over",
+        "description": "Everybody but the caller who manages the team's experts. For those who do.",
+        "operationId": "list_team_expert_routine_takers",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRoutineTakers" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Ask a colleague to take a team expert's routine over",
+        "description": "For whoever is responsible for it, which they stay until the colleague agrees:\nthat is switching it on with `hand_over_id`.",
+        "operationId": "ask_to_take_over_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AskToTakeOverRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "400": { "description": "That person can't take it over" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "The question or the routine isn't as it was shown any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/hand-over/{hand_over_id}/decline": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Decline to take a team expert's routine over",
+        "description": "For the one who was asked. The routine stays with the one who asked.",
+        "operationId": "decline_team_expert_routine_hand_over",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          },
+          {
+            "name": "hand_over_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Hand Over Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "The question or the routine isn't as it was shown any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/hand-over/{hand_over_id}/take-back": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Take back a question about a team expert's routine",
+        "description": "For the one who asked.",
+        "operationId": "take_back_team_expert_routine_hand_over",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          },
+          {
+            "name": "hand_over_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Hand Over Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "The question or the routine isn't as it was shown any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs": {
       "get": {
         "tags": ["v2", "orgs", "experts"],
@@ -27874,6 +28163,28 @@
         "type": "object",
         "required": ["category", "skills"],
         "title": "AreaStarterSkills"
+      },
+      "AskToTakeOverRequest": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "User Id",
+            "description": "A colleague who manages the team's experts."
+          },
+          "version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Version",
+            "description": "The routine's version that was shown. It is refused with 409 if the routine has changed since."
+          }
+        },
+        "type": "object",
+        "required": ["user_id"],
+        "title": "AskToTakeOverRequest"
       },
       "AssignPodRequest": {
         "properties": {
@@ -37952,6 +38263,32 @@
         "required": ["id", "name", "role", "avatar_url"],
         "title": "HomeExpert"
       },
+      "HomeHandOver": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "asked_by": { "type": "string", "title": "Asked By" },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons"
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone"
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At"
+          }
+        },
+        "type": "object",
+        "required": ["id", "asked_by", "crons", "timezone", "run_at"],
+        "title": "HomeHandOver",
+        "description": "What the page needs to say who asks, and when the routine runs, in the reader's\nown way of writing times."
+      },
       "HomeHeadline": {
         "properties": {
           "ask": { "type": "string", "title": "Ask" },
@@ -38109,6 +38446,12 @@
             "type": "boolean",
             "title": "Paused By A Person",
             "default": false
+          },
+          "hand_over": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeHandOver" },
+              { "type": "null" }
+            ]
           }
         },
         "type": "object",
@@ -49655,6 +49998,14 @@
             ],
             "title": "Run At",
             "description": "A new time for one that runs once, which it needs once its own has passed. Refused for one that repeats."
+          },
+          "hand_over_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128 },
+              { "type": "null" }
+            ],
+            "title": "Hand Over Id",
+            "description": "Of the question the caller agrees to, `hand_over` in the list. It is refused with 409 if it was taken back or is over."
           }
         },
         "type": "object",
@@ -50252,6 +50603,13 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Notice",
             "description": "What whoever switches it on, or takes it over, should know first, in the list and for those who can."
+          },
+          "hand_over": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamRoutineHandOver" },
+              { "type": "null" }
+            ],
+            "description": "In the list, for whoever is responsible for it and the colleague they asked to take it over. Until that one agrees it goes on as it is."
           }
         },
         "type": "object",
@@ -50652,6 +51010,54 @@
           "created_at"
         ],
         "title": "TeamResponse"
+      },
+      "TeamRoutineHandOver": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "state": {
+            "type": "string",
+            "enum": ["open", "declined", "cannot"],
+            "title": "State",
+            "description": "`open` until it is answered or the routine changes. `declined`: the colleague said no. `cannot`: they don't manage the team's experts any more, or have no account. The last two are for the one who asked, who may ask again."
+          },
+          "asked_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Asked User Id",
+            "description": "The colleague. Null once their account is erased."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At",
+            "description": "When it was asked, or declined."
+          }
+        },
+        "type": "object",
+        "required": ["id", "state", "asked_user_id", "at"],
+        "title": "TeamRoutineHandOver",
+        "description": "A question to a colleague whether they take a routine over, and what came of it."
+      },
+      "TeamRoutineTaker": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "is_team_admin": { "type": "boolean", "title": "Is Team Admin" }
+        },
+        "type": "object",
+        "required": ["user_id", "is_team_admin"],
+        "title": "TeamRoutineTaker",
+        "description": "A colleague who can be asked to take a routine over."
+      },
+      "TeamRoutineTakers": {
+        "properties": {
+          "people": {
+            "items": { "$ref": "#/components/schemas/TeamRoutineTaker" },
+            "type": "array",
+            "title": "People"
+          }
+        },
+        "type": "object",
+        "required": ["people"],
+        "title": "TeamRoutineTakers"
       },
       "TeamSpend": {
         "properties": {

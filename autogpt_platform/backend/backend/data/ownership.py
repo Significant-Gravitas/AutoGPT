@@ -281,6 +281,38 @@ async def team_roles(
         return None
     org = _context(org_member)
     team, team_member = await _team_with_membership(db, org_member, team_id)
+    return _roles(org, team, team_member)
+
+
+async def roles_of_team_members(
+    organization_id: str, team_id: str
+) -> dict[str, TeamRoles]:
+    """`team_roles` of everybody in the live team, by their user id, in two reads
+    however many they are."""
+    team = await Team.prisma().find_first(
+        where={"id": team_id, "orgId": organization_id, "archivedAt": None},
+        include={"Members": {"where": {"status": "ACTIVE"}}},
+    )
+    in_team = {each.userId: each for each in (team.Members or [] if team else [])}
+    org_members = await OrgMember.prisma().find_many(
+        where={
+            "userId": {"in": list(in_team)},
+            "orgId": organization_id,
+            "status": "ACTIVE",
+            "Org": {"is": {"deletedAt": None}},
+        },
+        include={"Org": True},
+    )
+    found = {
+        each.userId: _roles(_context(each), team, in_team[each.userId])
+        for each in org_members
+    }
+    return {user_id: roles for user_id, roles in found.items() if roles is not None}
+
+
+def _roles(
+    org: RequestContext, team: Team | None, team_member: TeamMember | None
+) -> TeamRoles | None:
     refusal, access = decide_in_team(org, team, team_member, SharedAction.VIEW)
     if refusal is not None or access is None or team is None:
         return None
