@@ -43,6 +43,7 @@ def compose_home_dashboard(
     session_titles: dict[str, str | None] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
     team_expert_needs: list[TeamExpertNeed] | None = None,
+    team_experts_asking: list[Expert] | None = None,
     schedules_unavailable: bool = False,
 ) -> HomeDashboardResponse:
     hired = [
@@ -85,6 +86,7 @@ def compose_home_dashboard(
             questions=questions,
             paused_chats=paused_chats,
             team_expert_needs=team_expert_needs,
+            team_experts_asking=team_experts_asking,
         ),
         briefing=compose_briefing(
             now=now,

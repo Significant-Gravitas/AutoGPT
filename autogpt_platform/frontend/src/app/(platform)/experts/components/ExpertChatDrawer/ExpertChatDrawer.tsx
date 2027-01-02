@@ -229,6 +229,7 @@ function ChatPanelBody({ target, identity, chat, plan }: BodyProps) {
             placeholder={plan.hint ?? `Message ${target.name}…`}
             uploadOffReason={plan.uploadOffReason}
             hasSession={!!sessionId}
+            sessionId={sessionId}
             expertId={target.expertId}
             expertName={target.name}
             assistantName={target.name}

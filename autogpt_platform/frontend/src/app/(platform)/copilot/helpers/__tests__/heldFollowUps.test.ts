@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   forgetHeldFollowUp,
   rememberHeldFollowUp,
@@ -8,6 +8,28 @@ import {
 afterEach(() => {
   window.sessionStorage.clear();
 });
+
+/** Reads and removals work, and writes fail until the returned call. */
+function fillStorage() {
+  const real = window.sessionStorage;
+  const full = {
+    getItem: (key: string) => real.getItem(key),
+    removeItem: (key: string) => real.removeItem(key),
+    clear: () => real.clear(),
+    setItem: () => {
+      throw new DOMException("full", "QuotaExceededError");
+    },
+  };
+  function install(value: unknown) {
+    Object.defineProperty(window, "sessionStorage", {
+      value,
+      configurable: true,
+    });
+  }
+  install(full);
+  onTestFinished(() => install(real));
+  return () => install(real);
+}
 
 describe("heldFollowUps", () => {
   it("hands back what was remembered for a chat, once", () => {
@@ -33,8 +55,7 @@ describe("heldFollowUps", () => {
     expect(window.sessionStorage.length).toBe(0);
   });
 
-  it("keeps going when storage refuses the write", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("keeps them for as long as the page lives when storage refuses", () => {
     const real = window.sessionStorage;
     const full = {
       getItem: () => null,
@@ -50,16 +71,39 @@ describe("heldFollowUps", () => {
       configurable: true,
     });
     try {
-      expect(() => rememberHeldFollowUp("s1", "text")).not.toThrow();
-      expect(() => takeHeldFollowUps("s1")).not.toThrow();
-      expect(warn).toHaveBeenCalledTimes(2);
+      rememberHeldFollowUp("s1", "first");
+      rememberHeldFollowUp("s1", "second");
+      forgetHeldFollowUp("s1", "first");
+      expect(takeHeldFollowUps("s1")).toEqual(["second"]);
+      expect(takeHeldFollowUps("s1")).toEqual([]);
     } finally {
       Object.defineProperty(window, "sessionStorage", {
         value: real,
         configurable: true,
       });
-      warn.mockRestore();
     }
+  });
+
+  it("leaves nothing for a reload to bring back of one that went out", () => {
+    rememberHeldFollowUp("s1", "first");
+    rememberHeldFollowUp("s1", "second");
+    fillStorage();
+    forgetHeldFollowUp("s1", "first");
+
+    expect(
+      window.sessionStorage.getItem("copilot-held-follow-ups:s1"),
+    ).toBeNull();
+    expect(takeHeldFollowUps("s1")).toEqual(["second"]);
+  });
+
+  it("keeps an earlier one when storage fails for a while", () => {
+    rememberHeldFollowUp("s1", "first");
+    const empty = fillStorage();
+    rememberHeldFollowUp("s1", "second");
+    empty();
+
+    expect(takeHeldFollowUps("s1")).toEqual(["first", "second"]);
+    expect(takeHeldFollowUps("s1")).toEqual([]);
   });
 
   it("ignores a corrupt entry instead of throwing", () => {

@@ -51,6 +51,7 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
     limitsUsed: expertQuery.data?.limits_used ?? null,
+    waitsForApproval: expertQuery.data?.waits_for_spend_approval ?? false,
     // Also when that failed: the time moves on, whatever is shown.
     askedAt: Math.max(expertQuery.dataUpdatedAt, expertQuery.errorUpdatedAt),
     team: teamQuery.data ?? null,

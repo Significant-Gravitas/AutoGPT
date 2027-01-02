@@ -42,6 +42,7 @@ export function useAttentionDecisions() {
       trackFunnel("home_attention_actioned", {
         kind: item.kind,
         action: approved ? "approve" : "decline",
+        surface: "home",
       });
       toast({ title: approved ? "Approved" : "Declined" });
       await queryClient.invalidateQueries({
