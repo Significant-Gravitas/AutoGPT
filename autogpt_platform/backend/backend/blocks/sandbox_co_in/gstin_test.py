@@ -236,6 +236,40 @@ async def test_a_pan_lists_its_registrations_in_the_state(answer: object):
     assert registrations[1]["registered_on"] == "2016-04-01"
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"gstin": "33GSPTN9771G3ZP", "data": {"lgnm": "SAMPLE TRADER"}},
+        {"data": {"gstin": "33GSPTN9771G3ZP", "lgnm": "SAMPLE TRADER"}},
+        {"gstin": "33GSPTN9771G3ZP", "data": {"gstin": None, "lgnm": "SAMPLE"}},
+        {"gstin": "33GSPTN9771G3ZP", "data": None},
+    ],
+    ids=["outside", "inside", "outside when inside is null", "no data"],
+)
+async def test_a_registration_is_named_by_its_gstin_from_either_side(item: dict):
+    with fake_sandbox() as sandbox:
+        sandbox.on(BY_PAN, envelope([item]))
+        outputs = await find()
+    assert [r["gstin"] for r in outputs["registrations"]] == ["33GSPTN9771G3ZP"]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"data": {"lgnm": "SAMPLE TRADER", "sts": "Active"}},
+        {"gstin": "", "data": {"gstin": None, "lgnm": "SAMPLE TRADER"}},
+        {"gstin": None, "data": None},
+    ],
+    ids=["no gstin", "empty gstins", "nothing at all"],
+)
+async def test_a_registration_without_its_gstin_is_not_read(item: dict):
+    # Never a registration with no GSTIN, even beside one that has it.
+    with fake_sandbox() as sandbox:
+        sandbox.on(BY_PAN, envelope([UNDER_PAN[0], item]))
+        with service_fault(502, "could not be read"):
+            await find()
+
+
 async def test_a_pan_with_no_registrations_gives_an_empty_list():
     with fake_sandbox() as sandbox:
         sandbox.on(

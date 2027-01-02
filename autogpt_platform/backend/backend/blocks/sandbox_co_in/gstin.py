@@ -25,7 +25,15 @@ from ._config import (
     accept_cached_field,
     sandbox_credentials_field,
 )
-from ._records import GSTPlace, GSTTaxpayer, gstn_data, parsed, taxpayer
+from ._records import (
+    GSTPlace,
+    GSTTaxpayer,
+    Text,
+    gstn_data,
+    parsed,
+    taxpayer,
+    unreadable,
+)
 
 # Sandbox's test GSTIN for a registered business, with its documented answer.
 _TEST_GSTIN = "29AFSPB9500E1ZY"
@@ -194,7 +202,7 @@ class FindIndiaGSTINByPANBlock(Block):
         if found is None:
             return []
         registrations = parsed(_Registrations, found).root
-        return [taxpayer(_registration(one)) for one in registrations]
+        return [one.plain() for one in registrations]
 
     async def run(
         self, input_data: Input, *, credentials: SandboxCredentials, **kwargs
@@ -207,12 +215,17 @@ class FindIndiaGSTINByPANBlock(Block):
 
 
 class _Registration(BaseModel):
-    gstin: str = ""
+    gstin: Text = ""
     data: dict[str, Any] | None = None
+
+    def plain(self) -> GSTTaxpayer:
+        """The registration, named by its GSTIN from inside or outside. One with
+        neither can't be told from any other, so the reply can't be read."""
+        record = taxpayer(self.data or {})
+        gstin = record.gstin or self.gstin
+        if not gstin:
+            raise unreadable()
+        return record.model_copy(update={"gstin": gstin})
 
 
 _Registrations = RootModel[list[_Registration]]
-
-
-def _registration(registration: _Registration) -> dict[str, Any]:
-    return {"gstin": registration.gstin, **(registration.data or {})}

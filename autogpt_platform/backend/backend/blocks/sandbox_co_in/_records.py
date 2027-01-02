@@ -89,7 +89,7 @@ def gstn_data(data: Any, not_found: str) -> Any:
     refusal = reply.refusal()
     if refusal is None and reply.data is None:
         # Neither an answer nor GSTN's "no record": never read as "none found".
-        raise _unreadable()
+        raise unreadable()
     if refusal is None:
         return reply.data
     if refusal.code == not_found:
@@ -121,10 +121,10 @@ def parsed(model: type[Model], data: Any) -> Model:
         return model.model_validate(data)
     except ValidationError:
         # Validation errors quote the reply, which holds people's details.
-        raise _unreadable() from None
+        raise unreadable() from None
 
 
-def _unreadable() -> HTTPServerError:
+def unreadable() -> HTTPServerError:
     return HTTPServerError(
         f"Sandbox sent a reply that could not be read. {TRY_LATER}", 502
     )
