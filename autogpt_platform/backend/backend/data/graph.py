@@ -3570,6 +3570,31 @@ def _entry_settings(entry: LibraryAgent | None) -> GraphSettings:
         return GraphSettings()
 
 
+async def get_version_shared_to_run(
+    user_id: str, graph_id: str, organization_id: str, team_id: str
+) -> int | None:
+    """The version of a workflow that *team_id* of *organization_id* may run now
+    because it was shared with it: the shared one or, for a share that follows its
+    owner, the active one. None when no share lets *user_id* run it there."""
+    grants = await resolve_graph_grants(
+        user_id,
+        graph_id,
+        capability=GrantCapability.EXECUTE,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
+    for grant in grants:
+        if not grant.followLatest:
+            return grant.agentGraphVersion
+        active = await AgentGraph.prisma().find_first(
+            where={"id": graph_id, "organizationId": organization_id, "isActive": True},
+            order={"version": "desc"},
+        )
+        if active is not None:
+            return active.version
+    return None
+
+
 async def validate_graph_execution_permissions(
     user_id: str,
     graph_id: str,

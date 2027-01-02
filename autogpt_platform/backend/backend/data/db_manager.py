@@ -220,6 +220,7 @@ from backend.data.graph import (
     get_owned_graph_scopes,
     get_store_listed_graphs,
     get_team_expert_graph_settings,
+    get_version_shared_to_run,
     is_graph_version_owner,
     reads_as_owner,
     validate_graph_execution_permissions,
@@ -761,6 +762,7 @@ class DatabaseManager(AppService):
     get_library_agent_id_in_tenant = _(get_library_agent_id_in_tenant)
     update_library_agent = _(update_library_agent)
     update_graph_in_library = _(update_graph_in_library)
+    get_version_shared_to_run = _(get_version_shared_to_run)
     validate_graph_execution_permissions = _(validate_graph_execution_permissions)
     setup_triggered_preset = _(setup_triggered_preset)
     update_triggered_preset = _(update_triggered_preset)
@@ -1562,6 +1564,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_library_agent_id_in_tenant = d.get_library_agent_id_in_tenant
     update_library_agent = d.update_library_agent
     update_graph_in_library = d.update_graph_in_library
+    get_version_shared_to_run = d.get_version_shared_to_run
     validate_graph_execution_permissions = d.validate_graph_execution_permissions
     setup_triggered_preset = d.setup_triggered_preset
     update_triggered_preset = d.update_triggered_preset

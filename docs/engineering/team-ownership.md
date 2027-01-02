@@ -107,6 +107,9 @@ found", as their reads do.
   the active one. "Can view" only opens it. "Can run" also runs it, in the
   team it was shared with, as the person running it and on connections they
   may use. The API lets them schedule it too; the builder offers only Run.
+  Such a schedule names a version. Once that one may no longer be run, it
+  runs the version its team has been given since, never one that wasn't
+  shared with the team; with no share left it starts nothing.
   Neither lets them change it. The builder offers no Duplicate, whose route
   answers "not found", but they can export the workflow and import it as
   their own copy, without its owner's connections or secret inputs. Whether

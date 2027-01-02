@@ -199,6 +199,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
     ExpertRunPausedError,
+    GraphNotAccessibleError,
     GraphNotFoundError,
     GraphNotInLibraryError,
     GraphValidationError,
@@ -467,19 +468,7 @@ async def _execute_graph(**kwargs):
         if await _paused_for_an_ended_plan(args):
             return
         logger.info(f"Executing recurring job for graph #{args.graph_id}")
-        graph_exec: GraphExecutionWithNodes = await execution_utils.add_graph_execution(
-            user_id=args.user_id,
-            graph_id=args.graph_id,
-            graph_version=args.graph_version,
-            inputs=args.input_data,
-            graph_credentials_inputs=args.input_credentials,
-            organization_id=args.organization_id,
-            team_id=args.team_id,
-            expert_id=args.expert_id,
-            trigger=ExecutionTrigger.SCHEDULE,
-            trigger_ref=args.schedule_id,
-            schedule_id=args.schedule_id,
-        )
+        graph_exec = await _start_scheduled_run(args)
         await schedule_skips.note_run_started(args)
         await db.increment_onboarding_runs(args.user_id)
         product_analytics.track_schedule_fired(
@@ -556,6 +545,47 @@ async def _execute_graph(**kwargs):
         )
     except Exception as e:
         _log_failed_run(args, start_time, e)
+
+
+async def _start_scheduled_run(
+    args: "GraphExecutionJobArgs",
+) -> GraphExecutionWithNodes:
+    """Start the run a schedule is for. A schedule of a workflow that was shared with
+    its team names the version shared at the time. When that one may no longer be run,
+    it runs the version the team was given since, as the same person, in the same team.
+    With no share left, the refusal stands. *args* stay as they are saved: a notice of
+    a skipped run is written only for a schedule that hasn't changed."""
+
+    async def start(graph_version: int) -> GraphExecutionWithNodes:
+        return await execution_utils.add_graph_execution(
+            user_id=args.user_id,
+            graph_id=args.graph_id,
+            graph_version=graph_version,
+            inputs=args.input_data,
+            graph_credentials_inputs=args.input_credentials,
+            organization_id=args.organization_id,
+            team_id=args.team_id,
+            expert_id=args.expert_id,
+            trigger=ExecutionTrigger.SCHEDULE,
+            trigger_ref=args.schedule_id,
+            schedule_id=args.schedule_id,
+        )
+
+    try:
+        return await start(args.graph_version)
+    except GraphNotAccessibleError:
+        if args.organization_id is None or args.team_id is None:
+            raise
+        shared = await get_database_manager_async_client().get_version_shared_to_run(
+            args.user_id, args.graph_id, args.organization_id, args.team_id
+        )
+        if shared is None or shared == args.graph_version:
+            raise
+        logger.info(
+            f"Schedule {args.schedule_id} runs version {shared} of graph "
+            f"#{args.graph_id}, which its team has now, not {args.graph_version}"
+        )
+        return await start(shared)
 
 
 async def _paused_for_an_ended_plan(args: "GraphExecutionJobArgs") -> bool:
