@@ -108,7 +108,10 @@ _CODEX_PREFERRED_MODELS: dict[tuple[ModelMode, ModelTier], tuple[str, ...]] = {
         LLMModel.GPT6_2_ASTRA.value,
         LLMModel.GPT6_ASTRA.value,
     ),
-    ("thinking", "standard"): (LLMModel.GPT5_6_TERRA.value,),
+    ("thinking", "standard"): (
+        LLMModel.GPT6_1_TERRA.value,
+        LLMModel.GPT5_6_TERRA.value,
+    ),
     ("thinking", "advanced"): (
         LLMModel.GPT6_3_ASTRA.value,
         LLMModel.GPT6_2_ASTRA.value,

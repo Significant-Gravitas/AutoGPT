@@ -3547,7 +3547,9 @@ def _build_catalog() -> CatalogPayload:
                     "advanced": "gpt-6.3-astra",
                 },
                 "thinking": {
-                    "standard": "gpt-5.6-terra",
+                    # gpt-5.6-terra stays in the catalog (selectable,
+                    # billed); Codex marks it legacy, so only the default moved.
+                    "standard": "gpt-6.1-terra",
                     "advanced": "gpt-6.3-astra",
                 },
             },
