@@ -47,7 +47,7 @@ async def _run_as_tool(
     charged: list[dict[str, Any]] = []
     outputs: list[tuple[str, Any]] = []
 
-    async def charge(entry: NodeExecutionEntry) -> tuple[int, int]:
+    async def charge(_node: Node, entry: NodeExecutionEntry) -> tuple[int, int]:
         charged.append(dict(entry.inputs))
         return 0, 0
 

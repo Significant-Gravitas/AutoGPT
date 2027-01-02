@@ -1418,7 +1418,7 @@ async def _run_nested_tool(
     mock_db_client.upsert_execution_input.side_effect = upsert_input
     mock_db_client.get_execution_outputs_by_node_exec_id.return_value = {}
 
-    async def charge(entry):
+    async def charge(_node, entry):
         events.append("charge")
         return await charge_side_effect(entry)
 
