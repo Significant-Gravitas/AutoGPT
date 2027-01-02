@@ -972,3 +972,13 @@ async def test_a_wait_for_a_slot_that_may_have_stored_the_turn_stays_untyped(
     mock_session_lookup.return_value.metadata.delegated_by_session_id = "parent"
     with pytest.raises(ConnectionError):
         await _queue_that_raised(chat)
+
+
+@pytest.fixture(autouse=True)
+def no_orphaned_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``schedule_turn`` first frees a chat a dead worker left running, which
+    reads the database and Redis; ``orphaned_turns_db_test.py`` covers it."""
+    monkeypatch.setattr(
+        "backend.copilot.orphaned_turns.release_orphaned_turn",
+        AsyncMock(return_value=False),
+    )

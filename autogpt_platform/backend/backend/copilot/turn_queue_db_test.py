@@ -171,6 +171,9 @@ async def _promote_after(
                 user_id=user_id,
             )
         ending, ending_turn = sessions[0], str(uuid.uuid4())
+        assert await chat_db().record_chat_session_turn(
+            ending.session_id, user_id, ending_turn
+        )
         await stream_registry.create_session(
             ending.session_id, user_id, "chat_stream", "chat", ending_turn
         )

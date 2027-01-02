@@ -50,7 +50,7 @@ from backend.copilot.response_model import StreamCheckpoint, StreamTextDelta
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import ResponseType, ToolResponseBase
 from backend.copilot.tree import root_envelope
-from backend.data.db_accessors import review_db
+from backend.data.db_accessors import chat_db, review_db
 from backend.data.redis_client import get_redis_async
 from backend.platform_linking import cards
 from backend.platform_linking import chat as bot_chat
@@ -136,6 +136,10 @@ class _Executor:
         await self._finish(turn["session_id"], turn["turn_id"])
 
     async def dispatch(self, slot: Any, **turn: Any) -> None:
+        # As ``dispatch_turn`` does: completion frees only the recorded turn's slot.
+        assert await chat_db().record_chat_session_turn(
+            turn["session_id"], turn["user_id"], turn["turn_id"]
+        )
         await stream_registry.create_session(
             turn["session_id"], turn["user_id"], "chat_stream", "chat", turn["turn_id"]
         )
@@ -942,6 +946,9 @@ async def test_cards_answered_mid_reply_are_carried_once_when_that_turn_ends(
     running = str(uuid.uuid4())
     async with acquire_turn_slot(test_user_id, session.session_id) as slot:
         assert slot.admitted
+        assert await chat_db().record_chat_session_turn(
+            session.session_id, test_user_id, running
+        )
         await stream_registry.create_session(
             session.session_id, test_user_id, "chat_stream", "chat", running
         )

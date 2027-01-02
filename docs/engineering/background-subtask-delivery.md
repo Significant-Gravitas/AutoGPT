@@ -75,9 +75,9 @@ record that. Missing or mismatched completion records are not evidence of
 success. A child whose chat went idle without an outcome is recorded as
 interrupted, and the chat carries on from that. A child whose worker died is
 released by the orphan rule the chat routes already apply (still running its
-claimed turn with no live stream, untouched for thirty seconds), which the
-sweep applies as well so a chat nobody has open recovers too; the next pass
-records the interrupted outcome. That rule is a liveness check, not a deadline.
+claimed turn with no live stream and no worker holding the chat's lock,
+untouched for thirty seconds), which the sweep applies as well so a chat nobody
+has open recovers too; the next pass records the interrupted outcome. That rule is a liveness check, not a deadline.
 A cancelled turn, a chat's or a child's, cancels the background work it
 launched and suppresses those wakes, so stopping a chat reaches grandchildren.
 
