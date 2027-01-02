@@ -190,6 +190,7 @@ from backend.data.execution import (
     get_latest_node_execution,
     get_node_execution,
     get_node_executions,
+    get_pending_node_inputs,
     get_schedules_run_since,
     get_started_safe_mode,
     get_unfinished_child_graph_execution_ids,
@@ -609,6 +610,7 @@ class DatabaseManager(AppService):
     unshare_execution = _(unshare_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
+    get_pending_node_inputs = _(get_pending_node_inputs)
     get_latest_node_execution = _(get_latest_node_execution)
     update_node_execution_status = _(update_node_execution_status)
     update_node_execution_status_batch = _(update_node_execution_status_batch)
@@ -1395,6 +1397,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     unshare_execution = d.unshare_execution
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
+    get_pending_node_inputs = d.get_pending_node_inputs
     get_started_safe_mode = d.get_started_safe_mode
     update_graph_execution_stats = d.update_graph_execution_stats
     update_graph_execution_status = d.update_graph_execution_status

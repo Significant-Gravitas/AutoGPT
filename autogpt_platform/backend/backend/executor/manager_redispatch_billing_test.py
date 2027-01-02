@@ -154,7 +154,7 @@ def harness(processor: ExecutionProcessor):
     sync_db = MagicMock()
     sync_db.spend_credits.side_effect = wallet.spend
     sync_db.get_credits.return_value = 1_000
-    sync_db.get_node_executions.side_effect = lambda _id, statuses: (
+    sync_db.get_node_executions.side_effect = lambda _id, statuses, for_resume: (
         [row] if row.status in statuses else []
     )
     sync_db.has_pending_reviews_for_graph_exec.side_effect = lambda _id: (
