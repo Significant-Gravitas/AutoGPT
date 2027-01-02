@@ -69,7 +69,7 @@
     "@radix-ui/react-tabs": "1.2.1",
     "@radix-ui/react-tooltip": "1.4.1",
     "@ricky0123/vad-web": "0.0.31",
-    "@rjsf/core": "6.1.2",
+    "@rjsf/core": "6.6.0",
     "@rjsf/utils": "6.1.2",
     "@rjsf/validator-ajv8": "6.1.2",
     "@sentry/nextjs": "11.12.0",
