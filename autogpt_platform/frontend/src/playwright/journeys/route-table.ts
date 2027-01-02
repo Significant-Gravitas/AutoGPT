@@ -1,7 +1,6 @@
 import fs from "fs";
 import path from "path";
 import type { ExpectedResponse } from "./guard";
-import { PHONE_VIEWPORT } from "./phone-layout";
 
 // Which pages the route crawl visits, as whom, and what each one must show.
 // The pages come from src/app at test time (listAppRoutes), so a page added
@@ -86,53 +85,8 @@ export interface RouteRule {
 // INTERMITTENT_BUGS (intermittent-bugs.ts), with the pages it has been seen
 // on, where it is noted rather than failed on.
 
-// A problem as the crawl's phone check words it (phone-layout.ts), `rest`
-// following its "at <width> px wide ".
-function phoneProblem(rest: RegExp) {
-  return new RegExp(`^at ${PHONE_VIEWPORT.width} px wide ${rest.source}`);
-}
-
-// What a settings or admin page shows at phone width when it is wider than
-// the screen: its shell's ScrollArea clips sideways, and Radix's table
-// wrapper inside it lets the content grow wider than the screen, so the
-// viewport cuts off the controls on its right, and a person can't scroll to
-// them. Each pin names the controls its page loses that way, so a control
-// cut off any other way, or a new one, still fails.
-function cutOffByTheShell(controls: RegExp) {
-  return phoneProblem(
-    new RegExp(
-      `its (${controls.source}) is cut off on the right, by div\\[data-slot="scroll-area-viewport"\\]: `,
-    ),
-  );
-}
-
-// Issues for the layout bugs the phone check found. Each pattern names its
-// bug's boxes and controls by their text, a test id or a data-slot rather
-// than their classes, so a restyle doesn't break it: `\S*` stands for any
-// selector.
-const ADMIN_CUT_OFF = 17502;
-
-// The admin pages' filters, and their tables' row actions in every state a
-// row can be in, with the pager. Which ones a page loses depends on its data.
-const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
-  "/admin/diagnostics":
-    /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
-  "/admin/spending":
-    /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
-};
-
-export const KNOWN_BUGS: KnownBug[] = [
-  ...Object.entries(ADMIN_SHELL_CONTROLS).map(
-    ([route, controls]): KnownBug => ({
-      route,
-      issue: ADMIN_CUT_OFF,
-      who: "admin",
-      what: "on a phone, the admin page's filters and tables run off the screen",
-      problem: cutOffByTheShell(controls),
-      atPhoneWidth: true,
-    }),
-  ),
-];
+// Fixed admin phone layouts now run in the regular route crawl.
+export const KNOWN_BUGS: KnownBug[] = [];
 
 /** Whether the page has a known bug pinned for `who`: that visit is crawled
  *  in the bug's own test instead of its group. */

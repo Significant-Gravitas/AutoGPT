@@ -55,7 +55,7 @@ export function SearchAndFilterAdminSpending({
   }
 
   return (
-    <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
       <AdminUserSearch
         value={searchQuery}
         onChange={setSearchQuery}
@@ -76,7 +76,7 @@ export function SearchAndFilterAdminSpending({
           router.push(`${pathname}?${params.toString()}`);
         }}
       >
-        <SelectTrigger className="w-1/4">
+        <SelectTrigger className="w-full sm:w-1/4">
           <SelectValue placeholder="Select Status" />
         </SelectTrigger>
         <SelectContent>

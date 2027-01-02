@@ -3,7 +3,7 @@ import { DiagnosticsContent } from "./components/DiagnosticsContent";
 
 function AdminDiagnostics() {
   return (
-    <div className="mx-auto p-6">
+    <div className="mx-auto p-0 sm:p-6">
       <DiagnosticsContent />
     </div>
   );

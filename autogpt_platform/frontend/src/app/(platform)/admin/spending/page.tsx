@@ -21,16 +21,16 @@ function SpendingDashboard({
   const status = searchParams.status as CreditTransactionType | undefined;
 
   return (
-    <div className="mx-auto p-6">
+    <div className="mx-auto p-0 sm:p-6">
       <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-heading font-bold">User Spending</h1>
             <p className="text-foreground-tertiary">
               Manage user spending balances
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <ExportCreditTransactionsButton />
             <ExportCopilotUsageButton />
           </div>
