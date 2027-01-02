@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
+import openai
 import pytest
 
 from backend.blocks.ai_condition import (
@@ -24,6 +25,7 @@ from backend.blocks.llm import (
 )
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
+from backend.util.llm import providers
 from backend.util.llm.providers import SMALL_CALL_REASONING_FLOOR
 
 _TEST_AI_CREDENTIALS = cast(AICredentials, TEST_CREDENTIALS_INPUT)
@@ -293,6 +295,38 @@ class TestReasoningReplacementsAnswer:
             request = await _run_to_the_provider(LLMModel.CLAUDE_5_5_OPUS)
         assert request["output_config"] == {"effort": "low"}
         assert request["max_tokens"] == 288
+
+    @pytest.mark.asyncio
+    async def test_an_openrouter_model_with_no_entry_gets_room_to_answer(self):
+        # Without its entry, Mistral Large 4 keeps its own reasoning and is sent
+        # nothing about it, but gets room to answer.
+        table = dict(providers._OPENROUTER_LEAST_REASONING_EFFORT)
+        del table[LLMModel.MISTRAL_LARGE_4.value]
+        with patch.object(providers, "_OPENROUTER_LEAST_REASONING_EFFORT", table):
+            request = await _run_to_the_provider(LLMModel.MISTRAL_LARGE_4)
+        assert "reasoning" not in request["extra_body"]
+        assert request["max_tokens"] == SMALL_CALL_REASONING_FLOOR
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_doesnt_reason_keeps_its_cap(self):
+        request = await _run_to_the_provider(LLMModel.GEMINI_3_FLASH_PREVIEW)
+        assert "reasoning" not in request["extra_body"]
+        assert request["max_tokens"] == MIN_LLM_OUTPUT_TOKENS
+
+    @pytest.mark.asyncio
+    async def test_a_new_openai_model_with_no_entry_gets_room_to_answer(self):
+        # Added to the catalog with no least effort listed: it reasons at its
+        # default effort, with room for the answer, and nothing it could refuse.
+        request = await _run_to_the_provider(LLMModel.GPT6_3_ASTRA)
+        assert request["model"] == LLMModel.GPT6_3_ASTRA.value
+        assert request["reasoning"] is openai.omit
+        assert request["max_output_tokens"] == SMALL_CALL_REASONING_FLOOR
+
+    @pytest.mark.asyncio
+    async def test_claude_that_doesnt_think_keeps_its_cap(self):
+        request = await _run_to_the_provider(LLMModel.CLAUDE_4_5_HAIKU)
+        assert "output_config" not in request and "thinking" not in request
+        assert request["max_tokens"] == MIN_LLM_OUTPUT_TOKENS
 
     @pytest.mark.asyncio
     async def test_sonnet_5_5_answers_without_thinking_first(self):
