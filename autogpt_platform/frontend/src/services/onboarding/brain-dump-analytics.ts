@@ -8,6 +8,7 @@
 // dump), and a feature folder reaching into another feature's internals
 // is how import graphs rot.
 
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import {
   BrainDumpEvent,
   type EventName,
@@ -21,7 +22,7 @@ export function trackBrainDump(
   properties?: Record<string, unknown>,
 ) {
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // Analytics is never worth a broken recording.
   }

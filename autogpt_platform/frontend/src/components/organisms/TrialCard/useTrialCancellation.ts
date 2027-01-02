@@ -5,6 +5,7 @@ import {
 import type { CancelTrialRequest } from "@/app/api/__generated__/models/cancelTrialRequest";
 import type { TrialStatusResponse } from "@/app/api/__generated__/models/trialStatusResponse";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import { TrialEvent } from "@/services/analytics/posthog-events";
 import { updateTrialStatusCache } from "@/services/trials/updateTrialStatusCache";
 import type { useTrialStatus } from "@/services/trials/useTrialStatus";
@@ -60,7 +61,7 @@ export function useTrialCancellation({ userID, query, failure }: Args) {
 
   async function resumeTrial() {
     if (!userID || isResuming) return;
-    posthog?.capture(TrialEvent.TRIAL_RESUME_CLICKED, {
+    captureIfLoaded(posthog, TrialEvent.TRIAL_RESUME_CLICKED, {
       days_left: getTrialDaysLeft(query.data?.ends_at),
     });
     failure.clearFailure();

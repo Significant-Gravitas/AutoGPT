@@ -9,6 +9,7 @@ import type {
   TabIntroCta,
   TabIntroTab,
 } from "@/app/(platform)/components/TabIntroCard/helpers";
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import {
   TabIntroEvent,
   type EventName,
@@ -22,7 +23,7 @@ export function trackTabIntro(
   properties: { tab: TabIntroTab; cta?: TabIntroCta },
 ) {
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // A blocked analytics host must never break a first visit.
   }

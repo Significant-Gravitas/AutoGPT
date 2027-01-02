@@ -2,6 +2,7 @@
 // is an outcome, sent by the backend. Best-effort, like every funnel event: a
 // blocked analytics host must never hold up the step.
 
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import { PlanEvent } from "@/services/analytics/posthog-events";
 import posthog from "posthog-js";
 
@@ -22,7 +23,7 @@ export function trackPlan<Event extends keyof PlanEventProperties>(
   properties: PlanEventProperties[Event],
 ) {
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // Analytics is never worth a broken onboarding step.
   }

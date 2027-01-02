@@ -1,4 +1,5 @@
 import type { TrialStatusResponse } from "@/app/api/__generated__/models/trialStatusResponse";
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import { TrialEvent } from "@/services/analytics/posthog-events";
 import { usePostHog } from "@posthog/react";
 import { useRouter } from "next/navigation";
@@ -31,13 +32,13 @@ export function useTrialCanceledDialog({ userID, endsAt }: Args) {
 
   function openDialog(args: OpenArgs) {
     setOpenFor(args.ownerID);
-    posthog?.capture(TrialEvent.TRIAL_CANCEL_POPUP_VIEWED, {
+    captureIfLoaded(posthog, TrialEvent.TRIAL_CANCEL_POPUP_VIEWED, {
       days_left: getTrialDaysLeft(args.endsAt),
     });
   }
 
   function subscribeNow() {
-    posthog?.capture(TrialEvent.TRIAL_SUBSCRIBE_NOW_CLICKED, {
+    captureIfLoaded(posthog, TrialEvent.TRIAL_SUBSCRIBE_NOW_CLICKED, {
       days_left: getTrialDaysLeft(endsAt),
     });
     setOpenFor(null);
