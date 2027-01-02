@@ -34,7 +34,6 @@ from .check_words import Asks, card_words, held_reason, stopped_reason
 from .classifier import Judgement
 from .executed_files import RunFiles
 from .judged_input import judged_args, typed_messages
-from .outward_count import Why, one_more
 from .policy import LINKED_CHAT_PLATFORMS, Effect
 from .refused import Refusal
 from .shadow_copy import rows_before
@@ -65,11 +64,6 @@ _MOST_TRIES = 5
 _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
     "too_long": "too_long",
     "judge_refused": "unanswered",
-}
-_ASKS_OF_A_COUNT: dict[Why, Asks] = {
-    "ran_often": "ran_often",
-    "used_often": "used_often",
-    "uncounted": "unavailable",
 }
 
 
@@ -186,11 +180,6 @@ async def _answer(
     # Where more was declared than Sonnet saw, its words speak of a milder call.
     note = "" if verdict.tier_raised else answer.note
     if verdict.verdict == "run":
-        is_weighty = verdict.tier == "consequential"
-        # A click or a look that types nothing is no use of anything.
-        if call.told_kind and (is_weighty or call.declared_outside):
-            if why := await one_more(session_id, typed, is_weighty=is_weighty):
-                return _asked(known, _ASKS_OF_A_COUNT[why], note, files, code=why)
         return _judgement(known, allowed=True, reason="Allowed.")
     stopped = _why_stopped(verdict)
     if stopped is None:

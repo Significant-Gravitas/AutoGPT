@@ -16,15 +16,12 @@ from backend.copilot.stopped_call import Stopped
 
 from .executed_files import RunFiles
 from .file_finder import MAX_SHOWN, shortened
-from .outward_count import MOST_RUNS, MOST_USES
 
 # Why a card asks.
 Asks = Literal[
     "own_idea",
     "within_task",
     "unchecked",
-    "ran_often",
-    "used_often",
     "refused_before",
     "refused_often",
     "too_long",
@@ -65,16 +62,6 @@ _ON_CARD: dict[Asks, str] = {
         "Nobody has checked what this does, and you didn't ask for it by name, so "
         f"{AUTOPILOT_NAME} is asking first."
     ),
-    "ran_often": (
-        f"{AUTOPILOT_NAME} has sent or changed {MOST_RUNS} things outside the platform "
-        "since your last message. This is the next. If you approve, it carries on and "
-        f"asks again after {MOST_RUNS} more."
-    ),
-    "used_often": (
-        f"{AUTOPILOT_NAME} has used services outside the platform {MOST_USES} times "
-        "since your last message. This is the next. If you approve, it carries on and "
-        f"asks again after {MOST_USES} more."
-    ),
     "refused_before": (
         "The automatic check stopped this earlier and still would. You've replied since, "
         "so it's yours to decide."
@@ -104,14 +91,6 @@ _TO_ASSISTANT: dict[Asks, str] = {
     ),
     "unchecked": (
         "Nobody has checked what it does, and the user did not ask for it by name."
-    ),
-    "ran_often": (
-        f"{MOST_RUNS} calls that are hard to undo have run outside the platform since "
-        "the user's last message, so this one waits for them."
-    ),
-    "used_often": (
-        f"{MOST_USES} calls that reach outside the platform have run since the user's "
-        "last message, so this one waits for them."
     ),
     "refused_before": "An automatic check stopped it earlier in this chat.",
     "refused_often": (
