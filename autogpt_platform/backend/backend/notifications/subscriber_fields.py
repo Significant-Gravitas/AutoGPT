@@ -17,6 +17,7 @@ from backend.data.notifications import (
     AudienceEventModel,
     SubscriberField,
 )
+from backend.notifications.preview_accounts import is_preview_address
 from backend.notifications.queue import queue_audience_change
 
 logger = logging.getLogger(__name__)
@@ -46,10 +47,13 @@ def audience_event(
 ) -> AudienceEventModel | None:
     """None for an address MailerLite would refuse, such as a reserved domain:
     no retry can ever deliver that change, so it must not hold anything up.
+    None for a preview account too, which would only fill the account.
 
     Whether MailerLite is configured is not asked here: the API server that
     queues these never holds its settings. The notification service decides
     (see `NotificationManager._process_audience_change`)."""
+    if is_preview_address(email):
+        return None
     try:
         return AudienceEventModel(
             action=action,
