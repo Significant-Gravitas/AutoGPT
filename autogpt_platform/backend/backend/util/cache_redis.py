@@ -11,17 +11,14 @@ not dropped.
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from functools import cache
-from typing import Any
 
 from redis.asyncio.cluster import ClusterNode as AsyncClusterNode
-from redis.asyncio.cluster import NodesManager as AsyncNodesManager
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
 from redis.asyncio.retry import Retry as AsyncRetry
 from redis.backoff import NoBackoff
-from redis.cluster import ClusterNode, NodesManager, RedisCluster
-from redis.exceptions import AskError, MovedError
+from redis.cluster import ClusterNode, RedisCluster
 
 from backend.util.retry import conn_retry
 from backend.util.settings import Settings
@@ -43,7 +40,7 @@ def get_redis() -> RedisCluster:
     # Local import breaks the redis_client <-> cache module cycle.
     from backend.data.redis_client import _address_remap
 
-    c = _RedisCluster(
+    c = RedisCluster(
         startup_nodes=[
             ClusterNode(settings.config.redis_host, settings.config.redis_port)
         ],
@@ -97,10 +94,12 @@ async def get_async_redis() -> AsyncRedisCluster:
 
 
 async def _close(client: AsyncRedisCluster) -> None:
-    """Close ``client``, then each of its node pools: ``aclose()`` skips a
-    client that a connection error left due to read the slot map again,
-    though its connections are still open. Each attempt is bounded and made
-    whatever the one before did; the first failure is raised after all."""
+    """Close ``client``, then each of its node pools, for whatever a failed or
+    timed-out ``client.aclose()`` left open. Each attempt is bounded and made
+    whatever the one before did; the first failure is raised after all.
+
+    Two bounds, because redis-py answers the first one's cancellation by
+    closing the startup nodes, which can hang as well."""
     failures: list[Exception] = []
     for close in (
         client.aclose,
@@ -108,8 +107,9 @@ async def _close(client: AsyncRedisCluster) -> None:
         lambda: client.nodes_manager.aclose("startup_nodes"),
     ):
         try:
-            async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
-                await close()
+            async with asyncio.timeout(2 * REDIS_OP_TIMEOUT_S):
+                async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
+                    await close()
         except Exception as e:
             failures.append(e)
     if failures:
@@ -120,7 +120,7 @@ def _new_async_redis() -> AsyncRedisCluster:
     # Local import breaks the redis_client <-> cache module cycle.
     from backend.data.redis_client import REDIS_MAX_CONNECTIONS, _address_remap
 
-    return _AsyncRedisCluster(
+    return AsyncRedisCluster(
         startup_nodes=[
             AsyncClusterNode(settings.config.redis_host, settings.config.redis_port)
         ],
@@ -133,87 +133,8 @@ def _new_async_redis() -> AsyncRedisCluster:
         socket_connect_timeout=REDIS_OP_TIMEOUT_S,
         retry=AsyncRetry(NoBackoff(), _RETRIES),
         address_remap=_address_remap,
-        # redis-py 8.1 closes every connection on every fifth MOVED, failing
-        # the other commands in flight on them: during a resharding, a stream
-        # of reads computed instead. Follow each MOVED on its own, as redis-py
-        # does after 8.1. A connection error still makes it read the map again.
+        # Follow each MOVED on its own, rather than read the whole slot map
+        # again on every fifth: during a resharding that is a stream of reads
+        # waiting for the map. A connection error still makes it read the map.
         reinitialize_steps=0,
     )
-
-
-# redis-py 8.1 applies ``address_remap`` to the slot map it reads but not to
-# the address a MOVED or ASK reply names, so a redirect would dial a shard's
-# announced address: unresolvable wherever the remap is needed, as on CI's
-# cluster. These clients remap both. redis-py fixed it after 8.1
-# (redis/redis-py#4522, first in 8.2.0b1); drop them once on a release with it.
-Remap = Callable[[str, int], tuple[str, int]]
-
-
-class _NodesManager(NodesManager):
-    def move_slot(self, e: AskError | MovedError) -> None:
-        _remap_reply(self.remap_host_port, e)
-        super().move_slot(e)
-
-
-class _RedisCluster(RedisCluster):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.nodes_manager.__class__ = _NodesManager
-
-    def get_node(
-        self,
-        host: str | None = None,
-        port: int | None = None,
-        node_name: str | None = None,
-    ) -> ClusterNode | None:
-        return _get_node(
-            super().get_node, self.nodes_manager.remap_host_port, host, port, node_name
-        )
-
-
-class _AsyncNodesManager(AsyncNodesManager):
-    __slots__ = ()
-
-    async def move_slot(self, e: AskError | MovedError) -> None:
-        _remap_reply(self.remap_host_port, e)
-        await super().move_slot(e)
-
-
-class _AsyncRedisCluster(AsyncRedisCluster):
-    __slots__ = ()
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.nodes_manager.__class__ = _AsyncNodesManager
-
-    def get_node(
-        self,
-        host: str | None = None,
-        port: int | None = None,
-        node_name: str | None = None,
-    ) -> AsyncClusterNode | None:
-        return _get_node(
-            super().get_node, self.nodes_manager.remap_host_port, host, port, node_name
-        )
-
-
-def _remap_reply(remap: Remap, e: AskError | MovedError) -> None:
-    e.host, e.port = remap(e.host, e.port)
-    e.node_addr = (e.host, e.port)
-
-
-def _get_node(
-    get_node: Callable[..., Any],
-    remap: Remap,
-    host: str | None,
-    port: int | None,
-    node_name: str | None,
-) -> Any:
-    """``get_node``, finding the node an ASK reply names at its remapped
-    address too: redis-py looks it up by the name the reply gives. By host
-    and port, since a node given as ``localhost`` is named by its IP."""
-    node = get_node(host, port, node_name)
-    if node is None and node_name is not None:
-        announced_host, _, announced_port = node_name.rpartition(":")
-        node = get_node(*remap(announced_host, int(announced_port)))
-    return node
