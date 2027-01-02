@@ -1,5 +1,6 @@
 from typing import Any
 
+from backend.blocks._person import PersonUse
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -19,6 +20,8 @@ METRICS = ("views", "likes", "comments", "shares", "saves")
 
 
 class PostOnceGetPostAnalyticsBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(PostOncePostIdInput):
         pass
 

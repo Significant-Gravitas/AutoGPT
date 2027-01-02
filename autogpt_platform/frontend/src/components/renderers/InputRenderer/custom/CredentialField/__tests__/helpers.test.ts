@@ -168,6 +168,7 @@ describe("toDisplayName", () => {
     expect(toDisplayName("sam_gov")).toBe("SAM.gov");
     expect(toDisplayName("callrail")).toBe("CallRail");
     expect(toDisplayName("shipstation")).toBe("ShipStation");
+    expect(toDisplayName("postonce")).toBe("PostOnce");
     expect(toDisplayName("google_maps")).toBe("Google Maps");
   });
 });

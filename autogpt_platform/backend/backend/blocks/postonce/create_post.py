@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.sdk import (
     APIKeyCredentials,
@@ -20,6 +21,8 @@ from ._outputs import PostOncePostOutput, post_outputs, sample_post
 
 
 class PostOnceCreatePostBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = postonce.credentials_field(
             description=CREDENTIALS_DESCRIPTION

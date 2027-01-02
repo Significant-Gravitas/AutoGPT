@@ -75,6 +75,7 @@ export function toDisplayName(provider: string): string {
     sam_gov: "SAM.gov",
     callrail: "CallRail",
     shipstation: "ShipStation",
+    postonce: "PostOnce",
   };
 
   if (specialCases[provider]) {

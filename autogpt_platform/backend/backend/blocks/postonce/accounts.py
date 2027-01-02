@@ -1,6 +1,7 @@
 from enum import Enum
 from typing import Any, Optional
 
+from backend.blocks._person import PersonUse
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -37,6 +38,8 @@ class PostOncePlatform(str, Enum):
 
 
 class PostOnceListAccountsBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = postonce.credentials_field(
             description=CREDENTIALS_DESCRIPTION

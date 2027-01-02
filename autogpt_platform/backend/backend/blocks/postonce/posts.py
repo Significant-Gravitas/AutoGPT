@@ -1,5 +1,6 @@
 from typing import Any
 
+from backend.blocks._person import PersonUse
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -28,6 +29,8 @@ class PostOncePostIdInput(BlockSchemaInput):
 
 
 class PostOnceGetPostBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(PostOncePostIdInput):
         pass
 
@@ -75,6 +78,8 @@ class PostOnceGetPostBlock(Block):
 
 
 class PostOnceCancelPostBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(PostOncePostIdInput):
         pass
 
