@@ -13,6 +13,7 @@ from backend.copilot.gate.code_summary import PROMPT, PlainWords
 from backend.copilot.gate.deciding_harness_test import TunedChat
 
 _IN_PLAIN_WORDS = gate._in_plain_words
+_SUMMARY = "backend.copilot.gate.code_summary"
 SONNET, HAIKU = "sonnet", "haiku"
 DELETE = "rm -rf ~/workspace/old"
 WORDS = PlainWords(
@@ -54,9 +55,10 @@ def explain_cards(mocker: Any) -> AsyncMock:
     """The gate asks for the words, which no other test's does (``conftest``). What each
     reply costs goes to the mock that this returns."""
     mocker.patch("backend.copilot.gate._in_plain_words", _IN_PLAIN_WORDS)
-    return mocker.patch(
-        "backend.copilot.gate.code_summary.persist_and_record_usage", AsyncMock()
-    )
+    # The chat tells them apart by these, whatever this machine is set to ask.
+    mocker.patch(f"{_SUMMARY}.config.gate_tuned_llm_model", f"anthropic/{SONNET}")
+    mocker.patch(f"{_SUMMARY}.config.gate_second_look_model", f"anthropic/{HAIKU}")
+    return mocker.patch(f"{_SUMMARY}.persist_and_record_usage", AsyncMock())
 
 
 def reply(text: str, finish: str = "stop") -> MagicMock:

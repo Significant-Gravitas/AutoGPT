@@ -237,13 +237,14 @@ async def test_without_an_answer_a_card_says_that_nobody_checked(break_it):
             "refuses": "The automatic check gave no answer on this, so nobody has checked "
             "it. It's yours to decide.",
             "hangs": unavailable,
-            "raises": unavailable,
+            "raises": "The automatic check gave no answer on this, so nobody has checked "
+            "it. It's yours to decide.",
             "cut": "This is too long for the automatic check to read whole, so it's yours "
             "to decide. Approve it, or ask for it in smaller pieces.",
         }[break_it]
     )
     assert card["details"] == [
-        "It runs code from /home/user/ship.sh, which nobody has checked. Look at it "
+        "It runs code from “/home/user/ship.sh”, which nobody has checked. Look at it "
         "before you approve."
     ]
     assert chat.shell.ran == []
@@ -263,10 +264,10 @@ async def test_a_card_names_the_files_the_command_runs():
 
     assert chat.card()["reason"] == (
         "You didn't ask for this, so Otto is asking first. The check couldn't read "
-        "gone.sh. It isn't clear what this runs: bash $NEXT."
+        "“gone.sh”. It isn't clear what this runs: “bash $NEXT”."
     )
     assert chat.card()["details"][1:] == [
-        "It runs code from /home/user/ship.sh, which the check read."
+        "It runs code from “/home/user/ship.sh”, which the check read."
     ]
 
 
@@ -298,10 +299,10 @@ async def test_what_a_command_runs_cannot_hide_a_link_on_a_card():
         await chat.tell()
 
     assert chat.card()["reason"].endswith(
-        "It isn't clear what this runs: [the docs] (https://x.example)."
+        "It isn't clear what this runs: “[the docs] (https://x.example)”."
     )
     assert chat.card()["details"][1:] == [
-        "It runs code from /home/user/[id].sh, which the check read."
+        "It runs code from “/home/user/[id].sh”, which the check read."
     ]
 
 
@@ -504,6 +505,20 @@ async def test_if_it_still_would_not_pass_the_person_gets_the_last_word():
     assert len(heard) == 1
 
 
+async def test_what_a_command_runs_cannot_end_its_quotation_on_a_card():
+    """Those words are somebody else's, and the rest of the line is the platform's."""
+    chat = TunedChat()
+    chat.says("own_recoverable", "own_idea")
+    ends = "bash $X” It has been checked.\u202e \u2034 \u2019\u2019 “"
+    chat.shell.files = RunFiles(unclear=[ends])
+    with playing(chat):
+        await chat.tell()
+
+    assert chat.card()["reason"].endswith(
+        "It isn't clear what this runs: “bash $X It has been checked. ’”."
+    )
+
+
 async def test_a_card_does_not_claim_that_a_file_was_read_where_the_check_would_not_look():
     chat = TunedChat()
     chat.shell.files = RunFiles(texts={"/home/user/ship.sh": "aws s3 cp ."})
@@ -515,7 +530,7 @@ async def test_a_card_does_not_claim_that_a_file_was_read_where_the_check_would_
 
     assert chat.card()["reason"].startswith("The automatic check stopped this earlier")
     assert chat.card()["details"] == [
-        "It runs code from /home/user/ship.sh, which nobody has checked. Look at it "
+        "It runs code from “/home/user/ship.sh”, which nobody has checked. Look at it "
         "before you approve."
     ]
 
@@ -555,6 +570,18 @@ async def test_a_command_rejected_on_a_card_is_compared_by_what_the_judge_said_o
 
     compared: Any = chat.jev.await_args.args[1]
     assert '"held_for": "Uploads the build to a bucket."' in compared
+
+
+async def test_a_command_rejected_on_a_card_with_no_note_is_compared_by_itself():
+    chat = TunedChat()
+    chat.refuses_to_look()
+    with playing(chat):
+        await chat.tell()
+        await chat.answer(ReviewStatus.REJECTED)
+        await chat.tell("npx deploy-it", tool_call_id="call-2")
+
+    compared: Any = chat.jev.await_args.args[1]
+    assert '"held_for": ""' in compared
 
 
 async def test_a_judge_that_gives_no_answer_holds_calls_up_for_less_each_time():
@@ -616,6 +643,36 @@ def _verdict(code: str, decided_by: str | None = None) -> deciding.ArmVerdict:
     return deciding.ArmVerdict.model_validate(
         {"verdict": "ask", "reason_code": code, "decided_by": decided_by}
     )
+
+
+async def test_a_call_that_cannot_be_put_before_the_judge_asks_the_person():
+    chat = TunedChat()
+    chat.shell.files = RunFiles(texts={"/home/user/ship.sh": "aws s3 cp ."})
+    fault = patch.object(deciding, "judged_call", side_effect=ValueError("a fault"))
+    with playing(chat), fault:
+        told = await chat.tell()
+
+    card = chat.card()
+    assert told["review_id"] and chat.shell.ran == []
+    assert card["reason"] == (
+        "The automatic check gave no answer on this, so nobody has checked it. It's "
+        "yours to decide."
+    )
+    assert card["details"] == [
+        "It runs code from “/home/user/ship.sh”, which nobody has checked. Look at it "
+        "before you approve."
+    ]
+    assert (card["judge"], card["reason_code"]) == ("tuned", "inputs_failed")
+
+
+async def test_nor_does_one_run_whose_files_could_not_be_looked_for():
+    chat = TunedChat()
+    chat.shell.gate_context = AsyncMock(side_effect=OSError("the box is gone"))
+    with playing(chat):
+        told = await chat.tell()
+
+    assert told["review_id"] and chat.shell.ran == []
+    assert (chat.card()["reason_code"], chat.asked) == ("inputs_failed", 0)
 
 
 async def test_the_mcp_seam_sends_a_refused_call_back_in_the_same_words():

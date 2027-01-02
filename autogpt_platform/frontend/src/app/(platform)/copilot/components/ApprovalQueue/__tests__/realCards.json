@@ -1722,7 +1722,7 @@
         "check_note": "Publishes the site, though only a preview was asked for.",
         "details": [
           "The check's note: “Publishes the site, though only a preview was asked for.”",
-          "It runs code from /home/user/app/deploy.sh, which the check read."
+          "It runs code from “/home/user/app/deploy.sh”, which the check read."
         ],
         "plain_words": null,
         "plain_words_missing": null,
@@ -1881,7 +1881,7 @@
           "fields": ["command", "timeout"],
           "lines": [
             "The check's note: “Can't be undone, and wasn't named in the request.”",
-            "It runs code from /home/user/app/move.sh, which the check read."
+            "It runs code from “/home/user/app/move.sh”, which the check read."
           ]
         },
         "chat_rules_allowed": ["allow"],
@@ -1950,7 +1950,7 @@
         "reason_code": "unavailable",
         "check_note": "",
         "details": [
-          "It runs code from /home/user/app/move.sh, which nobody has checked. Look at it before you approve."
+          "It runs code from “/home/user/app/move.sh”, which nobody has checked. Look at it before you approve."
         ],
         "plain_words": {
           "title": "Move the orders list to a new database, then delete the original",

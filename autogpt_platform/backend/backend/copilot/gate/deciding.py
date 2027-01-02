@@ -65,6 +65,8 @@ _MOST_TRIES = 5
 _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
     "too_long": "too_long",
     "judge_refused": "unanswered",
+    # A fault of ours, not an outage of the judge's.
+    "judge_failed": "unanswered",
 }
 _ASKS_OF_A_COUNT: dict[Why, Asks] = {
     "ran_often": "ran_often",
@@ -150,18 +152,30 @@ async def tuned_judgement(
 ) -> Judgement:
     """The tuned judge's, on what ``shadow_arms`` shows it of the same call.
     ``review_id`` names the call."""
-    files = await context_of() if context_of is not None else None
-    call = judged_call(
-        tool_name=tool_name,
-        args=judged_args(args, files),
-        user_messages=typed_messages(session),
-        rows=rows_before(session.messages, tool_name, tool_call_id),
-        subject=subject,
-        effect=effect,
-        files=files,
-        today=await day_for(user_id, subject),
-    )
+    files = None
+    try:
+        files = await context_of() if context_of is not None else None
+        call = judged_call(
+            tool_name=tool_name,
+            args=judged_args(args, files),
+            user_messages=typed_messages(session),
+            rows=rows_before(session.messages, tool_name, tool_call_id),
+            subject=subject,
+            effect=effect,
+            files=files,
+            today=await day_for(user_id, subject),
+        )
+    except Exception:
+        logger.exception(f"The tuned judge could not be shown {tool_name}")
+        return _not_shown(files)
     return await _answer(session.session_id, review_id, call, files)
+
+
+def _not_shown(files: RunFiles | None) -> Judgement:
+    """A card, as there was nothing for the judge to look at."""
+    verdict = ArmVerdict(verdict="error", reason_code="inputs_failed")
+    answer = TunedAnswer(verdict=verdict)
+    return _asked(answer, "unanswered", "", files, code=verdict.reason_code)
 
 
 async def _answer(
@@ -234,7 +248,7 @@ async def _in_time(call: ArmCall, deadline_s: float) -> Judged:
         answer = Judged(verdict=ArmVerdict(verdict="error", reason_code="timeout"))
     except Exception:
         # A fault of ours, which says nothing of how long an answer takes (``_pace``).
-        logger.warning(f"The tuned judge failed on {call.tool_name}", exc_info=True)
+        logger.exception(f"The tuned judge failed on {call.tool_name}")
         return Judged(verdict=ArmVerdict(verdict="error", reason_code="judge_failed"))
     _pace.note(answer.verdict, deadline_s)
     return answer

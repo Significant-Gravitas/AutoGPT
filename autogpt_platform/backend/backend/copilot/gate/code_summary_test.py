@@ -4,6 +4,7 @@ Faked are the models: what the judge says, and what each writes for the card."""
 import asyncio
 import hashlib
 import json
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -36,6 +37,7 @@ from backend.util.llm.prompt_refusal_test import (
     openrouter_error_body,
 )
 from backend.util.posthog_events import PostHogEvent
+from backend.util.testing import cancel_left_running
 
 _GATE = "backend.copilot.gate"
 
@@ -69,8 +71,10 @@ async def _is_turned_down() -> Any:
 
 
 @pytest.fixture(autouse=True)
-def cost_log(mocker) -> AsyncMock:
-    return explain_cards(mocker)
+async def cost_log(mocker) -> AsyncIterator[AsyncMock]:
+    yield explain_cards(mocker)
+    # A reply that no card waits for any more is still waited for, as it costs.
+    await cancel_left_running(*code_summary._under_way)
 
 
 async def _card(chat: ExplainedChat, command: str = DELETE) -> dict[str, Any]:
@@ -101,7 +105,7 @@ async def test_it_takes_the_place_of_the_checks_own_note():
         "fields": ["command"],
         "lines": [
             "The check's note: “Deletes a folder for good.”",
-            "It runs code from /home/user/old.sh, which the check read.",
+            "It runs code from “/home/user/old.sh”, which the check read.",
         ],
     }
     # Later commands are still compared with a rejected one by it.
@@ -116,7 +120,7 @@ async def test_what_nobody_has_checked_stays_in_view():
     card = await _card(chat, DELETE + " # " + "x" * 30_000)
 
     assert card["details"] == [
-        "It runs code from /home/user/old.sh, which nobody has checked. Look at it "
+        "It runs code from “/home/user/old.sh”, which nobody has checked. Look at it "
         "before you approve.",
         "Only part of it fits on this card.",
     ]

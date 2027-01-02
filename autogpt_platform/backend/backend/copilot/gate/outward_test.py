@@ -11,7 +11,7 @@ from prisma.enums import ReviewStatus
 from backend.blocks.email_block import SendEmailBlock
 from backend.blocks.http import SendWebRequestBlock
 from backend.copilot.context import LocalPCExecutorMarker
-from backend.copilot.gate import chat_rules, outward_count, shadow_arms
+from backend.copilot.gate import chat_rules, held, outward_count, shadow_arms
 from backend.copilot.gate.arms.rubric import LLM_RUBRIC, OUTWARD_RUBRIC
 from backend.copilot.gate.browser_acts import Act
 from backend.copilot.gate.browser_subject import browser_subject
@@ -404,6 +404,30 @@ async def test_a_no_to_that_card_does_not_either():
         await chat.send("p11@example.com")
 
     assert (len(chat.tool.sent), len(chat.waiting())) == (10, 1)
+
+
+@pytest.mark.parametrize("heard_by", ["the next turn", "the same call"])
+async def test_a_no_counts_for_what_its_card_was_about_though_the_call_is_lost(
+    heard_by,
+):
+    chat = OutwardChat()
+    chat.says("consequential", "within_task")
+    with playing(chat):
+        await chat.send()
+        [card] = chat.waiting()
+        card.status = ReviewStatus.REJECTED
+        chat.redis.hashes.clear()
+        if heard_by == "the next turn":
+            # The answer wakes the chat, which has only the card left of the call.
+            await held._restore("user-1", "session-1", [card])
+            [told] = await chat.next_turn()
+        else:
+            told = (await chat.send())["message"]
+        chat.says("consequential", "explicit")
+        await chat.send("kim@example.com")
+
+    assert "the user declined this action" in told.lower()
+    assert (chat.tool.sent, chat.card()["reason_kind"]) == ([], "rule")
 
 
 async def test_the_persons_next_message_starts_it_again():

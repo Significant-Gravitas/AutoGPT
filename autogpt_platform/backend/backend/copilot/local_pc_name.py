@@ -58,9 +58,9 @@ def one_line(name: str) -> str:
     return _cleaned(name)[:_NAME_MAX_CHARS].rstrip()
 
 
-def path_on_one_line(path: str) -> str:
+def path_on_one_line(path: str, most: int = _PATH_MAX_CHARS) -> str:
     """The same for a path."""
-    return end_of_path(_cleaned(path), _PATH_MAX_CHARS)
+    return end_of_path(_cleaned(path), most)
 
 
 def end_of_path(path: str, most: int) -> str:

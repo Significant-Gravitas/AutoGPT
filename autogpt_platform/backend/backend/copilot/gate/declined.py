@@ -201,11 +201,12 @@ async def _put(key: str, field: str, value: str, takes_back: str | None = None) 
 
 def _why_asked(card: PendingHumanReviewModel) -> str:
     payload = card.payload if isinstance(card.payload, dict) else {}
-    # A card about the rules themselves says nothing of the command. The tuned judge's
-    # reason doesn't either, being one of a few: what the command does is in its note.
-    asked_by_rule = payload.get("reason_kind") == "rule"
-    why = payload.get("check_note") or payload.get("reason")
-    return "" if asked_by_rule else str(why or "")
+    # A card about the rules themselves says nothing of the command.
+    if payload.get("reason_kind") == "rule":
+        return ""
+    # The tuned judge's reason doesn't either, being one of a few. Its note does.
+    by_the_tuned = payload.get("judge") == "tuned"
+    return str(payload.get("check_note" if by_the_tuned else "reason") or "")
 
 
 def _repeat_on(card: PendingHumanReviewModel) -> Repeat | None:

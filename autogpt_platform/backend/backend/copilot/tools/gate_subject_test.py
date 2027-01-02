@@ -344,7 +344,7 @@ async def test_after_a_rejection_the_block_asks_again(gate, ran, block, payload)
         patch(f"{_GATE}.supervise", judge),
     ):
         gate.find_review.side_effect = [
-            SimpleNamespace(status=ReviewStatus.REJECTED, payload={}),
+            SimpleNamespace(node_exec_id="x", status=ReviewStatus.REJECTED, payload={}),
             None,
         ]
         refused = await _run_capability(_session(), block().id, payload)
@@ -468,7 +468,7 @@ async def test_the_models_gate_markers_never_reach_the_tool():
 
 async def test_a_rejection_asks_for_the_subject_not_the_tool(gate, ran):
     gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.REJECTED, payload={}
+        node_exec_id="x", status=ReviewStatus.REJECTED, payload={}
     )
     call = SimpleNamespace(review_id="x", rule_key="block:abc")
     with (

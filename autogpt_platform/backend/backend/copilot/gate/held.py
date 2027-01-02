@@ -242,10 +242,17 @@ async def _store(session_id: str, call: HeldCall, *, replace: bool) -> bool:
         return False
 
 
-async def rule_key(session_id: str, review_id: str, tool_name: str) -> str:
-    """What a rejection of this card sets to ask: its subject, else its tool."""
-    call = _by_review_id(await _held(session_id)).get(review_id)
-    return (call.rule_key if call else None) or tool_name
+async def rule_key(
+    session_id: str, card: "PendingHumanReviewModel", tool_name: str
+) -> str:
+    """What a rejection of this card sets to ask."""
+    call = _by_review_id(await _held(session_id)).get(card.node_exec_id)
+    return _acts_on(call, card) or tool_name
+
+
+def _acts_on(call: HeldCall | None, card: "PendingHumanReviewModel") -> str | None:
+    """As the call was held; where it is lost, as only its card still says."""
+    return (call.rule_key if call else None) or review_store.subject_key(card)
 
 
 async def subject_keys(session_id: str, review_ids: list[str]) -> dict[str, str]:
@@ -621,16 +628,20 @@ async def _resolve(
     deliver: Callable[[PendingMessage], None],
     cap: Callable[[str], str],
 ) -> None:
-    if call.cost_context is None or call.cost_context.user_id != user_id:
+    if row is not None and row.status == ReviewStatus.REJECTED:
+        # A no runs nothing, so it counts though the call is lost.
+        outcome, output = await _settled(user_id, session, call, row)
+    elif call.cost_context is None or call.cost_context.user_id != user_id:
         if row is not None:
             await review_store.discard(row, user_id)
         deliver(_result_row(call, _RESEND, "closed"))
         return
-    with restore_cost_context(user_id, call.cost_context):
-        if run:
-            outcome, output = await run()
-        else:
-            outcome, output = await _settled(user_id, session, call, row)
+    else:
+        with restore_cost_context(user_id, call.cost_context):
+            if run:
+                outcome, output = await run()
+            else:
+                outcome, output = await _settled(user_id, session, call, row)
     try:
         _deliver(call, row, outcome, output, deliver, cap)
     except Exception as failed:
@@ -818,9 +829,8 @@ async def _settled(
         return await answered_read(user_id, row)
     if row.status == ReviewStatus.REJECTED:
         await review_store.discard(row, user_id)
-        await declined.decline(
-            session, user_id, call.rule_key or call.tool_name, call.args, row
-        )
+        key = _acts_on(call, row) or call.tool_name
+        await declined.decline(session, user_id, key, call.args, row)
         return "rejected", (
             "Nothing ran: the user declined this action. Do not retry it or "
             "reach the same effect another way."

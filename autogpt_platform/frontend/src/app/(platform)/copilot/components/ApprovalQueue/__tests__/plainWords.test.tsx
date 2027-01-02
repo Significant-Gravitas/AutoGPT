@@ -93,7 +93,7 @@ test("the check's note and the files a command runs are with the command", async
   await renderChat(realCard("Command That Runs A File"));
   const lines = [
     "The check's note: “Can't be undone, and wasn't named in the request.”",
-    "It runs code from /home/user/app/move.sh, which the check read.",
+    "It runs code from “/home/user/app/move.sh”, which the check read.",
   ];
 
   lines.forEach((line) => expect(screen.queryByText(line)).toBeNull());
@@ -106,7 +106,7 @@ test("what nobody has checked is said beside the words, not under the command", 
 
   expect(
     screen.getByText(
-      "It runs code from /home/user/app/move.sh, which nobody has checked. Look at it before you approve.",
+      "It runs code from “/home/user/app/move.sh”, which nobody has checked. Look at it before you approve.",
     ),
   ).toBeDefined();
   expect(shownCode()).toEqual([]);

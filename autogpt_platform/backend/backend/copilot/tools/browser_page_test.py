@@ -46,6 +46,8 @@ _BUTTONS = {
     "e2": {"role": "textbox", "name": "Name"},
 }
 _PAID = {"e1": {"role": "button", "name": "Delete account"}}
+# What does something to the page.
+_ACTS = set("click dblclick hover check uncheck fill type select press".split())
 
 
 class Browser(OutwardChat):
@@ -80,7 +82,7 @@ class Browser(OutwardChat):
     async def _run(self, _: str, *command: str, **__: int) -> tuple[int, str, str]:
         if command[:2] == ("get", "url"):
             return 0, self.url, ""
-        if command[0] in ("click", "fill", "press", "type"):
+        if command[0] in _ACTS:
             self.done.append(command)
         self.url = self.leads_to.get(command[0], self.url)
         if command[0] in self.fails:
@@ -195,6 +197,30 @@ async def test_a_button_nobody_can_name_is_asked_about(target):
         "Otto couldn't tell what on the page this acts on, so he asks."
     )
     assert chat.done == []
+
+
+@pytest.mark.parametrize(
+    "action, given, lacks",
+    [
+        # As the desktop's browser calls it.
+        ("click", {"ref": "@e1"}, "'click' requires a 'target' element."),
+        ("check", {"target": " "}, "'check' requires a 'target' element."),
+        ("fill", {"value": "Ana"}, "'fill' requires both 'target' and 'value'."),
+        ("select", {"target": "@e2"}, "'select' requires both 'target' and 'value'."),
+        ("press", {"target": "@e2"}, "'press' requires a 'value'"),
+        ("wait", {}, "'wait' requires a 'target'"),
+    ],
+)
+async def test_a_call_that_lacks_something_is_told_so_with_no_card(
+    action, given, lacks
+):
+    chat = Browser()
+    with playing(chat):
+        await chat.open()
+        told = await chat.act(action, **given)
+
+    assert lacks in told["message"]
+    assert (chat.done, chat.waiting(), chat.asked) == ([], [], 0)
 
 
 async def test_an_action_that_takes_no_target_is_told_without_one():

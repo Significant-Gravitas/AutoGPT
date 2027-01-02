@@ -71,7 +71,7 @@ def _session(
 
 
 def _row(status: ReviewStatus, payload: dict | None = None) -> SimpleNamespace:
-    return SimpleNamespace(status=status, payload=payload or {})
+    return SimpleNamespace(node_exec_id="x", status=status, payload=payload or {})
 
 
 @pytest.fixture
