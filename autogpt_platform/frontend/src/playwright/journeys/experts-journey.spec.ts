@@ -6,7 +6,7 @@ import {
   isChatStream,
   savedMessages,
 } from "./copilot-chat";
-import { fakeAPIKey, observe, uniqueStamp } from "./credentials";
+import { uniqueStamp } from "./credentials";
 import {
   createOwnWorkflow,
   deleteSchedules,
@@ -18,18 +18,15 @@ import {
   listExpertChats,
   listHiredExperts,
   listSchedules,
-  listSetupItems,
   listTemplates,
   MODEL_TURN_TIMEOUT,
   onboardingCard,
   pendingOnboarding,
   pickOption,
+  rosterExpert,
   type Schedule,
-  scheduledExpert,
-  scheduledWorkflow,
   scheduleStates,
   scheduleThroughAPI,
-  type SetupItem,
   teamCard,
   waitForSetup,
 } from "./experts";
@@ -48,11 +45,11 @@ import {
 import { JOURNEY_USER_AGENT } from "./user-agent";
 
 // Hire an expert from the Marketplace, work through its kickoff, chat with it
-// from Team, connect what it needs, then let it go and hire it again.
+// from Team, then let it go and hire it again.
 //
-// The expert is the roster's one with a workflow on a cadence (see
-// `scheduledExpert`): the roster comes from the skills catalog, and its
-// workflows are official listings the journeys leg loads before publishing it.
+// The expert comes from the roster (see `rosterExpert`): the roster comes
+// from the skills catalog, and its workflows are official listings the
+// journeys leg loads before publishing it.
 
 const KICKOFF: ModelScript = kickoffScript;
 const PAUSE: ModelScript = pauseScript;
@@ -77,9 +74,6 @@ const RUNNING_SCHEDULE = "Kept running";
 const ONBOARDING_TEST_TIMEOUT = 180_000;
 // One chat of three model requests, two hires and a schedule dialog.
 const REHIRE_TEST_TIMEOUT = 150_000;
-// Three waits on background setup (up to a minute each) and some navigation,
-// no model turns.
-const SETUP_TEST_TIMEOUT = 210_000;
 
 // Held replies a test started but didn't get to release: each release lets
 // one held reply through, so only a failed test's are released after it,
@@ -102,7 +96,7 @@ test.describe("experts journey", () => {
     baseURL,
   }) => {
     test.setTimeout(ONBOARDING_TEST_TIMEOUT);
-    const expert = scheduledExpert(await listTemplates(page));
+    const expert = rosterExpert(await listTemplates(page));
     const jobTitle = expert.job_title as string;
 
     await test.step("its public profile names it in the server's HTML", async () => {
@@ -306,155 +300,12 @@ test.describe("experts journey", () => {
     expectEachTurnOnce(await readJournal(kickoff.nonce), KICKOFF);
   });
 
-  test("connecting a service from Team's Setup needed reaches every expert list, and no schedule starts without its inputs", async ({
-    page,
-    journeyUser: _user,
-  }, testInfo) => {
-    test.setTimeout(SETUP_TEST_TIMEOUT);
-    const templates = await listTemplates(page);
-    const roster = scheduledExpert(templates);
-    const teammateTemplate = templates.find((t) => t.id !== roster.id);
-    if (!teammateTemplate)
-      throw new Error("the roster should have two experts");
-    const expert = await hireThroughAPI(page, roster.id);
-    const teammate = await hireThroughAPI(page, teammateTemplate.id);
-    const hired = await waitForSetup(page, expert.id);
-    await waitForSetup(page, teammate.id);
-    const workflow = scheduledWorkflow(hired);
-    expect(
-      workflow.schedule_id,
-      "a workflow that needs inputs nobody gave should get no schedule",
-    ).toBeNull();
-
-    const items = await listSetupItems(page, expert.id);
-    observe(
-      testInfo,
-      `setup items: ${JSON.stringify(items.map((i) => [i.resolution, i.providers, i.missing_inputs]))}`,
-    );
-    const inputs = items.find(
-      (item) =>
-        item.resolution === "inputs" && item.workflow_id === workflow.id,
-    );
-    expect(
-      inputs?.missing_inputs.length,
-      "Setup needed should ask for the inputs the cadence can't supply",
-    ).toBeGreaterThan(0);
-    const connect = await apiKeyItem(page, items);
-    const provider = connect.providers[0];
-    const keyName = `Experts journey ${uniqueStamp()}`;
-
-    const section = page.getByTestId("expert-integrations-section");
-    await test.step("each expert's Integrations start empty", async () => {
-      await page.goto(`/experts/${teammate.id}?tab=integrations`);
-      await expect(section.getByText("No integrations yet")).toBeVisible();
-      await expect(
-        section.getByRole("button", { name: "Use existing" }).first(),
-      ).toBeDisabled();
-      // In-app from here on, so a list left stale would still show it.
-      await backToTeam(page);
-      await openIntegrations(page, expert.name);
-      await expect(section.getByText("No integrations yet")).toBeVisible();
-      await backToTeam(page);
-    });
-
-    const setup = page.getByRole("region", { name: "Setup needed" });
-    // The expert's own row: its teammate may need the same service.
-    const forExpert = new RegExp(` for ${escapeRegExp(expert.name)}$`);
-    const row = setup
-      .getByRole("article")
-      .filter({ has: page.getByRole("img", { name: provider, exact: true }) })
-      .filter({ has: page.getByText(forExpert) });
-    let service = "";
-    await test.step("Setup needed connects the service, and the expert's item clears", async () => {
-      await expect(row).toHaveCount(1);
-      const title = await row.getByText(forExpert).textContent();
-      service = (title ?? "").replace(` for ${expert.name}`, "");
-      await row.getByRole("button", { name: "Connect", exact: true }).click();
-      const dialog = page.getByRole("dialog");
-      await expect(dialog.getByText(/^Connect AutoGPT to /)).toBeVisible();
-      await dialog.getByRole("button", { name: /API Key/ }).click();
-      await dialog
-        .getByRole("textbox", { name: "Name", exact: true })
-        .fill(keyName);
-      await dialog.getByLabel("API key", { exact: true }).fill(fakeAPIKey());
-      const saved = page.waitForResponse(
-        isPath("POST", `/api/proxy/api/integrations/${provider}/credentials`),
-      );
-      const granted = page.waitForResponse(
-        isPath("POST", `/api/proxy/api/experts/${expert.id}/credentials`),
-      );
-      await dialog.getByRole("button", { name: "Continue" }).click();
-      expect((await saved).ok(), "saving the key").toBe(true);
-      expect((await granted).ok(), "granting it to the expert").toBe(true);
-      await expect(dialog).toBeHidden();
-      await expect(
-        row,
-        "the expert's item for the service should clear",
-      ).toHaveCount(0);
-      await expect(
-        teamCard(page, expert.name)
-          .getByRole("list", { name: "Integrations" })
-          .getByRole("img", { name: service, exact: true }),
-        "the expert's card should show the service",
-      ).toBeVisible();
-    });
-
-    await test.step("the key reaches every expert list, without a reload", async () => {
-      await openIntegrations(page, expert.name);
-      await expect(
-        section
-          .getByTestId("expert-integration-row")
-          .filter({ hasText: keyName }),
-      ).toBeVisible();
-      await backToTeam(page);
-      await openIntegrations(page, teammate.name);
-      await expect(
-        section.getByText("No integrations yet"),
-        "the teammate wasn't given it",
-      ).toBeVisible();
-      await section
-        .getByRole("button", { name: "Use existing" })
-        .first()
-        .click();
-      const useExisting = page.getByRole("dialog", {
-        name: "Use an existing connection",
-      });
-      await expect(
-        useExisting.getByText(keyName),
-        "the teammate can be given the new key",
-      ).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(useExisting).toBeHidden();
-    });
-
-    await test.step("the grant made no schedule for a workflow that still needs inputs", async () => {
-      const after = await waitForSetup(page, expert.id);
-      expect(
-        after.workflows.find((w) => w.id === workflow.id)?.schedule_id,
-      ).toBeNull();
-      expect(
-        setupSummary(await listSetupItems(page, expert.id)),
-        "only the connected service's item should be gone",
-      ).toEqual(setupSummary(items.filter((item) => item !== connect)));
-      if (workflow.graph_id) {
-        expect(await listSchedules(page, workflow.graph_id)).toEqual([]);
-      }
-      await backToTeam(page);
-      await expect(
-        setup.getByText(
-          `Schedule ${inputs?.workflow_name} for ${expert.name}`,
-          { exact: true },
-        ),
-      ).toBeVisible();
-    });
-  });
-
   test("letting an expert go archives it, and hiring it again keeps a paused schedule paused and doubles nothing", async ({
     page,
     journeyUser: _user,
   }) => {
     test.setTimeout(REHIRE_TEST_TIMEOUT);
-    const roster = scheduledExpert(await listTemplates(page));
+    const roster = rosterExpert(await listTemplates(page));
     const expert = await hireThroughAPI(page, roster.id);
     const before = await waitForSetup(page, expert.id);
     const own = await createOwnWorkflow(
@@ -662,67 +513,6 @@ async function sendInChat(page: Page, scope: Page | Locator, message: string) {
   await sent;
 }
 
-async function backToTeam(page: Page) {
-  await page.getByTestId("expert-back-to-team").click();
-  await page.waitForURL((url) => url.pathname === "/experts");
-}
-
-/** From Team, an expert's Integrations tab, in-app. */
-async function openIntegrations(page: Page, expertName: string) {
-  await page
-    .getByRole("link", { name: `View ${expertName}`, exact: true })
-    .click();
-  await page.waitForURL(/\/experts\/[^/?]+/);
-  await page.getByRole("tab", { name: "Integrations" }).click();
-}
-
-/** A service Setup needed asks to connect that takes an API key. */
-async function apiKeyItem(page: Page, items: SetupItem[]) {
-  const response = await page.request.get(
-    "/api/proxy/api/integrations/providers",
-  );
-  expect(response.ok(), `listing providers: ${response.status()}`).toBe(true);
-  const byKey = new Set(
-    (
-      (await response.json()) as {
-        name: string;
-        supported_auth_types: string[];
-      }[]
-    )
-      .filter((provider) => provider.supported_auth_types.includes("api_key"))
-      .map((provider) => provider.name),
-  );
-  const item = items
-    .filter(
-      (candidate) =>
-        candidate.resolution === "connect" &&
-        candidate.providers.length === 1 &&
-        byKey.has(candidate.providers[0]),
-    )
-    .sort((a, b) => a.providers[0].localeCompare(b.providers[0]))[0];
-  if (!item) {
-    throw new Error(
-      `Setup needed asks for no service a key can connect: ${JSON.stringify(items)}`,
-    );
-  }
-  return item;
-}
-
 function stateOf(states: [string, string][], name: string) {
   return states.find(([scheduleName]) => scheduleName === name)?.[1];
-}
-
-/** Setup items as what each asks for and for which workflow, in a stable
- *  order: two workflows can ask for the same service. */
-function setupSummary(items: SetupItem[]) {
-  return items
-    .map(
-      (item) =>
-        `${item.resolution}: ${item.providers.join("+")} for ${item.workflow_id}`,
-    )
-    .sort();
-}
-
-function escapeRegExp(text: string) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

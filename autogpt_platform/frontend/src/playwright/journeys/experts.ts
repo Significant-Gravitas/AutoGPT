@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 // The experts journey's steps. Its expert comes from the published roster
 // (the skills catalog, which the stack's publish_skills service loads), and
-// its scheduled workflow is an official marketplace listing, which CI's
+// its workflows are official marketplace listings, which CI's
 // journeys leg loads first (platform-fullstack-ci.yml). A local stack needs
 // `make load-store-agents` before `make publish-skills` for the same.
 
@@ -41,15 +41,6 @@ export interface Expert {
   schedules_paused_at: string | null;
 }
 
-export interface SetupItem {
-  expert_id: string;
-  workflow_id: string;
-  workflow_name: string | null;
-  providers: string[];
-  resolution: "connect" | "allow" | "inputs" | "workflow";
-  missing_inputs: string[];
-}
-
 export interface Schedule {
   id: string;
   name: string;
@@ -73,27 +64,17 @@ export async function listTemplates(page: Page) {
 }
 
 /**
- * The roster expert whose hire brings a workflow on a cadence: the one that
- * can need setup on Team. It also needs a job title to be found by, and
- * writing samples, since its hire's voice pick is where the journey puts the
- * model script's marker.
+ * A roster expert with a job title to be found by, and writing samples, since
+ * its hire's voice pick is where the journey puts the model script's marker.
  */
-export function scheduledExpert(templates: Expert[]) {
+export function rosterExpert(templates: Expert[]) {
   const expert = templates.find(
-    (template) =>
-      template.job_title &&
-      template.voice_samples.length > 0 &&
-      template.workflows.some((workflow) => workflow.schedule_cron),
+    (template) => template.job_title && template.voice_samples.length > 0,
   );
   if (!expert) {
     throw new Error(
-      "no roster expert has a scheduled workflow, a job title and writing " +
-        "samples. The roster's workflows are official marketplace listings: " +
-        "load them before the roster is published (CI's journeys leg does; " +
-        "locally, make load-store-agents, then make publish-skills). Roster: " +
-        JSON.stringify(
-          templates.map((t) => [t.name, t.job_title, t.workflows.length]),
-        ),
+      "no roster expert has a job title and writing samples. Roster: " +
+        JSON.stringify(templates.map((t) => [t.name, t.job_title])),
     );
   }
   return expert;
@@ -133,25 +114,6 @@ export async function waitForSetup(page: Page, expertID: string) {
     })
     .not.toBe("installing");
   return readExpert(page, expertID);
-}
-
-export function scheduledWorkflow(expert: Expert) {
-  const workflow = expert.workflows.find((w) => w.schedule_cron);
-  expect(
-    workflow,
-    `the hire should install the roster's scheduled workflow; it has ` +
-      JSON.stringify(expert.workflows.map((w) => [w.name, w.schedule_cron])) +
-      `, setup ${expert.setup_status} ${JSON.stringify(expert.setup_failures)}`,
-  ).toBeTruthy();
-  return workflow as ExpertWorkflow;
-}
-
-export async function listSetupItems(page: Page, expertID: string) {
-  const items = await getJSON<SetupItem[]>(
-    page,
-    "/api/proxy/api/experts/setup",
-  );
-  return items.filter((item) => item.expert_id === expertID);
 }
 
 export async function grantedProviders(page: Page, expertID: string) {

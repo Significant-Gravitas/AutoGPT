@@ -45,9 +45,9 @@ logger = logging.getLogger(__name__)
 OFFICIAL_CREATOR_USERNAME = "autogpt"
 
 
-# Cadences dropped when the roster consolidated on a single scheduled
-# workflow (Frankie's daily digest). _sync_preloads only reaches template
-# rows, so hires made before the change would keep firing these forever —
+# Cadences the roster no longer ships. _sync_preloads only reaches template
+# rows, so hires made before the change would keep firing these forever, or
+# keep listing them under "Setup needed" when they never got a schedule —
 # every seed run retries this cleanup until no hired copy still carries the
 # old template-managed cadence. Rows whose cron a user changed no longer
 # match and are deliberately left alone.
@@ -55,7 +55,14 @@ REMOVED_TEMPLATE_CADENCES: list[tuple[str, str]] = [
     ("automated-blog-writer", "0 9 * * 1"),
     ("lead-finder-local-businesses", "0 8 * * 1"),
     ("smart-meeting-brief", "0 7 * * 1-5"),
+    ("personalized-morning-coffee-newsletter", "40 7 * * *"),
+    ("personalized-morning-coffee-newsletter", "0 8 * * 1"),
 ]
+
+# Workflows that need the owner's inputs before their first run, so no hire got
+# a schedule for them. A schedule on one is one the owner set up, re-timed or
+# not, so the cleanup only clears rows that never got one.
+OWNER_SCHEDULED_SLUGS = {"personalized-morning-coffee-newsletter"}
 
 
 # Templates that shipped and were then folded into another entry. A seed run
@@ -197,6 +204,7 @@ async def _clear_removed_cadences() -> int:
                     }
                 },
                 "scheduleCron": old_cron,
+                **({"scheduleId": None} if slug in OWNER_SCHEDULED_SLUGS else {}),
                 "Expert": {"is": {"isTemplate": False}},
             },
             include={"Expert": True},
@@ -209,11 +217,14 @@ async def _clear_removed_cadences() -> int:
                 owner, row.scheduleId, live_by_owner
             ):
                 continue
-            await prisma.models.ExpertWorkflow.prisma().update(
-                where={"id": row.id},
+            cleared += await prisma.models.ExpertWorkflow.prisma().update_many(
+                where={
+                    "id": row.id,
+                    "scheduleId": row.scheduleId,
+                    "scheduleCron": old_cron,
+                },
                 data={"scheduleId": None, "scheduleCron": None},
             )
-            cleared += 1
     if cleared:
         logger.info(f"Cleared removed roster cadences on {cleared} hired workflows")
     return cleared
@@ -230,8 +241,10 @@ async def _delete_live_schedule(
     try:
         scheduler = get_scheduler_client()
         if owner_id not in live_by_owner:
+            # A paused expert's jobs are listed only with include_paused;
+            # missing one would clear the row and leave the job behind.
             schedules = await scheduler.get_execution_schedules(
-                user_id=owner_id, kind="graph"
+                user_id=owner_id, kind="graph", include_paused=True
             )
             live_by_owner[owner_id] = {s.id for s in schedules}
         if schedule_id not in live_by_owner[owner_id]:
