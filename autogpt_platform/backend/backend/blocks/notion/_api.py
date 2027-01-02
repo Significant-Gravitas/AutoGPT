@@ -413,7 +413,8 @@ def block_to_markdown(block: dict, indent_level: int = 0) -> str:
         code = parse_rich_text(block["code"].get("rich_text", []))
         language = block["code"].get("language", "")
         markdown_lines.append(f"{indent}```{language}")
-        markdown_lines.append(f"{indent}{code}")
+        for line in code.split("\n"):
+            markdown_lines.append(f"{indent}{line}")
         markdown_lines.append(f"{indent}```")
 
     elif block_type == "quote":

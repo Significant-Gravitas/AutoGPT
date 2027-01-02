@@ -173,6 +173,20 @@ def test_child_page_child_database_and_table_children_are_not_inlined():
     assert block_to_markdown(table) == "[Table with 2 columns]"
 
 
+def test_nested_multiline_code_block_indents_every_line():
+    block = _block(
+        "bulleted_list_item",
+        "Example",
+        children=[
+            _block("code", "first = 1\nsecond = 2", extra={"language": "python"})
+        ],
+    )
+
+    assert block_to_markdown(block) == (
+        "- Example\n  ```python\n  first = 1\n  second = 2\n  ```"
+    )
+
+
 async def test_read_page_markdown_includes_recursively_fetched_nested_children(
     notion_api,
 ):
