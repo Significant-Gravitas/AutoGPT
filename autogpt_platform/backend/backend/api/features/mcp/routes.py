@@ -19,6 +19,13 @@ from backend.api.features.integrations.router import (
     ConnectedResponse,
     to_connected_response,
 )
+from backend.api.features.mcp.client_metadata_document import (
+    accepts_metadata_document_client,
+    mcp_redirect_uri,
+    metadata_document_client_id,
+    not_approved_message,
+    refuses_client,
+)
 from backend.api.features.mcp.oauth_registration import (
     MCPClientRegistration,
     check_preregistered_endpoints,
@@ -285,6 +292,11 @@ class MCPOAuthLoginResponse(BaseModel):
 
     login_url: str
     state_token: str
+    uses_client_metadata_document: bool = Field(
+        default=False,
+        description="Whether the sign-in names AutoGPT by its client metadata "
+        "document, which a server may turn away until it has approved AutoGPT",
+    )
 
 
 @router.post(
@@ -300,7 +312,8 @@ async def mcp_oauth_login(
 
     1. Discovers the protected-resource metadata (RFC 9728)
     2. Fetches the authorization server metadata (RFC 8414)
-    3. Performs Dynamic Client Registration (RFC 7591) if available
+    3. Chooses the OAuth client: an app registered in advance, Dynamic Client
+       Registration (RFC 7591), or AutoGPT's Client ID Metadata Document
     4. Returns the authorization URL for the frontend to open in a popup
     """
     # Validate URL to prevent SSRF — blocks loopback and private IP ranges.
@@ -362,7 +375,6 @@ async def mcp_oauth_login(
     )
     authorize_url = metadata["authorization_endpoint"]
     token_url = metadata["token_endpoint"]
-    registration_endpoint = metadata.get("registration_endpoint")
     revoke_url = metadata.get("revocation_endpoint")
     # The revocation call carries the token, and this URL comes from the
     # server's own metadata. Over plain HTTP that hands the token to anyone
@@ -386,106 +398,21 @@ async def mcp_oauth_login(
         metadata.get("authorization_response_iss_parameter_supported") is True
     )
 
-    # Step 3: Dynamic Client Registration (RFC 7591) if available
+    # Step 3: The OAuth client to sign in with
     if not frontend_base_url:
         raise fastapi.HTTPException(
             status_code=500,
             detail="Frontend base URL is not configured.",
         )
-    redirect_uri = f"{frontend_base_url}/auth/integrations/mcp_callback"
-
-    client_id = ""
-    client_secret = ""
-    token_endpoint_auth_method: MCPTokenEndpointAuthMethod = "none"
-    if registration_endpoint:
-        requested_auth_method = await _checked_registration(metadata, server_url)
-        reg_result = await _register_mcp_client(
-            registration_endpoint,
-            redirect_uri,
-            server_url,
-            requested_auth_method,
-            scopes=scopes,
-            supports_refresh_token="refresh_token"
-            in (metadata.get("grant_types_supported") or []),
-        )
-        if not reg_result:
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail="Could not register an OAuth client with this MCP server. "
-                "Use a manual auth credential if supported.",
-            )
-        try:
-            registration = MCPClientRegistration.model_validate(
-                {
-                    **reg_result,
-                    "token_endpoint_auth_method": reg_result.get(
-                        "token_endpoint_auth_method", requested_auth_method
-                    ),
-                }
-            )
-        except ValueError:
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail="The MCP server returned an invalid registered client, "
-                "unsupported authentication method, or missing client secret. "
-                "Use a manual auth credential if supported.",
-            )
-        client_id = registration.client_id
-        client_secret = registration.client_secret.get_secret_value()
-        token_endpoint_auth_method = registration.token_endpoint_auth_method
-    elif (
-        preregistered := preregistered_client(server_url, settings.secrets)
-    ) is not None:
-        client_id, client_secret = preregistered
-        if not (client_id and client_secret):
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail={
-                    "code": NO_OAUTH_CODE,
-                    "message": f"Sign-in to {server_host(server_url)} is not "
-                    "set up on this platform yet: the server only accepts an "
-                    "OAuth app registered with it in advance. "
-                    "You may need to provide an auth credential manually.",
-                },
-            )
-        try:
-            check_preregistered_endpoints(server_url, metadata)
-        except ValueError as e:
-            logger.warning("Refusing pre-registered client sign-in: %s", e)
-            raise fastapi.HTTPException(status_code=400, detail=str(e))
-        trusted_revoke_url = preregistered_revocation_endpoint(server_url, revoke_url)
-        if revoke_url and not trusted_revoke_url:
-            logger.warning(
-                "Ignoring off-host revocation endpoint advertised by %s",
-                server_host(server_url),
-            )
-        revoke_url = (
-            trusted_revoke_url if preregistered_app_revokes_tokens(server_url) else None
-        )
-        try:
-            token_endpoint_auth_method = select_client_auth_method(metadata)
-        except ValueError as e:
-            raise fastapi.HTTPException(status_code=400, detail=str(e))
-
-    if not client_id:
-        # A server with no DCR that only takes secret-holding clients rejects
-        # the placeholder with "invalid client id" on its own page, after the
-        # user has left the platform. Say so here instead. One found only
-        # through its link may say it takes public clients and still refuse the
-        # placeholder, so it gets the same answer.
-        if details.linked or requires_registered_client(metadata):
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail={
-                    "code": NO_OAUTH_CODE,
-                    "message": f"Sign-in to {server_host(server_url)} is not "
-                    "available on this platform: the server only accepts an "
-                    "OAuth app registered with it in advance, and none is "
-                    "registered for it here. "
-                    "You may need to provide an auth credential manually.",
-                },
-            )
-        client_id = "autogpt-platform"
+    redirect_uri = mcp_redirect_uri(frontend_base_url)
+    client = await _sign_in_client(
+        details=details,
+        server_url=server_url,
+        redirect_uri=redirect_uri,
+        scopes=scopes,
+        frontend_base_url=frontend_base_url,
+        revoke_url=revoke_url,
+    )
 
     # Step 4: Store state token with OAuth metadata for the callback
     state_token, code_challenge = await creds_manager.store.store_state_token(
@@ -495,12 +422,13 @@ async def mcp_oauth_login(
         state_metadata={
             "authorize_url": authorize_url,
             "token_url": token_url,
-            "revoke_url": revoke_url,
+            "revoke_url": client.revoke_url,
             "resource_url": resource_url,
             "server_url": server_url,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "token_endpoint_auth_method": token_endpoint_auth_method,
+            "client_id": client.client_id,
+            "client_secret": client.client_secret,
+            "token_endpoint_auth_method": client.token_endpoint_auth_method,
+            "uses_client_metadata_document": client.metadata_document,
             "issuer": issuer,
             "iss_required": iss_required,
         },
@@ -509,19 +437,23 @@ async def mcp_oauth_login(
 
     # Step 5: Build and return the login URL
     handler = MCPOAuthHandler(
-        client_id=client_id,
-        client_secret=client_secret,
+        client_id=client.client_id,
+        client_secret=client.client_secret,
         redirect_uri=redirect_uri,
         authorize_url=authorize_url,
         token_url=token_url,
         resource_url=resource_url,
-        token_endpoint_auth_method=token_endpoint_auth_method,
+        token_endpoint_auth_method=client.token_endpoint_auth_method,
     )
     login_url = handler.get_login_url(
         scopes, state_token, code_challenge=code_challenge
     )
 
-    return MCPOAuthLoginResponse(login_url=login_url, state_token=state_token)
+    return MCPOAuthLoginResponse(
+        login_url=login_url,
+        state_token=state_token,
+        uses_client_metadata_document=client.metadata_document,
+    )
 
 
 class MCPOAuthCallbackRequest(BaseModel):
@@ -588,7 +520,7 @@ async def mcp_oauth_callback(
                 status_code=500,
                 detail="Frontend base URL is not configured.",
             )
-        redirect_uri = f"{frontend_base_url}/auth/integrations/mcp_callback"
+        redirect_uri = mcp_redirect_uri(frontend_base_url)
 
         handler = MCPOAuthHandler(
             client_id=meta["client_id"],
@@ -614,6 +546,13 @@ async def mcp_oauth_callback(
                 "MCP token exchange failed for "
                 f"{server_host(meta['server_url'])}: {failure}"
             )
+            # A server that keeps a list of the clients it accepts may turn
+            # AutoGPT's document away only once someone has signed in. It has
+            # no OAuth for us then, as a login that finds none hasn't.
+            if meta.get("uses_client_metadata_document") and refuses_client(e):
+                raise _refusal(
+                    not_approved_message(server_host(meta["server_url"]))
+                ) from e
             raise fastapi.HTTPException(
                 status_code=400, detail=SIGN_IN_NOT_FINISHED
             ) from e
@@ -1091,6 +1030,193 @@ def _validated_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:
             "verified.",
         )
     return issuer
+
+
+class _SignInClient(BaseModel):
+    """The OAuth client a sign-in uses, and the revocation endpoint kept for it."""
+
+    client_id: str
+    client_secret: str = ""
+    token_endpoint_auth_method: MCPTokenEndpointAuthMethod = "none"
+    revoke_url: str | None = None
+    # Whether the client ID is the URL of AutoGPT's client metadata document.
+    metadata_document: bool = False
+
+
+async def _sign_in_client(
+    *,
+    details: _SignInDetails,
+    server_url: str,
+    redirect_uri: str,
+    scopes: list[str],
+    frontend_base_url: str,
+    revoke_url: str | None,
+) -> _SignInClient:
+    """The client to sign in with: the app registered with the server in
+    advance, else one registered now (RFC 7591), else AutoGPT's client metadata
+    document, else the placeholder a server that takes any public client
+    accepts. Registration comes before the document so that every server that
+    registers us keeps doing so, and the document stands in when registration
+    fails. Raises the 400 to answer with when none will do."""
+    metadata = details.metadata
+    # ("", "") for a server that needs an app registered in advance, on a
+    # deployment without that app's keys.
+    preregistered = preregistered_client(server_url, settings.secrets)
+    app_keys = preregistered if preregistered and all(preregistered) else None
+    if app_keys:
+        return _preregistered_client(server_url, metadata, app_keys, revoke_url)
+    document = _metadata_document_client(metadata, frontend_base_url, revoke_url)
+    if metadata.get("registration_endpoint"):
+        try:
+            return await _registered_client(
+                metadata, server_url, redirect_uri, scopes, revoke_url
+            )
+        # Every 400 registration answers with means it gave no client we can
+        # use: it refused us, its URL failed our checks, or what it returned
+        # was unusable. The document stands in for any of them safely: it
+        # holds no secret to leak, the server's metadata has already passed
+        # every check, and the person still consents at the server.
+        except fastapi.HTTPException:
+            if not document:
+                raise
+            logger.info(
+                "Could not register with %s: signing in with AutoGPT's client "
+                "metadata document instead",
+                server_host(server_url),
+            )
+    if document:
+        return document
+    if preregistered is not None:
+        raise _refusal(
+            f"Sign-in to {server_host(server_url)} is not set up on this "
+            "platform yet: the server only accepts an OAuth app registered with "
+            "it in advance."
+        )
+    # A server with no DCR that only takes secret-holding clients rejects the
+    # placeholder with "invalid client id" on its own page, after the user has
+    # left the platform. Say so here instead. One found only through its link
+    # may say it takes public clients and still refuse the placeholder, so it
+    # gets the same answer.
+    if details.linked or requires_registered_client(metadata):
+        raise _refusal(
+            f"Sign-in to {server_host(server_url)} is not available on this "
+            "platform: the server only accepts an OAuth app registered with it "
+            "in advance, and none is registered for it here."
+        )
+    return _SignInClient(client_id="autogpt-platform", revoke_url=revoke_url)
+
+
+def _refusal(reason: str) -> fastapi.HTTPException:
+    """The 400 for a server this platform can't sign in to with OAuth, which
+    tells the connect panel to offer the manual-token form."""
+    return fastapi.HTTPException(
+        status_code=400,
+        detail={
+            "code": NO_OAUTH_CODE,
+            "message": f"{reason} "
+            "You may need to provide an auth credential manually.",
+        },
+    )
+
+
+def _preregistered_client(
+    server_url: str,
+    metadata: dict[str, Any],
+    credentials: tuple[str, str],
+    revoke_url: str | None,
+) -> _SignInClient:
+    """The app registered with the server in advance, once the endpoints its
+    secret would be sent to are the provider's own."""
+    try:
+        check_preregistered_endpoints(server_url, metadata)
+    except ValueError as e:
+        logger.warning("Refusing pre-registered client sign-in: %s", e)
+        raise fastapi.HTTPException(status_code=400, detail=str(e))
+    trusted_revoke_url = preregistered_revocation_endpoint(server_url, revoke_url)
+    if revoke_url and not trusted_revoke_url:
+        logger.warning(
+            "Ignoring off-host revocation endpoint advertised by %s",
+            server_host(server_url),
+        )
+    try:
+        auth_method = select_client_auth_method(metadata)
+    except ValueError as e:
+        raise fastapi.HTTPException(status_code=400, detail=str(e))
+    client_id, client_secret = credentials
+    return _SignInClient(
+        client_id=client_id,
+        client_secret=client_secret,
+        token_endpoint_auth_method=auth_method,
+        revoke_url=(
+            trusted_revoke_url if preregistered_app_revokes_tokens(server_url) else None
+        ),
+    )
+
+
+async def _registered_client(
+    metadata: dict[str, Any],
+    server_url: str,
+    redirect_uri: str,
+    scopes: list[str],
+    revoke_url: str | None,
+) -> _SignInClient:
+    """A client registered with the server's registration endpoint now.
+    Raises the 400 to answer with when the server won't register one we can
+    use."""
+    requested_auth_method = await _checked_registration(metadata, server_url)
+    reg_result = await _register_mcp_client(
+        metadata["registration_endpoint"],
+        redirect_uri,
+        server_url,
+        requested_auth_method,
+        scopes=scopes,
+        supports_refresh_token="refresh_token"
+        in (metadata.get("grant_types_supported") or []),
+    )
+    if not reg_result:
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail="Could not register an OAuth client with this MCP server. "
+            "Use a manual auth credential if supported.",
+        )
+    try:
+        registration = MCPClientRegistration.model_validate(
+            {
+                **reg_result,
+                "token_endpoint_auth_method": reg_result.get(
+                    "token_endpoint_auth_method", requested_auth_method
+                ),
+            }
+        )
+    except ValueError:
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail="The MCP server returned an invalid registered client, "
+            "unsupported authentication method, or missing client secret. "
+            "Use a manual auth credential if supported.",
+        )
+    return _SignInClient(
+        client_id=registration.client_id,
+        client_secret=registration.client_secret.get_secret_value(),
+        token_endpoint_auth_method=registration.token_endpoint_auth_method,
+        revoke_url=revoke_url,
+    )
+
+
+def _metadata_document_client(
+    metadata: dict[str, Any], frontend_base_url: str, revoke_url: str | None
+) -> _SignInClient | None:
+    """AutoGPT's client metadata document as the client, where the server
+    accepts such clients and this platform's frontend can serve one. It is a
+    public client: the code is redeemed with PKCE and no secret."""
+    if not accepts_metadata_document_client(metadata):
+        return None
+    client_id = metadata_document_client_id(frontend_base_url)
+    if not client_id:
+        return None
+    return _SignInClient(
+        client_id=client_id, revoke_url=revoke_url, metadata_document=True
+    )
 
 
 async def _register_mcp_client(

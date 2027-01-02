@@ -35,6 +35,22 @@ Some vendors' authorization servers offer no registration endpoint and only acce
 - Give each deployment the client ID as a plain setting and the secret sealed. Until both are set, sign-in answers that it isn't set up on this platform yet.
 - Before listing the server, sign in with each app, list the tools and make one read. Also try a redirect URL the app doesn't have, and check that the vendor refuses it.
 
+## Servers that accept AutoGPT's client metadata document
+
+An authorization server that advertises `client_id_metadata_document_supported` takes an HTTPS URL as the client ID and reads the client's name, logo and redirect URIs from the JSON document at that URL ([draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)). The backend writes AutoGPT's ([`client_metadata_document.py`](../../autogpt_platform/backend/backend/api/features/mcp/client_metadata_document.py)) from `FRONTEND_BASE_URL`, the same setting sign-in builds the client ID and the redirect URL from, so the three always agree. The frontend serves it at `/oauth/client-metadata.json` on its own origin ([`route.ts`](../../autogpt_platform/frontend/src/app/oauth/client-metadata.json/route.ts)), where the client ID points. A deployment whose `FRONTEND_BASE_URL` isn't a public HTTPS origin has no document (404) and no document client; an HTTPS address spelled other than as an origin, such as with an uppercase host or a path, also logs a warning. Each deployment is a client of its own:
+
+- Production: `https://platform.agpt.co/oauth/client-metadata.json`, with `https://platform.agpt.co/auth/integrations/mcp_callback` as its only redirect URL.
+- Dev: `https://dev-builder.agpt.co/oauth/client-metadata.json`, with `https://dev-builder.agpt.co/auth/integrations/mcp_callback`.
+
+The client is public: it holds no secret, and redeems codes with PKCE. Sign-in chooses its client in this order (`_sign_in_client` in `backend/api/features/mcp/routes.py`):
+
+1. The app registered in advance, when the deployment has its keys.
+2. A client registered now, where the server has a registration endpoint. The MCP specification puts the document first, but registering first keeps every server that registers us doing so.
+3. The document, where the server advertises it and accepts public clients. It also stands in when registration fails, as when a server refuses our redirect URL.
+4. Otherwise, the placeholder client a server that takes any public client accepts.
+
+Many of these servers accept only the clients they have approved, and turn others away on their own page; closing it only reads as a sign-in that wasn't finished. A server that sends the person back with an error and no reason gets "may not have approved AutoGPT yet". A refusal at the token endpoint says it has not, and, like a server with no OAuth, offers the form for an API token in the Integrations connect panel, Otto's setup card and the builder's MCP tool dialog; a block's credentials field has no such form and shows the message. To have AutoGPT approved, send the vendor both client ID URLs above; there are no keys to store. Once approved, sign in with a test account, list the tools and make one read.
+
 ## Validate the change
 
 Check the vendor's current endpoint and authentication contract. Verify initialization and tool listing with the MCP client, then a benign read using the intended permissions. For OAuth, check registration, consent, and refresh with the deployment's callback and an authorized test account.

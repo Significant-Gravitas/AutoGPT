@@ -7,6 +7,7 @@ import {
 } from "@/lib/autogpt-server-api/types";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { postV2InitiateOauthLoginForAnMcpServer } from "@/app/api/__generated__/endpoints/mcp/mcp";
+import { asNotApprovedYet } from "@/lib/mcp-oauth";
 import {
   OAUTH_ERROR_FLOW_TIMED_OUT,
   OAUTH_ERROR_POPUP_BLOCKED_NO_TAB,
@@ -359,6 +360,7 @@ export function useCredentialsInput({
 
     // MCP uses dynamic OAuth discovery per server URL
     const isMCP = provider === "mcp" && !!discriminatorValue;
+    let usesClientMetadataDocument = false;
 
     try {
       let login_url: string;
@@ -372,6 +374,8 @@ export function useCredentialsInput({
         );
         if (mcpLoginResponse.status !== 200) throw mcpLoginResponse.data;
         ({ login_url, state_token } = mcpLoginResponse.data);
+        usesClientMetadataDocument =
+          mcpLoginResponse.data.uses_client_metadata_document === true;
       } else {
         ({ login_url, state_token, cancel_url } = await api.oAuthLogin(
           provider,
@@ -482,7 +486,12 @@ export function useCredentialsInput({
         });
       }
       const service = isMCP ? serverNameOf(discriminatorValue!) : providerName;
-      if (!isHandedOver) showSignInFailure(error, service, setOAuthError);
+      if (!isHandedOver)
+        showSignInFailure(
+          usesClientMetadataDocument ? asNotApprovedYet(error) : error,
+          service,
+          setOAuthError,
+        );
       else if (showHandedOverFailure(error, service, setOAuthError))
         readConnectionsAgain();
     } finally {

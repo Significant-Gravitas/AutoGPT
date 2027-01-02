@@ -8,6 +8,7 @@ import {
   getErrorMessage,
   getErrorStatus,
 } from "@/lib/mcp-errors";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
   OAUTH_ERROR_WINDOW_CLOSED,
   openOAuthPopup,
@@ -35,6 +36,22 @@ interface Args {
 
 /** Mirrors `NO_OAUTH_CODE` in `backend/api/features/mcp/routes.py`. */
 export const NO_OAUTH_CODE = "no_oauth";
+
+export const NOT_APPROVED_YET =
+  "The service may not have approved AutoGPT yet: some only let in apps they've approved. Nothing changed.";
+
+/** A sign-in that named AutoGPT by its client metadata document, which the
+ *  server sent back without a code or a reason: a server that keeps a list of
+ *  approved apps answers so for one that isn't on it. Anything else stays as
+ *  it is: a cancel, an account the service refused, an error that says why,
+ *  and a window closed or left open, which is only an unfinished sign-in. */
+export function asNotApprovedYet(error: unknown) {
+  return error instanceof OAuthCallbackError &&
+    error.reason === "failed" &&
+    !error.explanation
+    ? new OAuthCallbackError("failed", NOT_APPROVED_YET)
+    : error;
+}
 
 export async function connectMCPOAuth({
   serverURL,
@@ -88,7 +105,8 @@ export async function connectMCPOAuth({
       throw error;
     }
     signal.throwIfAborted();
-    const { login_url, state_token } = login.data;
+    const { login_url, state_token, uses_client_metadata_document } =
+      login.data;
     if (preOpenedWindow?.closed) throw new Error(OAUTH_ERROR_WINDOW_CLOSED);
     const { promise, cleanup } = openOAuthPopup(login_url, {
       stateToken: state_token,
@@ -100,34 +118,56 @@ export async function connectMCPOAuth({
     };
     if (signal.aborted) cancel();
     signal.throwIfAborted();
-    const result = await promise;
+    const result = await promise.catch((error: unknown) => {
+      throw uses_client_metadata_document ? asNotApprovedYet(error) : error;
+    });
     signal.throwIfAborted();
     await beforeExchange?.();
     signal.throwIfAborted();
-    if (exchange) {
-      const credential = await exchange(result.code, state_token, result.iss);
+    return await exchangeCode(result, state_token, {
+      exchange,
+      request,
+      signal,
+    }).catch((error: unknown) => {
       signal.throwIfAborted();
-      return {
-        ...credential,
-        title: credential.title ?? null,
-        scopes: credential.scopes ?? null,
-        username: credential.username ?? null,
-      };
-    }
-    const exchanged = await postV2ExchangeOauthCodeForMcpTokens(
-      {
-        code: result.code,
-        state_token,
-        iss: result.iss,
-      },
-      { ...request, signal },
-    );
-    signal.throwIfAborted();
-    if (exchanged.status !== 200)
-      throw getAPIResponseError(exchanged.status, exchanged.data);
-    return exchanged.data;
+      // A server that turned AutoGPT away at its token endpoint has no OAuth
+      // for us either, so the caller offers what a login without it would.
+      if (getErrorCode(error) !== NO_OAUTH_CODE) throw error;
+      return { reason: getErrorMessage(error), noOAuth: true } as const;
+    });
   } finally {
     signal.removeEventListener("abort", cancel);
     if (!abortPopup) cancel();
   }
+}
+
+interface ExchangeArgs {
+  exchange: Args["exchange"];
+  request: RequestInit;
+  signal: AbortSignal;
+}
+
+async function exchangeCode(
+  result: { code: string; iss?: string },
+  stateToken: string,
+  { exchange, request, signal }: ExchangeArgs,
+) {
+  if (exchange) {
+    const credential = await exchange(result.code, stateToken, result.iss);
+    signal.throwIfAborted();
+    return {
+      ...credential,
+      title: credential.title ?? null,
+      scopes: credential.scopes ?? null,
+      username: credential.username ?? null,
+    };
+  }
+  const exchanged = await postV2ExchangeOauthCodeForMcpTokens(
+    { code: result.code, state_token: stateToken, iss: result.iss },
+    { ...request, signal },
+  );
+  signal.throwIfAborted();
+  if (exchanged.status !== 200)
+    throw getAPIResponseError(exchanged.status, exchanged.data);
+  return exchanged.data;
 }
