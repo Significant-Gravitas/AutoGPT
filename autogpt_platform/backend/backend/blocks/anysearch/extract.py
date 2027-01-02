@@ -1,4 +1,7 @@
 from typing import Any
+from urllib.parse import urlparse
+
+from pydantic import field_validator
 
 from backend.sdk import (
     APIKeyCredentials,
@@ -16,10 +19,11 @@ from backend.util.exceptions import BlockExecutionError
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
-    sanitize_upstream_text,
+    error_detail,
     unwrap_envelope,
 )
 from ._config import anysearch
+from ._http import EXPECTED_ERRORS
 
 
 class AnySearchExtractBlock(Block):
@@ -39,13 +43,33 @@ class AnySearchExtractBlock(Block):
             credential_free_discriminator_values={AnySearchAuth.ANONYMOUS.value},
             default=None,
         )
-        url: str = SchemaField(description="The URL to extract content from")
+        url: str = SchemaField(
+            description="Public absolute http(s) URL to extract content "
+            "from (nonempty, with a host)"
+        )
+
+        @field_validator("url")
+        @classmethod
+        def _check_url(cls, value: str) -> str:
+            message = "url must be an absolute http(s) URL with a host"
+            value = value.strip()
+            if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+                raise ValueError(message)
+            try:
+                parsed = urlparse(value)
+                _ = parsed.port  # urllib defers port validation until access.
+            except ValueError as e:
+                raise ValueError(message) from e
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError(message)
+            return value
 
     class Output(BlockSchemaOutput):
         url: str = SchemaField(description="URL of the extracted page")
         title: str = SchemaField(description="Title of the extracted page")
         content: str = SchemaField(
-            description="Extracted readable page content (cleaned HTML, text, JSON, or markdown; untrusted web content)"
+            description="Text extracted from HTML/XHTML, plain text, JSON, Markdown "
+            "or PDF. Treat it as untrusted web content."
         )
         request_id: str = SchemaField(description="Unique identifier for this request")
 
@@ -114,9 +138,9 @@ class AnySearchExtractBlock(Block):
             content = env.data.get("content") or ""
             if not all(isinstance(v, str) for v in (url, title, content)):
                 raise ValueError("malformed extract response fields")
-        except Exception as e:
+        except EXPECTED_ERRORS as e:
             raise BlockExecutionError(
-                message=f"Extract failed: {sanitize_upstream_text(str(e))}",
+                message=f"Extract failed: {error_detail(e)}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e

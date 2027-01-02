@@ -4,7 +4,8 @@ from urllib.parse import quote
 
 from backend.sdk import APIKeyCredentials, BaseModel, Requests, SchemaField
 
-from ._http import raise_for_status
+from ._domains import _READ_PREFIXES, AnySearchDomain
+from ._http import response_body
 
 ANYSEARCH_API_URL = "https://api.anysearch.com"
 
@@ -12,28 +13,7 @@ ANYSEARCH_API_URL = "https://api.anysearch.com"
 # traffic attribution (their server-side analytics; upstream issue #40).
 # Static constant on purpose - it is not tied to the backend package version.
 ANYSEARCH_CLIENT = "autogpt-platform/1.0.0"
-
-
-class AnySearchDomain(Enum):
-    """Vertical domains accepted by the AnySearch domain search parameter."""
-
-    ACADEMIC = "academic"
-    AGRICULTURE = "agriculture"
-    BUSINESS = "business"
-    CODE = "code"
-    ENERGY = "energy"
-    ENVIRONMENT = "environment"
-    FILM = "film"
-    FINANCE = "finance"
-    GAMING = "gaming"
-    GENERAL = "general"
-    HEALTH = "health"
-    IP = "ip"
-    LEGAL = "legal"
-    RESOURCE = "resource"
-    SECURITY = "security"
-    SOCIAL_MEDIA = "social_media"
-    TRAVEL = "travel"
+EMPTY_QUERY_ERROR = "query must not be empty or blank"
 
 
 class AnySearchAuth(str, Enum):
@@ -67,6 +47,22 @@ class AnySearchResult(BaseModel):
         description="Page content returned for the result, when available",
         default=None,
     )
+    published_at: str | None = SchemaField(
+        description="Publication time as returned by AnySearch", default=None
+    )
+    read_id: str | None = SchemaField(
+        description="Identifier for reading this code result in a second search",
+        default=None,
+    )
+
+
+class AnySearchMetadata(BaseModel):
+    total_results: int | None = SchemaField(
+        description="Number of results returned for this query", default=None
+    )
+    search_time_ms: float | None = SchemaField(
+        description="Search time reported by AnySearch in milliseconds", default=None
+    )
 
 
 class AnySearchQueryResults(BaseModel):
@@ -81,6 +77,9 @@ class AnySearchQueryResults(BaseModel):
     )
     request_id: str = SchemaField(
         description="Server-side request ID for this query", default=""
+    )
+    metadata: AnySearchMetadata | None = SchemaField(
+        description="Statistics returned for this query", default=None
     )
 
 
@@ -97,8 +96,7 @@ class AnySearchClient:
     Covers POST /v1/search + /v1/extract and the public GET catalog
     endpoints /v1/domains + /v1/sub-domains. The service answers a
     {code, message, data, request_id} envelope; a non-zero code is an
-    API-level error even on HTTP 200. No public per-call pricing is
-    published, so callers record no provider_cost.
+    API-level error even on HTTP 200.
     """
 
     def __init__(self, credentials: APIKeyCredentials | None):
@@ -120,33 +118,18 @@ class AnySearchClient:
         response = await self.requests.post(
             f"{ANYSEARCH_API_URL}/v1/search", json=payload
         )
-        raise_for_status(response)
-        if not response.ok:
-            raise ValueError(
-                f"AnySearch search request failed with HTTP {response.status}"
-            )
-        return response.json()
+        return response_body(response, "search")
 
     async def extract(self, url: str) -> dict[str, Any]:
         response = await self.requests.post(
             f"{ANYSEARCH_API_URL}/v1/extract", json={"url": url}
         )
-        raise_for_status(response)
-        if not response.ok:
-            raise ValueError(
-                f"AnySearch extract request failed with HTTP {response.status}"
-            )
-        return response.json()
+        return response_body(response, "extract")
 
     async def domains(self) -> dict[str, Any]:
         """GET /v1/domains - public catalog; free of auth and quota cost."""
         response = await self.requests.get(f"{ANYSEARCH_API_URL}/v1/domains")
-        raise_for_status(response)
-        if not response.ok:
-            raise ValueError(
-                f"AnySearch domains request failed with HTTP {response.status}"
-            )
-        return response.json()
+        return response_body(response, "domains")
 
     async def sub_domains(self, domains: list[str]) -> dict[str, Any]:
         """GET /v1/sub-domains - sub-domain catalog with parameter contracts.
@@ -160,12 +143,7 @@ class AnySearchClient:
         response = await self.requests.get(
             f"{ANYSEARCH_API_URL}/v1/sub-domains?{query}"
         )
-        raise_for_status(response)
-        if not response.ok:
-            raise ValueError(
-                "AnySearch sub-domains request failed " f"with HTTP {response.status}"
-            )
-        return response.json()
+        return response_body(response, "sub-domains")
 
 
 # Substrings that mark a message as carrying credential material; on a match
@@ -189,6 +167,10 @@ def sanitize_upstream_text(text: str) -> str:
     if any(m in text.lower() for m in _SENSITIVE_MARKERS):
         return "upstream returned an error (details withheld)"
     return text
+
+
+def error_detail(error: Exception) -> str:
+    return sanitize_upstream_text(str(error) or type(error).__name__)
 
 
 def unwrap_envelope(
@@ -228,23 +210,77 @@ def unwrap_envelope(
     return AnySearchEnvelope(data=data, request_id=rid)
 
 
-def result_from_dict(r: dict[str, Any]) -> AnySearchResult:
+def precision_enabled(params: dict[str, Any] | None) -> bool:
+    if not params:
+        return False
+    value = params.get("precision")
+    return value is True or (isinstance(value, str) and value == "true")
+
+
+def result_from_dict(
+    r: dict[str, Any],
+    *,
+    tag: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> AnySearchResult:
     if not isinstance(r, dict):
         raise ValueError("malformed result row in AnySearch response")
+    content = r.get("content")
+    read_id = None
+    # Precision responses put the ID on the first line, not in a JSON field.
+    if tag and precision_enabled(params):
+        prefix = _READ_PREFIXES.get(tag)
+        if prefix and isinstance(content, str) and content.startswith(prefix):
+            end = content.find("\n")
+            read_id = content[len(prefix) : None if end < 0 else end].strip() or None
+    published_at = r.get("published_at")
+    if not isinstance(published_at, str) or not published_at:
+        published_at = None
     return AnySearchResult(
         title=r.get("title") or "",
         url=r.get("url") or "",
         snippet=r.get("snippet") or "",
-        content=r.get("content"),
+        content=content,
+        published_at=published_at,
+        read_id=read_id,
     )
 
 
-def check_vertical_inputs(
-    domain: AnySearchDomain | None, sub_domain: str | None
-) -> None:
-    """Shared domain/sub_domain consistency check for the search blocks.
+def search_results(
+    data: dict[str, Any], payload: dict[str, Any]
+) -> list[AnySearchResult]:
+    rows = data.get("results")
+    if not isinstance(rows, list):
+        raise ValueError("AnySearch response data.results is not a list")
+    tag, params = payload.get("tag"), payload.get("params")
+    return [result_from_dict(row, tag=tag, params=params) for row in rows]
 
-    domain is validated locally only - it is never sent to the API.
+
+def metadata_from_data(data: dict[str, Any]) -> AnySearchMetadata | None:
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    count = metadata.get("total_results")
+    elapsed = metadata.get("search_time_ms")
+    if count is None and elapsed is None:
+        return None
+    try:
+        return AnySearchMetadata(total_results=count, search_time_ms=elapsed)
+    except ValueError:
+        return None
+
+
+def check_vertical_inputs(
+    domain: AnySearchDomain | None,
+    sub_domain: str | None,
+    sub_domain_params: dict[str, Any] | None,
+    *,
+    query_count: int,
+) -> None:
+    """Validate shared search settings; ``query_count`` is the batch size.
+
+    ``domain`` is local only. One code ``read_id`` cannot be reused across a
+    batch because every query would read the same result.
     """
     if domain and not sub_domain:
         raise ValueError("sub_domain is required when domain is set")
@@ -252,3 +288,21 @@ def check_vertical_inputs(
         raise ValueError(
             "sub_domain must belong to the selected domain " f"({domain.value}.*)"
         )
+    if not sub_domain_params or "read_id" not in sub_domain_params:
+        return
+    read_id = sub_domain_params["read_id"]
+    has_read_id = read_id is not None and (
+        not isinstance(read_id, str) or bool(read_id.strip())
+    )
+    if sub_domain not in _READ_PREFIXES:
+        if has_read_id:
+            raise ValueError(
+                "read_id is only supported for code.doc, code.qa and code.snippet"
+            )
+        return
+    if not isinstance(read_id, str) or not read_id.strip():
+        raise ValueError("Choose a result with a nonempty read_id to read its content")
+    if precision_enabled(sub_domain_params):
+        raise ValueError("Do not send precision and read_id together")
+    if query_count > 1:
+        raise ValueError("Use a single query to avoid reading the same read_id twice")

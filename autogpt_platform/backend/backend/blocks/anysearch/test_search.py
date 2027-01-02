@@ -12,7 +12,7 @@ from backend.blocks.anysearch.test_helpers import (
     _row,
     _search_response,
 )
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 
 @pytest.mark.asyncio
@@ -128,9 +128,22 @@ def test_domain_requires_matching_sub_domain():
 @pytest.mark.asyncio
 async def test_search_api_error_raises_block_error():
     block = AnySearchBlock()
-    _mock_block(block, {"_search": _raise(RuntimeError("upstream boom"))})
+    _mock_block(block, {"_search": _raise(ValueError("AnySearch API error: boom"))})
 
     with pytest.raises(BlockExecutionError, match="Search failed"):
+        await _collect(
+            block,
+            {"credentials": TEST_CREDENTIALS_INPUT, "query": "q"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_search_unexpected_exception_propagates():
+    """Exceptions outside EXPECTED_ERRORS propagate as unknown failures."""
+    block = AnySearchBlock()
+    _mock_block(block, {"_search": _raise(RuntimeError("programmer bug"))})
+
+    with pytest.raises(BlockUnknownError, match="programmer bug"):
         await _collect(
             block,
             {"credentials": TEST_CREDENTIALS_INPUT, "query": "q"},

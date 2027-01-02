@@ -120,9 +120,8 @@ async def test_parallel_non_dict_response_degrades_to_error_group():
 
 @pytest.mark.asyncio
 async def test_parallel_unexpected_exception_propagates():
-    """The narrowed except no longer swallows arbitrary exceptions -
-    an unexpected failure aborts the block (surfaced as a block-level
-    unknown error) instead of masquerading as a per-query error."""
+    """Exceptions outside EXPECTED_ERRORS abort the block as an unknown
+    error instead of becoming a per-query error."""
     block = AnySearchParallelSearchBlock()
     _mock_block(block, {"_search": _raise(RuntimeError("programmer bug"))})
 

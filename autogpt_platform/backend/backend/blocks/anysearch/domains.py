@@ -1,12 +1,12 @@
 from typing import Any
 
+from backend.blocks._person import PersonUse
 from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
     BlockEffect,
     BlockOutput,
-    BlockSchemaInput,
     BlockSchemaOutput,
     CredentialsMetaInput,
     SchemaField,
@@ -17,11 +17,12 @@ from backend.util.request import HTTPServerError
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
-    AnySearchDomain,
-    sanitize_upstream_text,
+    error_detail,
     unwrap_envelope,
 )
 from ._config import anysearch
+from ._domains import AnySearchDomain, AnySearchDomainInput
+from ._http import EXPECTED_ERRORS
 
 
 class AnySearchDomainsBlock(Block):
@@ -32,7 +33,9 @@ class AnySearchDomainsBlock(Block):
     catalog that drifts with each ``topology_version``.
     """
 
-    class Input(BlockSchemaInput):
+    person_use = PersonUse.CANT_TELL
+
+    class Input(AnySearchDomainInput):
         auth: AnySearchAuth = SchemaField(
             title="Authentication",
             description="Anonymous tier (lower rate limit, no key) or an "
@@ -66,6 +69,11 @@ class AnySearchDomainsBlock(Block):
             "note it when recording discovered values"
         )
         request_id: str = SchemaField(description="Unique identifier for this request")
+        topology_generation: str = SchemaField(
+            description="Catalog generation to compare alongside the snapshot "
+            "version; not emitted when the service omits it",
+            default="",
+        )
 
     def __init__(self):
         super().__init__(
@@ -147,19 +155,25 @@ class AnySearchDomainsBlock(Block):
                     "list of entries"
                 )
             domains = raw_domains
-            topology_version = int(env.data.get("topology_version") or 0)
-        except Exception as e:
-            # A domain the upstream catalog retired while our enum still
-            # lists it fails the whole call with a 5xx - surface that
-            # drift hint alongside the upstream status.
+            raw_version = env.data.get("topology_version")
+            if raw_version in (None, ""):
+                topology_version = 0
+            else:
+                try:
+                    topology_version = int(raw_version)
+                except (TypeError, ValueError, OverflowError) as e:
+                    raise ValueError(
+                        "malformed AnySearch catalog: data.topology_version "
+                        "is not an integer"
+                    ) from e
+        except EXPECTED_ERRORS as e:
             hint = (
-                " (upstream catalog error; a selected domain may have been " "removed)"
-                if isinstance(e, HTTPServerError)
+                " (upstream catalog error; a selected domain may have been removed)"
+                if selected and isinstance(e, HTTPServerError)
                 else ""
             )
             raise BlockExecutionError(
-                message=f"Domains discovery failed: "
-                f"{sanitize_upstream_text(str(e))}{hint}",
+                message=f"Domains discovery failed: {error_detail(e)}{hint}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e
@@ -167,3 +181,6 @@ class AnySearchDomainsBlock(Block):
         yield "domains", domains
         yield "topology_version", topology_version
         yield "request_id", env.request_id
+        generation = env.data.get("topology_generation")
+        if isinstance(generation, str) and generation:
+            yield "topology_generation", generation
