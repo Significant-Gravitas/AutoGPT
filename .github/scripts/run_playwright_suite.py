@@ -25,7 +25,8 @@ from pathlib import Path
 from validate_playwright_json import validate_report
 
 POLL_SECONDS = 0.5
-# How long Node gets to write its report, and a process to end when asked.
+# How long Node gets at most to write its report, and a process to end when asked.
+REPORT_SECONDS = 30
 ANSWER_SECONDS = 5
 MAX_LINES = 80
 
@@ -38,12 +39,15 @@ def _read_report(path: Path) -> object | None:
         return None
 
 
-def _processes(group: int) -> list[int]:
-    """The processes of the suite: all that started in its session."""
-    listed = subprocess.run(
-        ["ps", "-s", str(group), "-o", "pid="], capture_output=True, text=True
-    )
-    return [int(pid) for pid in listed.stdout.split()]
+def _processes(suite: int) -> list[int]:
+    """The suite and all that it started: what is in its session, and the
+    children of these, as a browser gets a session of its own."""
+    listed = _output("ps", "-eo", "pid=,ppid=,sid=")
+    table = [tuple(map(int, line.split())) for line in listed]
+    found = {pid for pid, _, session in table if session == suite}
+    while more := {pid for pid, parent, _ in table if parent in found} - found:
+        found |= more
+    return sorted(found)
 
 
 def _is_running(suite: subprocess.Popen[bytes]) -> bool:
@@ -94,16 +98,17 @@ def _node_report(pid: int, directory: Path) -> list[str]:
             keeps = "keeps it alive" if handle.get("is_referenced") else "open"
             lines.append(f"{keeps}: {json.dumps(handle, sort_keys=True)}")
         return lines
-    return ["no answer: it runs no JavaScript any more, or is stuck in native code"]
+    return []
 
 
-def describe(group: int, node_reports: Path) -> None:
+def describe(suite: int, node_reports: Path) -> None:
     """Writes into the log what the processes of the suite still hold open."""
+    pids = _processes(suite)
+    listed = ",".join(map(str, pids))
     _say(
         "its processes",
-        _output("ps", "-s", str(group), "-o", "pid,ppid,stat,etimes,wchan:24,args"),
+        _output("ps", "-p", listed, "-o", "pid,ppid,stat,etimes,wchan:24,args"),
     )
-    pids = _processes(group)
     sockets = _output("ss", "-tnp")
     held = [line for line in sockets if any(f"pid={pid}," in line for pid in pids)]
     _say("its connections", held)
@@ -117,17 +122,22 @@ def describe(group: int, node_reports: Path) -> None:
             ]
             files = [os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir()]
             is_node = Path(os.readlink(f"/proc/{pid}/exe")).name == "node"
+            if is_node and _takes_signal(pid, signal.SIGUSR2):
+                os.kill(pid, signal.SIGUSR2)
+                nodes.append(pid)
         except OSError:
+            # It went away meanwhile, or isn't ours to look at.
             continue
         _say(f"threads of {pid}", threads)
         _say(f"open files of {pid}", sorted(files))
-        if is_node and _takes_signal(pid, signal.SIGUSR2):
-            os.kill(pid, signal.SIGUSR2)
-            nodes.append(pid)
-    if nodes:
-        time.sleep(ANSWER_SECONDS)
+    deadline = time.monotonic() + REPORT_SECONDS
     for pid in nodes:
-        _say(f"Node's own report of {pid}", _node_report(pid, node_reports))
+        while not (lines := _node_report(pid, node_reports)):
+            if time.monotonic() > deadline:
+                lines = ["no answer: it is stuck, and not in JavaScript"]
+                break
+            time.sleep(POLL_SECONDS)
+        _say(f"Node's own report of {pid}", lines)
 
 
 def _takes_signal(pid: int, wanted: signal.Signals) -> bool:
@@ -138,15 +148,25 @@ def _takes_signal(pid: int, wanted: signal.Signals) -> bool:
     return False
 
 
+def _kill(pids: list[int]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def _end(suite: subprocess.Popen[bytes]) -> None:
+    started = _processes(suite.pid)
     for asked in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(suite.pid, asked)
         except ProcessLookupError:
-            return
+            break
         deadline = time.monotonic() + ANSWER_SECONDS
         while time.monotonic() < deadline and _is_running(suite):
             time.sleep(0.1)
+    _kill(started)
 
 
 def _own_exit_code(code: int) -> int:
@@ -202,8 +222,11 @@ def run(
         # a Playwright that the kill really ended is judged by its report.
         if (code := suite.poll()) is not None:
             return _own_exit_code(code)
-        os.killpg(suite.pid, signal.SIGKILL)
-        if (code := suite.wait()) != -signal.SIGKILL:
+        started = _processes(suite.pid)
+        suite.kill()
+        code = suite.wait()
+        _kill(started)
+        if code != -signal.SIGKILL:
             return _own_exit_code(code)
 
     try:
@@ -219,8 +242,9 @@ def run(
         )
         return 1
     print(
-        "::warning title=Playwright didn't exit::It was ended after all "
-        f"{count} tests had passed. What it still held open is in this step's log."
+        "::warning title=Playwright didn't exit::It was ended. Its report passed "
+        f"its checks, with {count} tests. What it still held open is in this "
+        "step's log."
     )
     return 0
 

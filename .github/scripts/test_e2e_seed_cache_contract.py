@@ -202,7 +202,7 @@ class E2EMatrixContractTests(unittest.TestCase):
         self.assertNotIn("shard_index", _matrix_leg(workflow, "smoke"))
 
         # Each leg hands Playwright its own shard; smoke runs whole.
-        command = _step(workflow, PLAYWRIGHT_STEP).split("\n        env:\n", 1)[0]
+        command = re.split(r"\n +env:\n", _step(workflow, PLAYWRIGHT_STEP))[0]
         (shard_flag,) = _shard_expressions(command)
         self.assertEqual(
             [_render(shard_flag, leg) for leg in legs],

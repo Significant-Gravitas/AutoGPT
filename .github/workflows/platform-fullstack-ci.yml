@@ -850,6 +850,8 @@ jobs:
       - name: Run Playwright E2E suite
         id: e2e-playwright
         timeout-minutes: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each > 1 && 280 || matrix.step_minutes }}
+        # With repeats, Playwright ends itself after 270 min at most, this step
+        # after 280 and the job after 360.
         # Not through pnpm: the exit code has to be Playwright's own.
         run: >-
           python ../../.github/scripts/run_playwright_suite.py
