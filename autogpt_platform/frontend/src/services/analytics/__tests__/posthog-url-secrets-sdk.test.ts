@@ -224,7 +224,7 @@ test("posthog-js sends the landing a visitor's earlier visit kept masked, before
   expect(pathsHolding(sent, TOKEN)).toEqual([]);
 });
 
-const SHARE_TOKEN = "5a7e0c1d-9b2f-4e8a-a6d3-0f1e2d3c4b5a";
+const SHARE_TOKEN = "5a7e0c1d-9b2f-4e8a-a6d3-0f1e2d3c4b5a"; // gitleaks:allow
 
 // posthog-js sends a page leave with sendBeacon as the page unloads.
 function recordBeacons(sent: Sent[]) {
