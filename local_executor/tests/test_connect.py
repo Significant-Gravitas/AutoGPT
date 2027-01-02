@@ -37,7 +37,7 @@ from typing import Any
 import keyring.errors
 import pytest
 
-from autogpt_local_executor import auth, cli, connect, install, local_state, supervise
+from autogpt_local_executor import as_root, auth, cli, connect, install, local_state, supervise
 from autogpt_local_executor.config import ShimConfig, environment_variable
 from tests.connect_world import (
     ADDRESS,
@@ -3016,7 +3016,7 @@ def test_every_setting_the_program_reads_from_its_environment_is_decided() -> No
     about that."""
     of_the_config = {environment_variable(setting) for setting in ShimConfig.model_fields}
     # The variables the program's own source names, which are not all of
-    # them the config's: it reads three as they are.
+    # them the config's: it reads four as they are.
     named: set[str] = set()
     package = Path(connect.__file__).parent
     for source in package.rglob("*.py"):
@@ -3053,6 +3053,10 @@ def test_what_connect_carries_and_refuses_is_what_install_does() -> None:
     for template in ("systemd.service.template", "launchd.plist.template"):
         assert "AUTOGPT_SHIM_SUPERVISOR" in install._read_template(template)
     assert variables(connect.Terminal.THE_ENTRYS_OWN) == {"AUTOGPT_SHIM_SUPERVISOR"}
+    # And one is no setting at all: the installer's word to the run it
+    # starts, which a service started at login has no use for.
+    assert variables(connect.Terminal.THE_INSTALLERS_WORD) == {connect.WARNED_OF_ROOT_BY}
+    assert connect.WARNED_OF_ROOT_BY == "AUTOGPT_SHIM_WARNED_OF_ROOT_BY"
 
 
 def test_a_state_folder_only_this_terminal_names_ends_it_before_the_sign_in(
@@ -3978,6 +3982,390 @@ def test_on_a_computer_it_has_no_start_at_login_for_it_gives_the_two_commands(
         "this computer in, then start it:\n  autogpt-shim auth\n  autogpt-shim start\n"
     )
     assert systemd.calls == []
+
+
+# ── Run as root ──────────────────────────────────────────────────────────────
+
+# What a run as root says first, on the stream a refusal goes to, with a
+# line of its own after it: to somebody logged in as root, and to somebody
+# who put `sudo` in front.
+_WARNED = f"{connect.SAYS_AS_ROOT}\n\n"
+_WARNED_WITH_SUDO = f"{connect.SAYS_AS_ROOT} {connect.SAYS_WITHOUT_SUDO}\n\n"
+
+
+def _as_root(monkeypatch: pytest.MonkeyPatch, *, sudo_from: str | None = None) -> None:
+    """Stand in for a run as root: no test is root's, and none needs to
+    be. `sudo_from` is the account sudo says it was run from."""
+    monkeypatch.setattr(as_root, "effective_user", lambda: 0)
+    monkeypatch.delenv(connect.WARNED_OF_ROOT_BY, raising=False)
+    monkeypatch.delenv("SUDO_UID", raising=False)
+    if sudo_from is not None:
+        monkeypatch.setenv("SUDO_UID", sudo_from)
+
+
+def test_the_warning_says_autogpt_and_this_computer_and_names_no_part_of_it() -> None:
+    """The two sentences, word for word: they are read by somebody who was
+    shown one command, and are the product owner's to change."""
+    assert connect.SAYS_AS_ROOT == (
+        "Warning: you are running this as root, so AutoGPT will run as root on this computer, "
+        "and so will anything a chat does on it."
+    )
+    assert connect.SAYS_WITHOUT_SUDO == (
+        "To set it up for your own account instead, run this again without sudo."
+    )
+    _names_no_part([connect.SAYS_AS_ROOT, connect.SAYS_WITHOUT_SUDO])
+    assert "AutoGPT" in connect.SAYS_AS_ROOT and "this computer" in connect.SAYS_AS_ROOT
+
+
+def test_run_as_root_the_command_warns_before_the_sign_in_and_then_connects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`autogpt-shim connect` by itself, by somebody who put `sudo` in
+    front. The warning is all it has said when the sign-in begins, it is
+    said once, and the run then does every step and ends connected: it is
+    a warning, and nobody is turned away."""
+    said_before_the_sign_in = []
+
+    def signs_in(flow: auth.OAuthFlow, *, ask: Callable[[str, int], None] | None = None) -> None:
+        said_before_the_sign_in.append(capsys.readouterr())
+        assert ask is not None
+        ask(flow._build_auth_url("challenge", state="state", redirect_port=PORT), PORT)
+
+    systemd = _through_the_command_line(tmp_path, monkeypatch, sign_in=signs_in)
+    _as_root(monkeypatch, sudo_from="1000")
+
+    status = _main(
+        tmp_path, "connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES
+    )
+
+    assert status == connect.CONNECTED
+    (before,) = said_before_the_sign_in
+    assert before.err == _WARNED_WITH_SUDO
+    assert before.out == ""
+    after = capsys.readouterr()
+    # Once: nothing more of it follows.
+    assert after.err == ""
+    lines = after.out.splitlines()
+    assert lines[0].startswith("Opening your browser to sign this computer in to AutoGPT.")
+    assert lines[-3:] == [
+        connect.SAYS_SIGNED_IN,
+        connect.SAYS_WAITING_TO_CONNECT,
+        connect.SAYS_CONNECTED,
+    ]
+    assert systemd.did() == _THE_WHOLE_OF_IT
+
+
+def _run_by(
+    who: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *arguments: str,
+    no_manager: bool,
+) -> tuple[int, str, str, list[str]]:
+    """`autogpt-shim <arguments>` on a computer of its own, run by `who`:
+    how it ended, what it said on each stream, with the computer's folder
+    as a word, and what it asked of systemd."""
+    folder = tmp_path / who
+    folder.mkdir()
+    systemd = _through_the_command_line(folder, monkeypatch)
+    if no_manager:
+        systemd.no_manager = "Failed to connect to bus: No medium found"
+    if who == "root":
+        _as_root(monkeypatch)
+    capsys.readouterr()
+    status = _main(folder, *arguments)
+    said = capsys.readouterr()
+    return (
+        status,
+        said.out.replace(str(folder), "<folder>"),
+        said.err.replace(str(folder), "<folder>"),
+        list(systemd.calls),
+    )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "no_manager", "ends"),
+    [
+        (
+            ("connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES),
+            False,
+            connect.CONNECTED,
+        ),
+        (("connect", "--platform-url", BACKEND), True, connect.NOT_CONNECTED),
+        (("connect", "--platform-url", "http://platform.example.com"), False, connect.SETTING),
+    ],
+    ids=["connected", "no service manager", "an address it refuses"],
+)
+def test_for_root_nothing_changes_but_the_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: tuple[str, ...],
+    no_manager: bool,
+    ends: int,
+) -> None:
+    """The same steps, the same status and the same other lines as for
+    anybody, however the run ends: the warning is the one thing added, and
+    it comes first."""
+    anybody = _run_by("anybody", tmp_path, monkeypatch, capsys, *arguments, no_manager=no_manager)
+    root = _run_by("root", tmp_path, monkeypatch, capsys, *arguments, no_manager=no_manager)
+
+    status, out, err, asked = anybody
+    assert status == ends
+    assert connect.SAYS_AS_ROOT not in out + err
+    assert root == (status, out, _WARNED + err, asked)
+
+
+@pytest.mark.parametrize(
+    ("sudo_says", "has_an_account_of_their_own"),
+    [
+        ("1000", True),
+        ("501", True),
+        # Logged in as root, with no sudo anywhere.
+        (None, False),
+        # Root ran sudo: there is no other account to run it from.
+        ("0", False),
+        ("00", False),
+        # Nothing sudo writes.
+        ("", False),
+        ("-1", False),
+        ("1000 ", False),
+        ("tester", False),
+        ("\uff11\uff10\uff10\uff10", False),
+    ],
+)
+def test_only_a_run_through_sudo_is_told_to_run_it_again_without(
+    monkeypatch: pytest.MonkeyPatch, sudo_says: str | None, has_an_account_of_their_own: bool
+) -> None:
+    """Somebody who put `sudo` in front has an account of their own, and
+    sudo says which. Somebody logged in as root may have no other, and is
+    told nothing they can't do."""
+    _as_root(monkeypatch, sudo_from=sudo_says)
+
+    warning = connect.root_warning(os.environ)
+
+    if has_an_account_of_their_own:
+        assert warning == f"{connect.SAYS_AS_ROOT} {connect.SAYS_WITHOUT_SUDO}"
+    else:
+        assert warning == connect.SAYS_AS_ROOT
+
+
+def test_a_run_the_installer_started_is_not_warned_a_second_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The installer says the warning before it downloads anything, and
+    leaves its own process ID for the build it then starts. The build
+    takes that from the process that started it and from no other: a
+    value left in a shell's profile, or by an installer that ran before,
+    keeps no later run quiet."""
+    _as_root(monkeypatch, sudo_from="1000")
+    monkeypatch.setattr(os, "getppid", lambda: 4242)
+
+    monkeypatch.setenv(connect.WARNED_OF_ROOT_BY, "4242")
+    assert connect.root_warning(os.environ) is None
+
+    for another in ("4243", "424", "1", "0", "", "yes", " 4242", "4242\n"):
+        monkeypatch.setenv(connect.WARNED_OF_ROOT_BY, another)
+        assert connect.root_warning(os.environ) == (
+            f"{connect.SAYS_AS_ROOT} {connect.SAYS_WITHOUT_SUDO}"
+        ), another
+
+
+def test_nothing_is_said_of_the_installers_word_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The variable the installer leaves is in the terminal of the run it
+    starts, as a setting would be, and is none: AutoGPT started at login
+    has no use for it, so the run notes nothing and refuses nothing for
+    it, whoever left it there."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    _as_root(monkeypatch, sudo_from="1000")
+    monkeypatch.setattr(os, "getppid", lambda: 4242)
+
+    for left_by, warned in (("4242", ""), ("4243", _WARNED_WITH_SUDO)):
+        monkeypatch.setenv(connect.WARNED_OF_ROOT_BY, left_by)
+        systemd.calls.clear()
+        capsys.readouterr()
+
+        assert _main(tmp_path, "connect", "--platform-url", BACKEND) == connect.CONNECTED
+
+        said = capsys.readouterr()
+        assert said.err == warned
+        assert "Note:" not in said.out and connect.WARNED_OF_ROOT_BY not in said.out
+        assert said.out.splitlines()[-1] in (connect.SAYS_CONNECTED, connect.SAYS_ALREADY_CONNECTED)
+
+
+def test_an_ordinary_account_is_told_nothing_whatever_sudo_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`sudo -u somebody` runs it as an ordinary account, with sudo's
+    variables set all the same. And Windows, where the app is what
+    connects a computer, has no such account to ask about."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    systemd.no_manager = "Failed to connect to bus: No medium found"
+    monkeypatch.setenv("SUDO_UID", "1000")
+    for nobody_to_warn in (1000, 1, None):
+        monkeypatch.setattr(as_root, "effective_user", lambda who=nobody_to_warn: who)
+        assert connect.root_warning(os.environ) is None
+
+    assert _main(tmp_path, "connect") == connect.NOT_CONNECTED
+
+    said = capsys.readouterr()
+    assert said.err == ""
+    assert connect.SAYS_AS_ROOT not in said.out
+
+
+def _handed_anothers_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Stand in for root, handed the home folder of whoever ran sudo, as
+    a Mac's sudo hands it. That folder is returned. Root's own home is the
+    one the stand-ins for this computer know (`home`)."""
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+
+    def owner_of(folder: str) -> int:
+        asked = Path(os.path.abspath(folder))
+        return 1000 if asked == theirs or theirs in asked.parents else 0
+
+    monkeypatch.setattr(as_root, "effective_user", lambda: 0)
+    monkeypatch.setattr(as_root, "_owner_of", owner_of)
+    monkeypatch.setattr(as_root, "_roots_own_home", lambda: str(tmp_path / "home"))
+    monkeypatch.delenv(connect.WARNED_OF_ROOT_BY, raising=False)
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("HOME", str(theirs))
+    return theirs
+
+
+def test_root_handed_anothers_home_connects_the_computer_in_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run as root writes into no home folder that belongs to another
+    account. Handed one, and the folders that account's environment
+    names, `connect` writes its entry under root's own home, the service
+    it starts keeps what it says of itself there, and nothing of the
+    other account's is made or touched: its own run, without sudo, finds
+    its home as it left it."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    theirs = _handed_anothers_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(theirs / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(theirs / ".local" / "state"))
+
+    status = _main(
+        tmp_path,
+        "connect",
+        "--platform-url",
+        BACKEND,
+        "--platform-oauth-url",
+        SIGN_IN_PAGES,
+        config=False,
+    )
+
+    assert status == connect.CONNECTED
+    own = tmp_path / "home"
+    assert (own / ".config" / "systemd" / "user" / UNIT).is_file()
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    (daemon,) = _STARTED
+    assert own in daemon.where.parents
+    assert list(theirs.rglob("*")) == []
+    said = capsys.readouterr()
+    # Warned as any root is, and told nothing more: no new sentence.
+    assert said.err == _WARNED_WITH_SUDO
+    assert said.out.splitlines()[-1] == connect.SAYS_CONNECTED
+    assert str(theirs) not in said.out
+
+
+def test_every_command_goes_by_roots_own_home_before_it_does_anything_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not `connect` alone: each command reads what another wrote, and
+    `connect` prints commands for the person to run next (`status`,
+    `start`), which have to look where it wrote. Every command the parser
+    has is started through the program's own `main` and stopped at the
+    first thing it does that a person could see. By then its home folder
+    is root's own."""
+    theirs = _handed_anothers_home(tmp_path, monkeypatch)
+    parser = cli._build_parser()
+    (commands,) = (action.choices for action in parser._actions if isinstance(action.choices, dict))
+    assert {"connect", "start", "status", "install", "revoke"} <= set(commands)
+    needs = {"audit": ["verify"]}
+
+    class Reached(Exception):
+        pass
+
+    def reached(*_said: object, **_how: object) -> None:
+        raise Reached(os.environ["HOME"])
+
+    monkeypatch.setattr("builtins.print", reached)
+    monkeypatch.setattr(connect, "run", reached)
+    goes_by = {}
+    for name in commands:
+        monkeypatch.setenv("HOME", str(theirs))
+        monkeypatch.setattr(sys, "argv", ["autogpt-shim", name, *needs.get(name, [])])
+        with pytest.raises(Reached) as stopped:
+            cli.main()
+        goes_by[name] = str(stopped.value)
+
+    assert set(goes_by.values()) == {str(tmp_path / "home")}, goes_by
+
+
+def test_root_on_a_mac_with_no_keychain_is_told_so_before_the_sign_in(
+    mac: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root's own home on a Mac has no keychain unless somebody made one.
+    macOS would ask for one on the screen once there was a sign-in to
+    keep ("Keychain Not Found"), after the person had signed in, and the
+    run would wait on that with nothing said and no end. `connect` says
+    what it says of any keychain it can't reach, before the sign-in, and
+    ends as a run through Linux's sudo does."""
+    asked: list[object] = []
+    monkeypatch.setattr(as_root, "effective_user", lambda: 0)
+    monkeypatch.setattr(as_root, "_default_keychain_status", lambda: -25307)
+    monkeypatch.setattr(
+        auth.KeychainTokenStore, "signed_in", lambda self: asked.append(self) or False
+    )
+    # The keychain's answer as the command itself asks for it.
+    mac._kept = connect._kept_sign_in_of(ShimConfig(), "darwin")  # type: ignore[method-assign]
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.said == [
+        "No keychain can be reached from this terminal, and one is where AutoGPT keeps its "
+        "sign-in.",
+        "AutoGPT is installed on this Mac, and not set to start at login. Whether it is signed "
+        "in can't be read until the keychain can be.",
+        "Set one up, then run this again:",
+        "  autogpt-shim connect",
+    ]
+    assert asked == [] and mac.sign_in.times == 0 and mac.browser == []
+    assert mac.launchd.did() == []
+    assert not _plist(mac).exists()
+
+
+@pytest.mark.parametrize(
+    ("platform", "account", "macos_says"),
+    [
+        # Root with a keychain somebody made for it.
+        ("darwin", 0, 0),
+        # An ordinary account: macOS's own dialog is on that account's
+        # screen, and is theirs to answer.
+        ("darwin", 501, -25307),
+        ("linux", 0, -25307),
+    ],
+    ids=["root with a keychain", "an ordinary account", "Linux"],
+)
+def test_every_other_account_is_asked_of_its_keychain_as_before(
+    monkeypatch: pytest.MonkeyPatch, platform: str, account: int, macos_says: int
+) -> None:
+    asked: list[object] = []
+    monkeypatch.setattr(as_root, "effective_user", lambda: account)
+    monkeypatch.setattr(as_root, "_default_keychain_status", lambda: macos_says)
+    monkeypatch.setattr(
+        auth.KeychainTokenStore, "signed_in", lambda self: asked.append(self) or True
+    )
+
+    assert connect._kept_sign_in_of(ShimConfig(), platform)() is True
+
+    assert len(asked) == 1
 
 
 # ── Commands and computer use: what is off stays off ────────────────────────
