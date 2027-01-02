@@ -73,6 +73,7 @@ export function toDisplayName(provider: string): string {
     smtp: "SMTP",
     revid: "Rev.ID",
     sam_gov: "SAM.gov",
+    sandbox_co_in: "Sandbox.co.in",
     callrail: "CallRail",
     shipstation: "ShipStation",
   };

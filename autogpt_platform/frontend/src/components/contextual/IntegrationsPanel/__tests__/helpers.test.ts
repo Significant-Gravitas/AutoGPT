@@ -54,6 +54,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("anysearch")).toBe("AnySearch");
     expect(formatProviderName("quickbooks")).toBe("QuickBooks");
     expect(formatProviderName("sam_gov")).toBe("SAM.gov");
+    expect(formatProviderName("sandbox_co_in")).toBe("Sandbox.co.in");
     expect(formatProviderName("callrail")).toBe("CallRail");
     expect(formatProviderName("shipstation")).toBe("ShipStation");
     expect(formatProviderName("xai")).toBe("xAI");

@@ -134,8 +134,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Exa List Imports](block-integrations/exa/websets_import_export.md#exa-list-imports) | List all imports with pagination support |
 | [Exa Update Import](block-integrations/exa/websets_import_update.md#exa-update-import) | Update the title or metadata of an Exa Websets import |
 | [File Read](block-integrations/data.md#file-read) | Reads a file and returns its content as a string, with optional chunking by delimiter and size limits |
+| [Find India GSTINs By PAN](block-integrations/sandbox_co_in/gstin.md#find-india-gstins-by-pan) | Find the GSTINs (GST registrations) an Indian business holds under its PAN in one state, with each one's names and status |
 | [Firecrawl Find Data Tools](block-integrations/firecrawl/alexandria.md#firecrawl-find-data-tools) | Finds structured-data tools in Firecrawl Alexandria, free of charge: people and company search and enrichment (work emails, job titles, firmographics via Apollo, People Data Labs, FullEnrich), jobs, finance and filings, public records, places, retail and thousands more |
 | [Firecrawl Run Data Tool](block-integrations/firecrawl/alexandria.md#firecrawl-run-data-tool) | Runs a Firecrawl Alexandria data tool and returns its typed, sourced records: find people by title and company, get verified work emails, enrich a company from its domain, and thousands more |
+| [Get India Tax Challan Status](block-integrations/sandbox_co_in/challans.md#get-india-tax-challan-status) | Check whether an Indian income tax challan was paid, by its challan reference number (CRN) and the PAN or TAN it was made for |
 | [Google Calendar Read Events](block-integrations/google/calendar.md#google-calendar-read-events) | Retrieves upcoming events from a Google Calendar with filtering options |
 | [Google Docs Append Markdown](block-integrations/google/docs.md#google-docs-append-markdown) | Append Markdown content to the end of a Google Doc with full formatting - ideal for LLM/AI output |
 | [Google Docs Append Plain Text](block-integrations/google/docs.md#google-docs-append-plain-text) | Append plain text to the end of a Google Doc (no formatting applied) |
@@ -197,6 +199,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [JSON Decoder](block-integrations/data.md#json-decoder) | Decodes a JSON string into the value or data structure, it represents, e |
 | [JSON Encoder](block-integrations/data.md#json-encoder) | Encodes any value or data structure into a JSON string |
 | [Keyword Suggestion Extractor](block-integrations/dataforseo/keyword_suggestions.md#keyword-suggestion-extractor) | Extract individual fields from a KeywordSuggestion object |
+| [Look Up India GSTIN](block-integrations/sandbox_co_in/gstin.md#look-up-india-gstin) | Check an Indian GSTIN (GST number) with the GST Network: whether it is registered and active, and the business's legal and trade names, address, taxpayer type and registration date |
 | [Outlook Read Events](block-integrations/outlook/read_calendar.md#outlook-read-events) | List events in your Outlook calendar over a range of days |
 | [Persist Information](block-integrations/data.md#persist-information) | Persists a key-value pair for use across multiple runs of an agent |
 | [Quick Books Create Invoice](block-integrations/quickbooks/invoices.md#quick-books-create-invoice) | Create a QuickBooks Online invoice for a customer from product or service lines, in the customer's currency |
@@ -256,7 +259,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Stripe Link MPP Pay](block-integrations/stripe_link/mpp.md#stripe-link-mpp-pay) | MPP step 3 of 3: spend an approved Shared Payment Token at the merchant's endpoint |
 | [Stripe Link Retrieve Card](block-integrations/stripe_link/spend_request.md#stripe-link-retrieve-card) | Get the one-time virtual card number and CVC for an approved spend request, to type into a normal checkout form |
 | [Stripe Subscription Trigger](block-integrations/stripe/triggers.md#stripe-subscription-trigger) | Triggers on Stripe subscription events (new, upgrade, cancel) |
+| [Track India GST Returns](block-integrations/sandbox_co_in/gst_returns.md#track-india-gst-returns) | See which GST returns (GSTR-1, GSTR-3B and others) an Indian business has filed in a financial year, with the periods and filing dates |
 | [Treg Extract Structured Data](block-integrations/treg/pages.md#treg-extract-structured-data) | Pull typed data out of a web page, described by a JSON schema or a plain-English instruction, through Treg |
+| [Verify India PAN](block-integrations/sandbox_co_in/pan.md#verify-india-pan) | Verify an Indian PAN (Permanent Account Number) with the Income Tax Department: whether it is valid, whether the name and date of birth match, and whether it is linked to Aadhaar |
 | [Xero Create Invoice](block-integrations/xero/invoices.md#xero-create-invoice) | Create a Xero sales invoice for a customer, in the customer's currency, as a draft or approved |
 | [Xero Find Accounts](block-integrations/xero/lookups.md#xero-find-accounts) | Find accounts in a Xero organisation's chart of accounts, with the code an invoice line is booked to and its default tax rate |
 | [Xero Find Bills](block-integrations/xero/bills.md#xero-find-bills) | Find Xero bills from suppliers that are unpaid, overdue, paid or still drafts, for one supplier, by number or by due date |

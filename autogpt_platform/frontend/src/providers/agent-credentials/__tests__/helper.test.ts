@@ -4,6 +4,7 @@ import { toDisplayName } from "../helper";
 describe("toDisplayName", () => {
   it.each([
     ["sam_gov", "SAM.gov"],
+    ["sandbox_co_in", "Sandbox.co.in"],
     ["callrail", "CallRail"],
     ["shipstation", "ShipStation"],
     ["e2b", "E2B"],
