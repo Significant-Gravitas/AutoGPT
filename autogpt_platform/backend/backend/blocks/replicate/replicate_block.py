@@ -12,19 +12,29 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._platform_credentials import is_platform_credential
 from backend.blocks.replicate._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     ReplicateCredentialsInput,
 )
 from backend.blocks.replicate._helper import (
+    FinishedPrediction,
     ReplicateFileInputError,
     ReplicateModelNotRunnableError,
     extract_result,
     files_go_as_list,
     model_makes_files,
     run_prediction,
+    runnable_version,
     save_output_files,
+)
+from backend.blocks.replicate._pricing import (
+    OFFICIAL_MODEL_PRICES,
+    OFFICIAL_PRICES,
+    OfficialModelPrice,
+    official_run_cost_usd,
+    run_refusal,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
@@ -38,9 +48,10 @@ from backend.util.file import MediaFileType, check_total_file_size, store_media_
 
 logger = logging.getLogger(__name__)
 
-# Replicate $/sec varies by hardware tier (CPU $0.000100 → 8×H100 $0.005600).
-# The API doesn't return which tier ran the prediction, so we pick a single
-# rate that covers up to A100-80GB ($0.001875/sec) without under-billing.
+# Community models are billed by run time, at a $/sec that varies by hardware
+# tier (CPU $0.000100 → 8×H100 $0.005600). The API doesn't return which tier
+# ran the prediction, so we pick a single rate that covers up to A100-80GB
+# ($0.001875/sec) without under-billing.
 # Cheaper hardware (L40S/L4/T4) is over-billed slightly; multi-GPU configs
 # are still under-billed but are rare in user-facing community models.
 _REPLICATE_USD_PER_SEC = 0.002000
@@ -163,7 +174,7 @@ class ReplicateModelBlock(Block):
                 ("model_name", str),
             ],
             test_mock={
-                "run_model": lambda model_ref, model_inputs, api_key: (
+                "run_model": lambda model_ref, model_inputs, api_key, platform_key: (
                     "Mock response from Replicate model"
                 )
             },
@@ -199,7 +210,12 @@ class ReplicateModelBlock(Block):
             model_inputs = await self._build_model_inputs(
                 input_data, execution_context, credentials.api_key
             )
-            output = await self.run_model(model_ref, model_inputs, credentials.api_key)
+            output = await self.run_model(
+                model_ref,
+                model_inputs,
+                credentials.api_key,
+                is_platform_credential(credentials.id),
+            )
             files = await save_output_files(
                 output,
                 execution_context,
@@ -283,37 +299,69 @@ class ReplicateModelBlock(Block):
         )
         return model_inputs
 
-    async def run_model(self, model_ref: str, model_inputs: dict, api_key: SecretStr):
+    async def run_model(
+        self,
+        model_ref: str,
+        model_inputs: dict,
+        api_key: SecretStr,
+        platform_key: bool,
+    ):
         """
         Run the Replicate model. This method can be mocked for testing.
 
-        Waits for the prediction to finish so we can read
-        ``metrics.predict_time`` and emit it as ``provider_cost`` for the
-        COST_USD resolver. A failed or canceled prediction raises before
-        anything is billed.
+        Waits for the prediction to finish so we can read its metrics and
+        emit the run's price as ``provider_cost`` for the COST_USD resolver.
+        A failed or canceled prediction raises before anything is billed.
 
         Args:
             model_ref: The model reference (e.g., "owner/model-name:version")
             model_inputs: The inputs to pass to the model
             api_key: The Replicate API key as SecretStr
+            platform_key: Whether the key is the platform's, which is charged for
 
         Returns:
             The model's output as Replicate sent it
         """
         model_name, _, version = model_ref.partition(":")
+        price = OFFICIAL_MODEL_PRICES.get(model_name)
+        # Only a run on the platform's key is charged, so only it needs a price.
+        refusal = platform_key and (
+            OFFICIAL_PRICES.unpriced.get(model_name)
+            or (run_refusal(price, model_inputs) if price else None)
+        )
+        if refusal:
+            raise ReplicateModelNotRunnableError(
+                f"The Replicate block can't run '{model_name}': {refusal}."
+            )
+        run_version = await runnable_version(
+            api_key,
+            model_name,
+            version or None,
+            allow_official=price is not None or not platform_key,
+        )
         prediction = await run_prediction(
-            api_key, model_name, model_inputs, version=version or None
+            api_key, model_name, model_inputs, version=run_version
         )
 
-        predict_time = prediction.metrics.get("predict_time")
-        if predict_time:
+        cost_usd = _run_cost_usd(price, model_inputs, prediction)
+        if cost_usd > 0:
             self.merge_stats(
                 NodeExecutionStats(
-                    provider_cost=float(predict_time) * _REPLICATE_USD_PER_SEC,
-                    provider_cost_type="cost_usd",
+                    provider_cost=cost_usd, provider_cost_type="cost_usd"
                 )
             )
 
         if prediction.output is None:
             raise RuntimeError("Replicate prediction returned no output")
         return prediction.output
+
+
+def _run_cost_usd(
+    price: OfficialModelPrice | None,
+    model_inputs: dict,
+    prediction: FinishedPrediction,
+) -> float:
+    metrics = prediction.metrics
+    if price is not None:
+        return official_run_cost_usd(price, model_inputs, metrics, prediction.output)
+    return float(metrics.get("predict_time") or 0) * _REPLICATE_USD_PER_SEC
