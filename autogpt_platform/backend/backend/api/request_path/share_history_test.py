@@ -1,8 +1,11 @@
 """What a team was given first stays known while its share changes, through the app's own
 routes and the database."""
 
+from collections.abc import AsyncIterator
+
 import httpx
 import pytest
+import pytest_asyncio
 from prisma.models import AuditLog
 from pydantic import BaseModel
 
@@ -31,13 +34,43 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
+@pytest_asyncio.fixture(loop_scope="session")
+async def shared(api: httpx.AsyncClient, accounts: Accounts) -> AsyncIterator[Shared]:
+    """A workflow with three versions, and a team to share it with."""
+    owner = await accounts.personal()
+    org_id, general = await accounts.team_org(owner)
+    design = await accounts.team(org_id, owner)
+    headers = owner.headers(org_id, general)
+    made = await api.post(
+        "/api/graphs",
+        json={
+            "graph": {"name": "Brief", "description": "", "nodes": [], "links": []},
+            "source": "builder",
+        },
+        headers=headers,
+    )
+    assert made.status_code == 200, made.text
+    path = f"/api/graphs/{made.json()['id']}"
+    for _ in range(2):
+        graph = (await api.get(path, headers=headers)).json()
+        saved = await api.put(path, json=graph, headers=headers)
+        assert saved.status_code == 200, saved.text
+    yield Shared(
+        owner=owner,
+        org_id=org_id,
+        general=general,
+        design=design,
+        graph_id=made.json()["id"],
+    )
+    # A workflow can't be deleted while a share names it.
+    await prisma.agentgraphgrant.delete_many(where={"organizationId": org_id})
+
+
 async def test_the_first_version_stays_while_the_share_changes(
-    api: httpx.AsyncClient, accounts: Accounts
+    api: httpx.AsyncClient, shared: Shared
 ):
     """Made on an older version than the newest one, which the dates of the versions
     can't tell."""
-    shared = await _a_workflow_with_three_versions(api, accounts)
-
     made = await _share(api, shared, version=2)
     await _share(api, shared, version=3)
     await _share(api, shared, version=1)
@@ -75,10 +108,9 @@ async def test_the_first_version_stays_while_the_share_changes(
 
 @pytest.mark.parametrize("was_changed", [False, True])
 async def test_one_made_before_the_history_was_kept(
-    api: httpx.AsyncClient, accounts: Accounts, was_changed: bool
+    api: httpx.AsyncClient, shared: Shared, was_changed: bool
 ):
     """Known as long as it wasn't changed until then, and from then on."""
-    shared = await _a_workflow_with_three_versions(api, accounts)
     made = await _share(api, shared, version=1)
     if was_changed:
         await prisma.agentgraphgrant.update(
@@ -100,36 +132,6 @@ async def test_one_made_before_the_history_was_kept(
         made["id"],
     )
     assert (await _share(api, shared, version=3))["first_version"] == first
-
-
-async def _a_workflow_with_three_versions(
-    api: httpx.AsyncClient, accounts: Accounts
-) -> Shared:
-    owner = await accounts.personal()
-    org_id, general = await accounts.team_org(owner)
-    design = await accounts.team(org_id, owner)
-    headers = owner.headers(org_id, general)
-    made = await api.post(
-        "/api/graphs",
-        json={
-            "graph": {"name": "Brief", "description": "", "nodes": [], "links": []},
-            "source": "builder",
-        },
-        headers=headers,
-    )
-    assert made.status_code == 200, made.text
-    path = f"/api/graphs/{made.json()['id']}"
-    for _ in range(2):
-        graph = (await api.get(path, headers=headers)).json()
-        saved = await api.put(path, json=graph, headers=headers)
-        assert saved.status_code == 200, saved.text
-    return Shared(
-        owner=owner,
-        org_id=org_id,
-        general=general,
-        design=design,
-        graph_id=made.json()["id"],
-    )
 
 
 async def _share(

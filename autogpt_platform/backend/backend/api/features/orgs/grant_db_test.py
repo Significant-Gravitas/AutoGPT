@@ -54,6 +54,11 @@ def mock_prisma(mocker):
     mock.teammember.find_many = AsyncMock(return_value=[])
     mock.agentgraphgrant.find_unique = AsyncMock(return_value=None)
     mock.auditlog.create = AsyncMock()
+    mock.auditlog.find_many = AsyncMock(return_value=[])
+    mocker.patch(
+        "backend.api.features.orgs.share_log.AuditLog.prisma",
+        return_value=mock.auditlog,
+    )
     mocker.patch("backend.api.features.orgs.grant_db.prisma", mock)
     mocker.patch(
         "backend.api.features.orgs.grant_db.transaction",
