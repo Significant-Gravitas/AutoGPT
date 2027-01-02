@@ -9,6 +9,7 @@ from backend.data.dynamic_fields import (
     MAX_DYNAMIC_LIST_INDEX,
     MAX_DYNAMIC_PATH_LENGTH,
     MAX_DYNAMIC_PATH_TOKENS,
+    assert_safe_node_input_pins,
     assert_safe_pin_name,
     get_dynamic_field_description,
     get_dynamic_field_schema,
@@ -215,6 +216,31 @@ def test_save_and_merge_agree_on_nested_list_padding(over_budget: str):
     with pytest.raises(ValueError, match="padding exceeds") as exc:
         assert_safe_pin_name(over_budget)
     assert over_budget in str(exc.value)
+
+
+def test_save_and_merge_agree_on_node_wide_list_padding():
+    # Two pins into the same list (including leading-zero index aliases) only pay
+    # for the max length of that list.
+    for within_budget_pins in (
+        ["v_$_6000", "v_$_6001"],
+        ["v_$_0_#_items_$_6000", "v_$_00_#_items_$_6000"],
+    ):
+        assert_safe_node_input_pins(within_budget_pins)
+        merge_execution_input({pin: 1 for pin in within_budget_pins})
+
+    # Separate lists (or a list reset by an intervening dict pin) share one
+    # padding budget across the node.
+    for over_budget_pins in (
+        ["v_$_6000", "w_$_6000"],
+        ["v_$_0_#_items_$_6000", "v_$_1_#_items_$_6000"],
+        ["v_$_6000", "v_#_x", "v_$_6001"],
+    ):
+        for pin in over_budget_pins:
+            assert_safe_pin_name(pin)
+        with pytest.raises(ValueError, match="padding exceeds"):
+            merge_execution_input({pin: 1 for pin in over_budget_pins})
+        with pytest.raises(ValueError, match="padding exceeds"):
+            assert_safe_node_input_pins(over_budget_pins)
 
 
 def test_parse_execution_output_reads_instance_data_only():
