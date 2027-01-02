@@ -189,6 +189,35 @@ async def test_a_last_look_closes_only_its_own_turns_queue(redis):
 
 
 @pytest.mark.asyncio
+async def test_a_last_look_does_not_pop_another_turns_follow_ups(redis):
+    """An old turn that outlived its registration must not steal messages
+    queued for the turn that replaced it."""
+    await _start_turn("turn-2")
+    assert await _push("for the new turn") == 1
+    before = await redis.hgetall(META)
+
+    assert await _last_look("turn-1") == []
+
+    assert await redis.hgetall(META) == before
+    assert [m.content for m in await peek_pending_messages(SESSION)] == [
+        "for the new turn"
+    ]
+    assert await _last_look("turn-2") == ["for the new turn"]
+
+
+@pytest.mark.asyncio
+async def test_a_last_look_without_meta_does_not_pop_queued_messages(redis):
+    payload = PendingMessage(content="queued without meta").model_dump_json()
+    await redis.rpush(pending_messages._buffer_key(SESSION), payload)
+
+    assert await _last_look("turn-1") == []
+
+    assert [m.content for m in await peek_pending_messages(SESSION)] == [
+        "queued without meta"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_resent_accepted_follow_up_is_still_answered_as_accepted(redis):
     """A retransmit of a send the queue took before it closed must not be told
     to start a turn: the client would send the same message twice."""

@@ -280,3 +280,32 @@ async def test_a_turn_that_outlived_its_registration_leaves_the_next_ones_queue_
     assert [m.content for m in await peek_pending_messages(session.session_id)] == [
         FOLLOW_UP
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_outlived_its_registration_does_not_steal_the_next_ones_follow_ups(
+    redis: FakeRedis,
+):
+    """If the next turn already registered and accepted a follow-up before an
+    outlived turn reaches its last look, the old turn must leave it queued."""
+    session = _session()
+    await stream_registry.create_session(
+        session.session_id, None, "chat_stream", "chat", turn_id="turn-1"
+    )
+    queries: list[str] = []
+
+    async def next_turn_registers_and_gets_follow_up():
+        await stream_registry.create_session(
+            session.session_id, None, "chat_stream", "chat", turn_id="turn-2"
+        )
+        assert await _send_follow_up(session) == 200
+
+    await _run_turn(
+        session, queries, during_answer=next_turn_registers_and_gets_follow_up
+    )
+
+    assert len(queries) == 1
+    assert [m.content for m in await peek_pending_messages(session.session_id)] == [
+        FOLLOW_UP
+    ]
+    assert await _send_follow_up(session) == 200

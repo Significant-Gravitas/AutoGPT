@@ -194,12 +194,13 @@ end
 return redis.call('LLEN', KEYS[2])
 """
 
-# Pop up to ARGV[1] items off a list; when there are none, the hash's gate
-# field still holds the expected value and the hash still names the caller as
-# its owner, close the list to that owner instead, by writing the owner into
-# the closed-by field. The gated push above then refuses that owner. A new
-# owner value reopens it, and a caller that is no longer the owner changes
-# nothing. Returns the popped items, empty when it closed or found nothing.
+# Pop up to ARGV[1] items off a list while the hash still names the caller as
+# its owner; when there are none and the hash's gate field still holds the
+# expected value, close the list to that owner instead, by writing the owner
+# into the closed-by field. The gated push above then refuses that owner. A new
+# owner value reopens it, and a caller that is no longer the owner neither pops
+# nor changes anything. Returns the popped items, empty when it closed, found
+# nothing, or was not the owner.
 #
 #   KEYS[1]  hash key
 #   KEYS[2]  list key
@@ -210,13 +211,16 @@ return redis.call('LLEN', KEYS[2])
 #   ARGV[5]  owner field
 #   ARGV[6]  the caller's owner value
 _POP_OR_CLOSE_LUA = """
+if ARGV[6] ~= ''
+    and redis.call('HGET', KEYS[1], ARGV[5]) ~= ARGV[6] then
+    return {}
+end
 local items = redis.call('LPOP', KEYS[2], tonumber(ARGV[1]))
 if items then
     return items
 end
 if ARGV[6] ~= ''
-    and redis.call('HGET', KEYS[1], ARGV[2]) == ARGV[3]
-    and redis.call('HGET', KEYS[1], ARGV[5]) == ARGV[6] then
+    and redis.call('HGET', KEYS[1], ARGV[2]) == ARGV[3] then
     redis.call('HSET', KEYS[1], ARGV[4], ARGV[6])
 end
 return {}
@@ -521,9 +525,9 @@ async def pop_or_close_list(
     ``owner_field`` still equal to ``owner``, ``owner`` is written into
     ``closed_by_field``, and :func:`capped_rpush_if_hash_field` given the
     same two fields refuses every push until the owner changes. A caller the
-    hash no longer names as its owner closes nothing. One script, so no push
-    can land between finding the list empty and closing it. Both keys must
-    share a Redis Cluster hash tag.
+    hash no longer names as its owner neither pops nor closes anything. One
+    script, so no push can land between finding the list empty and closing it.
+    Both keys must share a Redis Cluster hash tag.
     """
     result = await cast(
         "Any",
