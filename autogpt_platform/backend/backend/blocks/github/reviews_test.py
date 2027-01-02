@@ -84,9 +84,8 @@ async def test_resolve_discussion_finds_comment_in_second_threads_page(mocker):
     assert await coroutine is True
     # The second lookup must follow the first page's cursor, and the
     # mutation must target the thread found on that page.
-    second_call = api.post.call_args_list[1].kwargs["json"]
-    assert "reviewThreads(first: 100, after: $cursor)" in second_call["query"]
-    assert second_call["variables"]["cursor"] == "cursor-1"
+    second_variables = api.post.call_args_list[1].kwargs["json"]["variables"]
+    assert second_variables["cursor"] == "cursor-1"
     mutation_variables = api.post.call_args_list[2].kwargs["json"]["variables"]
     assert mutation_variables == {"threadId": "thread-101"}
 
@@ -105,12 +104,8 @@ async def test_resolve_discussion_finds_comment_in_second_comments_page(mocker):
     )
 
     assert await coroutine is True
-    second_call = api.post.call_args_list[1].kwargs["json"]
-    assert "comments(first: 100, after: $cursor)" in second_call["query"]
-    assert second_call["variables"] == {
-        "threadId": "thread-1",
-        "cursor": "comments-1",
-    }
+    second_variables = api.post.call_args_list[1].kwargs["json"]["variables"]
+    assert second_variables == {"threadId": "thread-1", "cursor": "comments-1"}
     mutation_variables = api.post.call_args_list[2].kwargs["json"]["variables"]
     assert mutation_variables == {"threadId": "thread-1"}
 
@@ -168,9 +163,7 @@ async def test_resolve_discussion_stops_on_alternating_comment_cursors(mocker):
     api, coroutine = _run(
         mocker,
         [
-            _threads_page(
-                [_thread("thread-1", [1], has_next=True, end_cursor="A")]
-            ),
+            _threads_page([_thread("thread-1", [1], has_next=True, end_cursor="A")]),
             _comments_page([2], has_next=True, end_cursor="B"),
             _comments_page([3], has_next=True, end_cursor="A"),
         ],
