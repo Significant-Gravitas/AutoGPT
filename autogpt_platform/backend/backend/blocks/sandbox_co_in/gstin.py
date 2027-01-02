@@ -123,7 +123,14 @@ class LookUpIndiaGSTINBlock(Block):
             "/gst/compliance/public/gstin/search", {"gstin": gstin}, cached=cached
         )
         found = gstn_data(data, not_found="FO8000")
-        return None if found is None else taxpayer(found)
+        if found is None:
+            return None
+        record = taxpayer(found)
+        # Only FO8000 means "not found". A success that names no registration,
+        # or no status for it, can't be read as one that exists.
+        if not (record.gstin and record.status):
+            raise unreadable()
+        return record
 
     async def run(
         self, input_data: Input, *, credentials: SandboxCredentials, **kwargs

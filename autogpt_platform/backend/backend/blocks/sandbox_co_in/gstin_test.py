@@ -142,6 +142,26 @@ async def test_a_reply_with_nothing_in_it_is_not_read_as_no_registration(
             await look_up()
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        {},
+        {"lgnm": "Vicky Pvt Ltd", "sts": "Active"},
+        {"gstin": "29AFSPB9500E1ZY", "lgnm": "Vicky Pvt Ltd"},
+        {"gstin": "-", "sts": "NA"},
+    ],
+    ids=["empty", "no gstin", "no status", "placeholders only"],
+)
+async def test_a_record_that_names_no_registration_is_not_read_as_found(
+    record: dict,
+):
+    # Only GSTN's FO8000 means "not found"; a success with blanks means neither.
+    with fake_sandbox() as sandbox:
+        sandbox.on(SEARCH, envelope({"status_cd": "1", "data": record}))
+        with service_fault(502, "could not be read"):
+            await look_up()
+
+
 async def test_another_refusal_from_the_gst_network_is_passed_on():
     gstn_down = {
         "error": {"error_cd": "SWEB_9035", "message": "Try later"},
