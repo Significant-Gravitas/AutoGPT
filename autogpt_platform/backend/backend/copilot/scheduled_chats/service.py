@@ -86,7 +86,8 @@ class PausedScheduledChat(BaseModel):
     # A routine is deleted with its expert, not from this list.
     routine: bool = False
     # Why it can't be resumed, as a code and as the sentence to show: a routine of a
-    # team's expert whose runs wouldn't start for this person. Null when it can.
+    # team's expert whose runs wouldn't start for this person. Null when it can, and
+    # while that can't be read, which Resume then says.
     refused: ApprovalsRefusal | None = None
     refusal: str | None = None
 
@@ -246,13 +247,14 @@ async def list_paused_scheduled_chats(user_id: str) -> list[PausedScheduledChat]
         }
     )
     routine_ids = {routine.id for routine in routines}
+    team_experts = {row.id: await team_expert_of(row.scheduleIds) for row in rows}
+    is_off = any(team_experts.values()) and await approvals_of(user_id) == "off"
     paused: list[PausedScheduledChat] = []
     for row in rows:
         streak = _streak_of(row)
         if streak is None or row.pausedAt is None:
             continue
-        expert = await team_expert_of(row.scheduleIds)
-        is_refused = expert is not None and await approvals_of(user_id) == "off"
+        expert = team_experts[row.id]
         paused.append(
             PausedScheduledChat(
                 schedule_key=row.scheduleKey,
@@ -263,8 +265,8 @@ async def list_paused_scheduled_chats(user_id: str) -> list[PausedScheduledChat]
                 summary=pause_summary(streak.failure),
                 paused_at=row.pausedAt,
                 routine=row.scheduleKey in routine_ids,
-                refused="approvals_off" if is_refused else None,
-                refusal=cant_run(expert) if is_refused and expert else None,
+                refused="approvals_off" if is_off and expert else None,
+                refusal=cant_run(expert) if is_off and expert else None,
             )
         )
     return paused

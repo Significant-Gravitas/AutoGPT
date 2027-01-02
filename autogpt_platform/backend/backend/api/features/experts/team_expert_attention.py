@@ -26,7 +26,10 @@ from backend.api.features.experts.routine_responsibility import (
 from backend.api.features.experts.spend_approval import approvals_needed_by_teams
 from backend.api.features.experts.team_expert_models import PauseOfTeamExpert
 from backend.api.features.experts.team_expert_pause import pauses_of
-from backend.api.features.experts.team_routine_approvals import ApprovalsRefusal
+from backend.api.features.experts.team_routine_approvals import (
+    ApprovalsRefusal,
+    refusal_of,
+)
 from backend.data import expert_spend
 from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import get_user_team_ids
@@ -93,12 +96,7 @@ async def list_team_expert_needs(
             (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
         ),
     )
-    stopped = await _stopped_routines(
-        rows,
-        organization_id,
-        managers,
-        can_take_over=not await managers.lacks_approvals(user_id),
-    )
+    stopped = await _stopped_routines(rows, user_id, organization_id, managers)
     needs: list[TeamExpertNeed] = []
     for row in rows:
         pause, past = pauses.get(row.id), approvals.get(row.id)
@@ -140,22 +138,25 @@ def _spending(
 
 async def _stopped_routines(
     rows: list[prisma.models.Expert],
+    user_id: str,
     organization_id: str,
     managers: Managers,
-    *,
-    can_take_over: bool,
 ) -> dict[str, list[TeamExpertNeed]]:
     """By expert, those nobody is responsible for, also for a manager who can't take
-    them over either. Those that can't run for whoever is, only for somebody they would
-    run for."""
+    them over either, and says why. Those that can't run for whoever is, only
+    for somebody they would run for, or for whom that can't be read."""
     stopped: list[tuple[prisma.models.Expert, prisma.models.ExpertRoutine, WhyStopped]]
     stopped = [
         (row, routine, why)
         for row in rows
         for routine in row.Routines or []
         if (why := await why_stopped(routine, str(row.teamId), managers))
-        and (why != "approvals_off" or can_take_over)
     ]
+    if not stopped:
+        return {}
+    refusal = refusal_of(await managers.approvals(user_id))
+    if refusal == "approvals_off":
+        stopped = [each for each in stopped if each[2] != "approvals_off"]
     names = await names_of(
         routine.responsibleUserId
         for _, routine, why in stopped
@@ -173,7 +174,7 @@ async def _stopped_routines(
                 routine_title=routine.title,
                 why=why,
                 responsible_name=names.get(routine.responsibleUserId or ""),
-                refused=None if can_take_over else "approvals_off",
+                refused=refusal,
                 needs_a_new_time=time_has_passed(routine),
             )
         )

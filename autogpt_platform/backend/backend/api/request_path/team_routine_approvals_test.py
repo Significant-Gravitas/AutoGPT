@@ -73,6 +73,7 @@ def approvals(monkeypatch: pytest.MonkeyPatch) -> Approvals:
         return answer == "on", answer != "unread"
 
     monkeypatch.setattr(rollout, "evaluate_feature_flag", answers)
+    monkeypatch.setattr(rollout, "_flag_backend_configured", lambda: True)
     return given
 
 
@@ -167,14 +168,26 @@ async def test_who_may_not_manage_them_is_told_that_first(
     assert got.status_code == 403, got.text
 
 
+@pytest.mark.parametrize(
+    "answer, code, words",
+    [
+        ("off", "approvals_off", CANT),
+        ("unread", "approvals_unread", COULDNT_CHECK),
+    ],
+)
 async def test_the_expert_says_so_in_a_chat(
-    api: httpx.AsyncClient, scene: Scene, approvals: Approvals
+    api: httpx.AsyncClient,
+    scene: Scene,
+    approvals: Approvals,
+    answer: Answer,
+    code: str,
+    words: str,
 ) -> None:
-    """Its chat started while they were on."""
+    """Its chat started while they were on. It adds no routine either."""
     routine = await _on(api, scene)
     chat = await _chat(scene.lead, str(routine.expertId))
-    approvals.of = {scene.lead.user_id: "off"}
-    answer = await _tool(
+    approvals.of = {scene.lead.user_id: answer}
+    said = await _tool(
         chat,
         "schedule_routine",
         enabled=True,
@@ -182,7 +195,9 @@ async def test_the_expert_says_so_in_a_chat(
         prompt="Sum up.",
         crons=["0 9 * * *"],
     )
-    assert (answer.get("error"), answer["message"]) == ("approvals_off", CANT), answer
+    assert (said.get("error"), said["message"]) == (code, words), said
+    listed = await _list(api, scene, str(routine.expertId))
+    assert [each["id"] for each in listed["routines"]] == [routine.id]
 
 
 async def test_the_list_says_which_doesnt_run_for_lack_of_approvals(
@@ -220,6 +235,9 @@ async def test_the_list_says_which_doesnt_run_for_lack_of_approvals(
     assert (await _expert(api, scene, expert_id, scene.outsider))[
         "stopped_routines"
     ] == []
+    path = scene.experts(f"/{expert_id}/routines")
+    looked = await api.get(path, headers=scene.headers(scene.outsider))
+    assert looked.status_code == 403, looked.text
 
 
 async def test_home_asks_only_those_it_would_run_for_to_take_it_over(
@@ -254,6 +272,15 @@ async def test_home_asks_only_those_it_would_run_for_to_take_it_over(
     assert await _needs(api, scene, lead) == []
     approvals.of = {lead.user_id: "off", second.user_id: "off"}
     assert await _needs(api, scene, second) == []
+    # It stays for somebody for whom that can't be read, and promises them nothing.
+    approvals.of = {lead.user_id: "off", second.user_id: "unread"}
+    [item] = await _needs(api, scene, second)
+    assert item["why_it_matters"] == "It doesn't run until someone takes it over."
+    action = item["team_expert"]
+    assert (action["refused"], action["refusal"]) == (
+        "approvals_unread",
+        COULDNT_CHECK,
+    )
     approvals.of = {lead.user_id: "unread"}
     assert await _needs(api, scene, second) == []
 

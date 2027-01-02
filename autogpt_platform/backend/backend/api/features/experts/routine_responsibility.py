@@ -11,6 +11,7 @@ import prisma.models
 from prisma.types import ExpertRoutineWhereInput
 
 from backend.api.features.experts.team_routine_approvals import approvals_of
+from backend.api.features.orgs.rollout import TeamExpertChats
 from backend.data.expert_access import manages_team_experts
 
 # Why a routine that is on doesn't run, as far as it takes somebody to take it over.
@@ -28,7 +29,7 @@ class Managers:
     def __init__(self, organization_id: str) -> None:
         self._organization_id = organization_id
         self._known: dict[tuple[str, str], bool] = {}
-        self._without_approvals: dict[str, bool] = {}
+        self._approvals: dict[str, TeamExpertChats] = {}
 
     async def has(self, user_id: str, team_id: str) -> bool:
         key = (user_id, team_id)
@@ -38,11 +39,10 @@ class Managers:
             )
         return self._known[key]
 
-    async def lacks_approvals(self, user_id: str) -> bool:
-        """Not for somebody for whom that can't be read."""
-        if user_id not in self._without_approvals:
-            self._without_approvals[user_id] = await approvals_of(user_id) == "off"
-        return self._without_approvals[user_id]
+    async def approvals(self, user_id: str) -> TeamExpertChats:
+        if user_id not in self._approvals:
+            self._approvals[user_id] = await approvals_of(user_id)
+        return self._approvals[user_id]
 
     async def ask_of_responsible(
         self, routines: Iterable[tuple[prisma.models.ExpertRoutine, str]]
@@ -83,8 +83,9 @@ async def why_stopped(
     nobody = await why_nobody(routine, team_id, managers)
     if nobody is not None or routine.responsibleUserId is None:
         return nobody
-    lacking = await managers.lacks_approvals(routine.responsibleUserId)
-    return "approvals_off" if lacking else None
+    # Nothing is said while that can't be read.
+    approvals = await managers.approvals(routine.responsibleUserId)
+    return "approvals_off" if approvals == "off" else None
 
 
 async def names_of(user_ids: Iterable[str]) -> dict[str, str]:

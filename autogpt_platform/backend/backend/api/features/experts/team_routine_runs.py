@@ -246,8 +246,10 @@ async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> None
 async def _log_never_ran(row: prisma.models.ExpertRoutine) -> None:
     """Keep why one that was to run a single time never did, if approvals are what it
     lacked: for the team to read, and for the routine to say (`stopped_by`). Once for
-    each time it had, however often this is asked."""
-    if row.responsibleUserId is None:
+    each time it had, however often this is asked.
+
+    Read now, as its time has passed for good: what left it out before isn't kept."""
+    if row.responsibleUserId is None or row.runAt is None:
         return
     if await approvals_of(row.responsibleUserId) != "off":
         return
@@ -256,7 +258,7 @@ async def _log_never_ran(row: prisma.models.ExpertRoutine) -> None:
     )
     if expert is None:
         return
-    log_id = _never_ran_id(row)
+    log_id = _never_ran_id(row.id, row.runAt)
     await create_activity_event(
         row.responsibleUserId,
         finished_event(
@@ -278,7 +280,7 @@ async def never_ran_without_approvals(
     """Which of these routines were to run a single time, and never did for lack of
     approvals. Not one that has got a new time since, or is on again."""
     given_up = {
-        _never_ran_id(row): row.id
+        _never_ran_id(row.id, row.runAt): row.id
         for row in rows
         if row.runAt is not None and row.enabledAt is None and row.firedAt is None
     }
@@ -290,9 +292,14 @@ async def never_ran_without_approvals(
     return {given_up[entry.id] for entry in logged}
 
 
-def _never_ran_id(row: prisma.models.ExpertRoutine) -> str:
+def _never_ran_id(routine_id: str, run_at: datetime) -> str:
     """The id of the log's entry for it, which its time is part of."""
-    return str(uuid.uuid5(_LEFT_OUT, f"{row.id}:{row.runAt}:approvals_off"))
+    return str(
+        uuid.uuid5(
+            _LEFT_OUT,
+            f"{routine_id}:{run_at.astimezone(UTC).isoformat()}:approvals_off",
+        )
+    )
 
 
 async def team_routine_not_started(routine_id: str, run_at: datetime | None) -> None:

@@ -13,6 +13,7 @@ from backend.data.org_access import (
 from backend.util.feature_flag import (
     Flag,
     _env_flag_override,
+    _flag_backend_configured,
     evaluate_feature_flag,
 )
 
@@ -68,7 +69,7 @@ async def team_expert_chats_enabled(user_id: str) -> bool:
 
 
 # "unread" is a no for lack of an answer, which asking again may change; "off" holds
-# until somebody changes it.
+# until somebody changes it, as where no flag service is set up, which nobody can ask.
 TeamExpertChats = Literal["on", "off", "unread"]
 
 
@@ -80,7 +81,7 @@ async def team_expert_chats_answer(user_id: str) -> TeamExpertChats:
             Flag.COPILOT_AUTO_MODE, user_id
         )
     if not authoritative:
-        return "unread"
+        return "unread" if _flag_backend_configured() else "off"
     return "on" if enabled else "off"
 
 

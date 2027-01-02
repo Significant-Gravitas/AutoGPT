@@ -52,6 +52,10 @@ def refusal_of(approvals: TeamExpertChats) -> ApprovalsRefusal | None:
     return "approvals_off" if approvals == "off" else "approvals_unread"
 
 
+def words_of(refusal: ApprovalsRefusal, expert: str) -> str:
+    return cant_run(expert) if refusal == "approvals_off" else couldnt_check(expert)
+
+
 def refuse_without(approvals: TeamExpertChats, expert: str) -> None:
     """Keep somebody with these *approvals* from becoming responsible for a routine of
     the expert with that name.
