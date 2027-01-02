@@ -226,7 +226,7 @@ class StreamToolDisplayAvailable(StreamBaseResponse):
     data: ToolDisplayData
 
 
-_MAX_TOOL_OUTPUT_SIZE = 100_000  # ~100 KB; truncate to avoid bloating SSE/DB
+MAX_TOOL_OUTPUT_SIZE = 100_000  # ~100 KB; truncate to avoid bloating SSE/DB
 
 
 class StreamToolOutputAvailable(StreamBaseResponse, ImageCarrier):
@@ -245,7 +245,7 @@ class StreamToolOutputAvailable(StreamBaseResponse, ImageCarrier):
 
     def model_post_init(self, __context: Any) -> None:
         """Truncate oversized outputs after construction."""
-        self.output = truncate(self.output, _MAX_TOOL_OUTPUT_SIZE)
+        self.output = truncate(self.output, MAX_TOOL_OUTPUT_SIZE)
 
     def to_sse(self) -> str:
         """Convert to SSE format, excluding non-spec fields."""

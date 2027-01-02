@@ -55,6 +55,11 @@ from backend.api.external.v2.mcp_calls import (
     take_server_arguments,
 )
 from backend.api.external.v2.mcp_idempotency import ToolReply, run_with_retry_key
+from backend.api.external.v2.mcp_output_schemas import (
+    expected_response_types,
+    output_schema,
+    parse_structured_content,
+)
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_tenancy import (
     NotInTenant,
@@ -69,7 +74,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk.tool_adapter import _execute_tool_sync
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
-from backend.copilot.tools.models import answering_external_caller
+from backend.copilot.tools.models import ErrorResponse, answering_external_caller
 from backend.data.auth.api_key import validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import (
@@ -517,7 +522,7 @@ def _create_tool_handler(
     spends platform money to the caller's allowance.
     """
 
-    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+    async def handler(ctx: Context, **kwargs: Any) -> CallToolResult:
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()
@@ -565,9 +570,45 @@ def _create_tool_handler(
             return CallToolResult(
                 content=[TextContent(type="text", text=reply.text)], is_error=True
             )
-        return reply.text
+        return _success_result(
+            reply,
+            tool_name=tool.name,
+            expected_types=expected_response_types(tool.name),
+        )
 
     return handler
+
+
+def _success_result(
+    reply: ToolReply,
+    *,
+    tool_name: str,
+    expected_types: frozenset[str] | None,
+) -> CallToolResult:
+    """Build a non-error CallToolResult carrying both text JSON and structuredContent."""
+    if (structured := parse_structured_content(reply.text)) is not None:
+        if expected_types is not None and structured.get("type") not in expected_types:
+            logger.warning(
+                "MCP tool %s returned response type %r outside declared outputSchema %s",
+                tool_name,
+                structured.get("type"),
+                sorted(expected_types),
+            )
+        return CallToolResult(
+            content=[TextContent(type="text", text=reply.text)],
+            structured_content=structured,
+        )
+    if expected_types is not None:
+        logger.warning(
+            "MCP tool %s returned non-JSON output despite outputSchema", tool_name
+        )
+        error_text = ErrorResponse(
+            message=f"{tool_name} returned an oversized or unreadable response."
+        ).model_dump_json(exclude_none=True)
+        return CallToolResult(
+            content=[TextContent(type="text", text=error_text)], is_error=True
+        )
+    return CallToolResult(content=[TextContent(type="text", text=reply.text)])
 
 
 def _sent_arguments(ctx: Context) -> dict[str, Any]:
@@ -634,7 +675,7 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     Constructed directly rather than through `MCPServer.add_tool`, which derives
     the schema from the handler's signature; ours is `**kwargs` and the real
     schema comes from the Copilot tool. The title and behaviour hints come
-    from `mcp_tool_hints`.
+    from `mcp_tool_hints`, and the output schema from `mcp_output_schemas`.
     """
     required_scopes = [p.value for p in required_perms]
     hints = tool_hints(tool.name)
@@ -644,7 +685,12 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
         title=hints.title,
         description=tool.external_description,
         parameters=input_schema(tool),
-        fn_metadata=_PASSTHROUGH_META,
+        fn_metadata=FuncMetadata(
+            arg_model=_PassthroughArgs,
+            output_schema=output_schema(tool.name),
+            output_model=None,
+            wrap_output=False,
+        ),
         is_async=True,
         context_kwarg="ctx",
         annotations=hints,
@@ -652,7 +698,7 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     )
 
 
-ToolHandler = Callable[..., Awaitable[str | CallToolResult]]
+ToolHandler = Callable[..., Awaitable[CallToolResult]]
 
 
 def _to_the_end(handler: ToolHandler) -> ToolHandler:
@@ -665,7 +711,7 @@ def _to_the_end(handler: ToolHandler) -> ToolHandler:
     is lost.
     """
 
-    async def to_the_end(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+    async def to_the_end(ctx: Context, **kwargs: Any) -> CallToolResult:
         with anyio.fail_after(None, shield=True):  # the shield, with no deadline
             return await handler(ctx, **kwargs)
 
@@ -685,11 +731,3 @@ class _PassthroughArgs(ArgModelBase):
 
     def model_dump_one_level(self, **_kwargs: Any) -> dict[str, Any]:
         return dict(self.__pydantic_extra__ or {})
-
-
-_PASSTHROUGH_META = FuncMetadata(
-    arg_model=_PassthroughArgs,
-    output_schema=None,
-    output_model=None,
-    wrap_output=False,
-)

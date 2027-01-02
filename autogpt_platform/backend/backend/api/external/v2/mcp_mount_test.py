@@ -29,6 +29,7 @@ from backend.api.external.v2.mcp_server import (
     TenantedAccessToken,
 )
 from backend.api.external.v2.tenancy import CredentialTenancy
+from backend.copilot.tools.models import ValidationResultResponse
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import ACCESS_TOKEN_PREFIX, InvalidTokenError
 
@@ -106,11 +107,17 @@ async def test_a_client_of_either_protocol_era_works_through_the_mount(
             organization_id="org-1",
         ),
     )
+    checked_reply = ValidationResultResponse(
+        message="Workflow is valid! No issues found.",
+        valid=True,
+        errors=[],
+        error_count=0,
+    ).model_dump_json(exclude_none=True)
     # The call path up to the tool, not the tool: no plan or database here.
     mocker.patch(
         "backend.api.external.v2.mcp_server._run_tool",
         new_callable=AsyncMock,
-        return_value=ToolReply(text="checked", is_error=False),
+        return_value=ToolReply(text=checked_reply, is_error=False),
     )
     mount = MCPMount()
 
@@ -134,7 +141,14 @@ async def test_a_client_of_either_protocol_era_works_through_the_mount(
     assert negotiated == era
     assert "validate_agent_graph" in {tool.name for tool in listed.tools}
     assert not validated.is_error
-    assert validated.content[0].text == "checked"
+    assert validated.content[0].text == checked_reply
+    assert validated.structured_content == {
+        "type": "agent_builder_validation_result",
+        "message": "Workflow is valid! No issues found.",
+        "valid": True,
+        "errors": [],
+        "error_count": 0,
+    }
 
 
 async def test_a_tool_call_under_the_v2_body_limit_reaches_the_tool(
@@ -153,10 +167,16 @@ async def test_a_tool_call_under_the_v2_body_limit_reaches_the_tool(
             organization_id="org-1",
         ),
     )
+    checked_reply = ValidationResultResponse(
+        message="Workflow is valid! No issues found.",
+        valid=True,
+        errors=[],
+        error_count=0,
+    ).model_dump_json(exclude_none=True)
     run_tool = mocker.patch(
         "backend.api.external.v2.mcp_server._run_tool",
         new_callable=AsyncMock,
-        return_value=ToolReply(text="checked", is_error=False),
+        return_value=ToolReply(text=checked_reply, is_error=False),
     )
     description = "x" * (MAX_BODY_BYTES - 1024 * 1024)
     assert len(description) > 4 * 1024 * 1024  # over the SDK's own default

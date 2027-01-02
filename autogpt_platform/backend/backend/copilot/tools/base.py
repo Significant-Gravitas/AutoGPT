@@ -1,5 +1,6 @@
 """Base classes and shared utilities for chat tools."""
 
+import asyncio
 import json
 import logging
 import uuid
@@ -26,7 +27,10 @@ from backend.copilot.google_data_redaction import (
     tracing_google_data,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.response_model import (
+    MAX_TOOL_OUTPUT_SIZE,
+    StreamToolOutputAvailable,
+)
 from backend.copilot.session_permissions import is_unwatched_run, team_expert_tools
 from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_call_context import tool_call_context
@@ -61,6 +65,7 @@ from backend.util.truncate import truncate
 
 from .capability_gates import call_denied, gate_denied_error
 from .external_links import caller_strings
+from .external_truncate import fit_external_json
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -103,7 +108,7 @@ _AWAITING_THE_USER = frozenset(
 _CLI_SPILL_CHARS = 50_000
 
 # Persist full tool output to workspace when it exceeds this threshold.
-# Must be below _CLI_SPILL_CHARS (see above) and _MAX_TOOL_OUTPUT_SIZE (100K)
+# Must be below _CLI_SPILL_CHARS (see above) and MAX_TOOL_OUTPUT_SIZE (100K)
 # in response_model.py, so we keep the data before either discards it.
 _LARGE_OUTPUT_THRESHOLD = 45_000
 
@@ -903,8 +908,10 @@ class BaseTool:
             )
             threshold = _DIGEST_THRESHOLD if digest else _LARGE_OUTPUT_THRESHOLD
             # An External API client can't follow a preview to the copy it
-            # points at, so it gets the output itself, cut in the middle past
-            # _MAX_TOOL_OUTPUT_SIZE, and nothing is written to its workspace.
+            # points at, so it gets the output itself, trimmed to stay valid
+            # JSON within MAX_TOOL_OUTPUT_SIZE, and nothing is written to its
+            # workspace.
+            oversized_error = False
             if (
                 len(raw_output) > threshold
                 and user_id
@@ -920,6 +927,21 @@ class BaseTool:
                     digest,
                     google_data=result.holds_google_data,
                 )
+            elif session.external_caller and len(raw_output) > MAX_TOOL_OUTPUT_SIZE:
+                fitted = await asyncio.to_thread(
+                    fit_external_json, raw_output, MAX_TOOL_OUTPUT_SIZE
+                )
+                if fitted is None:
+                    mark_tool_failed("response_too_large")
+                    raw_output = ErrorResponse(
+                        message=(
+                            "The tool output exceeded the maximum response size "
+                            "and could not be shortened safely."
+                        )
+                    ).model_dump_json(exclude_none=True)
+                    oversized_error = True
+                else:
+                    raw_output = fitted
             output = StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
@@ -927,7 +949,8 @@ class BaseTool:
                 # An MCP client reads a refusal from the call's status; chat's
                 # engines hand it to the model as the tool's result.
                 success=not (
-                    session.external_caller and result.type == ResponseType.ERROR
+                    session.external_caller
+                    and (result.type == ResponseType.ERROR or oversized_error)
                 ),
             ).with_image(result.image)
             # Remembered as the model gets it, previews and caps included, so

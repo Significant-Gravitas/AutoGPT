@@ -163,12 +163,18 @@ def tool(mocker: pytest_mock.MockFixture, key_store: dict[str, str]) -> mock.Asy
 async def test_a_retried_call_with_the_same_key_starts_one_run(
     tool: mock.AsyncMock,
 ):
-    """The retry a client sends after a timeout gets the first run back."""
-    first_failed, first = await _call({**RUN, RETRY_KEY: "k-1"})
-    retry_failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+    """The retry a client sends after a timeout gets the first run back, with
+    matching structuredContent on both the initial call and the replay."""
+    async with Client(create_mcp_server()) as client:
+        first_result = await client.call_tool("run_agent", {**RUN, RETRY_KEY: "k-1"})
+        retry_result = await client.call_tool("run_agent", {**RUN, RETRY_KEY: "k-1"})
 
     assert tool.await_count == 1
-    assert not first_failed and not retry_failed
+    assert not first_result.is_error and not retry_result.is_error
+    first = json.loads(first_result.content[0].text)
+    retry = json.loads(retry_result.content[0].text)
+    assert first_result.structured_content == first
+    assert retry_result.structured_content == retry
     assert first["type"] == retry["type"] == "execution_started"
     assert retry["execution_id"] == first["execution_id"] == "run-1"
     # The run as it is now, not as the first answer had it.
