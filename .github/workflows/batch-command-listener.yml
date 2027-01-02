@@ -37,7 +37,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Slash command dispatch
-        uses: peter-evans/slash-command-dispatch@bd8f7821bf5a9bd2298333307f9068097c44dcb0 # v5
+        uses: peter-evans/slash-command-dispatch@bd8f7821bf5a9bd2298333307f9068097c44dcb0 # v5.0.3
         with:
           token: ${{ steps.app-token.outputs.token }}
           issue-type: pull-request
