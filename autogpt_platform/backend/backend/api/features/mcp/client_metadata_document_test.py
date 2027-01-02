@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import patch
 
 import fastapi
@@ -7,6 +8,7 @@ import pytest_asyncio
 
 from backend.api.features.mcp.client_metadata_document import (
     CLIENT_METADATA_PATH,
+    _warn_no_document,
     accepts_metadata_document_client,
     client_metadata_document,
     mcp_redirect_uri,
@@ -53,11 +55,32 @@ def test_each_environment_is_its_own_client(frontend_base_url):
 @pytest.mark.parametrize(
     "frontend_base_url",
     [
-        # A client ID must be an https URL (the draft's section 3).
-        pytest.param("http://localhost:3000", id="plain-http"),
-        # A client ID is compared as a string, so only the one spelling of an
-        # origin that a URL parser writes back makes one.
+        pytest.param("https://platform.agpt.co/", id="trailing-slash"),
         pytest.param("https://platform.agpt.co:443", id="default-port"),
+        pytest.param("https://platform.agpt.co:443/", id="both"),
+    ],
+)
+def test_a_browser_s_own_spellings_of_the_origin_name_the_same_client(
+    frontend_base_url,
+):
+    # A browser drops both, so they name the one origin.
+    assert metadata_document_client_id(frontend_base_url) == (
+        "https://platform.agpt.co/oauth/client-metadata.json"
+    )
+    assert mcp_redirect_uri(frontend_base_url) == (
+        "https://platform.agpt.co/auth/integrations/mcp_callback"
+    )
+    document = client_metadata_document(frontend_base_url)
+    assert document is not None
+    assert document.logo_uri == "https://platform.agpt.co/apple-touch-icon.png"
+    assert document.redirect_uris == [mcp_redirect_uri(frontend_base_url)]
+
+
+@pytest.mark.parametrize(
+    "frontend_base_url",
+    [
+        # A client ID is compared as a string, so any other spelling of the
+        # origin would be another client.
         pytest.param("https://autogpt.example.com:08443", id="padded-port"),
         pytest.param("https://Platform.agpt.co", id="uppercase-host"),
         pytest.param("https://example.com/autogpt", id="path"),
@@ -66,11 +89,27 @@ def test_each_environment_is_its_own_client(frontend_base_url):
         pytest.param("https://example.com:99999", id="port-out-of-range"),
     ],
 )
-def test_an_address_that_cannot_name_the_document_gives_no_client(
-    frontend_base_url,
+def test_another_https_spelling_gives_no_client_and_says_so_once(
+    frontend_base_url, caplog
 ):
-    assert metadata_document_client_id(frontend_base_url) is None
-    assert client_metadata_document(frontend_base_url) is None
+    _warn_no_document.cache_clear()
+
+    with caplog.at_level(logging.WARNING):
+        assert metadata_document_client_id(frontend_base_url) is None
+        assert client_metadata_document(frontend_base_url) is None
+
+    warnings = [r for r in caplog.records if frontend_base_url in r.getMessage()]
+    assert len(warnings) == 1
+    assert "client metadata document" in warnings[0].getMessage()
+
+
+def test_a_plain_http_deployment_gives_no_client_quietly(caplog):
+    # A client ID must be an https URL (the draft's section 3); local
+    # development runs on plain http, so that says nothing.
+    with caplog.at_level(logging.WARNING):
+        assert metadata_document_client_id("http://localhost:3000") is None
+
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize(

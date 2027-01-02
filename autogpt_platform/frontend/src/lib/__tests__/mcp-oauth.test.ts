@@ -183,26 +183,40 @@ describe("a sign-in that names AutoGPT by its client metadata document", () => {
     });
   }
 
+  it("explains an error sent back with no reason as the server not having approved AutoGPT", async () => {
+    const failure = await signInEndingWith(
+      new OAuthCallbackError("failed", null),
+    ).catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(OAuthCallbackError);
+    expect(signInFailure(failure, "mcp.vendor.example")).toMatchObject({
+      title: "The mcp.vendor.example sign-in didn't work",
+      description: NOT_APPROVED_YET,
+      variant: "destructive",
+    });
+  });
+
   it.each([
     [
-      "a window closed on the server's refusal",
+      "a closed window",
       new Error(OAUTH_ERROR_WINDOW_CLOSED),
+      "The mcp.vendor.example sign-in wasn't finished",
     ],
-    ["a window left open", new Error(OAUTH_ERROR_FLOW_TIMED_OUT)],
     [
-      "an error sent back with no reason",
-      new OAuthCallbackError("failed", null),
+      "a window left open",
+      new Error(OAUTH_ERROR_FLOW_TIMED_OUT),
+      "The mcp.vendor.example sign-in wasn't finished in time",
     ],
   ])(
-    "explains %s as the server not having approved AutoGPT",
-    async (_, error) => {
+    "leaves %s an unfinished sign-in, said plainly",
+    async (_, error, title) => {
       const failure = await signInEndingWith(error).catch((e: unknown) => e);
 
-      expect(failure).toBeInstanceOf(OAuthCallbackError);
-      expect(signInFailure(failure, "mcp.vendor.example")).toMatchObject({
-        title: "The mcp.vendor.example sign-in didn't work",
-        description: NOT_APPROVED_YET,
-      });
+      expect(failure).toBe(error);
+      const said = signInFailure(failure, "mcp.vendor.example");
+      expect(said).toMatchObject({ title });
+      expect(said?.variant).toBeUndefined();
+      expect(said?.description).not.toContain("approved AutoGPT");
     },
   );
 
@@ -224,11 +238,18 @@ describe("a sign-in that names AutoGPT by its client metadata document", () => {
     await expect(signInEndingWith(aborted)).rejects.toBe(aborted);
   });
 
-  it("says nothing of approval for any other sign-in", async () => {
-    const closed = new Error(OAUTH_ERROR_WINDOW_CLOSED);
-
-    await expect(signInEndingWith(closed, false)).rejects.toBe(closed);
-  });
+  it.each([
+    [
+      "an error sent back with no reason",
+      new OAuthCallbackError("failed", null),
+    ],
+    ["a closed window", new Error(OAUTH_ERROR_WINDOW_CLOSED)],
+  ])(
+    "says nothing of approval for %s in any other sign-in",
+    async (_, error) => {
+      await expect(signInEndingWith(error, false)).rejects.toBe(error);
+    },
+  );
 });
 
 describe("a server that turns AutoGPT away at its token endpoint", () => {

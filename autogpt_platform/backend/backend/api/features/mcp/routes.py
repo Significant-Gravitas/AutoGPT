@@ -406,7 +406,12 @@ async def mcp_oauth_login(
         )
     redirect_uri = mcp_redirect_uri(frontend_base_url)
     client = await _sign_in_client(
-        details, server_url, redirect_uri, scopes, frontend_base_url, revoke_url
+        details=details,
+        server_url=server_url,
+        redirect_uri=redirect_uri,
+        scopes=scopes,
+        frontend_base_url=frontend_base_url,
+        revoke_url=revoke_url,
     )
 
     # Step 4: Store state token with OAuth metadata for the callback
@@ -1039,6 +1044,7 @@ class _SignInClient(BaseModel):
 
 
 async def _sign_in_client(
+    *,
     details: _SignInDetails,
     server_url: str,
     redirect_uri: str,
@@ -1065,12 +1071,18 @@ async def _sign_in_client(
             return await _registered_client(
                 metadata, server_url, redirect_uri, scopes, revoke_url
             )
+        # Every 400 registration answers with means it gave no client we can
+        # use: it refused us, its URL failed our checks, or what it returned
+        # was unusable. The document stands in for any of them safely: it
+        # holds no secret to leak, the server's metadata has already passed
+        # every check, and the person still consents at the server.
         except fastapi.HTTPException:
             if not document:
                 raise
             logger.info(
-                f"Could not register with {server_host(server_url)}: signing in "
-                "with AutoGPT's client metadata document instead"
+                "Could not register with %s: signing in with AutoGPT's client "
+                "metadata document instead",
+                server_host(server_url),
             )
     if document:
         return document

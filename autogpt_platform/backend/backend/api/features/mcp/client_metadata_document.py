@@ -13,7 +13,9 @@ frontend serves it at ``CLIENT_METADATA_PATH`` on its own origin, where the
 client ID points.
 """
 
+import functools
 import json
+import logging
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -34,6 +36,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 # What a token endpoint answers a client it won't serve (RFC 6749 §5.2).
 _REFUSED_CLIENT_ERRORS = ("invalid_client", "unauthorized_client")
 
+logger = logging.getLogger(__name__)
 settings = Settings()
 # Public: authorization servers fetch the document with no session.
 router = fastapi.APIRouter()
@@ -76,17 +79,20 @@ def client_metadata_document(frontend_base_url: str) -> ClientMetadataDocument |
     client_id = metadata_document_client_id(frontend_base_url)
     if client_id is None:
         return None
+    origin = client_id.removesuffix(CLIENT_METADATA_PATH)
     return ClientMetadataDocument(
         client_id=client_id,
-        logo_uri=f"{frontend_base_url}/apple-touch-icon.png",
+        logo_uri=f"{origin}/apple-touch-icon.png",
         redirect_uris=[mcp_redirect_uri(frontend_base_url)],
     )
 
 
 def mcp_redirect_uri(frontend_base_url: str) -> str:
     """Where an MCP server's sign-in sends the person back to, whichever
-    client it uses. The document lists it as its only redirect URI."""
-    return f"{frontend_base_url}{MCP_CALLBACK_PATH}"
+    client it uses: on the same origin as the client ID. The document lists it
+    as its only redirect URI."""
+    origin = frontend_origin(frontend_base_url) or frontend_base_url.rstrip("/")
+    return f"{origin}{MCP_CALLBACK_PATH}"
 
 
 def accepts_metadata_document_client(metadata: dict[str, Any]) -> bool:
@@ -99,14 +105,41 @@ def accepts_metadata_document_client(metadata: dict[str, Any]) -> bool:
 
 def metadata_document_client_id(frontend_base_url: str) -> str | None:
     """The document's URL, which is AutoGPT's client ID, or ``None`` where the
-    frontend's address can't make one: not https, or not an origin written the
-    one way a URL parser writes it back. A client ID is compared as a string
-    (the draft's section 3), so ``:08443`` or a default port written out would
-    be another client than the one the same server reaches as ``:8443``."""
-    if frontend_base_url != _canonical_origin(frontend_base_url):
+    frontend's address can't make one: not https, or not an origin. A client ID
+    is compared as a string (the draft's section 3), so it is built from the
+    origin as a URL parser writes it back. An https address that makes none is
+    logged once, since that deployment can't sign in with the document."""
+    origin = frontend_origin(frontend_base_url)
+    client_id = f"{origin}{CLIENT_METADATA_PATH}" if origin else None
+    if client_id and is_metadata_document_client_id(client_id):
+        return client_id
+    if urlsplit(frontend_base_url).scheme.lower() == "https":
+        _warn_no_document(frontend_base_url)
+    return None
+
+
+def frontend_origin(frontend_base_url: str) -> str | None:
+    """The frontend's origin as a URL parser writes it back, or ``None`` where
+    its address is more than an origin or spelled another way. A trailing slash
+    and the scheme's default port are dropped, as a browser drops them; an
+    uppercase host, a port written ``:08443``, a path or credentials give
+    ``None``."""
+    address = frontend_base_url.rstrip("/")
+    origin = _canonical_origin(address)
+    if origin is None:
         return None
-    client_id = f"{frontend_base_url}{CLIENT_METADATA_PATH}"
-    return client_id if is_metadata_document_client_id(client_id) else None
+    default_port = _DEFAULT_PORTS.get(urlsplit(origin).scheme)
+    return origin if address in (origin, f"{origin}:{default_port}") else None
+
+
+@functools.cache
+def _warn_no_document(frontend_base_url: str) -> None:
+    logger.warning(
+        "MCP sign-in won't use AutoGPT's client metadata document: "
+        "FRONTEND_BASE_URL %r isn't an https origin as a URL parser writes it "
+        "back, such as https://autogpt.example.com",
+        frontend_base_url,
+    )
 
 
 def _canonical_origin(url: str) -> str | None:

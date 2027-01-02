@@ -19,13 +19,13 @@ export async function GET() {
     `${environment.getAGPTServerBaseUrl()}/api/mcp/oauth/client-metadata`,
     { cache: "no-store", signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS) },
   ).catch(() => null);
-  const document = answer?.ok ? await answer.json().catch(() => null) : null;
-  if (!document)
+  const metadata = answer?.ok ? await answer.json().catch(() => null) : null;
+  if (!metadata)
     return new NextResponse(null, {
       status: answer?.status === 404 ? 404 : 503,
       headers: { "Cache-Control": "no-store" },
     });
-  return NextResponse.json(document, {
+  return NextResponse.json(metadata, {
     headers: { "Cache-Control": "public, max-age=300, s-maxage=300" },
   });
 }

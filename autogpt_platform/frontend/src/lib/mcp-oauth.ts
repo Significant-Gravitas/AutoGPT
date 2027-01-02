@@ -10,7 +10,6 @@ import {
 } from "@/lib/mcp-errors";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
-  OAUTH_ERROR_FLOW_TIMED_OUT,
   OAUTH_ERROR_WINDOW_CLOSED,
   openOAuthPopup,
   preOpenOAuthPopup,
@@ -41,23 +40,15 @@ export const NO_OAUTH_CODE = "no_oauth";
 export const NOT_APPROVED_YET =
   "The service may not have approved AutoGPT yet: some only let in apps they've approved. Nothing changed.";
 
-const WINDOW_LEFT: ReadonlySet<string> = new Set([
-  OAUTH_ERROR_WINDOW_CLOSED,
-  OAUTH_ERROR_FLOW_TIMED_OUT,
-]);
-
-/** A sign-in that named AutoGPT by its client metadata document and came back
- *  without a code or a reason. A server that keeps a list of approved apps may
- *  turn others away on its own page, which this page can't see, so a closed or
- *  abandoned window says as much as an unexplained error sent back. A cancel,
- *  an account the service refused, and an error that says why stay as they
- *  are. */
+/** A sign-in that named AutoGPT by its client metadata document, which the
+ *  server sent back without a code or a reason: a server that keeps a list of
+ *  approved apps answers so for one that isn't on it. Anything else stays as
+ *  it is: a cancel, an account the service refused, an error that says why,
+ *  and a window closed or left open, which is only an unfinished sign-in. */
 export function asNotApprovedYet(error: unknown) {
-  const unexplained =
-    error instanceof OAuthCallbackError
-      ? error.reason === "failed" && !error.explanation
-      : error instanceof Error && WINDOW_LEFT.has(error.message);
-  return unexplained
+  return error instanceof OAuthCallbackError &&
+    error.reason === "failed" &&
+    !error.explanation
     ? new OAuthCallbackError("failed", NOT_APPROVED_YET)
     : error;
 }

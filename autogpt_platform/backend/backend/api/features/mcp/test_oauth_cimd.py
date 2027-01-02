@@ -181,16 +181,19 @@ async def test_server_without_registration_signs_in_with_the_document(
 
 
 @pytest.mark.parametrize(
-    "frontend",
+    "frontend,origin",
     [
-        "https://platform.agpt.co",
-        "https://dev-builder.agpt.co",
-        "https://autogpt.example.com:8443",
+        ("https://platform.agpt.co", "https://platform.agpt.co"),
+        ("https://dev-builder.agpt.co", "https://dev-builder.agpt.co"),
+        ("https://autogpt.example.com:8443", "https://autogpt.example.com:8443"),
+        # A browser's own spellings of the same origin.
+        ("https://platform.agpt.co:443", "https://platform.agpt.co"),
+        ("https://platform.agpt.co/", "https://platform.agpt.co"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
 async def test_sign_in_sends_the_client_id_and_redirect_uri_the_document_names(
-    client, sign_in, frontend
+    client, sign_in, frontend, origin
 ):
     # Both read the deployment's frontend address, as in production.
     sign_in.settings.config.frontend_base_url = frontend
@@ -205,7 +208,8 @@ async def test_sign_in_sends_the_client_id_and_redirect_uri_the_document_names(
     assert query["client_id"] == [document.client_id]
     assert query["redirect_uri"][0] in document.redirect_uris
     # What the authorization server fetches is the document it names.
-    assert document.client_id == f"{frontend}{CLIENT_METADATA_PATH}"
+    assert document.client_id == f"{origin}{CLIENT_METADATA_PATH}"
+    assert document.redirect_uris == [f"{origin}/auth/integrations/mcp_callback"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -332,8 +336,8 @@ async def test_a_server_awaiting_its_app_here_takes_the_document_meanwhile(
     "frontend",
     [
         pytest.param("http://localhost:3000", id="local"),
-        pytest.param("https://platform.agpt.co:443", id="default-port"),
         pytest.param("https://autogpt.example.com:08443", id="padded-port"),
+        pytest.param("https://Platform.agpt.co", id="uppercase-host"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
