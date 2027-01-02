@@ -5,6 +5,7 @@ mocked at the point of use, so these run without a live stack.
 """
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -39,6 +40,7 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     MAX_DURATION_SECS,
+    MAX_OPEN_RECORDINGS,
     MAX_PART_BYTES,
     MAX_PARTS,
     MAX_RECORDING_BYTES,
@@ -369,6 +371,7 @@ def storage_mocks(mocker: MockerFixture) -> dict[str, AsyncMock]:
     module = "backend.api.features.onboarding_dump.storage"
     mocks = {
         "buffered_size": AsyncMock(return_value=0),
+        "claim_recording_slot": AsyncMock(return_value=True),
         "append_part": AsyncMock(return_value=1024),
         "assemble_parts": AsyncMock(return_value=b"opus-audio-bytes"),
         "store_audio": AsyncMock(return_value="brain-dumps/rec-1.webm"),
@@ -561,12 +564,18 @@ def test_parts_upload_then_finalize_completes_with_full_transcript(
 
 
 def test_finalize_retry_is_idempotent_and_does_not_retranscribe(
-    dumps: DumpStore, stt_create: AsyncMock
+    dumps: DumpStore,
+    stt_create: AsyncMock,
+    storage_mocks: dict[str, AsyncMock],
+    test_user_id: str,
 ):
     upload_part()
     assert finalize().status_code == 200
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.completed
+    # A retry after a lost response replays the take's parts first.
+    upload_part()
+    storage_mocks["discard_parts"].reset_mock()
 
     retry = finalize()
 
@@ -574,6 +583,8 @@ def test_finalize_retry_is_idempotent_and_does_not_retranscribe(
     assert retry.json()["status"] == BrainDumpStatus.completed
     assert retry.json()["transcript_preview"] == TRANSCRIPT
     stt_create.assert_awaited_once()
+    # And gives back the buffer and slot those parts claimed.
+    storage_mocks["discard_parts"].assert_awaited_once_with(test_user_id, RECORDING_ID)
 
 
 def test_virus_detected_rejects_and_marks_the_dump_failed(
@@ -589,6 +600,66 @@ def test_virus_detected_rejects_and_marks_the_dump_failed(
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.failed
     assert dumps.row.errorCode == "virus_detected"
+
+
+def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
+    storage_mocks: dict[str, AsyncMock],
+    dumps: DumpStore,
+    test_user_id: str,
+    caplog: pytest.LogCaptureFixture,
+):
+    """The ceiling is per account, so the refusal lands before both writes."""
+    storage_mocks["claim_recording_slot"].return_value = False
+
+    response = upload_part()
+
+    assert response.status_code == 429
+    assert str(MAX_OPEN_RECORDINGS) in response.json()["detail"]
+    storage_mocks["append_part"].assert_not_awaited()
+    assert dumps.row is None
+    # Pins the account the ceiling counts and the limit the route enforces with,
+    # which a literal in place of the constant would otherwise pass.
+    storage_mocks["claim_recording_slot"].assert_awaited_once_with(
+        test_user_id, RECORDING_ID, MAX_OPEN_RECORDINGS
+    )
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert (record.limit, record.cap, record.user_id) == (
+        "open_recordings",
+        MAX_OPEN_RECORDINGS,
+        test_user_id,
+    )
+
+
+def test_a_part_refused_after_its_write_gives_back_its_take(
+    storage_mocks: dict[str, AsyncMock],
+    dumps: DumpStore,
+    test_user_id: str,
+):
+    """Its slot went to a discard between the two claims, and another take
+    filled it, so the buffer and the row this part made go too."""
+    storage_mocks["claim_recording_slot"].side_effect = [True, False]
+
+    response = upload_part()
+
+    assert response.status_code == 429
+    storage_mocks["discard_parts"].assert_awaited_once_with(test_user_id, RECORDING_ID)
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.failed
+
+
+def test_a_take_given_back_drops_its_buffer_even_when_the_row_release_fails(
+    storage_mocks: dict[str, AsyncMock], test_user_id: str, mocker: MockerFixture
+):
+    storage_mocks["claim_recording_slot"].side_effect = [True, False]
+    mocker.patch(
+        "backend.api.features.onboarding_dump.db.claim_transition",
+        new=AsyncMock(side_effect=RuntimeError("database down")),
+    )
+
+    with pytest.raises(RuntimeError):
+        upload_part()
+
+    storage_mocks["discard_parts"].assert_awaited_once_with(test_user_id, RECORDING_ID)
 
 
 def test_part_over_the_per_part_limit_is_rejected():

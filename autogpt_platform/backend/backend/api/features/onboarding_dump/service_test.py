@@ -681,6 +681,65 @@ async def test_two_concurrent_voice_finalizes_only_process_the_take_once(
     personalization_admission.assert_awaited_once_with(USER_ID)
 
 
+@pytest.mark.parametrize("held", ["assembling", "transcribing"])
+@pytest.mark.asyncio
+async def test_a_finalize_retry_leaves_replayed_parts_to_the_running_finalize(
+    dumps: DumpStore,
+    storage_mocks: dict[str, AsyncMock],
+    transcribe: AsyncMock,
+    held: str,
+):
+    """``transcribing`` covers assembly as well as transcription, so a retry that
+    reads it drops nothing, and the running finalize drops the parts once done."""
+    await start_voice_take(dumps)
+    paused = storage_mocks["assemble_parts"] if held == "assembling" else transcribe
+    reached, resume = asyncio.Event(), asyncio.Event()
+    result = paused.return_value
+
+    async def hold(*_: Any) -> Any:
+        reached.set()
+        await resume.wait()
+        return result
+
+    paused.side_effect = hold
+    first = asyncio.create_task(finalize_voice())
+    try:
+        await asyncio.wait_for(reached.wait(), timeout=5)
+        dropped = storage_mocks["discard_parts"].await_count
+        retry = await asyncio.wait_for(
+            service.finalize_voice_dump(
+                USER_ID, RECORDING_ID, 12.0, None, BackgroundTasks()
+            ),
+            timeout=60,
+        )
+        assert storage_mocks["discard_parts"].await_count == dropped
+    finally:
+        # Cancelled if it never reached the hold, where releasing it would not.
+        if not reached.is_set():
+            first.cancel()
+        resume.set()
+        await asyncio.wait({first}, timeout=60)
+
+    first.result()
+    assert retry.status == BrainDumpStatus.transcribing
+    assert storage_mocks["discard_parts"].await_count > dropped
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_after_the_transcript_still_runs_the_pipeline(
+    dumps: DumpStore, storage_mocks: dict[str, AsyncMock]
+):
+    """The transcript is stored by then, and a retry would only report it."""
+    await start_voice_take(dumps)
+    storage_mocks["discard_parts"].side_effect = [None, ConnectionError("redis")]
+
+    response = await finalize_voice()
+
+    assert response.status == BrainDumpStatus.transcribed
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+
 @pytest.mark.asyncio
 async def test_two_concurrent_typed_finalizes_only_queue_one_pipeline(
     mocker: MockerFixture,
