@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.util.testing import wait_for_background_tasks
+
 from .local_pc_relay_protocol import RelayPresence
 from .local_pc_shim import (
     _IDEMPOTENT_OPS,
     COMMAND_TIMEOUT_SECONDS,
+    COMMAND_WAIT_CAPABILITY,
+    COMMAND_WAIT_SECONDS,
     MAX_FILE_SIZE_BYTES,
     ComputerUseDriver,
     LocalPCShim,
@@ -25,6 +30,7 @@ from .local_pc_shim import (
     ShimProtocolError,
     ShimRecordingError,
     WriteUnconfirmedError,
+    _call_offs,
     _CommandsProxy,
     _ComputerProxy,
     _FilesProxy,
@@ -104,6 +110,110 @@ async def test_cancelled_rpc_removes_pending_future() -> None:
         await request
 
     assert shim._pending == {}
+
+
+class _KeptTransport:
+    """Keeps what was sent, and answers nothing."""
+
+    def __init__(self) -> None:
+        self.sent: asyncio.Queue[dict] = asyncio.Queue()
+
+    async def send_text(self, data: str) -> None:
+        self.sent.put_nowait(json.loads(data))
+
+    async def iter_text(self):
+        await asyncio.Event().wait()
+        yield ""
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offers", "asked", "called_off"),
+    [
+        (["shell", COMMAND_WAIT_CAPABILITY], "EXECUTE_COMMAND", True),
+        # An older companion's commands start as they come, and it knows no
+        # such message.
+        (["shell"], "EXECUTE_COMMAND", False),
+        # Only a command waits for its turn.
+        (["files", COMMAND_WAIT_CAPABILITY], "FILE_WRITE", False),
+    ],
+)
+async def test_a_command_whose_turn_is_stopped_is_called_off_where_it_may_wait(
+    offers: list[str], asked: str, called_off: bool
+) -> None:
+    transport = _KeptTransport()
+    shim = LocalPCShim("session-1", transport, ShimHello(capabilities=offers))
+    try:
+        request = asyncio.create_task(shim._rpc(asked, {"command": "make"}, timeout=30))
+        sent = await asyncio.wait_for(transport.sent.get(), _HANG_SECONDS)
+
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        if called_off:
+            stopped = await asyncio.wait_for(transport.sent.get(), _HANG_SECONDS)
+            assert stopped["type"] == "CANCEL_COMMAND"
+            assert stopped["payload"] == {"request_id": sent["id"]}
+            assert stopped["id"] != sent["id"]
+        for _ in range(3):  # a task that sent one more would have by now
+            await asyncio.sleep(0)
+        assert transport.sent.empty()
+    finally:
+        await shim.kill()
+
+
+@pytest.mark.asyncio
+async def test_a_command_stopped_on_a_connection_that_is_gone_stops_quietly() -> None:
+    """The command went with its connection, so there is nothing to call off,
+    and nothing went wrong."""
+    transport = _KeptTransport()
+    hello = ShimHello(capabilities=["shell", COMMAND_WAIT_CAPABILITY])
+    shim = LocalPCShim("session-1", transport, hello)
+    unhandled: list[dict] = []
+    loop = asyncio.get_running_loop()
+    handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+    try:
+        command = asyncio.create_task(shim.commands.run("make"))
+        await asyncio.wait_for(transport.sent.get(), _HANG_SECONDS)
+        transport.send_text = AsyncMock(side_effect=ConnectionError("closed"))
+        command.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await command
+        await wait_for_background_tasks(_call_offs, within=_HANG_SECONDS)
+        gc.collect()  # which is when asyncio complains of a lost exception
+        transport.send_text.assert_awaited_once()
+        assert unhandled == []
+    finally:
+        loop.set_exception_handler(handler)
+        await shim.kill()
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_was_answered_is_not_called_off() -> None:
+    transport = _KeptTransport()
+    hello = ShimHello(capabilities=["shell", COMMAND_WAIT_CAPABILITY])
+    shim = LocalPCShim("session-1", transport, hello)
+    try:
+        command = asyncio.create_task(shim.commands.run("make"))
+        sent = await asyncio.wait_for(transport.sent.get(), _HANG_SECONDS)
+        shim._process_raw_message(
+            json.dumps(
+                {
+                    "type": "COMMAND_RESULT",
+                    "id": sent["id"],
+                    "payload": {"stdout": "built", "stderr": "", "exit_code": 0},
+                }
+            )
+        )
+        assert (await asyncio.wait_for(command, _HANG_SECONDS)).stdout == "built"
+        await asyncio.sleep(0)
+        assert transport.sent.empty()
+    finally:
+        await shim.kill()
 
 
 def test_recording_fetch_is_idempotent_but_apply_review_is_not() -> None:
@@ -834,6 +944,13 @@ class TestCommandsRunE2BKwargs:
         await shim.commands.run("sleep 1", timeout=requested)
         rpc_timeout = shim._rpc.await_args.kwargs["timeout"]
         assert deadline < rpc_timeout <= deadline + 30
+
+        # Where commands wait for their turn, that long on top: the wait there
+        # is no part of the command's own time.
+        shim.capabilities.append(COMMAND_WAIT_CAPABILITY)
+        await shim.commands.run("sleep 1", timeout=requested)
+        patience = shim._rpc.await_args.kwargs["timeout"]
+        assert patience == rpc_timeout + COMMAND_WAIT_SECONDS
 
 
 class TestLocalPCShimHelloAttributes:

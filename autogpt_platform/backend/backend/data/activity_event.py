@@ -119,8 +119,16 @@ async def list_activity_events(
     since: datetime,
     categories: list[ActivityEventCategory] | None = None,
     limit: int = 200,
+    organization_ids: list[str] | None = None,
 ) -> list[ActivityEvent]:
+    """*user_id*'s events, newest first: in every organization, or only those of
+    *organization_ids* and the old ones that name none."""
     where: dict[str, Any] = {"userId": user_id, "createdAt": {"gte": since}}
+    if organization_ids is not None:
+        where["OR"] = [
+            {"organizationId": {"in": organization_ids}},
+            {"organizationId": None},
+        ]
     if categories:
         where["category"] = {"in": categories}
     rows = await prisma.models.ActivityEvent.prisma().find_many(

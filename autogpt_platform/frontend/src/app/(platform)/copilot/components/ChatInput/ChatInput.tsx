@@ -61,6 +61,7 @@ import { StopButton } from "./components/StopButton";
 import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
 import { serializeCredentialMention } from "../CredentialMention/helpers";
+import { isTouchDevice } from "@/lib/platform";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -74,9 +75,11 @@ import {
   COMPACT_ICON_BUTTON_CLASS,
   COMPACT_SEND_BUTTON_CLASS,
   MOBILE_SEND_BUTTON_CLASS,
+  focusComposer,
   getFilesFromClipboard,
 } from "./helpers";
 import { useChatInput } from "./useChatInput";
+import { useRefusedMessage } from "./useRefusedMessage";
 import { useChatMentions } from "./useChatMentions";
 import { useConnectedIntegrations } from "./useConnectedIntegrations";
 import { useOnboardingMicGlow } from "./useOnboardingMicGlow";
@@ -117,7 +120,8 @@ interface Props {
   onDroppedFilesConsumed?: () => void;
   /** When true, the dry-run toggle is disabled (session is active and immutable). */
   hasSession?: boolean;
-  /** Session id for the dev-only token badge in the composer footer. */
+  /** The chat the box writes to: a message the server refused comes back to it.
+   *  Also names the chat in the dev-only token readout. */
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
   hideSubmitWhenEmpty?: boolean;
@@ -327,6 +331,16 @@ export const ChatInput = memo(function ChatInput({
       autoFocus,
       failureTitle: atReset ? sendAtResetFailureTitle : undefined,
     });
+
+  useRefusedMessage({
+    sessionId,
+    isFree: !value.trim() && !hasAttachments && !droppedFiles?.length,
+    putBack(refused) {
+      setValue(refused.text);
+      if (refused.attachments.length > 0) addAttachments(refused.attachments);
+      if (!isTouchDevice()) focusComposer(inputId);
+    },
+  });
 
   const integrations = useConnectedIntegrations(expertId);
 

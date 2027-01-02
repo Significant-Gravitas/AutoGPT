@@ -31009,6 +31009,11 @@
             "title": "Rollout Wait Count",
             "default": 0
           },
+          "expert_paused_wait_count": {
+            "type": "integer",
+            "title": "Expert Paused Wait Count",
+            "default": 0
+          },
           "user_timezone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "User Timezone"
@@ -50241,7 +50246,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, changing or removing it, that is refused if any of it has changed."
+            "description": "Stands for what it does, when, with which connections, for whom and whether it is on. Sent along when switching it on, changing or removing it, that is refused if any of it has changed."
           },
           "notice": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],

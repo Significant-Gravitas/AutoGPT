@@ -721,6 +721,7 @@ async def test_recent_work_drops_files_marked_as_ottos_own(mocker: MockerFixture
     events = await _get_work_events(
         user_id="user-1",
         since=datetime(2026, 10, 16, tzinfo=timezone.utc),
+        organization_id="org-personal",
         personal_workspace=True,
     )
 
@@ -747,6 +748,7 @@ async def test_recent_work_keeps_actions_when_the_file_check_fails(
     events = await _get_work_events(
         user_id="user-1",
         since=datetime(2026, 10, 16, tzinfo=timezone.utc),
+        organization_id="org-personal",
         personal_workspace=True,
     )
 

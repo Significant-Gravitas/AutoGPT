@@ -272,7 +272,10 @@ async def _plan_unless_only_switched_off(
     ),
 ) -> None:
     """A trigger can be stopped without a plan. Any other change needs one, also
-    together with that."""
+    together with that.
+
+    *preset* is called as in the route, or FastAPI would take the two for two parts of
+    a body and ask for both."""
     if preset.model_dump(exclude_none=True) != {"is_active": False}:
         await enforce_payment_paywall(ctx)
 

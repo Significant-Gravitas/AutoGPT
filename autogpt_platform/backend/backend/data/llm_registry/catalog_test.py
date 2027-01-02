@@ -1041,15 +1041,15 @@ def test_gemini_4_neon_bills_at_authored_rates():
 
 
 def test_gemini_3_8_flash_bills_at_authored_rates():
-    """Gemini 3.8 Flash (OpenRouter, Google's own endpoint $0.75/$3.75
-    per 1M on 2026-12-02; Google lists $1.50/$7.50 from 2027-01-01) —
+    """Gemini 3.8 Flash (OpenRouter, Google's own endpoint $1.50/$7.50
+    per 1M on 2027-01-01) —
     flat tier and per-1M projections must match the authored catalog
     entry."""
     flash = LLMModel("google/gemini-3.8-flash")
     assert MODEL_COST[flash] == 3
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 112.5,
-        "output": 562.5,
+        "input": 225.0,
+        "output": 1125.0,
         "cache_read": 0.0,
         "cache_creation": 0.0,
     }

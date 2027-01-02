@@ -100,6 +100,7 @@ from ._add_to_library import (
 )
 from ._schedule_info import _fetch_schedule_info
 from .embeddings import schedule_library_agent_embedding
+from .own_connections import own_connections_left_out, put_back
 from .shared_entries import SHARED_ENTRY_IN_FOLDER
 
 logger = logging.getLogger(__name__)
@@ -1966,6 +1967,8 @@ async def update_graph_in_library(
     ``move_webhook_presets`` False leaves the user's webhook presets on the
     versions they run now.
     A graph ID belonging to somebody else is saved as the caller's own copy.
+    Only for what Otto saves: a step sent without its connection gets it back
+    (`own_connections_left_out`), so nobody could clear one here.
 
     The version is built and its credentials checked, refreshing a token that
     has expired, before its database writes and outside their barrier
@@ -2007,10 +2010,17 @@ async def update_graph_in_library(
     else:
         await refuse_without_access(user_id, organization_id, team_id, "create")
         graph_model = graph_db.make_graph_model(graph, user_id)
-        graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        stored_ids = graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        # Otto saves here, and reads no connection of a step.
+        left_out = await own_connections_left_out(
+            graph_model, stored_ids, user_id, organization_id
+        )
         graph_model = await _with_credentials_checked(
             graph_model, user_id, organization_id
         )
+        # Only now, so that one that has to be connected again doesn't refuse the
+        # save: the next run says so.
+        put_back(graph_model, left_out)
 
     async def save(
         found: graph_db.GraphModel | None,

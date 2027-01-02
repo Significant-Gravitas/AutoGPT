@@ -1404,17 +1404,21 @@ async def _build_reply_message(
 
     # Determine recipients if not specified
     if not (input_data.to or input_data.cc or input_data.bcc):
+        reply_to = headers.get("reply-to", "")
+        from_addr = headers.get("from", "")
         if input_data.replyAll:
-            recipients = [parseaddr(headers.get("from", ""))[1]]
-            recipients += [addr for _, addr in getaddresses([headers.get("to", "")])]
-            recipients += [addr for _, addr in getaddresses([headers.get("cc", "")])]
-            # Use dict.fromkeys() for O(n) deduplication while preserving order
-            input_data.to = list(dict.fromkeys(filter(None, recipients)))
+            recipients = [
+                addr
+                for addr in parse_email_recipients(reply_to)
+                if _is_valid_email(addr)
+            ]
+            if not recipients:
+                recipients = parse_email_recipients(from_addr)
+            recipients += parse_email_recipients(headers.get("to", ""))
+            recipients += parse_email_recipients(headers.get("cc", ""))
+            input_data.to = list(dict.fromkeys(recipients))
         else:
-            # Check Reply-To header first, fall back to From header
-            reply_to = headers.get("reply-to", "")
-            from_addr = headers.get("from", "")
-            sender = parseaddr(reply_to if reply_to else from_addr)[1]
+            sender = parseaddr(reply_to or from_addr)[1]
             input_data.to = [sender] if sender else []
 
     # Set subject with Re: prefix if not already present

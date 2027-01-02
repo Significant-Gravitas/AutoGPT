@@ -5,6 +5,7 @@ import type { Team } from "@/services/org-team/store";
 import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
 import { describeShare } from "./helpers";
+import { ResumeTeamExpertDialog } from "./ResumeTeamExpertDialog";
 
 interface Props {
   expert: TeamExpert;
@@ -38,6 +39,10 @@ export function TeamExpertDialogs({
           onClose={actions.closeBudget}
         />
       ) : null}
+      <ResumeTeamExpertDialog
+        expertName={expert.name}
+        {...actions.resumeQuestion}
+      />
       <FireTeamExpertDialog expert={expert} team={team} actions={actions} />
     </>
   );

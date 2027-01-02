@@ -2,17 +2,19 @@ import { useContext, useState } from "react";
 
 import { getV1GetAyrshareSsoUrl } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 
 export function useAyrshareConnect() {
   const [isLoading, setIsLoading] = useState(false);
   const { toast } = useToast();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const pin = usePinToConnectionsOrg();
 
   async function connect() {
     setIsLoading(true);
     try {
-      const { data, status } = await getV1GetAyrshareSsoUrl();
+      const { data, status } = await getV1GetAyrshareSsoUrl(pin());
       if (status !== 200) {
         throw new Error(data.detail);
       }

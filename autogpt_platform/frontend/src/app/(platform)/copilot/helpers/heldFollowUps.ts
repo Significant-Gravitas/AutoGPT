@@ -1,16 +1,14 @@
 const KEY_PREFIX = "copilot-held-follow-ups:";
 
-function storage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
+// What the browser wouldn't keep, its storage being off or full, beside what it
+// kept before. It lasts as long as the page does.
+const unsaved = new Map<string, string[]>();
 
-function read(store: Storage, key: string): string[] {
+function readSaved(key: string): string[] {
   try {
-    const parsed: unknown = JSON.parse(store.getItem(key) ?? "[]");
+    const parsed: unknown = JSON.parse(
+      window.sessionStorage.getItem(key) ?? "[]",
+    );
     return Array.isArray(parsed)
       ? parsed.filter((entry): entry is string => typeof entry === "string")
       : [];
@@ -19,14 +17,19 @@ function read(store: Storage, key: string): string[] {
   }
 }
 
-// Best effort: a full or blocked storage must not stop the follow-up itself.
-function write(store: Storage, key: string, texts: string[]) {
+function save(key: string, texts: string[]) {
   try {
-    if (texts.length === 0) store.removeItem(key);
-    else store.setItem(key, JSON.stringify(texts));
-  } catch (error) {
-    console.warn("Could not persist held follow-ups", error);
+    if (texts.length === 0) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, JSON.stringify(texts));
+    return true;
+  } catch {
+    return false;
   }
+}
+
+function without(texts: string[], text: string) {
+  const index = texts.indexOf(text);
+  return index === -1 ? null : texts.filter((_, i) => i !== index);
 }
 
 /**
@@ -36,32 +39,32 @@ function write(store: Storage, key: string, texts: string[]) {
  * another chat before it went out can hand it back to the composer.
  */
 export function rememberHeldFollowUp(sessionId: string, text: string) {
-  const store = storage();
-  if (!store) return;
   const key = `${KEY_PREFIX}${sessionId}`;
-  write(store, key, [...read(store, key), text]);
+  const texts = [...(unsaved.get(key) ?? []), text];
+  if (save(key, [...readSaved(key), ...texts])) unsaved.delete(key);
+  else unsaved.set(key, texts);
 }
 
 export function forgetHeldFollowUp(sessionId: string, text: string) {
-  const store = storage();
-  if (!store) return;
   const key = `${KEY_PREFIX}${sessionId}`;
-  const texts = read(store, key);
-  const index = texts.indexOf(text);
-  if (index === -1) return;
-  write(
-    store,
-    key,
-    texts.filter((_, i) => i !== index),
-  );
+  const others = without(unsaved.get(key) ?? [], text);
+  if (others) {
+    unsaved.set(key, others);
+    return;
+  }
+  const otherSaved = without(readSaved(key), text);
+  if (!otherSaved || save(key, otherSaved)) return;
+  // A full storage still drops the older list, which would bring `text` back
+  // after a reload.
+  if (save(key, []))
+    unsaved.set(key, [...otherSaved, ...(unsaved.get(key) ?? [])]);
 }
 
 /** Returns and clears what was left behind for this chat. */
 export function takeHeldFollowUps(sessionId: string): string[] {
-  const store = storage();
-  if (!store) return [];
   const key = `${KEY_PREFIX}${sessionId}`;
-  const texts = read(store, key);
-  write(store, key, []);
+  const texts = [...readSaved(key), ...(unsaved.get(key) ?? [])];
+  unsaved.delete(key);
+  save(key, []);
   return texts;
 }

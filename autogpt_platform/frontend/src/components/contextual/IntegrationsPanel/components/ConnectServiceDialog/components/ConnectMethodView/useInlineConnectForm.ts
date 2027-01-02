@@ -10,7 +10,8 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { clearSignInFailure } from "@/lib/sign-in-failure";
-import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { pinnedOrgOf } from "@/services/org-team/headers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
@@ -30,13 +31,14 @@ export function useInlineConnectForm({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const pin = usePinToConnectionsOrg();
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
   const { isForOthers, hold, readyToMake } = useConnectingFor();
 
   async function submit(body: Parameters<typeof postV1CreateCredentials>[1]) {
     const release = hold();
-    const request = pinToOpenOrg();
+    const request = pin();
     setIsPending(true);
     clearSignInFailure();
     try {

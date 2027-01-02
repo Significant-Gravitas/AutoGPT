@@ -131,6 +131,7 @@ export function MemoryChatPanel({
                     onEnqueue={onSend}
                     placeholder="Ask or update…"
                     hasSession={true}
+                    sessionId={sessionId}
                   />
                 </div>
               </CopilotTenantScopeProvider>

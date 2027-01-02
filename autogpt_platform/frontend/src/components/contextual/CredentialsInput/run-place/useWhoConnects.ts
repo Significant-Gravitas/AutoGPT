@@ -1,6 +1,7 @@
 import { useTeamRights } from "@/app/(platform)/teams/useTeamRights";
 import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 import type { RunPlace } from "./helpers";
 
@@ -11,7 +12,10 @@ export function useWhoConnects({ orgID, team }: RunPlace) {
   const { data: teamMembers } = useGetV2ListWorkspaceMembers(
     orgID,
     team?.id ?? "",
-    { query: { select: okData, enabled: team !== null } },
+    {
+      request: getTenantRequestInit(orgID, null),
+      query: { select: okData, enabled: team !== null },
+    },
   );
   // An owner or admin of the organization can connect for every team.
   if (isLoading || isOrgAdmin) return null;

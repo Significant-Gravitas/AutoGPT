@@ -15,7 +15,7 @@ const meta: Meta<typeof RoutineNotice> = {
       </div>
     ),
   ],
-  args: { notice: `${START} It may use no connected account.` },
+  args: { notice: `${START} It may use no connection.` },
 };
 
 export default meta;
@@ -26,6 +26,6 @@ export const Basic: Story = {};
 /** Every sentence the server can write, with names that have points of their own. */
 export const WithAccountsAndAddresses: Story = {
   args: {
-    notice: `${START} It may use Design wiki (notion), reports@acme.com (google). Before it uses these accounts it may search the web and open pages. After that it can ask each account anything, also with what it read in the others. An account that searches or looks things up on the web, opens pages or asks a model is closed from then on, like the web itself. Its instructions let it open acme.com, docs.acme.com.`,
+    notice: `${START} It may use Design wiki (Notion), reports@acme.com (Google). Before it uses these connections it may search the web and open pages. After that it can ask each one anything, also with what it read in the others. Its connections that search or look things up on the web, open pages or ask a model are closed from then on, like the web itself. Its instructions let it open acme.com, docs.acme.com.`,
   },
 };

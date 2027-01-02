@@ -6,6 +6,7 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertDetail } from "@/app/api/__generated__/models/teamExpertDetail";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
@@ -70,11 +71,13 @@ export function serveExpert(
   permissions: TeamExpertPermissions = MANAGER,
   /** A function is asked anew for each read. */
   over: Partial<TeamExpert> | (() => Partial<TeamExpert>) = {},
+  rest: Partial<TeamExpertDetail> = {},
 ) {
   server.use(
     getGetTeamExpertMockHandler(() => ({
       expert: { ...MARIA, ...(typeof over === "function" ? over() : over) },
       permissions,
+      ...rest,
     })),
   );
 }

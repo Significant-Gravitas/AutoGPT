@@ -140,6 +140,21 @@ export function toastSignInFailure(error: unknown, service: string) {
   if (failure) toast(failure);
 }
 
+/** The same for a sign-in that was handed to our server, whose answer can get
+ *  lost. Returns whether it did: the lists may be out of date then. */
+export function showHandedOverFailure(
+  error: unknown,
+  service: string,
+  sayInPage: (line: string) => void,
+) {
+  if (isAnswerLost(error)) {
+    sayInPage(inOneLine(signInUnknown(service)));
+    return true;
+  }
+  showSignInFailure(error, service, sayInPage);
+  return false;
+}
+
 /** Says so where the sign-in was started: what went wrong through `sayInPage`,
  *  what nobody did wrong as a message. */
 export function showSignInFailure(

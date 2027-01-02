@@ -34,6 +34,7 @@ import { useFlowRealtime } from "./useFlowRealtime";
 import "@xyflow/react/dist/style.css";
 import "./flow.css";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { CredentialsOfOrganization } from "@/providers/agent-credentials/credentials-provider";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import {
   getTeamScopedQueryKey,
@@ -94,41 +95,45 @@ export const Flow = () => {
   );
 
   return (
-    <div className="flex h-full w-full">
-      <div className="relative flex-1">
-        <WorkOffReasonContext value={offReason}>
-          <FlowCanvas
-            onDragOver={onDragOver}
-            onDrop={onDrop}
-            isFlowContentLoading={isFlowContentLoading}
-            isLocked={isLocked}
-            setIsLocked={setIsLocked}
-            isReadOnly={isReadOnly}
-            isGraphRunning={isGraphRunning}
-          >
-            {/* Created here, not in FlowCanvas, so a node or edge change re-renders
+    <CredentialsOfOrganization organizationID={tenantScope.organizationId}>
+      <div className="flex h-full w-full">
+        <div className="relative flex-1">
+          <WorkOffReasonContext value={offReason}>
+            <FlowCanvas
+              onDragOver={onDragOver}
+              onDrop={onDrop}
+              isFlowContentLoading={isFlowContentLoading}
+              isLocked={isLocked}
+              setIsLocked={setIsLocked}
+              isReadOnly={isReadOnly}
+              isGraphRunning={isGraphRunning}
+            >
+              {/* Created here, not in FlowCanvas, so a node or edge change re-renders
               the canvas but hands these panels the same elements and skips them. */}
-            {graph && !isReadOnly && (
-              <FloatingSafeModeToggle
-                graph={graph}
-                className="top-32 right-2 p-2"
+              {graph && !isReadOnly && (
+                <FloatingSafeModeToggle
+                  graph={graph}
+                  className="top-32 right-2 p-2"
+                />
+              )}
+              <DraftRecoveryPopup
+                isInitialLoadComplete={isInitialLoadComplete}
               />
-            )}
-            <DraftRecoveryPopup isInitialLoadComplete={isInitialLoadComplete} />
-          </FlowCanvas>
-        </WorkOffReasonContext>
+            </FlowCanvas>
+          </WorkOffReasonContext>
+        </div>
+        {/* TODO: Need to update it in future - also do not send executionId as prop - rather use useQueryState inside the component */}
+        <FloatingReviewsPanel
+          executionId={flowExecutionID || undefined}
+          graphId={flowID || undefined}
+          organizationId={tenantScope.organizationId}
+          teamId={tenantScope.teamId}
+        />
+        <ErrorBoundary context="BuilderChatPanel" fallback={null}>
+          <BuilderChatPanel />
+        </ErrorBoundary>
       </div>
-      {/* TODO: Need to update it in future - also do not send executionId as prop - rather use useQueryState inside the component */}
-      <FloatingReviewsPanel
-        executionId={flowExecutionID || undefined}
-        graphId={flowID || undefined}
-        organizationId={tenantScope.organizationId}
-        teamId={tenantScope.teamId}
-      />
-      <ErrorBoundary context="BuilderChatPanel" fallback={null}>
-        <BuilderChatPanel />
-      </ErrorBoundary>
-    </div>
+    </CredentialsOfOrganization>
   );
 };
 
