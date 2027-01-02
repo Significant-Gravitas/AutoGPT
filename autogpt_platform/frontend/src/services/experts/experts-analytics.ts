@@ -4,6 +4,7 @@
 // error Sentry records afterwards.
 
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import {
   ExpertsFunnelEvent,
   HireFlowEvent,
@@ -86,7 +87,7 @@ export function trackFunnel(
   }
 
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // Analytics is never worth a broken interaction.
   }
@@ -99,7 +100,7 @@ export function trackExperts(
   properties?: Record<string, unknown>,
 ) {
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // Analytics is never worth a broken hire.
   }

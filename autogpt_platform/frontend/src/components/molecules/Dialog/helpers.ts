@@ -3,6 +3,7 @@
 // which is all that is left of it once the menu has closed.
 export function getOpeners() {
   const openers: HTMLElement[] = [];
+  if (typeof document === "undefined") return openers;
   let element = document.activeElement;
   while (
     element instanceof HTMLElement &&

@@ -6,6 +6,7 @@
 // `failure_class` matches the tag the backend puts on its own credential
 // failures, so one class number covers both halves of a path.
 
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import {
   CredentialConnectionFailureEvent,
   type EventName,
@@ -34,7 +35,7 @@ export function trackCredentialConnectionFailure(
   properties: { provider?: string } & Record<string, unknown> = {},
 ) {
   try {
-    posthog.capture(event, {
+    captureIfLoaded(posthog, event, {
       ...properties,
       failure_class: FAILURE_CLASS[event],
     });

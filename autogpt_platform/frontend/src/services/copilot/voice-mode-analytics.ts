@@ -6,6 +6,7 @@
 // Lives in services/ alongside the brain-dump funnel because both measure
 // the same microphone path from different ends.
 
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import {
   VoiceModeEvent,
   type EventName,
@@ -19,7 +20,7 @@ export function trackVoiceMode(
   properties?: Record<string, unknown>,
 ) {
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // Analytics is never worth a broken conversation.
   }

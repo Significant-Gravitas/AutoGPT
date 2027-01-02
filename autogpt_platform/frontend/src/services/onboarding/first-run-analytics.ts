@@ -2,6 +2,7 @@
 // brain-dump-analytics: the walkthrough is replayable from the profile menu
 // long after the dump funnel is over.
 
+import { captureIfLoaded } from "@/services/analytics/capture-if-loaded";
 import {
   FirstRunEvent,
   type EventName,
@@ -21,7 +22,7 @@ export function trackFirstRun(
   properties: FirstRunProperties,
 ) {
   try {
-    posthog.capture(event, properties);
+    captureIfLoaded(posthog, event, properties);
   } catch {
     // A blocked analytics host must never break a first visit.
   }

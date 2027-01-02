@@ -31,6 +31,15 @@ export const SHIKI_THEMES: [BundledTheme, BundledTheme] = [
   "github-dark",
 ];
 
+// Shiki unpacks its engine with Response.bytes(), which Safari 17 and Chrome 131
+// don't have: without it every code block there stays uncoloured.
+function ensureResponseBytes() {
+  if (typeof Response.prototype.bytes === "function") return;
+  Response.prototype.bytes = async function () {
+    return new Uint8Array(await this.arrayBuffer());
+  };
+}
+
 let highlighterPromise: Promise<
   HighlighterGeneric<BundledLanguage, BundledTheme>
 > | null = null;
@@ -41,6 +50,7 @@ export function getShikiHighlighter(): Promise<
   if (!highlighterPromise) {
     // The highlighter's engine stays out of the first load: it is fetched with
     // the first code block. The language table above only holds lazy imports.
+    ensureResponseBytes();
     highlighterPromise = import("shiki")
       .then(({ createHighlighter }) =>
         createHighlighter({

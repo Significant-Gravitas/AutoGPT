@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { Dialog } from "../Dialog";
 
@@ -86,7 +92,7 @@ describe("Dialog rendered as a drawer", () => {
     fireEvent.pointerDown(document.body);
     fireEvent.click(document.body);
 
-    expect(set).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(set).toHaveBeenCalledWith(false));
   });
 
   test("associates an sr-only Description with constant text Dialog", () => {

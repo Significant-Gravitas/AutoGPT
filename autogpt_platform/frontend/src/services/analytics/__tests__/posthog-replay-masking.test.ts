@@ -4,14 +4,35 @@ import {
   CRAFTED_INPUT_TEST_TIMEOUT_MS,
   fastestTryMs,
 } from "@/tests/integrations/crafted-input-time";
-import type { CapturedNetworkRequest } from "posthog-js";
-import { buildNetworkRequestOptions } from "posthog-js/lib/src/extensions/replay/external/config";
+import { createRequire } from "node:module";
+import type { CapturedNetworkRequest, PostHogConfig } from "posthog-js";
 import { record } from "posthog-js/rrweb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   maskRecordedAttribute,
   maskRecordedRequest,
 } from "../posthog-replay-masking";
+
+interface ReplayNetworkConfig {
+  buildNetworkRequestOptions: (
+    config: Partial<PostHogConfig>,
+    remoteOptions: { recordBody: boolean; recordHeaders: boolean },
+  ) => {
+    recordBody: boolean;
+    maskRequestFn: (
+      request: CapturedNetworkRequest,
+    ) => CapturedNetworkRequest | undefined;
+  };
+}
+
+// The module posthog-js's recorder builds its network options with, loaded as
+// posthog-js itself resolves it, so this is always the copy it records with.
+const requireFromPostHog = createRequire(
+  createRequire(import.meta.url).resolve("posthog-js"),
+);
+const { buildNetworkRequestOptions }: ReplayNetworkConfig = requireFromPostHog(
+  "@posthog/browser-common/replay/network-config",
+);
 
 const TOKEN = "r3s3t-t0k3n";
 const RESET_LINK = `https://platform.agpt.co/reset-password?token=${TOKEN}`;
@@ -164,11 +185,11 @@ describe("posthog-js's network recording", () => {
         session_recording: {
           maskCapturedNetworkRequestFn: maskRecordedRequest,
         },
-      } as unknown as Parameters<typeof buildNetworkRequestOptions>[0],
+      },
       { recordBody: true, recordHeaders: true },
     );
 
-    const recorded = options.maskRequestFn?.(
+    const recorded = options.maskRequestFn(
       request({
         method: "POST",
         requestBody: JSON.stringify({ email: "someone@example.com" }),

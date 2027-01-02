@@ -43,6 +43,11 @@ function sentryEvent(level: ErrorEvent["level"] = "error"): ErrorEvent {
   };
 }
 
+// What posthog-js keeps about the recording it has sent so far.
+function setSentRecording(sessionId: string, size: number) {
+  posthog.persistence?.register({ $sess_rec_flush_size: { sessionId, size } });
+}
+
 beforeAll(() => {
   posthog.init("phc_test", {
     api_host: "https://posthog.example.com",
@@ -83,6 +88,7 @@ describe("Sentry to PostHog correlation", () => {
     "mirrors one %s with exact event, person and replay links",
     (level) => {
       vi.spyOn(posthog, "sessionRecordingStarted").mockReturnValue(true);
+      setSentRecording(posthog.get_session_id(), 1024);
       vi.spyOn(posthog, "get_session_replay_url").mockReturnValue(
         "https://eu.posthog.com/replay/session?t=42",
       );
@@ -117,6 +123,23 @@ describe("Sentry to PostHog correlation", () => {
       expect(posthog.get_session_replay_url).toHaveBeenCalledWith({
         withTimestamp: true,
       });
+    },
+  );
+
+  it.each([
+    ["nothing of it was sent yet", () => posthog.get_session_id(), 0],
+    ["what was sent is another session's", () => "another-session", 1024],
+  ])(
+    "leaves out the replay link while recording if %s",
+    (_, sessionID, size) => {
+      vi.spyOn(posthog, "sessionRecordingStarted").mockReturnValue(true);
+      setSentRecording(sessionID(), size);
+      const event = sentryEvent();
+
+      processEvent(event);
+
+      expect(event.tags).toHaveProperty("PostHog Person URL");
+      expect(event.tags).not.toHaveProperty("PostHog Recording URL");
     },
   );
 
