@@ -107,6 +107,7 @@ const exceptionMap: Record<string, string> = {
   "Hey Gen": "HeyGen",
   "Call Rail": "CallRail",
   "Ship Station": "ShipStation",
+  "Tiny Fish": "TinyFish",
 };
 
 const applyExceptions = (str: string): string => {
