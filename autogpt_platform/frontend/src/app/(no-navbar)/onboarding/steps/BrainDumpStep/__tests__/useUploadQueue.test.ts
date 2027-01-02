@@ -1,22 +1,31 @@
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RecordingPart } from "../recordingStore";
+import type { RecordingMeta, RecordingPart } from "../recordingStore";
 
 const uploadBrainDumpPart = vi.fn();
+const discardBrainDump = vi.fn();
 const markPartUploaded = vi.fn();
+const getAbandonedRecordings = vi.fn();
 
 vi.mock("@/app/api/__generated__/endpoints/brain-dump/brain-dump", () => ({
   uploadBrainDumpPart: (...args: unknown[]) => uploadBrainDumpPart(...args),
+  discardBrainDump: (...args: unknown[]) => discardBrainDump(...args),
 }));
 
 vi.mock("../recordingStore", () => ({
   markPartUploaded: (...args: unknown[]) => markPartUploaded(...args),
+  getAbandonedRecordings: (...args: unknown[]) =>
+    getAbandonedRecordings(...args),
   partId: (recordingId: string, partIndex: number) =>
     `${recordingId}:${partIndex}`,
 }));
 
-import { buildPart, useUploadQueue } from "../useUploadQueue";
+import {
+  buildPart,
+  useUploadQueue,
+  type UploadResult,
+} from "../useUploadQueue";
 
 function part(index: number, recordingId = "rec-1"): RecordingPart {
   return buildPart(recordingId, index, new Blob(["x"]) as Blob);
@@ -35,8 +44,12 @@ function deferred() {
 describe("useUploadQueue", () => {
   beforeEach(() => {
     uploadBrainDumpPart.mockReset();
+    discardBrainDump.mockReset();
+    discardBrainDump.mockResolvedValue({ status: 200 });
     markPartUploaded.mockReset();
     markPartUploaded.mockResolvedValue(undefined);
+    getAbandonedRecordings.mockReset();
+    getAbandonedRecordings.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -57,7 +70,7 @@ describe("useUploadQueue", () => {
       result.current.enqueue(part(0));
     });
 
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     act(() => {
       void result.current.flush().then((value) => {
         flushed = value;
@@ -78,7 +91,7 @@ describe("useUploadQueue", () => {
       await Promise.resolve();
     });
 
-    expect(flushed).toBe(true);
+    expect(flushed).toEqual({ uploaded: true });
     expect(uploadBrainDumpPart).toHaveBeenCalledTimes(1);
   });
 
@@ -125,7 +138,7 @@ describe("useUploadQueue", () => {
 
     const { result } = renderHook(() => useUploadQueue());
 
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     await act(async () => {
       result.current.enqueue(part(0));
       const pending = result.current.flush().then((value) => {
@@ -135,7 +148,7 @@ describe("useUploadQueue", () => {
       await pending;
     });
 
-    expect(flushed).toBe(false);
+    expect(flushed).toEqual({ uploaded: false, refusedWith: null });
     vi.useRealTimers();
   });
 
@@ -176,13 +189,13 @@ describe("useUploadQueue", () => {
 
       const { result } = renderHook(() => useUploadQueue());
 
-      let flushed: boolean | undefined;
+      let flushed: UploadResult | undefined;
       await act(async () => {
         result.current.enqueue(part(0));
         flushed = await result.current.flush();
       });
 
-      expect(flushed).toBe(false);
+      expect(flushed).toEqual({ uploaded: false, refusedWith: status });
       // One attempt per flush pass, no back-off waits in between.
       expect(uploadBrainDumpPart).toHaveBeenCalledTimes(3);
     },
@@ -254,13 +267,13 @@ describe("useUploadQueue", () => {
 
     const { result } = renderHook(() => useUploadQueue());
 
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     await act(async () => {
       result.current.enqueue(part(0));
       flushed = await result.current.flush();
     });
 
-    expect(flushed).toBe(true);
+    expect(flushed).toEqual({ uploaded: true });
     expect(result.current.pendingCount).toBe(0);
   });
 
@@ -280,7 +293,7 @@ describe("useUploadQueue", () => {
 
     const { result } = renderHook(() => useUploadQueue());
 
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     await act(async () => {
       result.current.enqueue(part(0));
       const pending = result.current.flush().then((value) => {
@@ -289,7 +302,7 @@ describe("useUploadQueue", () => {
       await vi.runAllTimersAsync();
       await pending;
     });
-    expect(flushed).toBe(false);
+    expect(flushed).toEqual({ uploaded: false, refusedWith: null });
     expect(result.current.pendingCount).toBe(1);
 
     act(() => {
@@ -336,12 +349,12 @@ describe("useUploadQueue", () => {
     expect(result.current.pendingCount).toBe(0);
 
     uploadBrainDumpPart.mockClear();
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     await act(async () => {
       flushed = await result.current.flush();
     });
 
-    expect(flushed).toBe(true);
+    expect(flushed).toEqual({ uploaded: true });
     expect(uploadBrainDumpPart).not.toHaveBeenCalled();
   });
 
@@ -396,12 +409,12 @@ describe("useUploadQueue", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     await act(async () => {
       flushed = await result.current.flush();
     });
 
-    expect(flushed).toBe(true);
+    expect(flushed).toEqual({ uploaded: true });
     expect(uploadBrainDumpPart).toHaveBeenCalledWith(
       expect.objectContaining({ recording_id: "rec-2", part_index: 0 }),
     );
@@ -416,7 +429,7 @@ describe("useUploadQueue", () => {
 
     const { result } = renderHook(() => useUploadQueue());
 
-    let flushed: boolean | undefined;
+    let flushed: UploadResult | undefined;
     act(() => {
       result.current.enqueue(part(0));
       void result.current.flush().then((value) => {
@@ -433,6 +446,83 @@ describe("useUploadQueue", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(flushed).toBe(false);
+    expect(flushed).toEqual({ uploaded: false, refusedWith: null });
+  });
+
+  describe("a part refused because the account has too many takes open", () => {
+    function abandoned(recordingId: string): RecordingMeta {
+      return {
+        recordingId,
+        mimeType: "audio/webm",
+        startedAt: 1,
+        durationSecs: 30,
+        finalized: false,
+        userID: "u1",
+      };
+    }
+
+    function refuseWith429() {
+      return Promise.reject(new ApiError("Too many", 429, undefined));
+    }
+
+    async function flushWithTimers(result: {
+      current: ReturnType<typeof useUploadQueue>;
+    }) {
+      let flushed: UploadResult | undefined;
+      await act(async () => {
+        const pending = result.current.flush().then((value) => {
+          flushed = value;
+        });
+        await vi.runAllTimersAsync();
+        await pending;
+      });
+      return flushed;
+    }
+
+    it("says so when the part still cannot get through", async () => {
+      uploadBrainDumpPart.mockImplementation(refuseWith429);
+      vi.useFakeTimers();
+      const { result } = renderHook(() => useUploadQueue("u1"));
+
+      act(() => {
+        result.current.enqueue(part(0));
+      });
+
+      expect(await flushWithTimers(result)).toEqual({
+        uploaded: false,
+        refusedWith: 429,
+      });
+    });
+
+    it("discards the account's abandoned takes once, then gets the part through", async () => {
+      getAbandonedRecordings.mockResolvedValue([
+        abandoned("closed-tab-1"),
+        abandoned("closed-tab-2"),
+        // The take being uploaded can look abandoned too: one adopted from
+        // the recovery prompt was last written before the crash.
+        abandoned("rec-1"),
+      ]);
+      uploadBrainDumpPart
+        .mockImplementationOnce(refuseWith429)
+        .mockImplementationOnce(refuseWith429)
+        .mockResolvedValue(undefined);
+      vi.useFakeTimers();
+      const { result } = renderHook(() => useUploadQueue("u1"));
+
+      act(() => {
+        result.current.enqueue(part(0));
+      });
+
+      expect(await flushWithTimers(result)).toEqual({ uploaded: true });
+      expect(getAbandonedRecordings).toHaveBeenCalledTimes(1);
+      expect(getAbandonedRecordings).toHaveBeenCalledWith(
+        "u1",
+        expect.any(Number),
+      );
+      expect(discardBrainDump.mock.calls.map(([body]) => body)).toEqual([
+        { recording_id: "closed-tab-1" },
+        { recording_id: "closed-tab-2" },
+      ]);
+    });
   });
 });
