@@ -30,6 +30,7 @@ from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import DatabaseError, NotFoundError, RedisError
 
 from .db import add_chat_messages_batch
+from .local_project_types import LocalProjectSnapshot
 from .model import (
     INTERVIEW_STAGE_CLOSED,
     ONBOARDING_INTERVIEW_KIND,
@@ -143,6 +144,7 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         "revision": 2,
         # A chat with one folder lists one.
         "folders": [{"folder_id": "f0", "allowed_root": "/workspace"}],
+        "project": None,
     }
     assert public["llm_auth_provider"] == "codex"
     assert public["llm_credential_id"] == "credential-1"
@@ -184,6 +186,30 @@ def test_public_metadata_lists_every_folder_and_never_a_grant() -> None:
         {"folder_id": "f1", "allowed_root": "/other"},
     ]
     assert "grant" not in str(public)
+
+
+@pytest.mark.parametrize("for_creator", [True, False])
+def test_the_project_of_a_chat_is_shown_to_its_creator_only(for_creator: bool) -> None:
+    project = LocalProjectSnapshot(
+        project_id="p1", name="Storefront", missing_folders=["/private/docs"]
+    )
+    metadata = ChatSessionMetadata(
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="directory-1",
+            allowed_root="/workspace",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+            project=project,
+        )
+    )
+
+    public = PublicChatSessionMetadata.from_internal(
+        metadata, for_creator=for_creator
+    ).execution_target
+
+    assert public.kind == "local"
+    assert public.project == (project if for_creator else None)
 
 
 def test_a_session_saved_before_folders_existed_has_none() -> None:

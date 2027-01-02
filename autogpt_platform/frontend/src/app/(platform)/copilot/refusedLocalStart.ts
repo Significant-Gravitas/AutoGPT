@@ -1,5 +1,6 @@
 import type { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { folderName } from "./components/EmptySession/components/ExecutionTargetPicker/helpers";
+import { missingFoldersText } from "./components/Projects/helpers";
 import { pickFoldersAgain } from "./pickFoldersAgain";
 import type { NewChatExecutionTarget } from "./store";
 
@@ -15,7 +16,36 @@ export async function refusedLocalStart(
   target: LocalTarget,
   requestInit?: RequestInit,
 ) {
-  const cleared = { ...target, ...NO_FOLDER, extraFolders: undefined };
+  const cleared = {
+    ...target,
+    ...NO_FOLDER,
+    extraFolders: undefined,
+    projectID: null,
+    projectName: null,
+  };
+  if (error.response?.detail?.code === "PROJECT_UNAVAILABLE") {
+    return {
+      title: "Project not available",
+      message: error.message,
+      target: { ...target, projectID: null, projectName: null },
+    };
+  }
+  // The connection is fine when a project's folders are gone, so the project
+  // stays chosen for the person to fix.
+  const missing = projectFoldersMissing(error);
+  if (missing) {
+    const message = [
+      "None of this project's folders could be found on the computer. Edit the project or pick a folder instead.",
+      missingFoldersText(missing),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return {
+      title: "Project folders not found",
+      message,
+      target: { ...target },
+    };
+  }
   const refused = refusedFolder(error, target);
   if (!refused?.displayPath) {
     return {
@@ -37,6 +67,17 @@ export async function refusedLocalStart(
   if (picked) return { title, message: reason, target: picked };
   const message = `${reason} Choose your folders again.`;
   return { title, message, target: cleared };
+}
+
+// The paths the computer could not open, when the conflict is a project whose
+// folders are all gone; null for any other conflict.
+function projectFoldersMissing(error: ApiError) {
+  const detail = error.response?.detail;
+  if (detail?.code !== "PROJECT_FOLDERS_MISSING") return null;
+  const folders: unknown = detail.missing_folders;
+  return Array.isArray(folders)
+    ? folders.filter((path): path is string => typeof path === "string")
+    : [];
 }
 
 // The folder a start was refused for, when it was for one: the target itself

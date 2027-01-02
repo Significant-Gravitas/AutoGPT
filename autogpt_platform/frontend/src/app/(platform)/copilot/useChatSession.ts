@@ -813,6 +813,14 @@ function sessionExecutionTargetRequest(
 ): ExecutionTargetRequest | null {
   if (!target) return null;
   if (target.kind === "cloud") return { kind: "cloud" };
+  if (target.machineID && target.connectionID && target.projectID) {
+    return {
+      kind: "local",
+      machine_id: target.machineID,
+      expected_connection_id: target.connectionID,
+      project_id: target.projectID,
+    };
+  }
   if (
     !target.machineID ||
     !target.connectionID ||
@@ -852,6 +860,8 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
     folders: target.folders?.length
       ? target.folders
       : [{ folder_id: "f0", allowed_root: target.allowed_root }],
+    // The saved project the chat started from, with what it could not find.
+    project: target.project ?? null,
   };
 }
 

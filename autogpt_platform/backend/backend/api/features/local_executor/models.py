@@ -12,6 +12,10 @@ SessionID = Annotated[
     str,
     Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9-]+$"),
 ]
+ProjectID = Annotated[
+    str,
+    Path(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9-]+$"),
+]
 RecordingID = Annotated[
     str,
     Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),

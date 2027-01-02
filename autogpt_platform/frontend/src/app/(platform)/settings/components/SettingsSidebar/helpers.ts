@@ -2,6 +2,7 @@ import {
   BrainIcon,
   ChartIncreaseIcon,
   CreditCardIcon,
+  Folder01Icon,
   Key01Icon,
   MessageMultiple01Icon,
   PlugSocketIcon,
@@ -36,6 +37,13 @@ export const MEMBERS: SettingsNavItem = {
   Icon: UserMultiple02Icon,
 };
 
+// Only with Local PC and projects on.
+export const PROJECTS: SettingsNavItem = {
+  label: "Projects",
+  href: "/settings/projects",
+  Icon: Folder01Icon,
+};
+
 // In an organization, Billing is the organization's instead.
 export const yourNavItems: SettingsNavItem[] = [
   { label: "Profile", href: "/settings/profile", Icon: UserIcon },
@@ -55,6 +63,7 @@ export const yourNavItems: SettingsNavItem[] = [
     href: "/settings/integrations",
     Icon: PlugSocketIcon,
   },
+  PROJECTS,
   { label: "Bots", href: "/settings/bots", Icon: MessageMultiple01Icon },
   { label: "AutoGPT API Keys", href: "/settings/api-keys", Icon: Key01Icon },
   {

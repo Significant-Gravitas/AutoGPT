@@ -201,6 +201,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
     hostedOnly: true,
   },
+  "/settings/projects": {
+    reason:
+      "Projects: only a person with Local PC and projects on has the page, and anyone else gets the not-found page. The crawl's people have the flags off.",
+    onlyWithFlag: "local-pc-projects",
+  },
   "/settings/spend": {
     reason:
       "Spend, for an installation without payments: with them on, Billing has it. A self-hosted stack's people have no company organization, so they get the not-found page",

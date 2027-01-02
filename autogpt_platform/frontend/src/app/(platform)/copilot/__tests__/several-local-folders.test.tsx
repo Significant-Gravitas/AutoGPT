@@ -397,6 +397,43 @@ describe("the folders of a running chat", () => {
   });
 });
 
+describe("a running chat started from a project", () => {
+  test("says which project, and which of its folders it started without", async () => {
+    const started = chat();
+    server.use(
+      http.get(`${CHATS}/${TEST_SESSION_ID}`, () =>
+        HttpResponse.json({
+          ...started,
+          metadata: {
+            ...started.metadata,
+            execution_target: {
+              ...started.metadata.execution_target,
+              project: {
+                project_id: "p1",
+                name: "Storefront",
+                environments: [],
+                missing_folders: ["/home/ada/web"],
+              },
+            },
+          },
+        }),
+      ),
+    );
+
+    await openTheChat();
+
+    expect(await screen.findByText("Storefront")).toBeDefined();
+    expect(
+      screen.getByText(/Folder not found on this computer: \/home\/ada\/web/),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", {
+        name: /^Save these folders as a project$/,
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("the folders of a new chat", () => {
   test("a chat started with three has all three, each picked on its own", async () => {
     const user = await startWith("app", "docs", "notes");

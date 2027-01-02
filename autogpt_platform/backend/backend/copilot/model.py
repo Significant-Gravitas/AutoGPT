@@ -65,6 +65,7 @@ from .autopilot_mode import DEFAULT_MODE, AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
+from .local_project_types import LocalProjectSnapshot
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
@@ -147,6 +148,9 @@ class LocalExecutionTargetMetadata(BaseModel):
     root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     root_grant: str = Field(min_length=1, max_length=131_072)
     revision: int = Field(default=1, ge=1)
+    # The project the chat started from, if it did. A copy: editing the project
+    # later does not change this chat.
+    project: LocalProjectSnapshot | None = None
 
 
 # The first folder of a Local PC chat, and the most folders a chat holds: the
@@ -197,6 +201,8 @@ class PublicLocalExecutionTargetMetadata(BaseModel):
     revision: int
     # Every folder of the chat, the first one first. None for anyone else.
     folders: list[PublicLocalFolder] = Field(default_factory=list)
+    # The project the chat started from, with the folders it could not open.
+    project: LocalProjectSnapshot | None = None
 
 
 PublicExecutionTargetMetadata = Annotated[
@@ -447,6 +453,8 @@ class PublicChatSessionMetadata(BaseModel):
                 allowed_root=target.allowed_root if for_creator else "",
                 revision=target.revision,
                 folders=_public_folders(metadata, target) if for_creator else [],
+                # It names paths on the creator's computer, as the folders do.
+                project=target.project if for_creator else None,
             )
         else:
             public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
@@ -2395,7 +2403,8 @@ async def get_adoptable_local_client_chat_session(
     team_id: str | None,
     expert_id: str | None,
     machine_id: str,
-    directory_ref: str,
+    directory_ref: str | None,
+    project_id: str | None = None,
 ) -> ChatSession | None:
     """The Local PC session a client-named retry should adopt, or None if the
     id is still free.
@@ -2426,10 +2435,25 @@ async def get_adoptable_local_client_chat_session(
         )
         or target.kind != "local"
         or target.machine_id != machine_id
-        or target.directory_ref != directory_ref
+        or not _same_local_start(target, directory_ref, project_id)
     ):
         raise SessionIdConflictError(session_id)
     return existing
+
+
+def _same_local_start(
+    target: LocalExecutionTargetMetadata,
+    directory_ref: str | None,
+    project_id: str | None,
+) -> bool:
+    """Whether a start (a picked folder, or a project) made *target*.
+
+    A project's folders are found afresh on each try, so a retry is the same
+    start when it names the same project.
+    """
+    if project_id is not None:
+        return target.project is not None and target.project.project_id == project_id
+    return target.project is None and target.directory_ref == directory_ref
 
 
 def _client_session_in_scope(

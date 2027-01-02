@@ -6666,6 +6666,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 arch=e2b_sandbox.arch,
                 allowed_root=e2b_sandbox.allowed_root,
                 folders=_folders_to_name(e2b_sandbox),
+                project=(
+                    execution_target.project
+                    if isinstance(execution_target, LocalExecutionTargetMetadata)
+                    else None
+                ),
             )
         elif not use_e2b and sdk_cwd:
             env_ctx_content = f"working_dir: {sdk_cwd}"

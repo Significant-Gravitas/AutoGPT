@@ -221,6 +221,7 @@ describe("useChatSession execution target", () => {
             folders: [
               { folder_id: "f0", allowed_root: "C:\\Users\\Ada\\Projects" },
             ],
+            project: null,
           });
         },
         { timeout: 10_000 },
@@ -273,6 +274,8 @@ describe("useChatSession execution target", () => {
       browseID: null,
       directoryRef: null,
       displayPath: null,
+      projectID: null,
+      projectName: null,
     });
     expect(requestBodies).toHaveLength(1);
     expect(requestBodies[0]).toMatchObject({

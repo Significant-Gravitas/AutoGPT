@@ -37,7 +37,10 @@ from backend.api.features.chat.removed_chat import (
     chat_removed_error,
 )
 from backend.api.features.experts import experts_db
-from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.gating import (
+    is_local_executor_enabled,
+    is_local_projects_enabled,
+)
 from backend.api.features.local_executor.organization import require_computers
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
@@ -100,6 +103,13 @@ from backend.copilot.local_folders import (
     local_folders,
     looks_like_folder_session_id,
     next_folder_id,
+)
+from backend.copilot.local_projects import (
+    MISSING_FOLDER_CODES,
+    FoundFolder,
+    LocalProject,
+    find_project_folders,
+    get_project,
 )
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
@@ -534,8 +544,8 @@ class LocalExecutionTargetRequest(BaseModel):
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$",
     )
     expected_connection_id: str = Field(min_length=1, max_length=128)
-    browse_id: str = Field(min_length=1, max_length=256)
-    directory_ref: str = Field(min_length=1, max_length=256)
+    browse_id: str | None = Field(default=None, min_length=1, max_length=256)
+    directory_ref: str | None = Field(default=None, min_length=1, max_length=256)
     extra_directories: list[ExtraDirectoryRequest] = Field(
         default_factory=list,
         max_length=MAX_LOCAL_FOLDERS - 1,
@@ -544,6 +554,24 @@ class LocalExecutionTargetRequest(BaseModel):
             "chat's first folder."
         ),
     )
+    project_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            "Start from one of the user's saved projects instead of picking "
+            "folders: the project's folders are found on the computer."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _folders_or_project(self) -> "LocalExecutionTargetRequest":
+        if self.project_id is not None:
+            if self.browse_id or self.directory_ref or self.extra_directories:
+                raise ValueError("A project names the folders; do not send folders")
+        elif self.browse_id is None or self.directory_ref is None:
+            raise ValueError("Pick a folder or a project")
+        return self
 
 
 ExecutionTargetRequest = Annotated[
@@ -865,8 +893,13 @@ async def _attach_extra_folders(
     directories: Sequence[ExtraDirectoryRequest],
     taken_roots: list[str],
     attempted_session_ids: list[str],
+    skipped: list[ExtraDirectoryRequest] | None = None,
 ) -> list[LocalFolderGrant]:
     """Attach each extra folder as a session of its own on the computer.
+
+    With ``skipped`` given, a folder the computer refuses as unavailable (gone,
+    or listable but not shareable) is added to it and left out instead of
+    failing the whole start.
 
     ``attempted_session_ids`` gets every id before its attach is sent, so a
     request that fails midway can undo an attach it never saw answered. One the
@@ -888,6 +921,10 @@ async def _attach_extra_folders(
                 directory_ref=directory.directory_ref,
             )
             if grant.allowed_root in taken_roots:
+                # Two paths a project saved can be one folder (a symlink, say).
+                if skipped is not None:
+                    await _best_effort_detach_local_session(presence, extra_session_id)
+                    continue
                 raise MachineControlError(
                     "DIRECTORY_ALREADY_ADDED",
                     "That folder is already part of this chat",
@@ -897,10 +934,74 @@ async def _attach_extra_folders(
             if exc.refused:
                 # It attached nothing, so there is nothing of ours to undo.
                 attempted_session_ids.remove(extra_session_id)
+                if skipped is not None and exc.code in MISSING_FOLDER_CODES:
+                    skipped.append(directory)
+                    continue
             raise
         taken_roots.append(grant.allowed_root)
         grants.append(grant)
     return grants
+
+
+async def _resolve_project_start(
+    presence: RelayPresence,
+    user_id: str,
+    target: LocalExecutionTargetRequest,
+    organization_id: str | None,
+) -> tuple[LocalProject, list[FoundFolder], list[str]]:
+    """The user's project and the folders of it the computer can open.
+
+    The project is looked up for this user only. Each saved folder is found
+    in the computer's own browser; one that is not there is named in the
+    chat's project note, so the chat starts with the rest.
+    """
+    assert target.project_id is not None
+    if not await is_local_projects_enabled(user_id):
+        raise _project_unavailable("Projects aren't available on your account.")
+    project = await get_project(user_id, target.project_id)
+    if project is None:
+        raise _project_unavailable("That project no longer exists.")
+    if project.machine_id != target.machine_id:
+        raise _project_unavailable(
+            "This project is set up for another computer. "
+            "Pick that computer to use it."
+        )
+    try:
+        found, missing = await find_project_folders(
+            presence, project.folders, organization_id=organization_id
+        )
+    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except MachineControlError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="The Local PC executor could not open the project's folders",
+        ) from exc
+    if not found:
+        raise _project_folders_missing(missing)
+    return project, found, missing
+
+
+def _project_unavailable(message: str) -> HTTPException:
+    """The chosen project can't start this chat, so the client drops it."""
+    return HTTPException(
+        status_code=409,
+        detail={"code": "PROJECT_UNAVAILABLE", "message": message},
+    )
+
+
+def _project_folders_missing(missing: list[str]) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "PROJECT_FOLDERS_MISSING",
+            "message": (
+                "None of this project's folders could be opened on your "
+                "computer. Check that they still exist."
+            ),
+            "missing_folders": missing,
+        },
+    )
 
 
 async def _create_local_chat_session(
@@ -936,6 +1037,7 @@ async def _create_local_chat_session(
             expert_id=expert_id,
             machine_id=target.machine_id,
             directory_ref=target.directory_ref,
+            project_id=target.project_id,
         )
         if existing is not None:
             return existing
@@ -954,6 +1056,21 @@ async def _create_local_chat_session(
     except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    # A project names its folders by path: each is found through the
+    # computer's own folder browser, and the chat starts with the ones found.
+    project: LocalProject | None = None
+    project_found: list[FoundFolder] = []
+    project_missing: list[str] = []
+    first_browse_id, first_directory_ref = target.browse_id, target.directory_ref
+    extra_directories = list(target.extra_directories)
+    if target.project_id is not None:
+        project, project_found, project_missing = await _resolve_project_start(
+            presence, user_id, target, organization_id
+        )
+        first_browse_id = project_found[0].browse_id
+        first_directory_ref = project_found[0].directory_ref
+    assert first_browse_id is not None and first_directory_ref is not None
+
     # The machine refuses a second attach of a live session id, so a request
     # whose attach succeeded owns that id, including a row its create may have
     # committed before a cancellation. One the machine refused owns nothing.
@@ -968,41 +1085,77 @@ async def _create_local_chat_session(
     saved_organization_id = organization_id
     inserted_target: LocalExecutionTargetMetadata | None = None
     try:
-        try:
-            attached = await attach_machine_session(
-                presence,
-                session_id=session_id,
-                browse_id=target.browse_id,
-                directory_ref=target.directory_ref,
-            )
-        except MachineControlError as exc:
-            attach_unconfirmed = not exc.refused
-            if exc.code.startswith("DIRECTORY_"):
-                exc.details[_REFUSED_FOLDER] = target.directory_ref
-            raise
-        except BaseException:
-            attach_unconfirmed = True
-            raise
+        # A project's folder the computer lists but refuses to share (a
+        # read-only one, say) is left out like a missing one, and the chat
+        # starts from the next saved folder.
+        candidates = [
+            (found.browse_id, found.directory_ref, found.path)
+            for found in project_found
+        ] or [(first_browse_id, first_directory_ref, "")]
+        for position, (browse_id, directory_ref, path) in enumerate(candidates):
+            first_directory_ref = directory_ref
+            try:
+                attached = await attach_machine_session(
+                    presence,
+                    session_id=session_id,
+                    browse_id=browse_id,
+                    directory_ref=directory_ref,
+                )
+                break
+            except MachineControlError as exc:
+                if (
+                    project is not None
+                    and exc.refused
+                    and exc.code in MISSING_FOLDER_CODES
+                ):
+                    project_missing.append(path)
+                    if position == len(candidates) - 1:
+                        raise _project_folders_missing(project_missing) from exc
+                    continue
+                attach_unconfirmed = not exc.refused
+                if exc.code.startswith("DIRECTORY_"):
+                    exc.details[_REFUSED_FOLDER] = directory_ref
+                raise
+            except BaseException:
+                attach_unconfirmed = True
+                raise
+        assert attached is not None
         if attached.session_id != session_id or attached.revision != 1:
             raise MachineControlError(
                 "INVALID_SESSION_BINDING",
                 "The Local PC executor returned an invalid session binding",
             )
 
+        if project is not None:
+            extra_directories = [
+                ExtraDirectoryRequest(
+                    browse_id=found.browse_id, directory_ref=found.directory_ref
+                )
+                for found in project_found
+                if found.directory_ref != first_directory_ref
+                and found.path not in project_missing
+            ]
+        skipped_extras: list[ExtraDirectoryRequest] = []
+        extra_grants = await _attach_extra_folders(
+            presence,
+            chat_id=session_id,
+            directories=extra_directories,
+            taken_roots=[attached.allowed_root],
+            attempted_session_ids=extra_session_ids,
+            skipped=skipped_extras if project is not None else None,
+        )
+        skipped_refs = {one.directory_ref for one in skipped_extras}
+        project_missing.extend(
+            found.path for found in project_found if found.directory_ref in skipped_refs
+        )
         execution_target = LocalExecutionTargetMetadata(
             machine_id=target.machine_id,
-            directory_ref=target.directory_ref,
+            directory_ref=first_directory_ref,
             allowed_root=attached.allowed_root,
             root_fingerprint=attached.fingerprint,
             root_grant=attached.root_grant,
             revision=attached.revision,
-        )
-        extra_grants = await _attach_extra_folders(
-            presence,
-            chat_id=session_id,
-            directories=target.extra_directories,
-            taken_roots=[attached.allowed_root],
-            attempted_session_ids=extra_session_ids,
+            project=project.snapshot(project_missing) if project else None,
         )
         inserted_target = execution_target
         session = await create_chat_session(

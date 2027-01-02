@@ -55,6 +55,7 @@ RETRY_FILES = {
     "20261227223000_team_expert_approval_threshold": "Expert",
     "20261227120000_customer_setup_about": "OrgCustomerSetup",
     "20261231070000_org_access_from_setup": "OrgAccessGrant",
+    "20261231120000_local_project": "User",
 }
 # Each adds what the migrated test database already has, so once it has
 # its lock it fails here on the check that is there; only the case that
@@ -77,6 +78,7 @@ RUN_IN_AN_EARLIER_SCHEMA = {
     "20261227223000_team_expert_approval_threshold",
     "20261227120000_customer_setup_about",
     "20261231070000_org_access_from_setup",
+    "20261231120000_local_project",
 }
 _EARLIER_SCHEMA = """
     CREATE TYPE "OwnerType" AS ENUM ('USER', 'TEAM', 'ORG');

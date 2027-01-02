@@ -13,6 +13,17 @@ import { ComputerIcon, FolderAddIcon } from "@hugeicons/core-free-icons";
 import { MAX_CHAT_FOLDERS } from "../../store";
 import { LocalFolderPicker } from "../EmptySession/components/ExecutionTargetPicker/components/LocalFolderPicker/LocalFolderPicker";
 import { useLocalPCExecutor } from "../../hooks/useLocalPCExecutor";
+import type { LocalProjectSnapshot } from "@/app/api/__generated__/models/localProjectSnapshot";
+import { useState } from "react";
+import {
+  draftFromFolders,
+  type ProjectDraft,
+  inputFromDraft,
+  missingFoldersText,
+} from "../Projects/helpers";
+import { ProjectEditorDialog } from "../Projects/ProjectEditorDialog";
+import { useLocalProjects } from "../Projects/useLocalProjects";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useChatFolders } from "./useChatFolders";
 
 const PLATFORM_DISPLAY: Record<string, string> = {
@@ -28,6 +39,8 @@ interface Props {
   allowedRoot?: string | null;
   // Every folder of the chat, the first one first.
   folders?: { folder_id: string; allowed_root: string }[];
+  // The saved project this chat started from, if it did.
+  project?: LocalProjectSnapshot | null;
 }
 
 export function LocalPCBadge({
@@ -35,8 +48,15 @@ export function LocalPCBadge({
   machineID,
   allowedRoot,
   folders = [],
+  project = null,
 }: Props) {
   const chatFolders = useChatFolders({ sessionID, machineID });
+  const projects = useLocalProjects(false);
+  const isProjectsEnabled = useGetFlag(Flag.LOCAL_PC_PROJECTS);
+  // The draft is captured when the editor opens, so folders refreshing behind
+  // it (a removal finishing) never reset what the person has typed.
+  const [projectDraft, setProjectDraft] = useState<ProjectDraft | null>(null);
+  const missingText = missingFoldersText(project?.missing_folders);
   const {
     data: executor,
     isError,
@@ -213,6 +233,44 @@ export function LocalPCBadge({
               </div>
             ) : null}
 
+            {project ? (
+              <div className="flex flex-col gap-1">
+                <div>
+                  Project: <span className="font-medium">{project.name}</span>
+                </div>
+                {missingText ? (
+                  <div
+                    role="alert"
+                    className="text-caption break-words text-warning-foreground"
+                  >
+                    {missingText}. The chat started with the rest.
+                  </div>
+                ) : null}
+              </div>
+            ) : machineID && isProjectsEnabled ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="small"
+                leadingIcon={FolderAddIcon}
+                disabled={chatFolders.isBusy}
+                onClick={() =>
+                  setProjectDraft(
+                    draftFromFolders(
+                      machineID,
+                      folders.length
+                        ? folders.map((folder) => folder.allowed_root)
+                        : allowedRoot
+                          ? [allowedRoot]
+                          : [],
+                    ),
+                  )
+                }
+              >
+                Save these folders as a project
+              </Button>
+            ) : null}
+
             {canAddFolder ? (
               <Button
                 type="button"
@@ -234,6 +292,29 @@ export function LocalPCBadge({
           </div>
         </PopoverContent>
       </Popover>
+      {projectDraft && machineID ? (
+        <ProjectEditorDialog
+          isOpen
+          title="Save as a project"
+          initial={projectDraft}
+          machines={chatFolders.machines}
+          isMachineLocked
+          isSaving={projects.isBusy}
+          onOpenChange={(open) => {
+            if (!open) setProjectDraft(null);
+          }}
+          onSave={(draft) =>
+            void projects.createProject(inputFromDraft(draft)).then((saved) => {
+              if (!saved) return;
+              setProjectDraft(null);
+              toast({
+                title: "Project saved",
+                description: "Pick it when you start a new chat.",
+              });
+            })
+          }
+        />
+      ) : null}
       <LocalFolderPicker
         isOpen={chatFolders.isPickerOpen}
         machines={chatFolders.machines}

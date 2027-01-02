@@ -72,6 +72,9 @@ class Flag(str, Enum):
     # the flag alone decides who gets it (per-user beta, then staged rollout).
     # Default off. See `api/features/local_executor/gating.py`.
     LOCAL_PC_EXECUTOR = "local-pc-executor"
+    # Projects — saved folders and environments to start a Local PC chat from.
+    # Needs LOCAL_PC_EXECUTOR too. Default off; per-user rollout.
+    LOCAL_PC_PROJECTS = "local-pc-projects"
     # Computer use on a Local PC — Otto drives the user's apps through the
     # shim's cua-driver tools. Needs LOCAL_PC_EXECUTOR too, the shim offering
     # computer use, and the user's consent for the machine. Default off.
