@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.blocks._base import Block
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.data.execution import ExecutionContext, NodeExecutionEntry
 from backend.data.llm_registry import llm_models
@@ -304,36 +305,23 @@ class TestLogSystemCredentialCost:
 
     @pytest.mark.asyncio
     async def test_logs_codex_user_subscription_without_usd_cost(self):
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential",
-                return_value=False,
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(0, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {
-                        "id": "codex-user-cred",
-                        "provider": "codex",
-                        "type": "oauth2",
-                    },
-                    "model": "gpt-5.6-sol",
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats(
+        db_client = await _log_cost(
+            {
+                "credentials": {
+                    "id": "codex-user-cred",
+                    "provider": "codex",
+                    "type": "oauth2",
+                },
+                "model": "gpt-5.6-sol",
+            },
+            NodeExecutionStats(
                 input_token_count=500,
                 output_token_count=200,
                 provider_cost=700,
                 provider_cost_type="tokens",
-            )
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+            ),
+            system_credential=False,
+        )
 
         db_client.log_platform_cost.assert_awaited_once()
         entry = db_client.log_platform_cost.call_args[0][0]
@@ -347,26 +335,14 @@ class TestLogSystemCredentialCost:
 
     @pytest.mark.asyncio
     async def test_logs_with_system_credential(self):
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(10, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred-1", "provider": "openai"},
-                    "model": "gpt-4",
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats(input_token_count=500, output_token_count=200)
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {
+                "credentials": {"id": "sys-cred-1", "provider": "openai"},
+                "model": "gpt-4",
+            },
+            NodeExecutionStats(input_token_count=500, output_token_count=200),
+            credit_cost=10,
+        )
 
         db_client.log_platform_cost.assert_awaited_once()
         entry = db_client.log_platform_cost.call_args[0][0]
@@ -383,25 +359,11 @@ class TestLogSystemCredentialCost:
 
     @pytest.mark.asyncio
     async def test_logs_with_provider_cost(self):
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(5, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred-2", "provider": "open_router"},
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats(provider_cost=0.0015)
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {"credentials": {"id": "sys-cred-2", "provider": "open_router"}},
+            NodeExecutionStats(provider_cost=0.0015),
+            credit_cost=5,
+        )
 
         entry = db_client.log_platform_cost.call_args[0][0]
         assert entry.cost_microdollars == 1500
@@ -411,57 +373,29 @@ class TestLogSystemCredentialCost:
 
     @pytest.mark.asyncio
     async def test_model_name_enum_converted_to_str(self):
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(0, None),
-            ),
-        ):
-            from enum import Enum
+        from enum import Enum
 
-            class FakeModel(Enum):
-                GPT4 = "gpt-4"
+        class FakeModel(Enum):
+            GPT4 = "gpt-4"
 
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred", "provider": "openai"},
-                    "model": FakeModel.GPT4,
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats()
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {
+                "credentials": {"id": "sys-cred", "provider": "openai"},
+                "model": FakeModel.GPT4,
+            }
+        )
 
         entry = db_client.log_platform_cost.call_args[0][0]
         assert entry.model == "FakeModel.GPT4"
 
     @pytest.mark.asyncio
     async def test_model_name_dict_becomes_none(self):
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(0, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred", "provider": "openai"},
-                    "model": {"nested": "value"},
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats()
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {
+                "credentials": {"id": "sys-cred", "provider": "openai"},
+                "model": {"nested": "value"},
+            }
+        )
 
         entry = db_client.log_platform_cost.call_args[0][0]
         assert entry.model is None
@@ -469,80 +403,70 @@ class TestLogSystemCredentialCost:
     @pytest.mark.asyncio
     async def test_does_not_raise_when_block_usage_cost_raises(self):
         """log_system_credential_cost must swallow exceptions from block_usage_cost."""
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                side_effect=RuntimeError("pricing lookup failed"),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred", "provider": "openai"},
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats()
-            # Should not raise — outer except must catch block_usage_cost error
-            await log_system_credential_cost(node_exec, block, stats, db_client)
+        # Should not raise — outer except must catch block_usage_cost error
+        await _log_cost(
+            {"credentials": {"id": "sys-cred", "provider": "openai"}},
+            pricing_error=RuntimeError("pricing lookup failed"),
+            settle=False,
+        )
 
     @pytest.mark.asyncio
     async def test_round_instead_of_int_for_microdollars(self):
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(0, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred", "provider": "openai"},
-                }
-            )
-            block = _make_block()
-            # 0.0015 * 1_000_000 = 1499.9999999... with float math
-            # round() should give 1500, int() would give 1499
-            stats = NodeExecutionStats(provider_cost=0.0015)
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        # $0.0000029 is 2.9 microdollars: round() gives 3, int() would give 2
+        db_client = await _log_cost(
+            {"credentials": {"id": "sys-cred", "provider": "openai"}},
+            NodeExecutionStats(provider_cost=2.9e-06),
+        )
 
         entry = db_client.log_platform_cost.call_args[0][0]
-        assert entry.cost_microdollars == 1500
+        assert entry.cost_microdollars == 3
 
     @pytest.mark.asyncio
     async def test_per_run_metadata_has_no_provider_cost_raw(self):
         """For per-run providers (google_maps etc), provider_cost_raw is absent
         from metadata since stats.provider_cost is None."""
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(0, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred", "provider": "google_maps"},
-                }
-            )
-            block = _make_block()
-            stats = NodeExecutionStats()  # no provider_cost
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {"credentials": {"id": "sys-cred", "provider": "google_maps"}}
+        )
 
         entry = db_client.log_platform_cost.call_args[0][0]
         assert entry.tracking_type == "per_run"
         assert "provider_cost_raw" not in (entry.metadata or {})
+
+
+async def _log_cost(
+    inputs: dict,
+    stats: NodeExecutionStats | None = None,
+    *,
+    credit_cost: int = 0,
+    pricing_error: Exception | None = None,
+    system_credential: bool = True,
+    block: Block | MagicMock | None = None,
+    settle: bool = True,
+) -> MagicMock:
+    db_client = _make_db_client()
+    pricing = (
+        {"side_effect": pricing_error}
+        if pricing_error
+        else {"return_value": (credit_cost, None)}
+    )
+    with (
+        patch(
+            "backend.executor.cost_tracking.is_system_credential",
+            return_value=system_credential,
+        ),
+        patch("backend.executor.cost_tracking.block_usage_cost", **pricing),
+    ):
+        await log_system_credential_cost(
+            _make_node_exec(inputs=inputs),
+            block if block is not None else _make_block(),
+            stats if stats is not None else NodeExecutionStats(),
+            db_client,
+        )
+        if settle:
+            # The entry is written by a task: let it run while the patches hold.
+            await asyncio.sleep(0)
+    return db_client
 
 
 # ---------------------------------------------------------------------------
@@ -627,32 +551,21 @@ class TestManagerCostTrackingIntegration:
     async def test_log_called_with_accumulated_stats(self):
         """Verify that log_system_credential_cost receives stats that could
         have been accumulated by merge_stats across multiple yield steps."""
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(5, None),
-            ),
-        ):
-            stats = NodeExecutionStats()
-            stats += NodeExecutionStats(output_size=10, input_token_count=100)
-            stats += NodeExecutionStats(output_size=25, input_token_count=200)
+        stats = NodeExecutionStats()
+        stats += NodeExecutionStats(output_size=10, input_token_count=100)
+        stats += NodeExecutionStats(output_size=25, input_token_count=200)
 
-            assert stats.output_size == 35
-            assert stats.input_token_count == 300
+        assert stats.output_size == 35
+        assert stats.input_token_count == 300
 
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred-acc", "provider": "openai"},
-                    "model": "gpt-4",
-                }
-            )
-            block = _make_block()
-            await log_system_credential_cost(node_exec, block, stats, db_client)
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {
+                "credentials": {"id": "sys-cred-acc", "provider": "openai"},
+                "model": "gpt-4",
+            },
+            stats,
+            credit_cost=5,
+        )
 
         db_client.log_platform_cost.assert_awaited_once()
         entry = db_client.log_platform_cost.call_args[0][0]
@@ -748,27 +661,15 @@ class TestCostLogNamesTheModelThatRan:
         """From 11 Dec a node saved on gpt-5 runs gpt-6.1-sol, so the platform
         cost log, which admin reports group by model, names gpt-6.1-sol."""
         monkeypatch.setattr(llm_models, "_today", lambda: date(2026, 12, 11))
-        db_client = _make_db_client()
-        with (
-            patch(
-                "backend.executor.cost_tracking.is_system_credential", return_value=True
-            ),
-            patch(
-                "backend.executor.cost_tracking.block_usage_cost",
-                return_value=(450, None),
-            ),
-        ):
-            node_exec = _make_node_exec(
-                inputs={
-                    "credentials": {"id": "sys-cred-1", "provider": "openai"},
-                    "model": "gpt-5-2025-08-07",
-                }
-            )
-            stats = NodeExecutionStats(input_token_count=500, output_token_count=200)
-            await log_system_credential_cost(
-                node_exec, AITextGeneratorBlock(), stats, db_client
-            )
-            await asyncio.sleep(0)
+        db_client = await _log_cost(
+            {
+                "credentials": {"id": "sys-cred-1", "provider": "openai"},
+                "model": "gpt-5-2025-08-07",
+            },
+            NodeExecutionStats(input_token_count=500, output_token_count=200),
+            credit_cost=450,
+            block=AITextGeneratorBlock(),
+        )
 
         db_client.log_platform_cost.assert_awaited_once()
         assert db_client.log_platform_cost.call_args[0][0].model == "gpt-6.1-sol"
