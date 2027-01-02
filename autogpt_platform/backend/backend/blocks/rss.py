@@ -200,7 +200,8 @@ class ReadRSSFeedBlock(Block):
                 if not skips_left:
                     raise
                 skips_left -= 1
-                await sleep(input_data.polling_rate)
+                if not await _wait_for_next_poll(deadline, input_data.polling_rate):
+                    break
                 continue
             skips_left = MAX_SKIPPED_POLLS
 
@@ -252,10 +253,22 @@ class ReadRSSFeedBlock(Block):
             if not input_data.run_continuously:
                 break
 
-            remaining_seconds = deadline - monotonic()
-            if remaining_seconds <= 0:
+            if not await _wait_for_next_poll(deadline, input_data.polling_rate):
                 break
-            await sleep(min(max(input_data.polling_rate, 1), remaining_seconds))
+
+
+async def _wait_for_next_poll(deadline: float, polling_rate: int) -> bool:
+    """Wait before the next poll, never past the run's deadline.
+
+    Returns False when the run has no time left. The wait after a poll and the
+    wait after a failed poll both go through here, so a polling rate longer
+    than the time left cannot carry the run past max_duration_seconds.
+    """
+    remaining_seconds = deadline - monotonic()
+    if remaining_seconds <= 0:
+        return False
+    await sleep(min(max(polling_rate, 1), remaining_seconds))
+    return True
 
 
 def _unreadable(url: str, e: Exception, why: str) -> ValueError:
