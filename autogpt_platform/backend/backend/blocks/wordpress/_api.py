@@ -1,9 +1,11 @@
+import re
 from datetime import datetime
 from enum import Enum
 from logging import getLogger
 from typing import Any, Dict, List, Union
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
+import idna
 from pydantic import field_serializer
 
 from backend.sdk import BaseModel, Credentials, Requests
@@ -575,22 +577,93 @@ class PostsResponse(BaseModel):
     meta: Dict[str, Any]
 
 
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_SITE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+)
+_MAX_SITE_HOST_LENGTH = 253
+_MAX_SITE_LABEL_LENGTH = 63
+_INVALID_SITE_MESSAGE = (
+    "Expected a site domain, URL, or numeric site ID "
+    "(e.g., 'myblog.wordpress.com', 'https://myblog.wordpress.com/', or '123456789')."
+)
+
+
 def normalize_site(site: str) -> str:
     """
-    Normalize a site identifier by stripping protocol and trailing slashes.
+    Normalize a site identifier to a bare domain or numeric site ID.
+
+    Handles case-insensitive http/https schemes, protocol-relative URLs,
+    surrounding whitespace, trailing slashes, a single trailing DNS dot,
+    internationalized domain names (IDNA), and pasted paths, query strings,
+    or fragments.
 
     Args:
         site: Site URL, domain, or ID (e.g., "https://myblog.wordpress.com/", "myblog.wordpress.com", "123456789")
 
     Returns:
-        Normalized site identifier (domain or ID only)
+        Normalized site identifier (canonical ASCII domain or numeric ID only)
+
+    Raises:
+        ValueError: If the input is empty or not a valid site domain, URL, or numeric ID.
     """
-    site = site.strip()
-    if site.startswith("https://"):
-        site = site[8:]
-    elif site.startswith("http://"):
-        site = site[7:]
-    return site.rstrip("/")
+    raw = site.strip()
+    if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(_INVALID_SITE_MESSAGE)
+
+    if raw.startswith("//"):
+        candidate = f"https:{raw}"
+    elif _SCHEME_RE.match(raw):
+        scheme_end = raw.index(":")
+        if not raw[scheme_end:].startswith("://"):
+            raise ValueError(_INVALID_SITE_MESSAGE)
+        candidate = raw
+    else:
+        candidate = f"https://{raw}"
+
+    try:
+        parsed = urlsplit(candidate)
+        raw_host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        raise ValueError(_INVALID_SITE_MESSAGE) from None
+
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or parsed.netloc.lower() != raw_host
+    ):
+        raise ValueError(_INVALID_SITE_MESSAGE)
+
+    if raw_host.isascii() and raw_host.isdigit():
+        return raw_host
+
+    # Strip at most one trailing DNS root dot; reject multiple trailing dots or bare ".".
+    host = raw_host[:-1] if raw_host.endswith(".") else raw_host
+    if not host:
+        raise ValueError(_INVALID_SITE_MESSAGE)
+
+    try:
+        mapped_host = idna.uts46_remap(host, std3_rules=True, transitional=False)
+        if any(
+            not label or label.startswith("-") or label.endswith("-")
+            for label in mapped_host.split(".")
+        ):
+            raise ValueError(_INVALID_SITE_MESSAGE)
+        host = idna.encode(mapped_host, uts46=False).decode("ascii").lower()
+    except (idna.IDNAError, UnicodeError):
+        raise ValueError(_INVALID_SITE_MESSAGE) from None
+
+    if (
+        len(host) > _MAX_SITE_HOST_LENGTH
+        or any(len(label) > _MAX_SITE_LABEL_LENGTH for label in host.split("."))
+        or not _SITE_HOST_RE.fullmatch(host)
+    ):
+        raise ValueError(_INVALID_SITE_MESSAGE)
+
+    return host
 
 
 async def get_posts(
