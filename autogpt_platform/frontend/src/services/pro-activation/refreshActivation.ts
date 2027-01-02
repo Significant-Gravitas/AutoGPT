@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import type { FetchQueryOptions, QueryClient } from "@tanstack/react-query";
 import { getOrganizationUsageQueryKey } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -15,6 +15,7 @@ import {
 import {
   getGetV2GetCopilotUsageQueryKey,
   getV2GetCopilotUsage,
+  type getV2GetCopilotUsageResponse,
 } from "@/app/api/__generated__/endpoints/chat/chat";
 
 export async function refreshActivation(
@@ -27,7 +28,7 @@ export async function refreshActivation(
     getGetSubscriptionStatusQueryKey(),
     getGetV2GetCopilotUsageQueryKey(),
   ];
-  const personalUsage = personalUsageRequest();
+  const personalUsage = personalUsageQuery();
   await Promise.all(keys.map((queryKey) => client.cancelQueries({ queryKey })));
   await Promise.all(
     keys.map((queryKey) =>
@@ -47,14 +48,7 @@ export async function refreshActivation(
         ownedResponse(() => getSubscriptionStatus({ signal })),
       staleTime: 0,
     }),
-    client.fetchQuery({
-      queryKey: personalUsage.queryKey,
-      queryFn: ({ signal }) =>
-        ownedResponse(() =>
-          getV2GetCopilotUsage({ ...personalUsage.request, signal }),
-        ),
-      staleTime: 0,
-    }),
+    client.fetchQuery({ ...personalUsage, staleTime: 0 }),
   ]);
   if (
     trial.status !== 200 ||
@@ -77,13 +71,23 @@ export async function refreshActivation(
 
 // The plan is the person's own, so the usage it changes is their personal
 // organization's, even while they start it from a team.
-function personalUsageRequest() {
+function personalUsageQuery(): FetchQueryOptions<getV2GetCopilotUsageResponse> {
   const state = useOrgTeamStore.getState();
   if (!isTeamOrgActive(state))
-    return { queryKey: getGetV2GetCopilotUsageQueryKey(), request: undefined };
+    return {
+      queryKey: getGetV2GetCopilotUsageQueryKey(),
+      queryFn: ({ signal }) =>
+        ownedResponse(() => getV2GetCopilotUsage({ signal })),
+    };
   return {
     queryKey: getOrganizationUsageQueryKey(state.personalOrgID),
-    request: getTenantRequestInit(state.personalOrgID, null),
+    queryFn: ({ signal }) =>
+      ownedResponse(() =>
+        getV2GetCopilotUsage({
+          ...getTenantRequestInit(state.personalOrgID, null),
+          signal,
+        }),
+      ),
   };
 }
 

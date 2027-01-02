@@ -13,10 +13,10 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { useCronSchedulerDialog } from "./useCronSchedulerDialog";
 
 function makeWrapper(searchParams: string) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   return function Wrapper({ children }: { children: ReactNode }) {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
     return (
       <QueryClientProvider client={client}>
         <NuqsTestingAdapter searchParams={searchParams}>
