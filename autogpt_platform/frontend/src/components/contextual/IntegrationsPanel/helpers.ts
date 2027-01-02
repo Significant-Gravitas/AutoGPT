@@ -121,6 +121,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_pandadoc", "PandaDoc"],
   ["mcp_parallel", "Parallel Search"],
   ["mcp_paypal", "PayPal"],
+  ["mcp_traxy", "traxy"],
   ["mcp_posthog", "PostHog"],
   ["mcp_quoteiq", "QuoteIQ"],
   ["mcp_recruit_crm", "Recruit CRM"],
