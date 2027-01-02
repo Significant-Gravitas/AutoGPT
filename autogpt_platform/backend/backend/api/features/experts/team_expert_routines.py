@@ -43,6 +43,9 @@ from backend.api.features.experts.team_expert_writes import (
     TeamExpertChange,
     changing_team_experts,
 )
+from backend.api.features.experts.team_expert_writes import (
+    locked_routine as _locked_routine,
+)
 from backend.api.features.experts.team_experts import permissions_of, team_standing
 from backend.api.features.experts.team_routine_hand_over import (
     agree_to_take_over,
@@ -247,7 +250,7 @@ async def change_team_routine(
     """
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await _locked_routine(change, expert_id, routine_id)
         before = row
         row = await _changed(change, row, wanted, timezone)
         moved = before.responsibleUserId != row.responsibleUserId
@@ -339,7 +342,7 @@ async def switch_team_routine_on(
         raise ValueError(NOT_BOTH)
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await _locked_routine(change, expert_id, routine_id)
         _refuse_if_changed_since(version, row)
         if hand_over_id is not None:
             await agree_to_take_over(change, row, hand_over_id)
@@ -434,7 +437,7 @@ async def switch_team_routine_off(
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await _locked_routine(change, expert_id, routine_id)
         before = row
         # One its failures switched off still has somebody responsible, who could resume
         # it; this ends that too.
@@ -470,7 +473,7 @@ async def remove_team_routine(
         NotAuthorizedError: they may not manage the team's experts.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await _locked_routine(change, expert_id, routine_id)
         _refuse_if_changed_since(version, row)
         await change.tx.expertroutine.delete(where={"id": row.id})
         await change.record(

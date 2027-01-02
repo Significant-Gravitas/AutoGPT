@@ -36,6 +36,7 @@ from backend.api.features.experts.team_expert_writes import (
     ROUTINE_NOT_FOUND,
     TeamExpertChange,
     changing_team_experts,
+    locked_routine,
 )
 from backend.api.features.experts.team_experts import team_standing
 from backend.data.db import query_raw_with_schema
@@ -164,7 +165,7 @@ async def ask_to_take_over(
     if asked_user_id == user_id:
         raise ValueError(YOURS_ALREADY)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await locked_routine(change, expert_id, routine_id)
         routine = TeamExpertRoutine.of(row)
         # Nobody is responsible for one that is off.
         if (
@@ -201,7 +202,7 @@ async def take_question_back(
         NotFoundError, NotAuthorizedError: as `ask_to_take_over`.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await locked_routine(change, expert_id, routine_id)
         last = await _named(change, hand_over_id, row)
         if last.actor_user_id != user_id:
             raise RoutineChangedError()
@@ -227,7 +228,7 @@ async def decline_to_take_over(
         NotFoundError, NotAuthorizedError: as `ask_to_take_over`.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        row = await change.lock_routine(expert_id, routine_id)
+        row = await locked_routine(change, expert_id, routine_id)
         last = await _named(change, hand_over_id, row)
         if (last.step, last.actor_user_id) != (DECLINED, user_id):
             if not last.is_open_for(row) or last.asked_user_id != user_id:
