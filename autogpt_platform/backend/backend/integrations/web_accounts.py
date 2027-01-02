@@ -326,6 +326,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_ramp",
         "mcp_recharge",
         "mcp_recruit_crm",
+        "mcp_roam",
         "mcp_salarybox",
         "mcp_samsara",
         "mcp_scalepad",
