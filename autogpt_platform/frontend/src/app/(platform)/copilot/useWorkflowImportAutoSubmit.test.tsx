@@ -25,6 +25,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   window.history.replaceState({}, "", "/copilot");
   useCopilotUIStore.getState().setInitialPrompt(null);
+  useCopilotUIStore.getState().clearRecoveredDraft();
 });
 
 describe("useWorkflowImportAutoSubmit", () => {
@@ -50,6 +51,41 @@ describe("useWorkflowImportAutoSubmit", () => {
 
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(PROMPT));
     expect(window.sessionStorage.getItem("importWorkflowPrompt")).toBeNull();
+  });
+
+  it("prefills while sending waits, and still holds back a prompt to send", () => {
+    const props = { isSendLocked: true, isPrefillLocked: false };
+    storeAutoSubmitPrompt();
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = renderHook(() =>
+      useWorkflowImportAutoSubmit({
+        onSend,
+        setPendingFileParts: vi.fn(),
+        ...props,
+      }),
+    );
+    expect(window.sessionStorage.getItem("importWorkflowPrompt")).toBe(PROMPT);
+    expect(useCopilotUIStore.getState().initialPrompt).toBeNull();
+
+    window.sessionStorage.removeItem("importWorkflowAutosubmit");
+    rerender();
+    expect(useCopilotUIStore.getState().initialPrompt).toBe(PROMPT);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("puts a prompt that could not be sent before what was typed since", async () => {
+    storeAutoSubmitPrompt();
+    renderHook(() =>
+      useWorkflowImportAutoSubmit({
+        onSend: vi.fn().mockRejectedValue(new Error("offline")),
+        setPendingFileParts: vi.fn(),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(useCopilotUIStore.getState().recoveredDraft).toBe(PROMPT),
+    );
+    expect(useCopilotUIStore.getState().initialPrompt).toBeNull();
   });
 
   it("does not consume or submit an auto-submit prompt for an archived expert", () => {

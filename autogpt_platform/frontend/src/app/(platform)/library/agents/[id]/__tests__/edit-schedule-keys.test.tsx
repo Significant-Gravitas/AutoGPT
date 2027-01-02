@@ -268,6 +268,8 @@ function setup({
     getGetV1GetUserTimezoneMockHandler({ timezone: "UTC" }),
     getGetV2GetLibraryAgentMockHandler(
       getGetV2GetLibraryAgentResponseMock({
+        organization_id: null,
+        team_id: null,
         id: "library-agent",
         graph_id: "graph-1",
         graph_version: libraryVersion,

@@ -5,6 +5,8 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Org } from "@/services/org-team/store";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { StartOrganizationRow } from "../../OrganizationSwitcher/components/StartOrganizationRow";
+import { InvitationRows } from "../../OrganizationSwitcher/components/InvitationRows";
 import { OrganizationButtons } from "../../OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "../../OrganizationSwitcher/components/SwitchToList";
 import { JUST_YOU, type Person } from "../../OrganizationSwitcher/helpers";
@@ -14,16 +16,20 @@ import { InitialAvatar } from "./InitialAvatar";
 
 interface Props {
   person: Person;
+  /** Something was picked: the menu closes. */
   onSwitch: () => void;
+  /** Opens the dialog that starts an organization. */
+  onStart: () => void;
 }
 
 /** The top of the menu: where the person is, then where else they can go. */
-export function AccountMenuPlaces({ person, onSwitch }: Props) {
-  const { active, organizations, isInOwnPlace, isInOrganization } =
+export function AccountMenuPlaces({ person, onSwitch, onStart }: Props) {
+  const { isAlone, active, organizations, isInOwnPlace, isInOrganization } =
     useOrganizationPlaces();
 
   return (
     <div className="px-2">
+      {isAlone ? <InvitationRows onPick={onSwitch} /> : null}
       {active && isInOrganization ? (
         <OrganizationCard
           key={active.id}
@@ -36,8 +42,14 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
       ) : (
         <OwnCard person={person} org={active} isKnown={isInOwnPlace} />
       )}
-      <div className="mx-1 my-1 h-px bg-surface-active" />
-      <SwitchToList person={person} onSwitch={onSwitch} />
+      {isAlone ? (
+        <StartOrganizationRow onStart={onStart} />
+      ) : (
+        <>
+          <div className="mx-1 my-1 h-px bg-surface-active" />
+          <SwitchToList person={person} onSwitch={onSwitch} onStart={onStart} />
+        </>
+      )}
     </div>
   );
 }
@@ -88,12 +100,7 @@ function OrganizationCard({ org, letters }: OrganizationCardProps) {
         </div>
         <OpenMark />
       </div>
-      <OrganizationButtons facts={facts}>
-        <span className="flex min-w-0">
-          <span className="truncate">{org.name}</span>
-          <span className="shrink-0">{"\u00a0settings"}</span>
-        </span>
-      </OrganizationButtons>
+      <OrganizationButtons facts={facts} name={org.name} />
     </div>
   );
 }

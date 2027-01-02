@@ -1,8 +1,22 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { render } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import { http, HttpResponse } from "msw";
+import {
+  getGetV2ListUserOrganizationsMockHandler,
+  getGetV2ListUserOrganizationsMockHandler401,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ isLoggedIn: true }),
@@ -215,6 +229,195 @@ describe("AgentSelectStep", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open builder" }));
     expect(onOpenBuilder).toHaveBeenCalled();
+  });
+
+  describe("with nothing to submit", () => {
+    const ACME = {
+      id: "org-acme",
+      name: "Acme",
+      slug: "acme",
+      avatarUrl: null,
+      isPersonal: false,
+      memberCount: 12,
+    };
+    const ACME_ANSWER: OrgResponse = {
+      id: ACME.id,
+      name: ACME.name,
+      slug: ACME.slug,
+      avatar_url: null,
+      description: null,
+      is_personal: false,
+      member_count: ACME.memberCount,
+      created_at: new Date("2026-05-01T00:00:00Z"),
+    };
+    const LEES = { ...ACME, id: "org-lee", name: "Lee", isPersonal: true };
+    const FAILED = "We could not load your workflows";
+    const OWN_BOX = "No publishable workflows yet";
+    const ACME_BOX = "Nothing to submit from Acme";
+
+    function open() {
+      installHandler(0);
+      render(
+        <AgentSelectStep
+          onSelect={onSelect}
+          onCancel={onCancel}
+          onNext={onNext}
+          onOpenBuilder={onOpenBuilder}
+        />,
+      );
+    }
+
+    // Until the empty list has arrived and been drawn, neither box could show.
+    async function openUntilAnswered() {
+      const answered = vi.fn();
+      function onAnswer({ request }: { request: Request }) {
+        if (request.url.includes("my-unpublished-agents")) answered();
+      }
+      server.events.on("response:mocked", onAnswer);
+      onTestFinished(() => {
+        server.events.removeListener("response:mocked", onAnswer);
+      });
+      open();
+      await waitFor(() => expect(answered).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("region", { name: "Scrollable list of workflows" })
+            .getAttribute("aria-busy"),
+        ).toBe("false"),
+      );
+    }
+
+    function expectNeitherBox() {
+      expect(screen.queryByText(OWN_BOX)).toBeNull();
+      expect(screen.queryByText(/Nothing to submit from/)).toBeNull();
+    }
+
+    afterEach(() =>
+      useOrgTeamStore.setState(useOrgTeamStore.getInitialState()),
+    );
+
+    it("says in an organization whose workflows can be submitted", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        orgs: [ACME],
+        isLoaded: true,
+      });
+      open();
+
+      expect(await screen.findByText(ACME_BOX)).toBeDefined();
+      expect(
+        screen.getByText(
+          "Only a workflow of your own can be submitted to the Marketplace. The ones made in Acme belong to its teams. To submit one of yours, switch to your personal account.",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText(OWN_BOX)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open builder" })).toBeNull();
+    });
+
+    it("leads to the builder in a personal account", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: LEES.id,
+        orgs: [LEES],
+        personalOrgID: LEES.id,
+        isLoaded: true,
+      });
+      open();
+
+      expect(await screen.findByText(OWN_BOX)).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Open builder" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/Nothing to submit from/)).toBeNull();
+    });
+
+    it("says neither until the organization is known", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        orgs: [],
+        isLoaded: false,
+        isOrgOpen: true,
+      });
+      await openUntilAnswered();
+      expectNeitherBox();
+
+      act(() => useOrgTeamStore.setState({ orgs: [ACME], isLoaded: true }));
+      expect(await screen.findByText(ACME_BOX)).toBeDefined();
+    });
+
+    it("asks for the list again when it lacks the organization just joined", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        orgs: [LEES],
+        personalOrgID: LEES.id,
+        isLoaded: true,
+      });
+      let answerList = () => {};
+      const held = new Promise<void>((resolve) => (answerList = resolve));
+      onTestFinished(() => answerList());
+      server.use(
+        getGetV2ListUserOrganizationsMockHandler(async () => {
+          await held;
+          return [ACME_ANSWER];
+        }),
+      );
+      await openUntilAnswered();
+      expectNeitherBox();
+
+      answerList();
+      expect(await screen.findByText(ACME_BOX)).toBeDefined();
+      expect(screen.queryByText(OWN_BOX)).toBeNull();
+    });
+
+    it.each([
+      ["fails", getGetV2ListUserOrganizationsMockHandler401()],
+      ["lacks it again", getGetV2ListUserOrganizationsMockHandler([])],
+    ])("offers a retry when that list %s", async (_, answer) => {
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        orgs: [LEES],
+        personalOrgID: LEES.id,
+        isLoaded: true,
+      });
+      server.use(answer);
+      open();
+
+      expect(await screen.findByText(FAILED)).toBeDefined();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+      expectNeitherBox();
+    });
+
+    it("asks whose a personal one is, and says neither until then", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: LEES.id,
+        orgs: [LEES, ACME],
+        isLoaded: true,
+      });
+      await openUntilAnswered();
+      expectNeitherBox();
+      expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
+
+      act(() => useOrgTeamStore.getState().stopAwaitingPersonalOrg());
+      expect(await screen.findByText(FAILED)).toBeDefined();
+
+      act(() => useOrgTeamStore.getState().setPersonalOrgID(LEES.id));
+      expect(await screen.findByText(OWN_BOX)).toBeDefined();
+    });
+
+    it("doesn't take somebody else's personal one for the person's own", async () => {
+      useOrgTeamStore.setState({
+        activeOrgID: LEES.id,
+        orgs: [LEES],
+        personalOrgID: "org-nina",
+        isLoaded: true,
+      });
+      open();
+
+      expect(
+        await screen.findByText("Nothing to submit from Lee"),
+      ).toBeDefined();
+      expect(screen.queryByText(OWN_BOX)).toBeNull();
+    });
   });
 
   it("passes the debounced search query to the unpublished agents request", async () => {

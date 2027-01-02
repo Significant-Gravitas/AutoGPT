@@ -1,6 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 
 interface Props {
@@ -18,6 +19,8 @@ export function ResetConfirm({
   onCancel,
   onConfirm,
 }: Props) {
+  const { resetKeeps } = useExpertsLabels();
+
   return (
     <div className="flex flex-col gap-4">
       <Text variant="body" tone="secondary">
@@ -51,7 +54,7 @@ export function ResetConfirm({
         <ResetLine>The skills {expertName} has learned</ResetLine>
         <ResetLine>Their workflows, and the schedules on them</ResetLine>
         <ResetLine>Their connections, budget and run history</ResetLine>
-        <ResetLine>Your files, and what the rest of your team knows</ResetLine>
+        <ResetLine>{resetKeeps}</ResetLine>
         {hasTemplate ? null : (
           <ResetLine>
             Their soul and routines, each routine still on or off as it is now

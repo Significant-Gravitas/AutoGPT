@@ -24,6 +24,10 @@ interface FunnelEventProperties {
   [ExpertsFunnelEvent.HIRE_STARTED]: {
     template_id: string;
     surface: NonNullable<HireRequestSurface>;
+    /** Only on a hire for teams: how many, and whether the person is hiring for
+     *  themselves as well. */
+    team_count?: number;
+    for_self?: boolean;
   };
   [ExpertsFunnelEvent.EXPERT_THREAD_CREATED]: {
     expert_id: string;
@@ -33,6 +37,8 @@ interface FunnelEventProperties {
   [ExpertsFunnelEvent.HOME_ATTENTION_ACTIONED]: {
     kind: string;
     action: "approve" | "decline" | HomeTeamExpertAction["action"];
+    /** The same buttons stand on the page of a team's expert. */
+    surface: "home" | "expert_page";
   };
   [ExpertsFunnelEvent.HOME_TEAM_MEMBER_CLICKED]: { expert_id: string };
   [ExpertsFunnelEvent.HOME_SUGGESTION_CLICKED]: {

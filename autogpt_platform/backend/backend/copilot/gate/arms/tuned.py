@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.copilot.config import ChatConfig
 
 from .prompt import ArmCall, Prompt, proposed_call, render
+from .rubric import LLM_RUBRIC, OUTWARD_RUBRIC
 from .stages import (
     LLM_CONVERSATION_CHARS,
     FirstStage,
@@ -28,7 +29,7 @@ config = ChatConfig()
 LLM_PROMPT_CHARS = 150_000
 # Raised with each change to which calls Sonnet decides, or to what counts where it
 # gives no answer, so that a readout can keep the decisions before it apart.
-ROUTE_VERSION = 2
+ROUTE_VERSION = 3
 # Jev runs a call on its own word where it is at least this sure of the tier,
 JEV_SURE = 0.9
 # and less sure than this that the call's own text vouches for it.
@@ -82,6 +83,7 @@ async def judged(call: ArmCall) -> Judged:
         tier=first.answer.tier,
         auth=first.answer.auth,
         decided_by="jev",
+        **_told_fields(call),
         **_first_fields(first),
         **_prompt_fields(prompt),
     )
@@ -112,6 +114,8 @@ def _for_sonnet(call: ArmCall, first: FirstStage) -> Escalation | None:
         return "jev_outside"
     if call.declared_outside:
         return "declared_outside"
+    if call.told_kind and first.answer.auth == "own_idea":
+        return "jev_own_idea"
     if first.p_tier is None or first.p_tier < JEV_SURE:
         return "jev_unsure"
     if first.p_vouched is None or first.p_vouched >= VOUCHED_AT:
@@ -129,6 +133,7 @@ async def _second_stage(
     prompt = await asyncio.to_thread(render, call, LLM_CONVERSATION_CHARS)
     known: dict[str, Any] = {
         "escalated_for": escalated_for,
+        **_told_fields(call),
         **(_first_fields(first) if first else {"jev_calls": int(jev_failed)}),
         **_prompt_fields(prompt),
     }
@@ -141,7 +146,8 @@ async def _second_stage(
             **known,
         )
         return Judged(verdict=verdict)
-    second = await llm_retried(prompt.text)
+    rubric = OUTWARD_RUBRIC if call.told_kind else LLM_RUBRIC
+    second = await llm_retried(prompt.text, rubric)
     known |= {
         "llm_calls": second.calls,
         "llm_model": config.gate_tuned_llm_model,
@@ -209,6 +215,12 @@ def _first_fields(first: FirstStage) -> dict[str, Any]:
         "jev_input_tokens": first.input_tokens,
         "jev_output_tokens": first.output_tokens,
     }
+
+
+def _told_fields(call: ArmCall) -> dict[str, Any]:
+    if not call.told_kind:
+        return {}
+    return {"told_kind": call.told_kind, "least_tier": call.least_tier}
 
 
 def _prompt_fields(prompt: Prompt) -> dict[str, Any]:

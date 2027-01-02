@@ -5,18 +5,23 @@ import {
 } from "@/components/molecules/Popover/Popover";
 import { environment } from "@/services/environment";
 import * as React from "react";
+import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { cn } from "@/lib/utils";
+import { useWaitingNews } from "../OrganizationSwitcher/useWaitingNews";
 import { MenuItemGroup } from "../../helpers";
+import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
+import { AccountMenuAloneRows } from "./components/AccountMenuAloneRows";
+import { AccountMenuButton } from "./components/AccountMenuButton";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
 import { AccountMenuRow } from "./components/AccountMenuRow";
 import { AccountMenuTourRow } from "./components/AccountMenuTourRow";
 import { AccountMenuYourLine } from "./components/AccountMenuYourLine";
-import { InitialAvatar } from "./components/InitialAvatar";
 import { getAccountMenuIcon } from "./helpers";
 
 interface Props {
@@ -42,31 +47,40 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
-  const { isAlone } = useOrganizationPlaces();
+  const [isStarting, setIsStarting] = React.useState(false);
+  const isPhone = useOptionalSidebar()?.isMobile ?? false;
+  const { isOn, isAlone, listState } = useOrganizationPlaces();
+  const news = useWaitingNews();
+  const isChipShown = useIsPlaceChipShown();
+  // On a phone the chip on the page holds them, while it is there.
+  const showsPlaces =
+    isOn && (!isPhone || (!isChipShown && !isAlone && listState !== "loading"));
+  // With no other place there is no chip.
+  const isAloneOnPhone = isOn && isPhone && isAlone;
+  // The dot says what the menu holds: a phone's chip has both, where there is
+  // one, and while the places load neither does.
+  const holdsNews = showsPlaces || isAloneOnPhone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
     avatarSrc,
   };
 
+  // The dialog is part of the menu, and goes with it.
+  function handleOpenChange(open: boolean) {
+    setIsOpen(open);
+    if (!open) setIsStarting(false);
+  }
+
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="flex cursor-pointer items-center space-x-3 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-border-strong"
-          aria-label="Open profile menu"
+        <AccountMenuButton
+          person={{ name: userName, handle: userHandle, avatarSrc }}
+          news={holdsNews ? news : null}
           aria-controls={popupId}
           aria-haspopup="true"
-          data-testid="profile-popout-menu-trigger"
-        >
-          <InitialAvatar
-            src={avatarSrc}
-            name={userName}
-            username={userHandle}
-            className="h-8 w-8"
-          />
-        </button>
+        />
       </PopoverTrigger>
 
       <PopoverContent
@@ -77,16 +91,16 @@ export function AccountMenu({
         collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
-          isAlone
-            ? "w-72 overflow-hidden"
-            : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
+          "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto",
+          showsPlaces ? "w-80" : "w-72",
         )}
         data-testid="account-menu-popover"
       >
         <div className="py-2">
-          {isAlone ? (
+          {!showsPlaces ? (
             <div className="px-2">
               <AccountMenuHeader
+                isInOwnPlace={isAloneOnPhone}
                 userName={userName}
                 userHandle={userHandle}
                 userEmail={userEmail}
@@ -97,9 +111,22 @@ export function AccountMenu({
           ) : (
             <AccountMenuPlaces
               person={person}
-              onSwitch={() => setIsOpen(false)}
+              onSwitch={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
             />
           )}
+          {isAloneOnPhone ? (
+            <AccountMenuAloneRows
+              onPick={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
+            />
+          ) : null}
+          {isOn ? (
+            <StartOrganizationDialog
+              open={isStarting}
+              onOpenChange={setIsStarting}
+            />
+          ) : null}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(
@@ -112,7 +139,7 @@ export function AccountMenu({
                 {showDivider && (
                   <div className="mx-3 my-1 h-px bg-surface-active" />
                 )}
-                {groupIndex === 0 && !isAlone && (
+                {groupIndex === 0 && showsPlaces && (
                   <AccountMenuYourLine person={person} email={userEmail} />
                 )}
                 <div className="px-2 py-1">

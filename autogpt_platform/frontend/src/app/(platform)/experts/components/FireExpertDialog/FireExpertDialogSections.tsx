@@ -1,6 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 import type { PauseItem } from "./helpers";
 
@@ -39,6 +40,8 @@ export function FireExpertPreview({
   isReady,
   onRetry,
 }: PreviewProps) {
+  const { workStays } = useExpertsLabels();
+
   function getAutomationLineText() {
     if (isLoading) return "Checking what will pause…";
     if (isError)
@@ -59,7 +62,7 @@ export function FireExpertPreview({
         <FireLine>Installed workflows stay in your library.</FireLine>
         <FireLine>{getAutomationLineText()}</FireLine>
         <FireLine>Any chat history stays available but read-only.</FireLine>
-        <FireLine>Their work stays yours.</FireLine>
+        <FireLine>{workStays(expertName)}</FireLine>
       </ul>
       {isError ? (
         <div className="flex justify-end">
@@ -132,7 +135,7 @@ export function FireExpertFooter({
   );
 }
 
-function FireLine({ children }: FireLineProps) {
+export function FireLine({ children }: FireLineProps) {
   return (
     <li className="flex items-start gap-2.5">
       <span

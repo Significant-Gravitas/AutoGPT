@@ -635,6 +635,10 @@ export function useExpertChatDrawer({
   return {
     sessionId,
     chatScope,
+    sessionAuthProvider:
+      sessionQuery.data?.status === 200
+        ? (sessionQuery.data.data.metadata?.llm_auth_provider ?? "platform")
+        : undefined,
     startNewThread,
     messages,
     turnStats: stats,

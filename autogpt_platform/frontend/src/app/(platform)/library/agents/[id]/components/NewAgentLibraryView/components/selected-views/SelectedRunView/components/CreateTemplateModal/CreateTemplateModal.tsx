@@ -6,6 +6,7 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useState } from "react";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 
 interface Props {
   isOpen: boolean;
@@ -13,9 +14,16 @@ interface Props {
   /** Resolves true once the template exists; the dialog keeps its fields otherwise. */
   onCreate: (name: string, description: string) => Promise<boolean>;
   run?: GraphExecution;
+  /** Why no template can be made now; the button is then off. */
+  offReason?: string | null;
 }
 
-export function CreateTemplateModal({ isOpen, onClose, onCreate }: Props) {
+export function CreateTemplateModal({
+  isOpen,
+  onClose,
+  onCreate,
+  offReason = null,
+}: Props) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [isCreating, setIsCreating] = useState(false);
@@ -82,14 +90,16 @@ export function CreateTemplateModal({ isOpen, onClose, onCreate }: Props) {
             <Button variant="secondary" onClick={handleCancel}>
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              onClick={handleSubmit}
-              disabled={!name.trim() || isCreating}
-              loading={isCreating}
-            >
-              Create Template
-            </Button>
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                variant="primary"
+                onClick={handleSubmit}
+                disabled={!name.trim() || isCreating || offReason !== null}
+                loading={isCreating}
+              >
+                Create Template
+              </Button>
+            </ReadOnlyReasonTooltip>
           </div>
         </Dialog.Footer>
       </Dialog.Content>

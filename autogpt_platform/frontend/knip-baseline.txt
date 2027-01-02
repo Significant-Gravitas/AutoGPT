@@ -38,6 +38,9 @@ src/app/(platform)/build/components/helper.ts: enumMembers BlockCategory.TEXT
 src/app/(platform)/copilot/__tests__/sse-helpers.tsx: exports STREAM_RUNTIME_FLAG
 src/app/(platform)/copilot/components/SuggestedTasks/helpers.ts: exports getPromptIcon
 src/app/(platform)/copilot/sharing/useShareChatDialog.ts: types ShareChatDialogState
+src/app/(platform)/experts/components/NewPodDialog/NewPodDialog.tsx: files NewPodDialog.tsx
+src/app/(platform)/experts/components/PodBoard/PodBoard.tsx: files PodBoard.tsx
+src/app/(platform)/experts/helpers.ts: exports POD_NAME_MAX_LENGTH
 src/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/AgentInputsReadOnly/helpers.ts: exports getCredentialTypeDisplayName
 src/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/AgentInputsReadOnly/helpers.ts: exports renderValue
 src/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/RunAgentModal/helpers.ts: exports formatCronExpression
@@ -50,10 +53,6 @@ src/app/(platform)/library/hooks/useAgentStatus.ts: exports useFleetSummary
 src/app/(platform)/profile/(user)/credits/components/SubscriptionTierSection/useSubscriptionTierSection.ts: types SubscriptionStatus
 src/app/(platform)/settings/creator-dashboard/helpers.ts: exports FILTER_EMPTY_ICON
 src/app/(platform)/settings/memory/helpers.ts: exports AUTOPILOT_SCOPE
-src/app/(platform)/experts/components/NewPodDialog/NewPodDialog.tsx: files NewPodDialog.tsx
-src/app/(platform)/experts/components/PodBoard/PodBoard.tsx: files PodBoard.tsx
-src/app/(platform)/experts/helpers.ts: exports POD_NAME_MAX_LENGTH
-src/app/(platform)/experts/helpers.ts: exports SECTION_INSET_CLASS
 src/components/atoms/Avatar/Avatar.tsx: duplicates Avatar|default
 src/components/atoms/Icon/drawnIcons.ts: exports DashboardLayoutGlyph
 src/components/contextual/CredentialsInput/helpers.ts: types OAuthPopupResultMessage

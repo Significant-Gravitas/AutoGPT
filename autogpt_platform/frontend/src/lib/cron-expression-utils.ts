@@ -299,6 +299,11 @@ function parseCronNumber(text: string, min: number, max: number) {
   return value;
 }
 
+/** The hours a cron's hour field stands for, or null when it isn't valid. */
+export function expandCronHours(field: string) {
+  return expandCronField(field, FIELDS[1]);
+}
+
 /**
  * Expands one numeric cron field (`*`, `N`, `A-B`, any of them with `/STEP`,
  * joined by commas) into its sorted values, or returns null when the field

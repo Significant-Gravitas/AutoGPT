@@ -35,7 +35,7 @@ describe("fetchPickerAccessToken", () => {
     await expect(fetchPickerAccessToken("cred-123")).resolves.toBe(
       "ya29.real-token-value",
     );
-    expect(mockPost).toHaveBeenCalledWith("google", "cred-123");
+    expect(mockPost).toHaveBeenCalledWith("google", "cred-123", undefined);
   });
 
   it("throws when the server returns a non-200 response", async () => {

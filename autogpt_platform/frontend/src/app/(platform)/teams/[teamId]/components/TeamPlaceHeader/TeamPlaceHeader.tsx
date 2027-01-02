@@ -1,4 +1,8 @@
-import { ArrowLeft02Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowLeft02Icon,
+  Settings01Icon,
+  SquareLock01Icon,
+} from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -9,15 +13,17 @@ import { Text } from "@/components/atoms/Text/Text";
 
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
-import { describeTeamPlace } from "../../helpers";
+import { isPrivate } from "../../../helpers";
+import { countTeamPlace, describeTeamPlace } from "../../helpers";
 
 interface Props {
   team: TeamResponse;
   orgName: string;
-  canChange: boolean;
+  // Opens the settings, for people who can change the team.
+  onEdit: (() => void) | null;
 }
 
-export function TeamPlaceHeader({ team, orgName, canChange }: Props) {
+export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
   const about = describeTeamPlace(team, orgName);
 
   return (
@@ -47,39 +53,79 @@ export function TeamPlaceHeader({ team, orgName, canChange }: Props) {
               <Text variant="body" tone="secondary" className="break-words">
                 {about}
               </Text>
+            ) : !team.is_member && isPrivate(team) ? (
+              <div className="flex min-w-0 items-start gap-1.5">
+                <Icon
+                  icon={SquareLock01Icon}
+                  size={14}
+                  tone="secondary"
+                  className="mt-1 shrink-0"
+                />
+                <DottedLine parts={countTeamPlace(team)} />
+              </div>
+            ) : onEdit ? (
+              <Button
+                variant="link"
+                size="inline"
+                tone="secondary"
+                className="self-start"
+                onClick={onEdit}
+              >
+                Say what it&apos;s for
+              </Button>
             ) : null}
           </div>
         </div>
-        {canChange ? <TeamSettingsButton /> : null}
+        {onEdit ? <TeamSettingsButton onClick={onEdit} /> : null}
       </div>
     </header>
   );
 }
 
-const SETTINGS_HREF = "/settings/organization?tab=teams";
+/** Parts with a dot between two on one line, and none where the line wraps:
+ *  each part's dot stands in a margin that is cut off at a line's start. */
+function DottedLine({ parts }: { parts: string[] }) {
+  return (
+    <div className="min-w-0 overflow-hidden">
+      <Text
+        variant="body"
+        tone="secondary"
+        className="-ml-3 flex flex-wrap whitespace-nowrap"
+      >
+        {parts.map((part, index) => (
+          <span key={part} className="flex">
+            {index > 0 ? <span className="sr-only">, </span> : null}
+            <span aria-hidden className="w-3 text-center">
+              ·
+            </span>
+            <span>{part}</span>
+          </span>
+        ))}
+      </Text>
+    </div>
+  );
+}
 
 /** With its words on a computer, a round gear on a phone. */
-function TeamSettingsButton() {
+function TeamSettingsButton({ onClick }: { onClick: () => void }) {
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
   return isPhone ? (
     <Button
-      as="NextLink"
-      href={SETTINGS_HREF}
       variant="icon"
       size="icon-sm"
       aria-label="Team settings"
       leadingIcon={Settings01Icon}
       className="shrink-0"
+      onClick={onClick}
     />
   ) : (
     <Button
-      as="NextLink"
-      href={SETTINGS_HREF}
       variant="secondary"
       size="small"
       leadingIcon={Settings01Icon}
       className="shrink-0"
+      onClick={onClick}
     >
       Team settings
     </Button>

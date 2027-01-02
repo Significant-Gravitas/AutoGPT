@@ -1,6 +1,6 @@
 import re
 from enum import Enum
-from typing import Mapping
+from typing import Literal, Mapping
 
 
 class BlockError(Exception):
@@ -146,8 +146,13 @@ class RoutineChangingError(Exception):
     again finishes it."""
 
 
-class RoutineChangedError(ValueError):
-    """The routine isn't any more what the caller agreed to."""
+class RoutineTimePassedError(ValueError):
+    """The single time given for the routine, or the one it has, has passed."""
+
+    def __init__(
+        self, message: str = "That time has already passed. Give a future one."
+    ) -> None:
+        super().__init__(message)
 
 
 class RoutineUnansweredAsksError(ValueError):
@@ -573,9 +578,43 @@ class ExpertRunPausedError(ValueError):
         return self.message
 
 
+class CodedError(Exception):
+    """A refusal with a stable `code`, which the answer carries beside the sentence.
+    Combined with the error that decides its status. For what is refused below the API,
+    in the data layer or behind a service; a route that refuses by itself raises
+    `CodedHTTPException` (`backend.api.utils.exceptions`)."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        # Both, as a caller in another service rebuilds the error from its args: one
+        # made of it takes them too, whatever else it says by itself.
+        self.args = (message, code)
+        self.message = message
+        self.code = code
+
+    def __str__(self) -> str:
+        return self.message
+
+
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""
+
+
+class RoutineChangedError(CodedError, ConflictError):
+    """The routine isn't any more what the caller agreed to, or wrote their change on.
+    Nothing was done."""
+
+    # The one that `TeamExpertRoutineRefusal`, its answer, knows.
+    code: Literal["routine_changed"]
+
+    def __init__(
+        self,
+        message: str = "Somebody has changed this routine meanwhile. Look at it again "
+        "first.",
+        code: Literal["routine_changed"] = "routine_changed",
+    ) -> None:
+        super().__init__(message, code)
 
 
 class PrivateConflictError(ConflictError):

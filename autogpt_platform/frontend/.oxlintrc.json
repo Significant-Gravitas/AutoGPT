@@ -7,6 +7,7 @@
     "./scripts/eslint-rules/design-system.mts"
   ],
   "rules": {
+    "autogpt/no-declaration-only-case": "error",
     "autogpt/no-hookless-use-function": "warn"
   },
   "overrides": [

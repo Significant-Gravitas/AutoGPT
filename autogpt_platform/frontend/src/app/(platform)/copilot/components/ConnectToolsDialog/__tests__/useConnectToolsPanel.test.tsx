@@ -17,8 +17,8 @@ vi.mock("@/services/analytics/posthog-capture", async (importOriginal) => ({
   capturePostHogEvent,
 }));
 
-vi.mock("@/lib/oauth-popup", () => ({
-  OAUTH_ERROR_POPUP_BLOCKED: "Popup blocked",
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: () => null,
   openOAuthPopup,
 }));

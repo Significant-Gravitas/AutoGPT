@@ -16,6 +16,7 @@ from backend.blocks.xero._oauth import (
     TOKEN_URL,
     XeroOAuthHandler,
 )
+from backend.integrations.oauth.base import SignInAdvice
 from backend.integrations.oauth.refresh_failure import describe_refresh_failure
 from backend.util import json
 from backend.util.request import HTTPClientError, HTTPServerError
@@ -208,7 +209,7 @@ async def test_an_exchange_that_names_no_one_organisation_refuses_to_guess(
     )
     with (
         patch.object(XeroClient, "raw_requests", return_value=http),
-        pytest.raises(XeroError, match=wording),
+        pytest.raises(SignInAdvice, match=wording),
     ):
         await _handler().exchange_code_for_tokens("code-1", [], None)
 
@@ -230,7 +231,7 @@ async def test_a_reconnect_xero_did_not_tie_to_one_of_several_organisations_says
     )
     with (
         patch.object(XeroClient, "raw_requests", return_value=http),
-        pytest.raises(XeroError, match="disconnect this app from that organisation"),
+        pytest.raises(SignInAdvice, match="disconnect this app from that organisation"),
     ):
         await _handler().exchange_code_for_tokens("code-1", [], None)
 

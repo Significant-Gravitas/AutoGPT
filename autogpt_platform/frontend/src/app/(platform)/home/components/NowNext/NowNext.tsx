@@ -1,6 +1,7 @@
 import { Calendar03Icon } from "@hugeicons/core-free-icons";
 import type { HomeDashboardResponse } from "@/app/api/__generated__/models/homeDashboardResponse";
 import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { HomeSectionLabel } from "../HomeSectionLabel/HomeSectionLabel";
 import { HomeTileEmpty } from "../HomeTileEmpty/HomeTileEmpty";
 import { HomeTile } from "../HomeTile/HomeTile";
@@ -20,6 +21,8 @@ const TIMELINE_CLASS =
   "relative before:absolute before:bottom-5 before:left-[33px] before:top-5 before:w-px before:bg-surface-active";
 
 export function NowNext({ dashboard, onRetry, retrying, className }: Props) {
+  const { readyWhenYouAre } = useExpertsLabels();
+
   return (
     <HomeTile className={className} icon={Calendar03Icon} title="Now & next">
       {dashboard.active_tasks.length > 0 ? (
@@ -46,7 +49,7 @@ export function NowNext({ dashboard, onRetry, retrying, className }: Props) {
             .length === 0 ? (
           <HomeTileEmpty
             title="Nothing is scheduled"
-            description="Your team is ready when you are."
+            description={readyWhenYouAre}
             className="min-h-0 gap-4 py-6"
           />
         ) : (

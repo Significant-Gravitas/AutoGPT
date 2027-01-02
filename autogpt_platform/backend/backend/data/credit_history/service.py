@@ -82,9 +82,7 @@ async def get_credit_history(
         names_everywhere=view is not None and view.details_everywhere,
     )
     if view is not None:
-        transactions = await name_people_and_teams(
-            transactions, view.user_id, view.organization_id
-        )
+        transactions = await name_people_and_teams(transactions, view)
     has_more = len(rows) > limit
     last = rows[limit - 1] if has_more else None
     return TransactionHistory(

@@ -57,6 +57,7 @@ def _build_catalog() -> CatalogPayload:
             CatalogProvider(name="open_router", display_name="OpenRouter"),
             CatalogProvider(name="openai", display_name="OpenAI"),
             CatalogProvider(name="v0", display_name="v0 by Vercel"),
+            CatalogProvider(name="xai", display_name="xAI"),
         ],
         creators=[
             CatalogCreator(name="amazon", display_name="Amazon"),
@@ -1123,12 +1124,12 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_reasoning=True,
-                # OpenRouter 2026-12-02, Google AI Studio's own endpoint:
-                # $0.75/$3.75 per 1M.
+                # OpenRouter 2027-01-01, Google AI Studio's own endpoint:
+                # $1.50/$7.50 per 1M (was $0.75/$3.75 until 2026-12-31).
                 cost=CatalogModelCost(
                     run_credits=3,
-                    input_credits_per_1m=112.5,
-                    output_credits_per_1m=562.5,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
                 ),
             ),
             CatalogModel(
@@ -1660,15 +1661,15 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default (mandatory on OpenRouter); a small call
                 # asks for low effort (``small_call_reasoning``).
                 supports_reasoning=True,
-                # Live OpenRouter rate as of 2026-12-17: $0.105/$0.30 per 1M, cache read $0.0125.
-                # OpenRouter applies a 50% launch discount on the Mistral
-                # route, so the list rate may double when it ends; 150 credits
-                # per USD.
+                # Live OpenRouter rate as of 2027-01-01: $0.21/$0.60 per 1M, cache read $0.025.
+                # This is Mistral's list price (OpenRouter's ``mistral/zdr``
+                # route), not the cheaper data-sharing ``contributor`` route;
+                # 150 credits per USD.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=15.75,
-                    output_credits_per_1m=45.0,
-                    cache_read_credits_per_1m=1.875,
+                    input_credits_per_1m=31.5,
+                    output_credits_per_1m=90.0,
+                    cache_read_credits_per_1m=3.75,
                 ),
             ),
             CatalogModel(
@@ -1683,15 +1684,15 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default (mandatory on OpenRouter); a small call
                 # asks for low effort (``small_call_reasoning``).
                 supports_reasoning=True,
-                # Live OpenRouter rate as of 2026-12-17: $0.0525/$0.15 per 1M, cache read $0.00625.
-                # OpenRouter applies a 50% launch discount on the Mistral
-                # route, so the list rate may double when it ends; 150 credits
-                # per USD.
+                # Live OpenRouter rate as of 2027-01-01: $0.105/$0.30 per 1M, cache read $0.0125.
+                # This is Mistral's list price (OpenRouter's ``mistral/zdr``
+                # route), not the cheaper data-sharing ``contributor`` route;
+                # 150 credits per USD.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=7.875,
-                    output_credits_per_1m=22.5,
-                    cache_read_credits_per_1m=0.9375,
+                    input_credits_per_1m=15.75,
+                    output_credits_per_1m=45.0,
+                    cache_read_credits_per_1m=1.875,
                 ),
             ),
             CatalogModel(
@@ -2246,6 +2247,36 @@ def _build_catalog() -> CatalogPayload:
                     output_credits_per_1m=900.0,
                     cache_read_credits_per_1m=60.0,
                 ),
+            ),
+            # Direct xAI models run only on the user's own key, so they cost no
+            # platform credits. xAI charges double from 200k prompt tokens, so
+            # prompts stop at 180k in case its tokenizer counts more than our
+            # estimate.
+            CatalogModel(
+                slug="grok-4.7",
+                display_name="Grok 4.7 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=500000,
+                max_input_tokens=180000,
+                price_tier=3,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
+            ),
+            CatalogModel(
+                slug="grok-4.3",
+                display_name="Grok 4.3 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=1000000,
+                max_input_tokens=180000,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
             ),
             CatalogModel(
                 slug="x-ai/grok-4.20-multi-agent",

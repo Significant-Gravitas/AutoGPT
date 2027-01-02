@@ -18,7 +18,11 @@ from backend.api.features.experts import (
     seed,
     team_expert_routines,
 )
-from backend.api.features.experts.team_expert_models import AddTeamExpertRoutineRequest
+from backend.api.features.experts.team_expert_models import (
+    LATEST,
+    AddTeamExpertRoutineRequest,
+)
+from backend.api.features.experts.team_routine_runs import claim_due_team_routines
 from backend.api.request_path.conftest import LOCK_WAIT, Account
 from backend.api.request_path.team_expert_runs_test import _waiting_for_a_row
 from backend.api.request_path.team_experts_test import (
@@ -35,6 +39,7 @@ from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.permissions import denied_tool_names
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tools import team_routines
+from backend.data.checked_writes_test_support import sessions_waiting_behind
 from backend.data.db import prisma as db
 from backend.data.org_plan import forget_org_plan
 from backend.data.user import get_user_by_id
@@ -375,7 +380,7 @@ async def test_whoever_switches_it_on_or_changes_what_it_does_is_responsible(
     assert switched.json()["notice"] == (
         f"It runs on your usage in {org.name}, and everyone in the team who can work "
         "with Ada can read its runs. It reads and writes its result, and sends or "
-        "changes nothing. It may use no connected account."
+        "changes nothing. It may use no connection."
     )
     assert await responsible() == lead.user_id
     await _change(api, scene, expert_id, routine["id"], {"title": "Ours"}, member)
@@ -513,6 +518,42 @@ async def test_a_routine_that_cant_work_isnt_added(
     assert len(await _rows(expert_id)) == (status == 200)
 
 
+@pytest.mark.parametrize(
+    "times", [{"crons": ["every monday"]}, {"run_at": "2020-01-01T09:00:00Z"}]
+)
+async def test_it_isnt_changed_to_times_that_dont_work(
+    api: httpx.AsyncClient, scene: Scene, times: dict[str, Any]
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    before = await _rows(expert_id)
+
+    changed = await _change(api, scene, expert_id, routine_id, {"title": "New"} | times)
+
+    assert changed.status_code == 400, changed.text
+    assert await _rows(expert_id) == before
+
+
+async def test_a_time_that_has_passed_as_it_is_stored_is_refused(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    """The column keeps milliseconds, so one that is less than that ahead has passed."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    now = datetime(2099, 1, 1, 9, 0, 0, 100_100, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return now
+
+    mocker.patch.object(team_expert_routines, "datetime", Clock)
+    for micros, status in ((100_900, 400), (101_100, 200)):
+        once = {"run_at": now.replace(microsecond=micros).isoformat()}
+        changed = await _change(api, scene, expert_id, routine_id, once)
+        assert changed.status_code == status, changed.text
+
+
 async def test_one_whose_only_time_has_passed_needs_a_new_one(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -590,6 +631,299 @@ async def test_a_routine_is_changed_only_through_its_own_expert(
     assert (row.title, row.enabledAt) == ("Digest", None)
 
 
+@pytest.mark.parametrize("way", ["change", "remove", "enable"])
+@pytest.mark.parametrize("meanwhile", ["words", "time", "takes it over", "nothing"])
+async def test_what_was_decided_on_an_older_routine_does_nothing(
+    api: httpx.AsyncClient, scene: Scene, way: str, meanwhile: str
+) -> None:
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    routine_id = opened["id"]
+    colleague = scene.member
+    if meanwhile == "takes it over":
+        await _switch(api, scene, expert_id, routine_id, "enable", colleague)
+    elif meanwhile != "nothing":
+        body = (
+            {"prompt": "Theirs."} if meanwhile == "words" else {"crons": ["0 7 * * *"]}
+        )
+        await _change(api, scene, expert_id, routine_id, body, colleague)
+    [before] = await _rows(expert_id)
+
+    answer = await _decides(api, scene, expert_id, routine_id, way, opened["version"])
+
+    if meanwhile == "nothing":
+        assert answer.status_code in (200, 204), answer.text
+        now = [(row.prompt, bool(row.enabledAt)) for row in await _rows(expert_id)]
+        was = before.prompt
+        done = {"change": [("Mine.", False)], "enable": [(was, True)], "remove": []}
+        assert now == done[way]
+        return
+    assert answer.status_code == 409, answer.text
+    said = answer.json()
+    assert said["code"] == "routine_changed"
+    assert said["detail"].startswith("Somebody has changed this routine meanwhile.")
+    # As the list shows it now, so the next try can go by it.
+    [now] = (await _list(api, scene, expert_id))["routines"]
+    assert said["routine"] == now
+    assert await _rows(expert_id) == [before]
+    again = await _decides(api, scene, expert_id, routine_id, way, now["version"])
+    assert again.status_code in (200, 204), again.text
+
+
+async def test_a_change_written_while_it_was_off_doesnt_reach_it_running(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """It would move who is responsible for a routine that is on, without a word."""
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable", scene.member)
+    # Paused after failures: it stays the one's who can start it again.
+    await db.expertroutine.update(where={"id": routine_id}, data={"enabledAt": None})
+    [opened] = (await _list(api, scene, expert_id))["routines"]
+    await _switch(api, scene, expert_id, routine_id, "enable", scene.member)
+
+    mine = {"prompt": "Mine.", "version": opened["version"]}
+    late = await _change(api, scene, expert_id, routine_id, mine)
+
+    assert (late.status_code, late.json()["code"]) == (409, "routine_changed")
+    assert late.json()["routine"]["enabled"] is True
+    [row] = await _rows(expert_id)
+    assert (row.responsibleUserId, row.prompt) == (
+        scene.member.user_id,
+        DIGEST["prompt"],
+    )
+
+
+@pytest.mark.parametrize("way", ["enable", "disable"])
+async def test_who_switches_it_gets_the_version_to_go_on_with(
+    api: httpx.AsyncClient, scene: Scene, way: str
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    if way == "disable":
+        await _switch(api, scene, expert_id, routine_id, "enable")
+    said = (await _switch(api, scene, expert_id, routine_id, way)).json()
+    version = said.get("routine", said)["version"]
+
+    mine = {"prompt": "Mine.", "version": version}
+    changed = await _change(api, scene, expert_id, routine_id, mine)
+
+    assert changed.status_code == 200, changed.text
+
+
+async def test_who_names_no_version_changes_it_as_it_is(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _change(
+        api, scene, expert_id, routine_id, {"prompt": "Theirs."}, scene.member
+    )
+
+    changed = await _change(api, scene, expert_id, routine_id, {"title": "Mine"})
+
+    assert changed.status_code == 200, changed.text
+    [row] = await _rows(expert_id)
+    assert (row.title, row.prompt) == ("Mine", "Theirs.")
+
+
+async def test_a_change_sent_again_finds_itself_saved(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    mine = {"prompt": "Mine.", "crons": ["H 7 * * *"], "version": opened["version"]}
+    sent = [
+        await _change(api, scene, expert_id, opened["id"], mine, person)
+        for person in (scene.lead, scene.lead)
+    ]
+    assert [answer.status_code for answer in sent] == [200, 200]
+    assert sent[0].json()["routine"] == sent[1].json()["routine"]
+    records = [record[0] for record in await _audited(expert_id)]
+    assert records.count("TEAM_EXPERT_ROUTINE_CHANGED") == 1
+
+    # Anything else is another change, and not saved.
+    for other in ({"prompt": "Other."}, {"title": "Other"}, {"crons": ["0 9 * * *"]}):
+        late = await _change(api, scene, expert_id, opened["id"], mine | other)
+        assert late.status_code == 409, late.text
+
+    # Once it is a colleague's to answer for, the same words would take it over.
+    await _switch(api, scene, expert_id, opened["id"], "enable", scene.member)
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert late.status_code == 409, late.text
+
+    # It stays theirs when it is paused.
+    await db.expertroutine.update(where={"id": opened["id"]}, data={"enabledAt": None})
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert late.status_code == 409, late.text
+
+    # On with nobody responsible, as their account is gone, it would become the caller's.
+    await db.expertroutine.update(
+        where={"id": opened["id"]},
+        data={"enabledAt": datetime.now(UTC), "Responsible": {"disconnect": True}},
+    )
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert late.status_code == 409, late.text
+
+
+async def test_a_new_name_or_a_single_time_sent_again_finds_itself_saved_too(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    routine_id = opened["id"]
+    # Finer than the column keeps.
+    when = datetime.now(UTC).replace(microsecond=123456) + timedelta(days=2)
+
+    once = {"run_at": when.isoformat(), "version": opened["version"]}
+    first = await _change(api, scene, expert_id, routine_id, once)
+    again = await _change(api, scene, expert_id, routine_id, once)
+    assert (first.status_code, again.status_code) == (200, 200), again.text
+    other = once | {"run_at": (when + timedelta(hours=1)).isoformat()}
+    late = await _change(api, scene, expert_id, routine_id, other)
+    assert late.status_code == 409, late.text
+
+    # A new name makes nobody responsible, so it may be a colleague's by now.
+    name = {"title": "Mine", "version": first.json()["routine"]["version"]}
+    await _change(api, scene, expert_id, routine_id, name)
+    await _switch(api, scene, expert_id, routine_id, "enable", scene.member)
+    again = await _change(api, scene, expert_id, routine_id, name)
+    assert again.status_code == 200, again.text
+
+
+async def test_a_new_single_time_decided_on_an_older_routine_is_refused(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """A new time for one that runs once goes through switching it on."""
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    at = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    once = {"crons": None, "run_at": at.isoformat()}
+    opened = (await _add(api, scene, expert_id, DIGEST | once)).json()
+    await _change(
+        api, scene, expert_id, opened["id"], {"prompt": "Theirs."}, scene.member
+    )
+    [before] = await _rows(expert_id)
+
+    async def anew(version: str) -> httpx.Response:
+        later = (at + timedelta(hours=1)).isoformat()
+        return await api.post(
+            _path(scene, expert_id, f"/{opened['id']}/enable"),
+            json={"version": version, "run_at": later},
+            headers=scene.headers(scene.lead),
+        )
+
+    late = await anew(opened["version"])
+    assert (late.status_code, late.json()["code"]) == (409, "routine_changed")
+    assert await _rows(expert_id) == [before]
+
+    assert (await anew(late.json()["routine"]["version"])).status_code == 200
+    [row] = await _rows(expert_id)
+    assert (row.prompt, row.runAt) == ("Theirs.", at + timedelta(hours=1))
+
+
+@pytest.mark.parametrize("way", ["change", "remove", "enable"])
+async def test_one_removed_as_it_is_refused_comes_without_the_routine(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture, way: str
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    await _change(api, scene, expert_id, opened["id"], {"prompt": "Newer."})
+    listed = team_expert_routines.list_team_routines
+
+    async def once_removed(*args: str) -> Any:
+        await db.expertroutine.delete(where={"id": opened["id"]})
+        return await listed(*args)
+
+    mocker.patch.object(team_expert_routines, "list_team_routines", once_removed)
+    late = await _decides(api, scene, expert_id, opened["id"], way, opened["version"])
+
+    assert late.status_code == 409, late.text
+    assert (late.json()["code"], late.json()["routine"]) == ("routine_changed", None)
+
+
+async def test_the_same_words_arent_saved_while_it_still_asks(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Saving them would have settled its questions."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    await db.expertroutine.update(
+        where={"id": opened["id"]}, data={"title": "Newer", "asks": ["Which list?"]}
+    )
+
+    same = {"prompt": opened["prompt"], "version": opened["version"]}
+    late = await _change(api, scene, expert_id, opened["id"], same)
+
+    assert late.status_code == 409, late.text
+
+
+async def test_an_older_change_with_times_that_dont_work_hears_of_the_newer_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    await _change(api, scene, expert_id, opened["id"], {"prompt": "Newer."})
+
+    mine = {"crons": ["0 7 * * 8"], "version": opened["version"]}
+    late = await _change(api, scene, expert_id, opened["id"], mine)
+    assert (late.status_code, late.json()["code"]) == (409, "routine_changed")
+
+    mine["version"] = late.json()["routine"]["version"]
+    again = await _change(api, scene, expert_id, opened["id"], mine)
+    assert again.status_code == 400, again.text
+
+
+@pytest.mark.parametrize("second", ["change", "remove", "enable"])
+async def test_of_two_at_once_on_one_version_exactly_one_goes_through(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture, second: str
+) -> None:
+    """The second is asked while the first has read the routine and not yet written: it
+    stands at the lock, and reads what the first has saved."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    routine_id, version = opened["id"], opened["version"]
+    read = team_expert_routines._locked_routine
+    others: list[asyncio.Task[httpx.Response]] = []
+
+    async def once_read(change: Any, *args: Any) -> prisma.models.ExpertRoutine:
+        row = await read(change, *args)
+        if not others:
+            others.append(
+                asyncio.create_task(
+                    _decides(api, scene, expert_id, routine_id, second, version)
+                )
+            )
+            async with asyncio.timeout(LOCK_WAIT):
+                while not await sessions_waiting_behind(change.tx):
+                    assert not others[0].done(), "it didn't wait"
+                    await asyncio.sleep(0.02)
+        return row
+
+    mocker.patch.object(team_expert_routines, "_locked_routine", once_read)
+    try:
+        first = await _change(
+            api,
+            scene,
+            expert_id,
+            routine_id,
+            {"prompt": "The first.", "version": version},
+        )
+        late = await asyncio.wait_for(others[0], LOCK_WAIT)
+    finally:
+        await cancel_left_running(*others)
+
+    assert (first.status_code, late.status_code) == (200, 409), late.text
+    assert late.json()["routine"]["prompt"] == "The first."
+    [row] = await _rows(expert_id)
+    assert (row.prompt, row.enabledAt) == ("The first.", None)
+
+
 async def test_it_stays_when_the_account_responsible_for_it_goes(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -636,7 +970,7 @@ async def test_a_manager_sets_one_up_in_a_chat(
     made = await _tool(chat, "schedule_routine", enabled=True, **DIGEST)
     assert made["type"] == "routine", made
     assert "It runs on your usage in" in made["message"]
-    assert "It may use no connected account." in made["message"]
+    assert "It may use no connection." in made["message"]
     [row] = await _rows(expert_id)
     assert (row.title, row.responsibleUserId) == ("Digest", scene.lead.user_id)
     assert (row.sessionMode, row.grantsCredentials) == ("FRESH", False)
@@ -707,6 +1041,42 @@ async def test_one_that_runs_once_is_set_up_in_a_chat(
     assert row.runAt is not None and row.crons == []
     assert timedelta(minutes=59) < row.runAt - datetime.now(UTC) <= timedelta(hours=1)
     assert f"once at {row.runAt:%Y-%m-%d %H:%M} UTC" in made["message"], made
+
+
+@pytest.mark.parametrize("given_up", [False, True])
+async def test_one_whose_only_time_has_passed_gets_a_new_one_in_a_chat(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None, given_up: bool
+) -> None:
+    """Also by somebody else than whoever was responsible for it, and when it is off by
+    then, as it never could start."""
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    ago = LATEST + timedelta(hours=1) if given_up else timedelta(hours=1)
+    passed = datetime.now(UTC).replace(microsecond=0) - ago
+    await db.expertroutine.update(
+        where={"id": routine_id},
+        data={"crons": [], "timezone": None, "runAt": passed, "nextRunAt": passed},
+    )
+    if given_up:
+        assert routine_id not in await claim_due_team_routines(1_000)
+        assert (await _rows(expert_id))[0].enabledAt is None
+    chat = await _chat(scene.member, expert_id)
+    asked = {"routine_id": routine_id, "enabled": True}
+
+    refused = await _tool(chat, "schedule_routine", **asked)
+    assert "'delay_seconds'" in refused["message"], refused
+    [row] = await _rows(expert_id)
+    lead = None if given_up else scene.lead.user_id
+    assert (row.runAt, row.responsibleUserId) == (passed, lead)
+
+    taken = await _tool(chat, "schedule_routine", **asked, delay_seconds=3600)
+    assert taken["type"] == "routine", taken
+    [row] = await _rows(expert_id)
+    assert row.enabledAt is not None
+    assert row.runAt is not None and row.runAt > datetime.now(UTC)
+    assert (row.nextRunAt, row.responsibleUserId) == (row.runAt, scene.member.user_id)
 
 
 async def test_a_routine_that_cant_be_switched_on_in_a_chat_isnt_added(
@@ -961,6 +1331,26 @@ async def _change(
         json=body,
         headers=scene.headers(person or scene.lead),
     )
+
+
+async def _decides(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    expert_id: str,
+    routine_id: str,
+    way: str,
+    version: str,
+) -> httpx.Response:
+    """What the lead does with the routine as it was in *version*."""
+    path = _path(scene, expert_id, f"/{routine_id}")
+    headers = scene.headers(scene.lead)
+    if way == "remove":
+        return await api.delete(path, params={"version": version}, headers=headers)
+    if way == "enable":
+        asked = {"version": version}
+        return await api.post(f"{path}/enable", json=asked, headers=headers)
+    mine = {"title": "Mine", "prompt": "Mine.", "version": version}
+    return await _change(api, scene, expert_id, routine_id, mine)
 
 
 async def _switch(

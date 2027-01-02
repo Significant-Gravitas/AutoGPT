@@ -18,7 +18,9 @@ from typing import Annotated
 
 from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
-from fastapi import APIRouter, Depends, HTTPException, Query, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
+from fastapi.responses import JSONResponse
+from pydantic import AwareDatetime
 
 from backend.api.features.experts import (
     team_expert_grants,
@@ -38,7 +40,6 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
     ExpertModeUpdate,
-    ExpertSoulUpdate,
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
@@ -53,12 +54,20 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
+    TeamExpertProfileRefusal,
+    TeamExpertProfileUpdate,
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
+    TeamExpertRoutineRefusal,
     TeamExpertRoutineSwitchedOn,
+    TeamExpertWorkflowAdded,
 )
-from backend.api.features.experts.team_routine_reading import TeamExpertRunList
+from backend.api.features.experts.team_routine_reading import (
+    TeamExpertRun,
+    TeamExpertRunCount,
+    TeamExpertRunList,
+)
 from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.copilot.sharing.models import SharedChatMessagesPage
@@ -163,12 +172,18 @@ async def get_team_expert(
     "/{expert_id}/profile",
     summary="Change a team expert's profile",
     operation_id="update_team_expert_profile",
+    responses={
+        409: {
+            "model": TeamExpertProfileRefusal,
+            "description": "Somebody saved others since `soul_version`",
+        }
+    },
 )
 async def update_team_expert_profile(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertSoulUpdate,
+    request: TeamExpertProfileUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_profile(user_id, org_id, ws_id, expert_id, request)
@@ -240,17 +255,24 @@ async def add_team_expert_workflow(
     expert_id: str,
     request: AddTeamExpertWorkflowRequest,
     user_id: Caller,
-) -> TeamExpertDetail:
-    """Add a marketplace workflow, or one the team owns."""
+) -> TeamExpertWorkflowAdded:
+    """Add a marketplace workflow, or one the team owns. One that the expert has
+    already, in whichever version, stays as it is (`already_there`)."""
     if request.store_listing_version_id:
-        await team_expert_workflows.add_marketplace_workflow(
+        added = await team_expert_workflows.add_marketplace_workflow(
             user_id, org_id, ws_id, expert_id, request.store_listing_version_id
         )
     elif request.library_agent_id:
-        await team_expert_workflows.add_team_workflow(
+        added = await team_expert_workflows.add_team_workflow(
             user_id, org_id, ws_id, expert_id, request.library_agent_id
         )
-    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+    else:
+        # The request's own check refuses it; this is for the type checker.
+        raise ValueError("The request names no workflow")
+    detail = await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+    return TeamExpertWorkflowAdded(
+        **dict(detail), workflow_id=added.row.id, already_there=added.already_there
+    )
 
 
 @router.delete(
@@ -358,7 +380,14 @@ async def add_team_expert_routine(
     "/{expert_id}/routines/{routine_id}",
     summary="Change a team expert's routine",
     operation_id="update_team_expert_routine",
-    responses={400: {"description": "Its times don't work"}},
+    response_model=TeamExpertRoutineChanged,
+    responses={
+        400: {"description": "Its times don't work"},
+        409: {
+            "model": TeamExpertRoutineRefusal,
+            "description": "It has changed since `version`",
+        },
+    },
 )
 async def update_team_expert_routine(
     org_id: str,
@@ -367,12 +396,16 @@ async def update_team_expert_routine(
     routine_id: str,
     request: ChangeTeamExpertRoutineRequest,
     user_id: Caller,
-) -> TeamExpertRoutineChanged:
+) -> TeamExpertRoutineChanged | JSONResponse:
     """New instructions or a new time make the caller responsible for a routine that
     is on."""
-    return await team_expert_routines.change_team_routine(
-        user_id, org_id, ws_id, expert_id, routine_id, request
-    )
+    place = (user_id, org_id, ws_id, expert_id)
+    try:
+        return await team_expert_routines.change_team_routine(
+            *place, routine_id, request
+        )
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place, routine_id)
 
 
 @router.post(
@@ -380,9 +413,13 @@ async def update_team_expert_routine(
     summary="Switch a team expert's routine on",
     operation_id="enable_team_expert_routine",
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=TeamExpertRoutineSwitchedOn,
     responses={
         400: {"description": "Its times don't work, e.g. one that has passed"},
-        409: {"description": "It has questions to answer first, or has changed"},
+        409: {
+            "model": TeamExpertRoutineRefusal,
+            "description": "It has questions to answer first, or has changed",
+        },
     },
 )
 async def enable_team_expert_routine(
@@ -392,7 +429,7 @@ async def enable_team_expert_routine(
     routine_id: str,
     user_id: Caller,
     request: SwitchTeamExpertRoutineOnRequest | None = None,
-) -> TeamExpertRoutineSwitchedOn:
+) -> TeamExpertRoutineSwitchedOn | JSONResponse:
     """The caller becomes responsible for it, also when it was on already."""
     try:
         return await team_expert_routines.switch_team_routine_on(
@@ -403,8 +440,11 @@ async def enable_team_expert_routine(
             routine_id,
             connection_ids=request.connection_ids if request else None,
             version=request.version if request else None,
+            run_at=request.run_at if request else None,
         )
-    except (RoutineUnansweredAsksError, RoutineChangedError) as e:
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, user_id, org_id, ws_id, expert_id, routine_id)
+    except RoutineUnansweredAsksError as e:
         raise HTTPException(409, detail=str(e)) from e
 
 
@@ -453,6 +493,45 @@ async def list_team_expert_runs(
 
 
 @router.get(
+    "/{expert_id}/runs/count",
+    summary="Count the runs of a team expert's routines",
+    operation_id="count_team_expert_runs",
+)
+async def count_team_expert_runs(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    user_id: Caller,
+    since: Annotated[
+        AwareDatetime,
+        Query(description="With its time zone, e.g. where the reader's week began."),
+    ],
+) -> TeamExpertRunCount:
+    """How often it worked on its own since then, or should have. For the team."""
+    return await team_routine_reading.count_team_runs(
+        user_id, org_id, ws_id, expert_id, since
+    )
+
+
+# Declared after /runs/count, or "count" would match as a run_id.
+@router.get(
+    "/{expert_id}/runs/{run_id}",
+    summary="Get a run of a team expert's routine",
+    operation_id="get_team_expert_run",
+    responses={
+        404: {"description": "No such run of the expert, or the caller can't see it"}
+    },
+)
+async def get_team_expert_run(
+    org_id: str, ws_id: str, expert_id: str, run_id: str, user_id: Caller
+) -> TeamExpertRun:
+    """One run by its id, as the list has it. For the team."""
+    return await team_routine_reading.get_team_run(
+        user_id, org_id, ws_id, expert_id, run_id
+    )
+
+
+@router.get(
     "/{expert_id}/runs/{session_id}/messages",
     summary="Read a run of a team expert's routine",
     operation_id="read_team_expert_run",
@@ -486,13 +565,55 @@ async def read_team_expert_run(
     summary="Remove a team expert's routine",
     operation_id="remove_team_expert_routine",
     status_code=204,
+    response_class=Response,
+    responses={
+        409: {
+            "model": TeamExpertRoutineRefusal,
+            "description": "It has changed since `version`",
+        }
+    },
 )
 async def remove_team_expert_routine(
-    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
-) -> None:
-    await team_expert_routines.remove_team_routine(
-        user_id, org_id, ws_id, expert_id, routine_id
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    user_id: Caller,
+    version: Annotated[
+        str | None,
+        Query(
+            max_length=64,
+            description="The routine's version that was shown. It stays if it has "
+            "changed since.",
+        ),
+    ] = None,
+) -> Response:
+    """For good: one that came with the expert doesn't come back either."""
+    place = (user_id, org_id, ws_id, expert_id)
+    try:
+        await team_expert_routines.remove_team_routine(*place, routine_id, version)
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place, routine_id)
+    return Response(status_code=204)
+
+
+async def _as_it_is_now(
+    refused: RoutineChangedError,
+    user_id: str,
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+) -> JSONResponse:
+    """The refusal, with the routine as the list shows it to the caller now."""
+    listed = await team_expert_routines.list_team_routines(
+        user_id, org_id, ws_id, expert_id
     )
+    now = next((each for each in listed.routines if each.id == routine_id), None)
+    refusal = TeamExpertRoutineRefusal(
+        detail=str(refused), code=refused.code, routine=now
+    )
+    return JSONResponse(refusal.model_dump(mode="json"), status_code=409)
 
 
 @router.post(

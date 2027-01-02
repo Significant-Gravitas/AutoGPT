@@ -2183,6 +2183,13 @@ async def change_session_connection_route(
         raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
     if session is not None and session.metadata.team_expert:
         raise HTTPException(status_code=409, detail=MODEL_IS_FIXED)
+    if session is not None and auth_provider == "xai":
+        if session.metadata.execution_target.kind == "local":
+            raise HTTPException(status_code=422, detail="xai_local_pc_unsupported")
+        if session.metadata.builder_graph_id:
+            raise HTTPException(
+                status_code=422, detail="xai_builder_session_unsupported"
+            )
 
     transports = await get_chat_transports(user_id)
     target = next(

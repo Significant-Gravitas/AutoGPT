@@ -116,12 +116,12 @@ EXECUTOR_POD_AT_SPEND_NOW = _pod_at(SPEND_NOW, EXECUTOR_POD)
 CHARGES_THE_NODE = """
     import sys
 
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import NodeExecutionEntry
     from backend.executor import billing
 
     node = NodeExecutionEntry.model_validate_json(sys.stdin.read())
-    with DatabaseManager():
+    with database_service():
         billing.charge_usage(node, 0)
     """
 # The executor that picks up the interrupted run: it has the node as its row
@@ -131,7 +131,7 @@ SETTLES_THE_NODE = f"""
     import asyncio
     import sys
 
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import ExecutionStatus, NodeExecutionEntry
     from backend.data.model import NodeExecutionStats
     from backend.executor import billing
@@ -139,7 +139,7 @@ SETTLES_THE_NODE = f"""
     node = NodeExecutionEntry.model_validate_json(sys.stdin.read())
     node.redispatched_from = ExecutionStatus.RUNNING
     stats = NodeExecutionStats(provider_cost={CHEAP_CALL_USD}, provider_cost_type="cost_usd")
-    with DatabaseManager():
+    with database_service():
         baseline = billing.redispatch_reconcile_baseline(node)
         asyncio.run(
             billing.charge_reconciled_usage(node, stats, pre_flight_charge=baseline)

@@ -6,14 +6,24 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import type { MCPAuthScheme } from "@/lib/mcp-auth";
 import { getErrorMessage } from "@/lib/mcp-errors";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
-import { OAUTH_ERROR_FLOW_CANCELED } from "@/lib/oauth-popup";
+import {
+  clearSignInFailure,
+  serverNameOf,
+  showHandedOverFailure,
+  showSignInFailure,
+} from "@/lib/sign-in-failure";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { storeMCPToken } from "./storeMCPToken";
 import { useMCPManualAuth } from "./useMCPManualAuth";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   onSuccess: (credential?: CredentialsMetaResponse) => void;
+  /** From our catalog; any other server goes by its address. */
+  serviceName?: string;
   initialServerURL: string;
   allowedAuthMethods?: ("oauth" | MCPAuthScheme)[];
   oauthScopes?: string[] | null;
@@ -22,17 +32,21 @@ interface Args {
 
 export function useMCPConnectPanel({
   onSuccess,
+  serviceName,
   initialServerURL,
   allowedAuthMethods = ["oauth", "bearer", "basic"],
   oauthScopes,
   oauthWriteScopes = [],
 }: Args) {
   const queryClient = useQueryClient();
+  const pin = usePinToConnectionsOrg();
+  const readConnectionsAgain = useReadConnectionsAgain();
   const [serverURL, setServerURL] = useState(initialServerURL);
   const initialPhase =
     allowedAuthMethods[0] === "oauth" ? "form" : "manual-token";
   const [phase, setPhase] = useState(initialPhase);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { hold, readyToMake } = useConnectingFor();
   const [allowChanges, setAllowChanges] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
@@ -59,8 +73,11 @@ export function useMCPConnectPanel({
     )
       return;
     setError(null);
+    clearSignInFailure();
     setIsSubmitting(true);
+    const release = hold();
     const signal = startRequest();
+    let isHandedOver = false;
     try {
       const credential = await connectMCPOAuth({
         serverURL: trimmedURL,
@@ -74,7 +91,13 @@ export function useMCPConnectPanel({
                 ]),
               ],
         signal,
+        request: pin(),
+        beforeExchange: async () => {
+          await readyToMake();
+          isHandedOver = true;
+        },
       });
+      isHandedOver = false;
       signal.throwIfAborted();
       if (!credential || "reason" in credential) {
         const reason =
@@ -94,19 +117,18 @@ export function useMCPConnectPanel({
         );
         return;
       }
+      clearSignInFailure();
       await invalidateConnectionQueries(queryClient);
       signal.throwIfAborted();
       onSuccess(credential);
     } catch (error) {
       if (signal.aborted) return;
-      const message = getErrorMessage(error);
-      if (message === OAUTH_ERROR_FLOW_CANCELED) return;
-      setError(
-        message === "OAuth flow timed out"
-          ? "OAuth sign-in timed out. Please try again."
-          : message,
-      );
+      const service = serviceName ?? serverNameOf(trimmedURL);
+      if (!isHandedOver) showSignInFailure(error, service, setError);
+      else if (showHandedOverFailure(error, service, setError))
+        readConnectionsAgain();
     } finally {
+      release();
       if (activeRequest.current?.signal === signal) {
         activeRequest.current = null;
         if (!signal.aborted) setIsSubmitting(false);
@@ -126,14 +148,19 @@ export function useMCPConnectPanel({
       return;
     }
     setError(null);
+    clearSignInFailure();
     setIsSubmitting(true);
+    const release = hold();
+    const request = pin();
     const signal = startRequest();
     try {
+      await readyToMake();
       const credential = await storeMCPToken(
         trimmedURL,
         manual.token.trim(),
         manual.scheme,
         signal,
+        request,
       );
       signal.throwIfAborted();
       await invalidateConnectionQueries(queryClient);
@@ -143,6 +170,7 @@ export function useMCPConnectPanel({
       if (signal.aborted) return;
       setError(getErrorMessage(error));
     } finally {
+      release();
       if (activeRequest.current?.signal === signal) {
         activeRequest.current = null;
         if (!signal.aborted) setIsSubmitting(false);

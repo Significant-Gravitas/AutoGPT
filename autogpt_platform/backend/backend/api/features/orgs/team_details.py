@@ -10,6 +10,7 @@ from autogpt_libs.auth.models import RequestContext
 from prisma.enums import OrgMemberStatus
 from prisma.models import Team, TeamMember
 
+from backend.api.features.library.shared_entries import usable_entries_where
 from backend.data import ownership
 from backend.data.db import prisma
 
@@ -20,12 +21,13 @@ async def add_details(
     org_id: str,
     teams: list[TeamResponse],
     viewable_team_ids: set[str],
+    viewer_id: str,
     include_admins: bool,
 ) -> list[TeamResponse]:
     """*teams* with their workflow counts, null for a team outside
     *viewable_team_ids*, and, with *include_admins*, their admins."""
     counts, admins = await asyncio.gather(
-        _workflow_counts(org_id, sorted(viewable_team_ids)),
+        _workflow_counts(org_id, sorted(viewable_team_ids), viewer_id),
         _admins_by_team([team.id for team in teams] if include_admins else []),
     )
     return [
@@ -41,6 +43,18 @@ async def add_details(
     ]
 
 
+async def with_workflow_count(
+    team: TeamResponse, viewer_id: str, *, viewable: bool
+) -> TeamResponse:
+    """One team with its workflow count, as `add_details` has it."""
+    count = None
+    if viewable:
+        count = (await _workflow_counts(team.org_id, [team.id], viewer_id)).get(
+            team.id, 0
+        )
+    return team.model_copy(update={"workflow_count": count})
+
+
 def may_view_workflows(
     viewer: RequestContext, team: Team, membership: TeamMember | None
 ) -> bool:
@@ -54,10 +68,13 @@ def may_view_workflows(
     return refusal is None
 
 
-async def _workflow_counts(org_id: str, team_ids: list[str]) -> dict[str, int]:
-    """Each team's library entries as the library lists a team's
+async def _workflow_counts(
+    org_id: str, team_ids: list[str], viewer_id: str
+) -> dict[str, int]:
+    """Each team's library entries as the library lists a team's to *viewer_id*
     (`library.db.list_library_agents` with the team named, and hidden entries
-    left out, as the Workflows page asks): not deleted, not archived."""
+    left out, as the Workflows page asks): not deleted, not archived, and no
+    colleague's own."""
     if not team_ids:
         return {}
     rows = await prisma.libraryagent.group_by(
@@ -68,6 +85,7 @@ async def _workflow_counts(org_id: str, team_ids: list[str]) -> dict[str, int]:
             "isDeleted": False,
             "isArchived": False,
             "isHidden": False,
+            **usable_entries_where(viewer_id),
         },
         count=True,
     )

@@ -72,7 +72,7 @@ Every event carries `environment` and `source: "platform"`.
 | (trigger) | `trigger_fired` | A webhook produced a run. | `webhook_id`, `graph_exec_id`, `target` |
 | agent_fail | `agent_run_finished` with `status: failed` | A run reaches FAILED. | `via`, `failure_reason`, `expert_id` |
 | — | `agent_run_finished` with `status: completed` | A run reaches COMPLETED. | `via`, `cost_cents`, `duration_seconds` |
-| — | `expert_hired` | A user hires an expert from a template, from any surface. | `expert_id`, `template_id`, `surface` |
+| — | `expert_hired` | A user hires an expert from a template, from any surface, for themselves or for a team. | `expert_id`, `template_id`, `surface`, `for_team` |
 | — | `integration_connected` | A user connects a credential: by OAuth, by pasting a key, with a Google or Microsoft sign-in (`method: sign_in`), to an MCP server, or through the external API (`surface: api`). | `provider`, `credential_type`, `method`, `surface`, `mcp_server_host` |
 | — | `credential_oauth_started` | The backend issues an OAuth login URL (`GET /api/integrations/{provider}/login`). Not Codex, which signs in with a device login. | `provider` |
 | — | `credential_oauth_exchange_failed` | `POST /api/integrations/{provider}/callback` returns an error, on any path. Not Codex. | `provider`, `status_code` (unset for an unexpected error), `failure_class`, `detail` (error message or class, secrets removed, at most 200 characters) |

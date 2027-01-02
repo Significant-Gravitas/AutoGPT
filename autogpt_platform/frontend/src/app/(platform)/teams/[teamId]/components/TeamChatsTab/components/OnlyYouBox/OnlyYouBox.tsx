@@ -7,26 +7,29 @@ import {
 } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
-import { FILES_TEAM_PARAM } from "@/app/(platform)/artifacts/useFilesScope";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { isLongTeamName } from "../../../../../helpers";
+import { getTeamFilesHref, isLongTeamName } from "../../../../../helpers";
 import { RowsSkeleton } from "../../../TeamPlaceSkeleton";
 import { BoxHeading } from "../BoxHeading";
 import { ChatRow } from "../ChatRow";
+import { LeaveFoot } from "./LeaveFoot";
 import { LoadFailed, ROW_CLASS, RowArrow, RowList } from "../RowList";
 import { StartChatRow } from "../StartChatRow/StartChatRow";
 import { useOnlyYouBox } from "./useOnlyYouBox";
 
 interface Props {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
+  onLeave: () => void;
 }
 
 /** What only this person sees in the team: their chats and their files. */
-export function OnlyYouBox({ orgID, team }: Props) {
+export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
   const {
     now,
     ownExperts,
@@ -41,7 +44,9 @@ export function OnlyYouBox({ orgID, team }: Props) {
     isChatsError,
     refetchChats,
   } = useOnlyYouBox({ orgID, teamID: team.id });
-  const isEmpty = !chats.length && !files.count;
+  const canChat = useChatWork(orgID).offReason === null;
+  const hasFiles = files.count > 0 || files.isMore;
+  const isEmpty = !chats.length && !hasFiles;
   const hasFailed = isChatsError || files.isError;
 
   return (
@@ -58,7 +63,17 @@ export function OnlyYouBox({ orgID, team }: Props) {
             : `Your chats and files in ${team.name}`
         }
       />
-      <StartChatRow orgID={orgID} teamID={team.id} experts={ownExperts} />
+      <StartChatRow
+        orgID={orgID}
+        teamID={team.id}
+        experts={ownExperts.experts}
+      />
+      {ownExperts.isError ? (
+        <LoadFailed
+          message={`We couldn't load your experts in ${team.name}.`}
+          onRetry={() => void ownExperts.refetch()}
+        />
+      ) : null}
       {isChatsError ? (
         <LoadFailed
           message={`We couldn't load your chats in ${team.name}.`}
@@ -76,7 +91,8 @@ export function OnlyYouBox({ orgID, team }: Props) {
       ) : isEmpty ? (
         hasFailed || hasOlder ? null : (
           <Text variant="small" tone="secondary">
-            Nothing here yet. Start a chat and it shows up in this box.
+            Nothing here yet.
+            {canChat ? " Start a chat and it shows up in this box." : null}
           </Text>
         )
       ) : (
@@ -110,12 +126,9 @@ export function OnlyYouBox({ orgID, team }: Props) {
               </button>
             </li>
           ) : null}
-          {files.count ? (
+          {hasFiles ? (
             <li>
-              <Link
-                href={`/artifacts?${FILES_TEAM_PARAM}=${encodeURIComponent(team.id)}`}
-                className={ROW_CLASS}
-              >
+              <Link href={getTeamFilesHref(team.id)} className={ROW_CLASS}>
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-separator text-foreground-secondary">
                   <Icon icon={Folder01Icon} size={16} />
                 </span>
@@ -127,9 +140,11 @@ export function OnlyYouBox({ orgID, team }: Props) {
                 >
                   Your files here
                 </Text>
-                <Text as="span" variant="small" tone="muted" tabular>
-                  {files.isMore ? `${files.count}+` : files.count}
-                </Text>
+                {files.count ? (
+                  <Text as="span" variant="small" tone="muted" tabular>
+                    {files.isMore ? `${files.count}+` : files.count}
+                  </Text>
+                ) : null}
                 <RowArrow />
               </Link>
             </li>
@@ -142,6 +157,12 @@ export function OnlyYouBox({ orgID, team }: Props) {
           in the sidebar.
         </Text>
       ) : null}
+      <LeaveFoot
+        orgID={orgID}
+        orgName={orgName}
+        team={team}
+        onLeave={onLeave}
+      />
     </section>
   );
 }

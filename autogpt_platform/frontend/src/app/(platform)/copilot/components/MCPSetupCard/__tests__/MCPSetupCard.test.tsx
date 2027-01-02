@@ -1,3 +1,5 @@
+import { OAuthCallbackError } from "@/lib/oauth-callback";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import {
@@ -9,6 +11,7 @@ import {
   cleanup,
 } from "@/tests/integrations/test-utils";
 import {
+  CredentialsActionsContext,
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
@@ -33,7 +36,8 @@ vi.mock("../../CopilotChatActionsProvider/useCopilotChatActions", () => ({
 }));
 
 // Mock the OAuth popup utility
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   // Defaults to null — the browser-blocked case — so every cell that does not
   // care about the sign-in window behaves as it did before the window was
@@ -98,6 +102,7 @@ function setMockLiveCreds(
   mockLiveCredsError = opts.isError ?? false;
 }
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
+  getGetV1ListCredentialsQueryKey: () => ["/api/integrations/credentials"],
   useGetV1ListCredentials: () => ({
     data: mockLiveCreds,
     isLoading: false,
@@ -612,10 +617,21 @@ describe("MCPSetupCard", () => {
     await waitFor(() => expect(fakeWindow.close).toHaveBeenCalled());
   });
 
-  it("shows timeout-specific error message when OAuth popup times out", async () => {
+  it.each([
+    [
+      "was refused",
+      new OAuthCallbackError("refused", undefined),
+      /refused the sign-in\. Nothing changed\./,
+    ],
+    [
+      "broke off without a known cause",
+      new OAuthCallbackError("failed", undefined),
+      /sign-in didn't work\. Nothing changed\./,
+    ],
+  ])("says so when the sign-in %s", async (_, reason, words) => {
     loginOnce("https://example.com/oauth", "s1");
 
-    popupOnce(Promise.reject(new Error("OAuth flow timed out")));
+    popupOnce(Promise.reject(reason));
 
     render(<MCPSetupCard output={makeSetupOutput()} />);
     fireEvent.click(
@@ -623,8 +639,80 @@ describe("MCPSetupCard", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/oauth sign-in timed out/i)).toBeDefined();
+      expect(screen.getByText(words)).toBeDefined();
     });
+  });
+
+  it("doesn't say that nothing changed when our server's answer got lost", async () => {
+    loginOnce("https://example.com/oauth", "s1");
+    popupOnce(Promise.resolve({ code: "auth-code", state: "s1" }));
+    const providers = {
+      mcp: {
+        mcpOAuthCallback: vi
+          .fn()
+          .mockRejectedValue(new TypeError("Failed to fetch")),
+      },
+    } as unknown as CredentialsProvidersContextType;
+    const reload = vi.fn();
+    render(
+      <CredentialsActionsContext.Provider value={{ reload, upsert: vi.fn() }}>
+        <CredentialsProvidersContext.Provider value={providers}>
+          <MCPSetupCard output={makeSetupOutput()} />
+        </CredentialsProvidersContext.Provider>
+      </CredentialsActionsContext.Provider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+    expect(
+      await screen.findByText(
+        /^We don't know whether .+ is connected now\. The answer got lost\./,
+      ),
+    ).toBeDefined();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("says in a message, not in red, that the window was closed", async () => {
+    loginOnce("https://example.com/oauth", "s1");
+    popupOnce(Promise.reject(new Error("Sign-in window was closed")));
+
+    render(
+      <>
+        <MCPSetupCard output={makeSetupOutput()} />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+
+    const title = await screen.findByText(/sign-in wasn't finished$/);
+    const message = title.closest("[data-sonner-toast]");
+    expect(message?.getAttribute("data-type")).not.toBe("error");
+    expect(screen.queryByText(/Nothing changed/)?.closest("li")).toBe(message);
+  });
+
+  it("takes the message away as another try starts", async () => {
+    loginOnce("https://example.com/oauth", "s1");
+    popupOnce(Promise.reject(new Error("OAuth flow timed out")));
+    render(
+      <>
+        <MCPSetupCard output={makeSetupOutput()} />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+    const late = /sign-in wasn't finished in time$/;
+    await screen.findByText(late);
+
+    loginOnce("https://example.com/oauth", "s2");
+    popupOnce(new Promise(() => {}));
+    fireEvent.click(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    );
+    await waitFor(() => expect(screen.queryByText(late)).toBeNull());
   });
 
   it("forwards the authorization response issuer to the credentials provider", async () => {

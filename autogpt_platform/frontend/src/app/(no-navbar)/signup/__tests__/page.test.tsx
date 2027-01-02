@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import userEvent from "@testing-library/user-event";
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -606,6 +607,26 @@ describe("SignupPage", () => {
     expect(capture.mock.calls).toEqual([
       ["marketing_opted_out", { surface: "signup" }],
     ]);
+  });
+
+  test("stays busy during a second attempt, whatever is left of the first", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<SignupPage />);
+    fillValidForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+    await screen.findByText("User with this email already exists");
+
+    mockSignupAction.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+    await waitFor(() => expect(mockSignupAction).toHaveBeenCalledTimes(2));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+
+    expect(screen.queryByRole("button", { name: "Sign up" })).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: /signing up/i })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   test("leaves no timer pending once it unmounts after a signup attempt", async () => {

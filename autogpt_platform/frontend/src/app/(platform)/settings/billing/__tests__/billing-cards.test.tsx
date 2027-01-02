@@ -1153,11 +1153,11 @@ describe("UsageCard", () => {
         day: "numeric",
       });
       const dateLabel = dateFormat.format(localMarch8);
-      expect(
-        await screen.findByRole("button", {
-          name: `${dateLabel}: $1.50, 1 runs`,
-        }),
-      ).toBeDefined();
+      const usedDay = await screen.findByRole("button", {
+        name: `${dateLabel}: $1.50, 1 run`,
+      });
+      fireEvent.focus(usedDay);
+      expect((await screen.findAllByText("1 run")).length).toBeGreaterThan(0);
       const bars = screen.getAllByRole("button");
       expect(bars).toHaveLength(30);
       expect(bars.at(0)?.getAttribute("aria-label")).toBe(
@@ -1166,7 +1166,7 @@ describe("UsageCard", () => {
       expect(bars.at(-1)?.getAttribute("aria-label")).toBe(
         `${dateFormat.format(new Date("2026-03-09T16:00:00Z"))}: $0.00, 0 runs`,
       );
-      expect(screen.getByText("· 1 runs")).toBeDefined();
+      expect(screen.getByText("· 1 run")).toBeDefined();
     } finally {
       vi.useRealTimers();
       if (originalTimezone === undefined) delete process.env.TZ;

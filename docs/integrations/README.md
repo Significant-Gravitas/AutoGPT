@@ -345,6 +345,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AnySearch Extract](block-integrations/anysearch/extract.md#anysearch-extract) | Extracts readable content from a single URL using AnySearch, optimized for LLM consumption |
 | [AnySearch Parallel Search](block-integrations/anysearch/parallel_search.md#anysearch-parallel-search) | Runs several AnySearch queries in parallel (client-side concurrency via asyncio) |
 | [Ask Wolfram](block-integrations/wolfram/llm_api.md#ask-wolfram) | Ask Wolfram Alpha a question |
+| [Context Dev Scrape](block-integrations/contextdev/scrape.md#context-dev-scrape) | Reads a web page and returns it as clean Markdown |
+| [Context Dev Search](block-integrations/contextdev/search.md#context-dev-search) | Searches the web and returns the title, link and summary of each result |
 | [Exa Batch Search Monitors](block-integrations/exa/search_monitors_batch.md#exa-batch-search-monitors) | Delete, pause or unpause every Exa Search Monitor matching a name, status or metadata filter (previews by default) |
 | [Exa Bulk Webset Items](block-integrations/exa/websets_items.md#exa-bulk-webset-items) | Get all items from a webset in bulk (with configurable limits) |
 | [Exa Cancel Agent Run](block-integrations/exa/agent_manage.md#exa-cancel-agent-run) | Cancel an Exa Agent run immediately |
@@ -459,6 +461,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Discord User Info](block-integrations/discord/bot_blocks.md#discord-user-info) | Gets information about a Discord user by their ID |
 | [Edit Reddit Post](block-integrations/misc.md#edit-reddit-post) | Edit the body text of an existing Reddit post that you own |
 | [Edit Telegram Message](block-integrations/telegram/blocks.md#edit-telegram-message) | Edit the text of an existing message sent by the bot |
+| [Facebook Get New Comments](block-integrations/facebook/comments.md#facebook-get-new-comments) | Get the comments people wrote on your Facebook Page's posts since the last check, with who wrote each one and on which post |
+| [Facebook Hide Comment](block-integrations/facebook/comment_actions.md#facebook-hide-comment) | Hide a comment on one of your Facebook Page's posts, or show it again |
+| [Facebook Reply To Comment](block-integrations/facebook/comment_actions.md#facebook-reply-to-comment) | Post a public reply, as your Facebook Page, under a comment on one of its posts |
 | [Get Linkedin Profile](block-integrations/enrichlayer/linkedin.md#get-linkedin-profile) | Fetch LinkedIn profile data using Enrichlayer |
 | [Get Linkedin Profile Picture](block-integrations/enrichlayer/linkedin.md#get-linkedin-profile-picture) | Get LinkedIn profile pictures using Enrichlayer |
 | [Get Reddit Comment](block-integrations/misc.md#get-reddit-comment) | Get details about a specific Reddit comment by its ID |
@@ -473,6 +478,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Get Subreddit Rules](block-integrations/misc.md#get-subreddit-rules) | Get the rules for a subreddit to ensure compliance before posting |
 | [Get Telegram File](block-integrations/telegram/blocks.md#get-telegram-file) | Download a file from Telegram using its file_id |
 | [Get User Posts](block-integrations/misc.md#get-user-posts) | Fetch posts by a specific Reddit user |
+| [Instagram Get Media Comments](block-integrations/instagram/comments.md#instagram-get-media-comments) | Get the comments on one of your Instagram posts or reels, with who wrote each one and when |
+| [Instagram List Media](block-integrations/instagram/media.md#instagram-list-media) | List the recent posts and reels of your Instagram business or creator account, with each one's ID, caption, link, time and comment count |
+| [Instagram Reply To Comment](block-integrations/instagram/comments.md#instagram-reply-to-comment) | Post a public reply under a comment on one of your Instagram posts or reels, such as 'Sent! Check your DMs' |
 | [Linkedin Person Lookup](block-integrations/enrichlayer/linkedin.md#linkedin-person-lookup) | Look up LinkedIn profiles by person information using Enrichlayer |
 | [Linkedin Role Lookup](block-integrations/enrichlayer/linkedin.md#linkedin-role-lookup) | Look up LinkedIn profiles by role in a company using Enrichlayer |
 | [Lock Reddit Post](block-integrations/misc.md#lock-reddit-post) | Locks or unlocks a Reddit post or comment to prevent or allow replies |
@@ -613,6 +621,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Agent Mail Update Message](block-integrations/agent_mail/messages.md#agent-mail-update-message) | Add or remove labels on an email message |
 | [Baas Bot Join Meeting](block-integrations/baas/bots.md#baas-bot-join-meeting) | Deploy a bot to join and record a meeting |
 | [Baas Bot Leave Meeting](block-integrations/baas/bots.md#baas-bot-leave-meeting) | Remove a bot from an ongoing meeting |
+| [Facebook Get New Conversations](block-integrations/facebook/conversations.md#facebook-get-new-conversations) | Get the Messenger conversations in which somebody wrote to your Facebook Page since the last check, with who they are, what was said and whether your Page has answered |
+| [Facebook Send Message](block-integrations/facebook/messages.md#facebook-send-message) | Send a Messenger message from your Facebook Page to somebody who wrote to it in the last 24 hours |
+| [Facebook Send Private Reply](block-integrations/facebook/messages.md#facebook-send-private-reply) | Send a private Messenger message from your Facebook Page to somebody who commented on one of its posts |
 | [Gmail Add Label](block-integrations/google/gmail.md#gmail-add-label) | A block that adds a label to a specific email message in Gmail, creating the label if it doesn't exist |
 | [Gmail Create Draft](block-integrations/google/gmail.md#gmail-create-draft) | Create draft emails in Gmail with automatic HTML detection and proper text formatting |
 | [Gmail Draft Reply](block-integrations/google/gmail.md#gmail-draft-reply) | Create draft replies to Gmail threads with automatic HTML detection and proper text formatting |
@@ -625,6 +636,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Instagram Send Private Reply](block-integrations/instagram/messages.md#instagram-send-private-reply) | Send a direct message to somebody who commented on your Instagram post or reel |
 | [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
 | [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |
 | [Outlook Find Emails](block-integrations/outlook/read_mail.md#outlook-find-emails) | Find and read Outlook emails by words, sender, folder, date or unread status |
@@ -689,7 +701,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Github Fork Repository](block-integrations/github/repo.md#github-fork-repository) | This block forks a GitHub repository to your account or an organization |
 | [Github Get CI Results](block-integrations/github/ci.md#github-get-ci-results) | This block gets CI results for a commit or PR, with optional search for specific errors/warnings in logs |
 | [Github Get Notification Thread](block-integrations/github/notifications.md#github-get-notification-thread) | This block fetches a single GitHub notification thread |
-| [Github Get PR Review Comments](block-integrations/github/reviews.md#github-get-pr-review-comments) | This block gets all review comments from a GitHub pull request or from a specific review |
+| [Github Get PR Review Comments](block-integrations/github/reviews.md#github-get-pr-review-comments) | This block gets up to the first 1,000 review comments from a GitHub pull request or from a specific review |
 | [Github Get Repository Info](block-integrations/github/repo.md#github-get-repository-info) | This block retrieves metadata about a GitHub repository |
 | [Github Get Repository Traffic](block-integrations/github/traffic.md#github-get-repository-traffic) | Get a GitHub repository's views and clones over the last 14 days, with unique visitors and cloners, plus its top referring sites and most viewed pages |
 | [Github Get Repository Tree](block-integrations/github/repo_files.md#github-get-repository-tree) | This block lists the entire file tree of a GitHub repository recursively |
@@ -869,6 +881,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Facebook Get New Leads](block-integrations/facebook/leads.md#facebook-get-new-leads) | Get the people who filled in a form on your Facebook lead ads since the last check: name, phone, email, every answer, and which form and ad they came from |
 | [Housecall Pro Create Customer](block-integrations/housecall_pro/customers.md#housecall-pro-create-customer) | Add a customer to Housecall Pro, with a service address |
 | [Housecall Pro Create Job](block-integrations/housecall_pro/jobs.md#housecall-pro-create-job) | Create a job in Housecall Pro for a customer and address that are already there |
 | [Housecall Pro Create Lead](block-integrations/housecall_pro/leads.md#housecall-pro-create-lead) | Add a lead to Housecall Pro for a customer who is already there, for the office to follow up |

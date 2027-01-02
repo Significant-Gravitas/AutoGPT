@@ -1,34 +1,50 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
+import { useParams, useRouter } from "next/navigation";
+import { useState } from "react";
+
 import {
+  getGetV2ListPendingInvitationsForCurrentUserQueryKey,
   useGetV2GetInvitationDetails,
   usePostV2AcceptInvitation,
   usePostV2DeclineInvitation,
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import { useGetV1CheckIfOnboardingIsCompleted } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
+import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { invitationRefusal } from "@/services/org-team/invitation-refusal";
+import { useSessionChecked } from "@/lib/auth/hooks/useSessionChecked";
+import { invitePath } from "@/services/org-team/invitation-link";
+import {
+  invitationRefusal,
+  needsVerifiedEmail,
+} from "@/services/org-team/invitation-refusal";
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
-import { useParams } from "next/navigation";
-import { useState } from "react";
+import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
 import {
   getLoginRedirect,
-  getSignupRedirect,
-  invitePath,
+  hasRole,
   resolveView,
   TOKEN_PATTERN,
 } from "./helpers";
+import { useConfirmedAddress } from "./useConfirmedAddress";
 
 export function useOrgInvitePage() {
   const params = useParams();
   const rawToken = typeof params.token === "string" ? params.token : "";
   const token = TOKEN_PATTERN.test(rawToken) ? rawToken : null;
-  const { user, isUserLoading, logOut } = useAuth();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { user, isUserLoading, logOut, refreshSession } = useAuth();
+  const isSessionChecked = useSessionChecked(isUserLoading);
   const { toast } = useToast();
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
+  const [hasJoined, setHasJoined] = useState(false);
   const [hasDeclined, setHasDeclined] = useState(false);
+  const [isDeclining, setIsDeclining] = useState(false);
   const [isEntering, setIsEntering] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
 
@@ -42,38 +58,68 @@ export function useOrgInvitePage() {
   const accept = usePostV2AcceptInvitation();
   const decline = usePostV2DeclineInvitation();
   const details = detailsQuery.data;
+  const { data: isOnboardingComplete } = useGetV1CheckIfOnboardingIsCompleted({
+    query: {
+      enabled: Boolean(user),
+      select: (res) => okData(res)?.is_completed,
+    },
+  });
+
+  const address = useConfirmedAddress({
+    user,
+    isNeeded: !!details && hasRole(details),
+    isRefused: needsVerifiedEmail(refusal),
+    onConfirmed: () => setRefusal(null),
+  });
+
+  function forgetWaitingInvitations() {
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2ListPendingInvitationsForCurrentUserQueryKey(),
+    });
+  }
 
   // The buttons stay busy until the organization is open: opening it can wait
   // for the account's flags.
-  async function enter(orgID: string) {
+  async function handleEnter(path?: string) {
+    if (!details?.org_id) return;
     setIsEntering(true);
-    await enterJoinedOrganization(orgID);
-    setIsEntering(false);
+    try {
+      await enterJoinedOrganization(details.org_id, path);
+    } finally {
+      setIsEntering(false);
+    }
   }
 
-  async function handleAccept() {
+  async function handleJoin() {
     if (!token || !details) return;
     setRefusal(null);
     try {
       await accept.mutateAsync({ token });
     } catch (error) {
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, details));
       return;
     }
-    toast({ title: `You joined ${details.org_name}`, variant: "success" });
-    if (details.org_id) await enter(details.org_id);
+    setHasJoined(true);
+    forgetWaitingInvitations();
   }
 
   async function handleDecline() {
     if (!token) return;
-    setRefusal(null);
     try {
       await decline.mutateAsync({ token });
     } catch (error) {
+      setIsDeclining(false);
       setRefusal(invitationRefusal(error));
       return;
     }
     setHasDeclined(true);
+    forgetWaitingInvitations();
+  }
+
+  // The session starts on this page, which has to learn of it.
+  async function handleSignedUp() {
+    const { user: newUser } = await refreshSession();
+    if (!newUser) window.location.reload();
   }
 
   async function handleSwitchAccount() {
@@ -90,31 +136,44 @@ export function useOrgInvitePage() {
     if (token) window.location.href = getLoginRedirect(token);
   }
 
-  function handleOpenOrganization() {
-    if (details?.org_id) void enter(details.org_id);
-  }
+  // A second try shows the page opening again, not the failure.
+  const isRetrying = detailsQuery.isError && detailsQuery.isFetching;
 
   return {
     view: resolveView({
       hasToken: Boolean(token),
-      isUserLoading,
+      isOpening: !isSessionChecked || isRetrying || address.isOpening,
       isSignedIn: Boolean(user),
       details,
       detailsError: detailsQuery.error,
+      isAddressUnproven: address.isUnproven,
+      hasJoined,
       hasDeclined,
     }),
     details,
     detailsError: detailsQuery.error,
     userEmail: user?.email ?? null,
+    isNewAccount: isOnboardingComplete === false,
     invitePath: invitePath(token ?? ""),
     loginRedirect: token ? getLoginRedirect(token) : "/login",
-    signupRedirect: token ? getSignupRedirect(token) : "/signup",
     refusal,
-    isAccepting: accept.isPending || isEntering,
-    isDeclining: decline.isPending,
-    handleAccept,
+    isDeclining,
+    isJoining: accept.isPending,
+    isSendingDecline: decline.isPending,
+    isEntering,
+    handleJoin,
     handleDecline,
+    handleEnter,
+    handleSignedUp,
     handleSwitchAccount,
-    handleOpenOrganization,
+    isCheckingAddress: address.isChecking,
+    handleCheckAddress: address.handleCheck,
+    handleGoHome: () => router.push(HOME_PATH),
+    handleRetry: () => void detailsQuery.refetch(),
+    askToDecline: () => {
+      setRefusal(null);
+      setIsDeclining(true);
+    },
+    keepInvitation: () => setIsDeclining(false),
   };
 }

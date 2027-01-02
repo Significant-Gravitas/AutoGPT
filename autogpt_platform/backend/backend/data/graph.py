@@ -47,6 +47,7 @@ from prisma.types import (
     AgentNodeLinkCreateInput,
     LibraryAgentOrderByInput,
     LibraryAgentWhereInput,
+    StoreListingVersionWhereInput,
 )
 from pydantic import (
     BaseModel,
@@ -67,7 +68,11 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.own_model_lists import own_model_replacements
 from backend.data import ownership
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS,
     LLMModel,
@@ -85,6 +90,7 @@ from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     BlockDisabledError,
+    ConflictError,
     GraphInUseError,
     GraphNotAccessibleError,
     GraphNotInLibraryError,
@@ -253,7 +259,7 @@ class Node(BaseDbModel):
                 ):
                     stripped_node.input_default.pop(field_name, None)
 
-            for field_name in _auto_credentials_field_names(self):
+            for field_name in auto_credentials_field_names(self):
                 if field_name in stripped_node.input_default:
                     stripped_node.input_default[field_name] = None
 
@@ -304,7 +310,7 @@ class NodeModel(Node):
         return stripped_node
 
 
-def _auto_credentials_field_names(node: Node) -> list[str]:
+def auto_credentials_field_names(node: Node) -> list[str]:
     """Inputs of the node's block that hold a picked file: the auto-credentials
     picker fields its schema declares, plus any input typed as a file carrying
     `_credentials_id`. The second covers the default of an agent's Google Drive
@@ -388,9 +394,9 @@ class _SharedSubGraphMemo(BaseModel):
     """What the graphs that share one sub-graph model derive from its nodes."""
 
     # The sub-graph's entries of `aggregate_credentials_inputs`'s
-    # `node_credential_data` and `node_required_map`.
+    # `node_credential_data` and `required_slots`.
     credentials_inputs: (
-        tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]
+        tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], set[tuple[str, str]]]
         | None
     ) = None
     # What the walk raised, re-raised for the next graph sharing this sub-graph,
@@ -533,37 +539,32 @@ class BaseGraph(GraphBaseMeta):
 
     def _own_credentials_inputs(
         self,
-    ) -> tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]:
+    ) -> tuple[
+        list[tuple[CredentialsFieldInfo, tuple[str, str]]], set[tuple[str, str]]
+    ]:
         """This graph's own nodes' credentials fields, and which of them are
         required. `aggregate_credentials_inputs` walks this once per graph and
         remembers the result, or the error, on a shared sub-graph's memo."""
         credential_data: list[tuple[CredentialsFieldInfo, tuple[str, str]]] = []
-        required_map: dict[str, bool] = {}
+        required_slots: set[tuple[str, str]] = set()
 
         linked_inputs = {
             (link.sink_id, sanitize_pin_name(link.sink_name)) for link in self.links
         }
 
         for node in self.nodes:
-            # Conditional credential fields can have a schema default while
-            # still requiring credentials for the currently selected route.
             block_required = node.block.input_schema.get_required_fields()
-            required_map[node.id] = False
-            # An MCP Tool step's credential is its server's, which often needs
-            # none. The step runs without one and says when its server wants
-            # one, so a run never has to name one.
-            credentials_optional = (
-                node.credentials_optional or node.block.block_type == BlockType.MCP_TOOL
-            )
 
             for (
                 field_name,
                 field_info,
             ) in node.block.input_schema.get_credentials_fields_info().items():
+                if _slot_requires_credentials(
+                    node, field_name, field_info, linked_inputs
+                ):
+                    required_slots.add((node.id, field_name))
                 discriminator = field_info.discriminator
                 if not discriminator:
-                    if not credentials_optional and field_name in block_required:
-                        required_map[node.id] = True
                     credential_data.append((field_info, (node.id, field_name)))
                     continue
 
@@ -599,32 +600,6 @@ class BaseGraph(GraphBaseMeta):
                         node.block.input_schema, field_info
                     )
 
-                required_discriminator_value = discriminator_value
-                if required_discriminator_value is None and not discriminator_is_linked:
-                    required_discriminator_value = (
-                        node.block.input_schema.get_field_schema(discriminator).get(
-                            "default"
-                        )
-                    )
-                if not credentials_optional and (
-                    field_name in block_required
-                    or (
-                        discriminator_is_linked
-                        and bool(field_info.credential_free_discriminator_values)
-                        and any(
-                            field_info.requires_credentials(value)
-                            for value in field_info.discriminator_mapping or {}
-                        )
-                    )
-                    or (
-                        required_discriminator_value is not None
-                        and field_info.requires_credentials(
-                            required_discriminator_value
-                        )
-                    )
-                ):
-                    required_map[node.id] = True
-
                 if discriminator_value is None:
                     credential_data.append((field_info, (node.id, field_name)))
                     continue
@@ -651,7 +626,7 @@ class BaseGraph(GraphBaseMeta):
 
                 credential_data.append((discriminated_info, (node.id, field_name)))
 
-        return credential_data, required_map
+        return credential_data, required_slots
 
 
 class GraphTriggerInfo(BaseModel):
@@ -761,6 +736,79 @@ def _mappable_discriminator_default(
     return default if default in mapping else None
 
 
+def _slot_requires_credentials(
+    node: Node,
+    field_name: str,
+    field: CredentialsFieldInfo,
+    linked_inputs: set[tuple[str, str]],
+) -> bool:
+    """Use the same requirement for an aggregate field and each of its bindings."""
+    # MCP tools ask for credentials only when their server needs them.
+    if node.credentials_optional or node.block.block_type == BlockType.MCP_TOOL:
+        return False
+    schema = node.block.input_schema
+    if field_name in schema.get_required_fields():
+        return True
+    discriminator = field.discriminator
+    if not discriminator:
+        return False
+    # A link can take a route requiring a key even with a null default.
+    if (node.id, sanitize_pin_name(discriminator)) in linked_inputs:
+        return bool(field.credential_free_discriminator_values) and any(
+            field.requires_credentials(option)
+            for option in field.discriminator_mapping or {}
+        )
+    value = selected_discriminator_value(node, field)
+    return value is not None and field.requires_credentials(value)
+
+
+def selected_discriminator_value(node: Node, field: CredentialsFieldInfo) -> Any:
+    """What the step's own inputs select for *field*: the value it is saved with, or
+    the block's default, which a run fills in. None without a discriminator, or if it
+    has neither."""
+    if not (discriminator := field.discriminator):
+        return None
+    value = node.input_default.get(discriminator)
+    if value is None:
+        value = node.block.input_schema.get_field_schema(discriminator).get("default")
+    return value
+
+
+def _credential_bindings(
+    nodes: Mapping[str, Node],
+    node_field_pairs: Iterable[tuple[str, str]],
+    linked_inputs: set[tuple[str, str]],
+    aggregate: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Keep the exact input slots, including empty ones, without exposing keys."""
+    bindings = []
+    for node_id, field_name in sorted(node_field_pairs):
+        node = nodes.get(node_id)
+        binding: dict[str, Any] = {
+            "node_id": node_id,
+            "field_name": field_name,
+            "required": True,
+        }
+        if node is not None:
+            field = node.block.input_schema.get_credentials_fields_info().get(
+                field_name
+            )
+            if field:
+                binding["required"] = _slot_requires_credentials(
+                    node, field_name, field, linked_inputs
+                )
+                # A shared override must satisfy every step. Saved keys only
+                # need their own step's requirements, including an empty set.
+                if aggregate.get("credentials_scopes"):
+                    binding["credentials_scopes"] = sorted(field.required_scopes or ())
+            if aggregate.get("refuses_platform_credentials"):
+                binding["refuses_platform_credentials"] = (
+                    node.block.refuses_platform_credentials_for(node.input_default)
+                )
+        bindings.append(binding)
+    return bindings
+
+
 def _refuses_platform_credentials(
     nodes: Mapping[str, Node], node_field_pairs: Iterable[tuple[str, str]]
 ) -> bool:
@@ -807,6 +855,21 @@ class GraphModel(Graph, GraphMeta):
     def webhook_input_node(self) -> NodeModel | None:  # type: ignore
         return cast(NodeModel, super().webhook_input_node)
 
+    def _nodes_and_linked_inputs(
+        self,
+    ) -> tuple[dict[str, Node], set[tuple[str, str]]]:
+        """Every node of this graph and its sub-graphs by id, and the
+        (node id, input) pairs a link feeds. The schema's required flags and
+        the run's optional-step keys read both, so they must agree."""
+        graphs = (self, *self.sub_graphs)
+        nodes_by_id = {node.id: node for graph in graphs for node in graph.nodes}
+        linked_inputs = {
+            (link.sink_id, sanitize_pin_name(link.sink_name))
+            for graph in graphs
+            for link in graph.links
+        }
+        return nodes_by_id, linked_inputs
+
     @computed_field
     @property
     def credentials_input_schema(self) -> dict[str, Any]:
@@ -821,9 +884,7 @@ class GraphModel(Graph, GraphMeta):
         # Build JSON schema directly to avoid expensive create_model + validation overhead
         properties = {}
         required_fields = []
-        nodes_by_id = {
-            node.id: node for graph in (self, *self.sub_graphs) for node in graph.nodes
-        }
+        nodes_by_id, linked_inputs = self._nodes_and_linked_inputs()
 
         for agg_field_key, (
             field_info,
@@ -888,6 +949,14 @@ class GraphModel(Graph, GraphMeta):
             )
             if _refuses_platform_credentials(nodes_by_id, node_field_pairs):
                 field_schema["refuses_platform_credentials"] = True
+            if (
+                is_required
+                and not isinstance(self, GraphModelWithoutNodes)
+                and (len(providers) > 1 or len(node_field_pairs) > 1)
+            ):
+                field_schema["credential_bindings"] = _credential_bindings(
+                    nodes_by_id, node_field_pairs, linked_inputs, field_schema
+                )
 
             # Ensure field schema is well-formed
             CredentialsMetaInput.validate_credentials_field_schema(
@@ -950,47 +1019,45 @@ class GraphModel(Graph, GraphMeta):
                     (now includes discriminator_values from matching nodes)
                 set[(node_id, field_name)]: Node credentials fields that are
                     compatible with this aggregated field spec
-                bool: True if the field is required (any node has credentials_optional=False)
+                bool: True if at least one receiving input requires a credential.
             )]
         """
         # First collect all credential field data with input defaults
         # Track (field_info, (node_id, field_name), is_required) for each credential field
         node_credential_data: list[tuple[CredentialsFieldInfo, tuple[str, str]]] = []
-        node_required_map: dict[str, bool] = {}  # node_id -> is_required
+        required_slots: set[tuple[str, str]] = set()
 
         for graph in [self] + self.sub_graphs:
             memo = graph._shared_memo
             if memo is not None and memo.credentials_inputs is not None:
-                credential_data, required_map = memo.credentials_inputs
+                credential_data, graph_required_slots = memo.credentials_inputs
             else:
                 # A graph sharing this sub-graph is told what the walk raised;
                 # the traceback is cleared because each raise appends a frame.
                 if memo is not None and memo.credentials_inputs_error is not None:
                     raise memo.credentials_inputs_error.with_traceback(None)
                 try:
-                    credential_data, required_map = graph._own_credentials_inputs()
+                    credential_data, graph_required_slots = (
+                        graph._own_credentials_inputs()
+                    )
                 except Exception as error:
                     if memo is not None:
                         memo.credentials_inputs_error = error
                     raise
                 if memo is not None:
-                    memo.credentials_inputs = (credential_data, required_map)
+                    memo.credentials_inputs = (credential_data, graph_required_slots)
             node_credential_data.extend(credential_data)
-            node_required_map.update(required_map)
+            required_slots.update(graph_required_slots)
 
         # Combine credential field info (this will merge discriminator_values automatically)
         combined = CredentialsFieldInfo.combine(*node_credential_data)
 
-        # Add is_required flag to each aggregated field
-        # A field is required if ANY node using it has credentials_optional=False
+        # A field is required when at least one of its receiving inputs requires a credential.
         return {
             key: (
                 field_info,
                 node_field_pairs,
-                any(
-                    node_required_map.get(node_id, True)
-                    for node_id, _ in node_field_pairs
-                ),
+                not required_slots.isdisjoint(node_field_pairs),
             )
             for key, (field_info, node_field_pairs) in combined.items()
         }
@@ -1005,6 +1072,46 @@ class GraphModel(Graph, GraphMeta):
             for k, v in self.aggregate_credentials_inputs().items()
             if not v[0].is_auto_credential
         }
+
+    def optional_step_credentials_masks(
+        self, graph_credentials_inputs: Mapping[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """Each optional step's own saved key, for required fields a run leaves
+        to the steps.
+
+        A run that sends no key for a field lets each step use its own. A
+        required step reads its key from its saved inputs, but the executor
+        ignores an optional step's saved key unless the run passes it, so it
+        is passed here. The executor keeps only the keys the run's starter
+        still has, so a deleted one skips the step as if it had none.
+        """
+        if isinstance(self, GraphModelWithoutNodes):
+            return {}
+        nodes_by_id, linked_inputs = self._nodes_and_linked_inputs()
+        masks: dict[str, dict[str, Any]] = {}
+        for key, (
+            _,
+            node_field_pairs,
+            is_required,
+        ) in self.regular_credentials_inputs.items():
+            if not is_required or key in graph_credentials_inputs:
+                continue
+            for node_id, field_name in node_field_pairs:
+                node = nodes_by_id.get(node_id)
+                if node is None:
+                    continue
+                saved = node.input_default.get(field_name)
+                if not isinstance(saved, dict) or not saved.get("id"):
+                    continue
+                field = node.block.input_schema.get_credentials_fields_info().get(
+                    field_name
+                )
+                if field is None or _slot_requires_credentials(
+                    node, field_name, field, linked_inputs
+                ):
+                    continue
+                masks.setdefault(node_id, {})[field_name] = dict(saved)
+        return masks
 
     def reassign_ids(
         self,
@@ -1099,7 +1206,7 @@ class GraphModel(Graph, GraphMeta):
             (node, field_name, value["_credentials_id"])
             for graph in (self, *self.sub_graphs)
             for node in graph.nodes
-            for field_name in _auto_credentials_field_names(node)
+            for field_name in auto_credentials_field_names(node)
             if isinstance(value := node.input_default.get(field_name), dict)
             and "_credentials_id" in value
         ]
@@ -2034,18 +2141,8 @@ async def get_graph(
         if version is not None:
             grants = [grant for grant in grants if grant_covers_version(grant, version)]
         for grant in grants:
-            # Constrain to the grant's org: a followLatest grant must not
-            # follow a graph that has since moved to a different organization.
-            grant_where: AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                grant_where["isActive"] = True
-            else:
-                grant_where["version"] = grant.agentGraphVersion
             candidate = await AgentGraph.prisma().find_first(
-                where=grant_where,
+                where=version_it_opens(grant),
                 include=AGENT_GRAPH_INCLUDE,
                 order={"version": "desc"},
             )
@@ -2220,18 +2317,6 @@ async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]
         # Public reads never carry the publisher's picked files.
         graph.clear_auto_credentials()
     return graphs
-
-
-async def get_graph_at_version(
-    graph_id: str, version: int, *, client: Prisma | None
-) -> GraphModel | None:
-    """The graph at exactly *version*, with no access check: `get_graph` with
-    `skip_access_check=True`, on *client*. Not exposed over RPC."""
-    graph = await AgentGraph.prisma(client).find_first(
-        where={"id": graph_id, "version": version},
-        include=AGENT_GRAPH_INCLUDE,
-    )
-    return GraphModel.from_db(graph) if graph else None
 
 
 async def get_graph_as_admin(
@@ -2764,11 +2849,12 @@ def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, i
         ref
         for node in graph.Nodes or []
         if node.agentBlockId == agent_block_id
-        and (ref := _sub_graph_ref(dict(node.constantInput)))
+        and (ref := sub_graph_ref(dict(node.constantInput)))
     ]
 
 
-def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+def sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+    """The graph version an Agent Executor node with this input runs, if any."""
     try:
         graph_id, graph_version = _SUB_GRAPH_REF.validate_python(
             (node_input.get("graph_id"), node_input.get("graph_version"))
@@ -3251,6 +3337,9 @@ async def delete_shared_graph_permanently(
     """
     try:
         async with transaction() as tx:
+            await lock_library_entries(
+                tx, {"agentGraphId": graph_id, "organizationId": organization_id}
+            )
             await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
             await assert_shared_graph_deletable(graph_id, organization_id, tx=tx)
             where: AgentGraphWhereInput = {
@@ -3270,7 +3359,6 @@ async def delete_shared_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "organizationId": organization_id,
             }
-            await lock_library_entries(tx, version_filter)
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
                 where={"AgentPreset": {"is": version_filter}}
             )
@@ -3306,6 +3394,9 @@ async def delete_graph_permanently(
     """
     try:
         async with transaction() as tx:
+            await lock_library_entries(
+                tx, {"agentGraphId": graph_id, "userId": user_id}
+            )
             # A new reference takes a key-share lock on the graph row for its
             # foreign key check, so with the rows locked the check below sees
             # every reference that will exist. Without it, another user's run
@@ -3330,7 +3421,6 @@ async def delete_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "userId": user_id,
             }
-            await lock_library_entries(tx, version_filter)
             # A preset's saved inputs only lose their link (ON DELETE SET
             # NULL), so they go explicitly, as in update_preset.
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
@@ -3366,7 +3456,9 @@ async def lock_library_entries(
 ) -> list[LibraryAgent]:
     """The library entries *where* finds, held until *tx* ends and read once nobody
     else is changing them. Whatever writes or deletes several entries takes them here
-    first: always in one order, so that no two of them wait for each other."""
+    first: always in one order, so that no two of them wait for each other. And before
+    it takes the workflow's own rows: adding or changing an entry locks the entry, then
+    the workflow it names (the triggers on `LibraryAgent` and `ExpertWorkflow`)."""
     ids = [entry.id for entry in await LibraryAgent.prisma(tx).find_many(where=where)]
     if not ids:
         return []
@@ -3781,12 +3873,34 @@ async def is_graph_published_in_marketplace(graph_id: str, graph_version: int) -
         where={
             "agentGraphId": graph_id,
             "agentGraphVersion": graph_version,
-            "submissionStatus": SubmissionStatus.APPROVED,
-            "isDeleted": False,
-            "StoreListing": {"is": {"isDeleted": False}},
+            **_PUBLISHED,
         }
     )
     return marketplace_listing is not None
+
+
+async def published_in_marketplace(
+    refs: Iterable[tuple[str, int]],
+) -> set[tuple[str, int]]:
+    """Those of the graph versions *refs* that `is_graph_published_in_marketplace`
+    is true of."""
+    named: list[StoreListingVersionWhereInput] = [
+        {"agentGraphId": graph_id, "agentGraphVersion": version}
+        for graph_id, version in refs
+    ]
+    if not named:
+        return set()
+    listed = await StoreListingVersion.prisma().find_many(
+        where={"OR": named, **_PUBLISHED}
+    )
+    return {(row.agentGraphId, row.agentGraphVersion) for row in listed}
+
+
+_PUBLISHED: StoreListingVersionWhereInput = {
+    "submissionStatus": SubmissionStatus.APPROVED,
+    "isDeleted": False,
+    "StoreListing": {"is": {"isDeleted": False}},
+}
 
 
 async def create_graph(
@@ -4384,8 +4498,31 @@ async def give_graph_to_team(
         NotFoundError: it isn't the user's graph in this organization.
         NotAuthorizedError: the organization is personal, or the user's role
             where the graph lives doesn't let them create workflows.
+        ConflictError: a save at the same moment made it run another graph of
+            theirs. Nothing moved, and asking again does it.
     """
     async with transaction() as tx:
+        going: list[str] = []
+        own = await AgentGraph.prisma(tx).find_first(
+            where={
+                "id": graph_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+            }
+        )
+        if own:
+            going = await _own_graphs_it_runs(
+                graph_id, user_id, organization_id, own.teamId, tx
+            )
+            await lock_library_entries(
+                tx,
+                {
+                    "agentGraphId": {"in": going},
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": own.teamId,
+                },
+            )
         await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
         versions = await AgentGraph.prisma(tx).find_many(where={"id": graph_id})
         if versions and all(ownership.is_shared(v.ownerType) for v in versions):
@@ -4413,6 +4550,13 @@ async def give_graph_to_team(
         graph_ids = await _own_graphs_it_runs(
             graph_id, user_id, organization_id, team_id, tx
         )
+        # The entries of one that only this look finds aren't held, and taking them
+        # now would be the wrong way round (`lock_library_entries`).
+        if set(graph_ids) - set(going):
+            raise ConflictError(
+                "This workflow changed at the same moment, so it wasn't given to the "
+                f"{'team' if team_id else 'organization'}. Try again."
+            )
         await query_raw_with_schema(_LOCK_GRAPHS_QUERY, graph_ids, client=tx)
         await execute_raw_with_schema(
             _GIVE_GRAPHS_TO_TEAM, graph_ids, user_id, owner_type.value, client=tx

@@ -15,18 +15,27 @@ import { cn } from "@/lib/utils";
 
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 import { UpcomingProviderBoxes } from "./UpcomingProviderBoxes";
+import { GrokProviderBox } from "./GrokProviderBox";
 import { ProviderBox } from "./ProviderBox";
 import { MicrosoftCopilotProviderBox } from "./MicrosoftCopilotProviderBox";
 import { ManageConnectionDialog } from "./ManageConnectionDialog";
 import { isSelectable, tierSummary } from "./helpers";
 import { useAIConnectionsSection } from "./useAIConnectionsSection";
 
-export function AIConnectionsSection() {
+const MANAGEABLE_PROVIDERS = new Set(["codex", "microsoft_365_copilot", "xai"]);
+
+interface Props {
+  /** Why nothing can be connected, if so. */
+  offReason?: string | null;
+}
+
+export function AIConnectionsSection({ offReason = null }: Props) {
   const {
     connectChatGPT,
     isConnectingChatGPT,
     isChatGPTLinked,
     isMicrosoftLinked,
+    isGrokLinked,
     connections,
     accountFor,
     credentialFor,
@@ -94,8 +103,7 @@ export function AIConnectionsSection() {
               onSelect={() => chooseDefault(connection)}
               onManage={
                 connection.credential_id &&
-                (connection.auth_provider === "codex" ||
-                  connection.auth_provider === "microsoft_365_copilot")
+                MANAGEABLE_PROVIDERS.has(connection.auth_provider)
                   ? () => setManaging(connection)
                   : undefined
               }
@@ -116,11 +124,19 @@ export function AIConnectionsSection() {
               logoSrc="/integrations/openai.png"
               state="available"
               isBusy={isConnectingChatGPT}
+              offReason={offReason}
               onClick={connectChatGPT}
             />
           )}
           {!isMicrosoftLinked && (
-            <MicrosoftCopilotProviderBox isLinked={false} onSuccess={refetch} />
+            <MicrosoftCopilotProviderBox
+              isLinked={false}
+              offReason={offReason}
+              onSuccess={refetch}
+            />
+          )}
+          {!isGrokLinked && (
+            <GrokProviderBox offReason={offReason} onConnected={refetch} />
           )}
           <UpcomingProviderBoxes />
         </div>
@@ -128,6 +144,7 @@ export function AIConnectionsSection() {
 
       <ManageConnectionDialog
         connection={managing}
+        offReason={offReason}
         credential={managing ? credentialFor(managing) : undefined}
         credentialsFailed={credentialsFailed}
         onRetryCredentials={retryCredentials}
@@ -174,13 +191,12 @@ function ConnectionRow({
         </span>
       )}
 
-      {(connection.auth_provider === "codex" ||
-        connection.auth_provider === "microsoft_365_copilot") && (
+      {connection.auth_provider !== "platform" && (
         <IntegrationLogo
           provider={
             connection.auth_provider === "codex"
               ? "openai"
-              : "microsoft_365_copilot"
+              : connection.auth_provider
           }
           alt=""
           size={32}

@@ -7,7 +7,11 @@ import {
   WorkflowIcon,
 } from "@hugeicons/core-free-icons";
 import { useRouter } from "next/navigation";
+import { useId } from "react";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -15,8 +19,9 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { getTeamBoxTone } from "@/components/atoms/TeamTile/helpers";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
-import { PersonInitials } from "../../../../../components/PersonInitials/PersonInitials";
+import { FaceRow } from "../../../../../components/FaceRow/FaceRow";
 import { teamInSentence } from "../../../../../helpers";
 import { type TeamTab, countMembers } from "../../../../helpers";
 import { newWorkflowInTeam } from "../../../../startInTeam";
@@ -31,21 +36,33 @@ interface Props {
   orgName: string;
   team: TeamResponse;
   onOpenTab: (tab: TeamTab) => void;
+  onAddPeople: () => void;
 }
 
 /** What everyone in the team shares, in the team's colour. */
-export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
+export function TeamBox({
+  orgID,
+  orgName,
+  team,
+  onOpenTab,
+  onAddPeople,
+}: Props) {
   const router = useRouter();
+  const aboutID = useId();
+  const { offReason } = useOrgWork(orgID);
+  // Under the faces when they are off, which come first on the page.
+  const chats = useChatWork(orgID);
+  const isLineElsewhere = chats.offReason !== null || chats.isLoading;
   const {
     now,
+    mayChange,
     sharing,
     workflows,
     workflowCount,
     isWorkflowsLoading,
     isWorkflowsError,
     refetchWorkflows,
-    faces,
-    hiddenFaces,
+    members,
     aboutMembers,
     isMembersLoading,
     isMembersError,
@@ -118,16 +135,20 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
           <Text variant="body" tone="secondary">
             No workflows yet
           </Text>
-          <Button
-            variant="secondary"
-            size="row"
-            leadingIcon={PlusSignIcon}
-            onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
-          >
-            New workflow
-          </Button>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="row"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
+            >
+              New workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
         </div>
       )}
+      {isLineElsewhere ? null : <PlanLine organizationID={orgID} />}
       {isMembersError ? (
         <LoadFailed
           message={`We couldn't load ${team.name}'s members.`}
@@ -137,50 +158,40 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
         <RowsSkeleton />
       ) : (
         <RowList>
-          <li>
-            <button
-              type="button"
-              className={ROW_CLASS}
-              onClick={() => onOpenTab("members")}
-            >
-              <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <span className="flex items-center gap-0.5">
-                  {faces.map((member) => (
-                    <PersonInitials
-                      key={member.user_id}
-                      person={member}
-                      size="small"
-                    />
-                  ))}
-                  {hiddenFaces ? (
-                    <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-pill bg-surface-hover px-1">
-                      <Text
-                        as="span"
-                        variant="tiny"
-                        weight="medium"
-                        tone="secondary"
-                      >
-                        +{hiddenFaces}
-                      </Text>
-                    </span>
-                  ) : null}
-                </span>
-                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  <Text
-                    as="span"
-                    variant="body"
-                    weight="medium"
-                    className="shrink-0"
+          <li className="relative flex items-center gap-3 px-4 py-3 transition-colors duration-fast has-[[data-row]:hover]:bg-surface-hover">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <FaceRow people={members} />
+                {mayChange && !team.is_default ? (
+                  <button
+                    type="button"
+                    aria-label="Add people"
+                    onClick={onAddPeople}
+                    className="relative z-raised inline-flex size-6 items-center justify-center rounded-full border border-dashed border-border-strong text-foreground-secondary hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
                   >
+                    <Icon icon={PlusSignIcon} size={12} />
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                {/* The whole row opens Members, but for the button in it. */}
+                <button
+                  type="button"
+                  data-row
+                  aria-describedby={aboutID}
+                  onClick={() => onOpenTab("members")}
+                  className="shrink-0 rounded-sm after:absolute after:inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
+                >
+                  <Text as="span" variant="body" weight="medium">
                     {countMembers(team.member_count)}
                   </Text>
-                  <Text as="span" variant="small" tone="muted">
-                    {aboutMembers}
-                  </Text>
-                </span>
-              </span>
-              <RowArrow />
-            </button>
+                </button>
+                <Text variant="small" tone="muted" id={aboutID}>
+                  {aboutMembers}
+                </Text>
+              </div>
+            </div>
+            <RowArrow />
           </li>
         </RowList>
       )}

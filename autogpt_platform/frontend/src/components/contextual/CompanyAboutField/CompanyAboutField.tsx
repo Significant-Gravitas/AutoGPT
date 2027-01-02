@@ -10,6 +10,11 @@ interface Props {
   value: string;
   onChange: (value: string) => void;
   size?: "small" | "medium";
+  disabled?: boolean;
+  labelVariant?: "body" | "large";
+  placeholder?: string;
+  /** The element that says what is wrong with it, while something is. */
+  errorID?: string;
 }
 
 export function CompanyAboutField({
@@ -19,6 +24,10 @@ export function CompanyAboutField({
   value,
   onChange,
   size,
+  disabled,
+  labelVariant,
+  placeholder = "What you do, who your customers are, the tools you use",
+  errorID,
 }: Props) {
   const noteID = `${id}-note`;
 
@@ -27,13 +36,18 @@ export function CompanyAboutField({
       <Input
         id={id}
         label={label}
+        labelVariant={labelVariant}
         type="textarea"
         rows={5}
         size={size}
+        disabled={disabled}
         textSize="body-lg"
-        hint={countCharacters(value)}
-        placeholder="What you do, who your customers are, the tools you use"
-        aria-describedby={noteID}
+        hint={
+          <span className="whitespace-nowrap">{countCharacters(value)}</span>
+        }
+        placeholder={placeholder}
+        aria-invalid={errorID ? true : undefined}
+        aria-describedby={errorID ? `${errorID} ${noteID}` : noteID}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         wrapperClassName="!mb-0"

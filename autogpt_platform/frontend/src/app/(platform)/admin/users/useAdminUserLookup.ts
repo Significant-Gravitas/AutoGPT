@@ -43,7 +43,9 @@ export function getAdminUserLookupQueryKey(query: LookupQuery | null) {
 
 // Both paths are exact: get-user matches the primary key, and list-users with
 // filterOperator "eq" compiles to `=`, so `_` and `%` match only themselves.
-async function lookUpUser(query: LookupQuery): Promise<AdminUser | null> {
+export async function lookUpUser(
+  query: LookupQuery,
+): Promise<AdminUser | null> {
   if (query.kind === "id") {
     const { data, error } = await authClient.admin.getUser({
       query: { id: query.value },

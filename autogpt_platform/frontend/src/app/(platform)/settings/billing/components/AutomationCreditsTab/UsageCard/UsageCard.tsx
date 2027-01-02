@@ -14,6 +14,7 @@ import {
 import { getSectionMotionProps } from "../../../helpers";
 import { useUsageCard, type DailyUsageRow } from "./useUsageCard";
 import { duration, ease } from "@/components/styles/motion";
+import { formatCount } from "@/lib/pluralize";
 
 interface Props {
   index?: number;
@@ -23,7 +24,7 @@ const Y_TICK_COUNT = 4;
 
 export function UsageCard({ index = 0 }: Props) {
   const reduceMotion = useReducedMotion();
-  const { usage, isLoading, heading } = useUsageCard();
+  const { usage, isLoading } = useUsageCard();
 
   const sectionMotion = getSectionMotionProps(index, Boolean(reduceMotion));
 
@@ -52,7 +53,7 @@ export function UsageCard({ index = 0 }: Props) {
     <motion.section {...sectionMotion} className="flex w-full flex-col gap-2">
       <div className="px-4">
         <Text variant="body" weight="medium" as="span">
-          {heading}
+          Usage
         </Text>
       </div>
 
@@ -63,7 +64,7 @@ export function UsageCard({ index = 0 }: Props) {
               ${totalSpent.toFixed(2)}
             </Text>
             <Text variant="body" as="span" tone="muted">
-              · {totalRuns} runs
+              · {formatCount(totalRuns, "run")}
             </Text>
           </div>
           <Text variant="body" as="span" tone="body">
@@ -140,7 +141,7 @@ function UsageBar({
           aria-label={
             isEmpty
               ? `${day.date}: $0.00, 0 runs`
-              : `${day.date}: $${day.amount.toFixed(2)}, ${day.runs} runs`
+              : `${day.date}: $${day.amount.toFixed(2)}, ${formatCount(day.runs, "run")}`
           }
           className="group flex h-full flex-1 flex-col justify-end focus-visible:ring-2 focus-visible:ring-foreground-subtle focus-visible:outline-none"
         >
@@ -175,7 +176,7 @@ function UsageBar({
             ${day.amount.toFixed(2)}
           </span>
           <span className="text-caption text-foreground-subtle tabular-nums">
-            {day.runs} runs
+            {formatCount(day.runs, "run")}
           </span>
         </div>
       </TooltipContent>

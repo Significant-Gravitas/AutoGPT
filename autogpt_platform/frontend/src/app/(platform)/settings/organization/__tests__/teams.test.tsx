@@ -27,10 +27,7 @@ import {
   getPostV2LeaveWorkspaceMockHandler,
   getPostV2SelfJoinOpenWorkspaceMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import {
-  getGetV2ListPendingInvitationsForCurrentUserMockHandler,
-  getGetV2ListPendingInvitationsMockHandler,
-} from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
+import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -97,6 +94,7 @@ const OWNER_MEMBER: OrgMemberResponse = {
   is_owner: true,
   is_admin: true,
   is_billing_manager: false,
+  is_you: true,
   joined_at: new Date("2026-01-01T00:00:00Z"),
 };
 
@@ -108,6 +106,7 @@ const BOB_MEMBER: OrgMemberResponse = {
   name: "Bob",
   is_owner: false,
   is_admin: false,
+  is_you: false,
 };
 
 const CARL_MEMBER: OrgMemberResponse = {
@@ -198,7 +197,6 @@ function mockOrg({
     getGetV2ListWorkspacesMockHandler(teams),
     getGetV2ListOrganizationAliasesMockHandler([]),
     getGetV2ListPendingInvitationsMockHandler([]),
-    getGetV2ListPendingInvitationsForCurrentUserMockHandler([]),
   );
 }
 
@@ -562,14 +560,13 @@ describe("TeamsSection", () => {
     ).toBeDefined();
   });
 
-  it("shows an organization admin a private team's settings but not a member list they can't read", async () => {
+  it("shows an organization admin who is in a private team they aren't in, and lets them change it", async () => {
     mockOrg();
     server.use(
       http.get("*/api/orgs/:orgId/workspaces/team-private/members", () =>
-        HttpResponse.json(
-          { detail: "Join this workspace to view its members" },
-          { status: 403 },
-        ),
+        HttpResponse.json([
+          teamMember({ user_id: "user-carl", name: "Carl", is_admin: true }),
+        ]),
       ),
     );
     render(<OrganizationSettingsPage />);
@@ -577,17 +574,16 @@ describe("TeamsSection", () => {
     await showTeamsTab();
     const panel = await openManagePanel("Skunkworks");
 
+    const carlRow = (await within(panel).findByText("Carl")).closest(
+      "li",
+    ) as HTMLElement;
     expect(
-      await within(panel).findByText(
-        "Private — ask a team admin to add you to see its members.",
-      ),
+      within(carlRow).getByRole("button", { name: "Remove" }),
     ).toBeDefined();
     expect(
-      within(panel).getByRole("button", { name: "Save changes" }),
+      within(panel).getByRole("combobox", { name: "Add a member" }),
     ).toBeDefined();
-    expect(
-      within(panel).queryByRole("combobox", { name: "Add a member" }),
-    ).toBeNull();
+    expect(within(panel).queryByText(/ask a team admin to add you/)).toBeNull();
   });
 
   it("renames a team in the organization's scope, without a team header", async () => {

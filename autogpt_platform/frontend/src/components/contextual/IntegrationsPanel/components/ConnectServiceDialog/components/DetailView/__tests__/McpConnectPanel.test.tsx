@@ -698,7 +698,7 @@ describe("McpConnectPanel", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it("renders an aria-live error region when a non-400 error occurs", async () => {
+  it("announces the error when it is not a 400", async () => {
     vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockRejectedValueOnce(
       makeApiError(500, "internal server error"),
     );
@@ -706,8 +706,90 @@ describe("McpConnectPanel", () => {
     startConnect();
 
     const alert = await screen.findByRole("alert");
-    expect(alert.getAttribute("aria-live")).toBe("polite");
     expect(alert.textContent).toContain("internal server error");
+  });
+
+  describe("server URL prompt with preset region options", () => {
+    const pandadocOptions = [
+      { label: "Global", url: "https://mcp.pandadoc.com/v1/mcp" },
+      { label: "EU", url: "https://mcp.pandadoc.eu/v1/mcp" },
+    ];
+    const customURLPrompt =
+      "Enter the server URL from the service's setup instructions.";
+
+    it("hides the custom URL prompt while choosing a preset region and shows it for Custom URL", async () => {
+      render(
+        <McpConnectPanel
+          onSuccess={() => {}}
+          allowedAuthMethods={["oauth"]}
+          serverURLOptions={pandadocOptions}
+        />,
+      );
+
+      expect(screen.queryByText(customURLPrompt)).toBeNull();
+
+      const region = screen.getByRole("combobox", { name: "Server region" });
+      fireEvent.keyDown(region, { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("option", { name: "Global" }));
+
+      expect(screen.getByLabelText<HTMLInputElement>("Server URL").value).toBe(
+        "https://mcp.pandadoc.com/v1/mcp",
+      );
+      expect(screen.queryByText(customURLPrompt)).toBeNull();
+
+      fireEvent.keyDown(region, { key: "ArrowDown" });
+      fireEvent.click(
+        await screen.findByRole("option", { name: "Custom URL" }),
+      );
+
+      expect(screen.getByText(customURLPrompt)).toBeDefined();
+      expect(
+        screen.getByLabelText<HTMLInputElement>("Server URL").readOnly,
+      ).toBe(false);
+
+      fireEvent.keyDown(region, { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("option", { name: "EU" }));
+
+      expect(screen.getByLabelText<HTMLInputElement>("Server URL").value).toBe(
+        "https://mcp.pandadoc.eu/v1/mcp",
+      );
+      expect(screen.queryByText(customURLPrompt)).toBeNull();
+    });
+
+    it("keeps the custom URL prompt for servers without preset options", () => {
+      render(<McpConnectPanel onSuccess={() => {}} serverURLOptions={[]} />);
+      expect(screen.getByText(customURLPrompt)).toBeDefined();
+    });
+
+    it("hides the custom URL prompt when the server URL is locked", () => {
+      render(
+        <McpConnectPanel
+          onSuccess={() => {}}
+          initialServerURL="https://mcp.example.com/mcp"
+          lockServerURL
+        />,
+      );
+      expect(screen.queryByText(customURLPrompt)).toBeNull();
+    });
+
+    it("treats a starting URL that is not a preset as a custom URL", () => {
+      render(
+        <McpConnectPanel
+          onSuccess={() => {}}
+          allowedAuthMethods={["oauth"]}
+          initialServerURL="https://mcp.pandadoc.example/v1/mcp"
+          serverURLOptions={pandadocOptions}
+        />,
+      );
+
+      expect(
+        screen.getByRole("combobox", { name: "Server region" }).textContent,
+      ).toContain("Custom URL");
+      expect(screen.getByText(customURLPrompt)).toBeDefined();
+      const url = screen.getByLabelText<HTMLInputElement>("Server URL");
+      expect(url.value).toBe("https://mcp.pandadoc.example/v1/mcp");
+      expect(url.readOnly).toBe(false);
+    });
   });
 });
 
