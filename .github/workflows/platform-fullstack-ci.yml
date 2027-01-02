@@ -10,6 +10,8 @@ on:
       - ".github/scripts/test_apt_refresh.py"
       - ".github/scripts/validate_playwright_json.py"
       - ".github/scripts/test_validate_playwright_json.py"
+      - ".github/scripts/run_playwright_suite.py"
+      - ".github/scripts/test_run_playwright_suite.py"
       - ".github/scripts/validate_cobertura.py"
       - ".github/scripts/test_validate_cobertura.py"
       - ".github/scripts/check_frontend_server_errors.py"
@@ -35,6 +37,8 @@ on:
       - ".github/scripts/test_apt_refresh.py"
       - ".github/scripts/validate_playwright_json.py"
       - ".github/scripts/test_validate_playwright_json.py"
+      - ".github/scripts/run_playwright_suite.py"
+      - ".github/scripts/test_run_playwright_suite.py"
       - ".github/scripts/validate_cobertura.py"
       - ".github/scripts/test_validate_cobertura.py"
       - ".github/scripts/check_frontend_server_errors.py"
@@ -121,6 +125,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fullstack-validator-results"
           poetry run pytest \
             ../../.github/scripts/test_validate_playwright_json.py \
+            ../../.github/scripts/test_run_playwright_suite.py \
             ../../.github/scripts/test_validate_cobertura.py \
             ../../.github/scripts/test_check_frontend_server_errors.py \
             ../../.github/scripts/test_e2e_seed_cache_contract.py \
@@ -206,9 +211,8 @@ jobs:
     name: end-to-end tests (${{ matrix.suite }}${{ matrix.shard_index && format(' {0}/{1}', matrix.shard_index, matrix.shard_total) || '' }})
     # Pinned: Playwright has no Chromium build for ubuntu-latest's 26.04 image.
     runs-on: ubuntu-24.04
-    # Above the suite's own limits, so the steps after it still run. A leg needs
-    # 11 min to set up as a rule, and rarely over an hour. Repeated journeys
-    # (journeys_repeat_each) keep GitHub's 6 h.
+    # Above the suite's step and the longest setup, so the steps after it still
+    # run. Repeated journeys (journeys_repeat_each) keep GitHub's 6 h.
     timeout-minutes: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each > 1 && 360 || 90 }}
     strategy:
       fail-fast: false
@@ -221,9 +225,9 @@ jobs:
             playwright_args: ""
             # Pinned inventory: 37 tests in 15 files; raise when adding E2E tests.
             min_tests: 37
-            # The suite takes 5 min, a journeys shard 6 to 12. After test_minutes
-            # Playwright ends it itself and still writes its reports;
-            # step_minutes also ends a Playwright that is done but doesn't exit.
+            # After test_minutes Playwright ends the suite itself and still
+            # writes its reports. One that is done but doesn't exit is ended by
+            # run_playwright_suite.py; step_minutes ends what neither of them does.
             test_minutes: 12
             step_minutes: 15
             embeddings: true
@@ -845,9 +849,20 @@ jobs:
 
       - name: Run Playwright E2E suite
         id: e2e-playwright
-        timeout-minutes: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each > 1 && 300 || matrix.step_minutes }}
-        run: pnpm exec playwright test --config ${{ matrix.config }} ${{ matrix.playwright_args }} ${{ matrix.suite == 'journeys' && format('--repeat-each={0}', inputs.journeys_repeat_each || 1) || '' }} ${{ matrix.shard_index && format('--shard={0}/{1}', matrix.shard_index, matrix.shard_total) || '' }} --retries=0 --trace=retain-on-failure --global-timeout="$((E2E_TEST_MINUTES * E2E_REPEAT_EACH * 60000))"
+        timeout-minutes: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each > 1 && 280 || matrix.step_minutes }}
+        # With repeats, Playwright ends itself after 270 min at most, this step
+        # after 280 and the job after 360.
+        # Not through pnpm: the exit code has to be Playwright's own.
+        run: >-
+          python ../../.github/scripts/run_playwright_suite.py
+          --report "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+          --min-tests "$MIN_TESTS"
+          ${{ matrix.known_failures && '--allow-known-failures' || '' }}
+          --
+          node_modules/.bin/playwright test --config ${{ matrix.config }} ${{ matrix.playwright_args }} ${{ matrix.suite == 'journeys' && format('--repeat-each={0}', inputs.journeys_repeat_each || 1) || '' }} ${{ matrix.shard_index && format('--shard={0}/{1}', matrix.shard_index, matrix.shard_total) || '' }} --retries=0 --trace=retain-on-failure --global-timeout="$(((minutes = E2E_TEST_MINUTES * E2E_REPEAT_EACH) < 270 ? minutes * 60000 : 270 * 60000))"
         env:
+          # As for "Validate Playwright JSON report", which has the last word.
+          MIN_TESTS: ${{ matrix.shard_index && steps.e2e-inventory.outputs.tests || matrix.min_tests }}
           E2E_TEST_MINUTES: ${{ matrix.test_minutes }}
           E2E_REPEAT_EACH: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each || 1 }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/results.json

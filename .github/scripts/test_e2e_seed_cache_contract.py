@@ -202,7 +202,8 @@ class E2EMatrixContractTests(unittest.TestCase):
         self.assertNotIn("shard_index", _matrix_leg(workflow, "smoke"))
 
         # Each leg hands Playwright its own shard; smoke runs whole.
-        (shard_flag,) = _shard_expressions(_step(workflow, PLAYWRIGHT_STEP))
+        command = re.split(r"\n +env:\n", _step(workflow, PLAYWRIGHT_STEP))[0]
+        (shard_flag,) = _shard_expressions(command)
         self.assertEqual(
             [_render(shard_flag, leg) for leg in legs],
             ["--shard=1/3", "--shard=2/3", "--shard=3/3"],
@@ -581,6 +582,15 @@ class E2ECoverageContractTests(unittest.TestCase):
             report,
         )
         self.assertIn('--min-tests "$MIN_TESTS"', report)
+        # A Playwright that had to be ended is held to the same.
+        for held_to in (
+            '--min-tests "$MIN_TESTS"\n',
+            "MIN_TESTS: ${{ matrix.shard_index && steps.e2e-inventory.outputs.tests"
+            " || matrix.min_tests }}\n",
+            "${{ matrix.known_failures && '--allow-known-failures' || '' }}\n",
+        ):
+            self.assertIn(held_to, run)
+            self.assertIn(held_to, report)
         self.assertNotIn("continue-on-error", inventory)
         # The count lists what the run runs.
         for listed, ran in (
@@ -633,9 +643,26 @@ class E2ECoverageContractTests(unittest.TestCase):
                 with self.subTest(suite=suite, shard=leg.get("shard_index")):
                     self.assertLess(int(leg["test_minutes"]), int(leg["step_minutes"]))
                     self.assertLess(int(leg["step_minutes"]), int(job_limit[2]))
-        self.assertIn(
-            '--global-timeout="$((E2E_TEST_MINUTES * E2E_REPEAT_EACH * 60000))"', run
-        )
+        flag = re.search(r'--global-timeout=(".+")\n', run)
+        assert flag
+        journeys = int(_matrix_legs(workflow, "journeys")[0]["test_minutes"])
+        for repeats in (1, 2, 11, 12, 100):
+            with self.subTest(repeats=repeats):
+                told = subprocess.run(
+                    ["bash", "-euc", f"echo {flag[1]}"],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "E2E_TEST_MINUTES": str(journeys),
+                        "E2E_REPEAT_EACH": str(repeats),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                minutes = int(told.stdout) / 60_000
+                self.assertLess(minutes, int(step_limit[1]))
+                if journeys * repeats < 270:
+                    self.assertEqual(minutes, journeys * repeats)
         self.assertIn("E2E_TEST_MINUTES: ${{ matrix.test_minutes }}\n", run)
         self.assertIn(
             "E2E_REPEAT_EACH: ${{ matrix.suite == 'journeys' && "
