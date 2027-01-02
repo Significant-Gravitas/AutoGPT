@@ -1349,7 +1349,7 @@ describe("A team's expert's page once the plan has stopped", () => {
       ).toBeDefined();
       const resume = screen.getByRole("button", { name: RESUME });
       expect(resume).toHaveProperty("disabled", true);
-      await userEvent.hover(screen.getByTestId("read-only-reason"));
+      await userEvent.hover(resume.parentElement!);
       expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
       for (const name of ["Edit Soul", "Fire Maria"]) {
         expect(screen.getByRole("button", { name })).toHaveProperty(

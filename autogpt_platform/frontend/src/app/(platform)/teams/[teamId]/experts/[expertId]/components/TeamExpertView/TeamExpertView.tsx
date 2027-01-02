@@ -19,6 +19,7 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { TeamSoulDrawer } from "@/app/(platform)/experts/components/SoulDrawer/TeamSoulDrawer";
 import { useKeptSoul } from "@/app/(platform)/experts/components/SoulDrawer/useKeptSoul";
+import { TeamBudgetDialog } from "@/app/(platform)/experts/components/TeamSection/TeamBudgetDialog";
 import {
   PROFILE_TABS_INDICATOR_CLASS,
   PROFILE_TABS_LIST_CLASS,
@@ -307,6 +308,8 @@ function Shown({
                 team={team}
                 used={limitsUsed}
                 askedAt={askedAt}
+                canManage={permissions.can_manage}
+                onChange={actions.openBudget}
               />
             </TabsLineContent>
           </TabsLine>
@@ -321,6 +324,14 @@ function Shown({
           </>
         )}
       </div>
+      {permissions.can_manage ? (
+        <TeamBudgetDialog
+          expert={expert}
+          team={{ name: team.name, memberCount: team.member_count }}
+          isOpen={actions.isBudgetOpen}
+          onClose={actions.closeBudget}
+        />
+      ) : null}
       {managing.dialog?.kind === "new-notice" ? (
         <NewNoticeDialog
           shown={managing.dialog}

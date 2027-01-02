@@ -224,26 +224,61 @@ describe("What a team's expert needs, on its page", () => {
   });
 
   it.each([
-    ["week" as const, "$12.50"],
-    ["day" as const, "$11.00"],
-  ])("approves more, counted by the %s", async (approval_window, used) => {
-    serveWaiting(MANAGER, { approval_window });
+    [
+      "week" as const,
+      "$12.50",
+      "Maria has used $12.50 this week. Approving lets Maria go past $10.00 for everyone in Design until the week ends. The limits still hold: $20.00 a week.",
+    ],
+    [
+      "day" as const,
+      "$11.00",
+      /^Maria has used \$11\.00 today\. Approving lets Maria go past \$10\.00 for everyone in Design until tomorrow at \d+:\d\d [AP]M\. The limits still hold: \$20\.00 a week\.$/,
+    ],
+  ])(
+    "asks before it approves more, counted by the %s",
+    async (approval_window, used, question) => {
+      serveWaiting(MANAGER, { approval_window });
+      renderPage();
+      const cards = await findCards();
+      expect(
+        within(cards).getByText("Maria needs approval to spend more"),
+      ).toBeDefined();
+      expect(
+        within(cards).getByText(
+          `It has used ${used}, and works on past $10.00 only with approval.`,
+        ),
+      ).toBeDefined();
+      await userEvent.click(
+        within(cards).getByRole("button", { name: /^Approve more/ }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Let Maria spend more?",
+      });
+      expect(await within(dialog).findByText(question)).toBeDefined();
+      expect(calls).not.toContain("approve");
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Approve more" }),
+      );
+      expect(await screen.findByText("Approved")).toBeDefined();
+      await waitFor(() => expect(queryCards()).toBeNull());
+      expect(calls).toContain("approve");
+    },
+  );
+
+  it("approves nothing on Not now", async () => {
+    serveWaiting();
     renderPage();
-    const cards = await findCards();
-    expect(
-      within(cards).getByText("Maria needs approval to spend more"),
-    ).toBeDefined();
-    expect(
-      within(cards).getByText(
-        `It has used ${used}, and works on past $10.00 only with approval.`,
-      ),
-    ).toBeDefined();
     await userEvent.click(
-      within(cards).getByRole("button", { name: /^Approve more/ }),
+      within(await findCards()).getByRole("button", { name: /^Approve more/ }),
     );
-    expect(await screen.findByText("Approved")).toBeDefined();
-    await waitFor(() => expect(queryCards()).toBeNull());
-    expect(calls).toContain("approve");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Let Maria spend more?",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Not now" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls).not.toContain("approve");
   });
 
   it("takes a routine over from its card, which then goes", async () => {
@@ -437,17 +472,21 @@ describe("What a team's expert needs, on its page", () => {
     expect(queryCards()).toBeNull();
   });
 
-  it("offers nothing once the plan has ended, and says why", async () => {
-    work.offReason = "Read-only until Acme's plan is renewed";
-    servePaused(BY_BUDGET);
-    renderPage();
-    const resume = within(await findCards()).getByRole("button", {
-      name: /^Resume/,
-    });
-    expect(resume.hasAttribute("disabled")).toBe(true);
-    await userEvent.hover(resume.parentElement!);
-    expect((await screen.findByRole("tooltip")).textContent).toContain(
-      "Read-only until Acme's plan is renewed",
-    );
-  });
+  it.each([
+    ["Resume", /^Resume/, () => servePaused(BY_BUDGET)],
+    ["Approve more", /^Approve more/, () => serveWaiting()],
+  ])(
+    "switches %s off once the plan has ended, and says why",
+    async (_what, name, serve) => {
+      work.offReason = "Read-only until Acme's plan is renewed";
+      serve();
+      renderPage();
+      const button = within(await findCards()).getByRole("button", { name });
+      expect(button.hasAttribute("disabled")).toBe(true);
+      await userEvent.hover(button.parentElement!);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        "Read-only until Acme's plan is renewed",
+      );
+    },
+  );
 });

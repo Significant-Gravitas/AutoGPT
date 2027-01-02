@@ -2,7 +2,7 @@ import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endp
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { useGetHomeDashboard } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
@@ -75,33 +75,97 @@ function answers(path: string, body: object, status = 200) {
   return calls;
 }
 
-test.each([
-  ["resume", "Maria is paused", "Resume", "/resume", "Resumed"],
-  [
-    "approve_more",
-    "Maria needs approval to spend more",
-    "Approve more",
-    "/spending/approve",
-    "Approved",
-  ],
-] as const)(
-  "%s is one click, on the item itself",
-  async (action, title, label, path, done) => {
-    const calls = answers(path, {});
-    const tracked = vi.spyOn(analytics, "trackFunnel");
-    show(need(action, title));
-    expect(screen.queryByRole("link")).toBeNull();
-    await userEvent.click(
-      screen.getByRole("button", { name: `${label}: ${title}` }),
+test("resume is one click, on the item itself", async () => {
+  const calls = answers("/resume", {});
+  const tracked = vi.spyOn(analytics, "trackFunnel");
+  show(need("resume", "Maria is paused"));
+  expect(screen.queryByRole("link")).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Resume: Maria is paused" }),
+  );
+  await screen.findByText("Resumed");
+  expect(calls).toHaveLength(1);
+  expect(tracked).toHaveBeenCalledWith(
+    "home_attention_actioned",
+    expect.objectContaining({ action: "resume", surface: "home" }),
+  );
+});
+
+describe("before a team's expert may spend more", () => {
+  const TITLE = "Maria needs approval to spend more";
+  const BUDGETS = {
+    weekly: 2000,
+    daily: 500,
+    five_hour: null,
+    approval_threshold: 1000,
+    approval_window: "week",
+  };
+
+  function serveMaria(answer: () => Response) {
+    server.use(
+      http.get(EXPERT, answer),
+      http.get("*/api/orgs/org/workspaces/team", () =>
+        HttpResponse.json({ id: "team", name: "Design", member_count: 5 }),
+      ),
     );
-    await screen.findByText(done);
+  }
+  const maria = () =>
+    HttpResponse.json({
+      expert: { id: "maria", name: "Maria", budgets: BUDGETS },
+      limits_used: { weekly: { used: 1250 }, daily: { used: 300 } },
+    });
+
+  async function ask() {
+    await userEvent.click(
+      screen.getByRole("button", { name: `Approve more: ${TITLE}` }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Let Maria spend more?",
+    });
+    return {
+      dialog,
+      approve: () =>
+        within(dialog).getByRole("button", { name: "Approve more" }),
+    };
+  }
+
+  test("says what that means, in the amounts of now", async () => {
+    serveMaria(maria);
+    const calls = answers("/spending/approve", {});
+    const tracked = vi.spyOn(analytics, "trackFunnel");
+    show(need("approve_more", TITLE));
+    const { dialog, approve } = await ask();
+
+    await within(dialog).findByText(
+      "Maria has used $12.50 this week. Approving lets Maria go past $10.00 for everyone in Design until the week ends. The limits still hold: $20.00 a week, $5.00 a day.",
+    );
+    expect(calls).toHaveLength(0);
+    await userEvent.click(approve());
+    await screen.findByText("Approved");
     expect(calls).toHaveLength(1);
     expect(tracked).toHaveBeenCalledWith(
       "home_attention_actioned",
-      expect.objectContaining({ action, surface: "home" }),
+      expect.objectContaining({ action: "approve_more", surface: "home" }),
     );
-  },
-);
+  });
+
+  test("approves nothing it can't say the amounts of, until they are there", async () => {
+    let answer = () => HttpResponse.json({ detail: "no" }, { status: 500 });
+    serveMaria(() => answer());
+    show(need("approve_more", TITLE));
+    const { dialog, approve } = await ask();
+
+    await within(dialog).findByText("Couldn't load Maria's limits.");
+    expect(approve().hasAttribute("disabled")).toBe(true);
+
+    answer = maria;
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Try again" }),
+    );
+    await within(dialog).findByText(/^Maria has used \$12\.50 this week\./);
+    expect(approve().hasAttribute("disabled")).toBe(false);
+  });
+});
 
 test("nothing waits for Home to be read again", async () => {
   let release = () => {};

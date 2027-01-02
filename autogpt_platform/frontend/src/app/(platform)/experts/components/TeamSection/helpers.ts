@@ -12,6 +12,14 @@ export function describeShare(team: Pick<Team, "name" | "memberCount">) {
     : `Everyone in ${name} shares this limit.`;
 }
 
+export function describeApprovalField(
+  name: string,
+  teamName: string,
+  window: "week" | "day" = "week",
+) {
+  return `Past this much in a ${window}, ${name}'s paid work waits until someone who manages ${nameInSentence(teamName)}'s experts approves more. Leave empty for the default, or enter 0 to never ask.`;
+}
+
 interface FilterArgs {
   experts: TeamExpert[];
   query: string;

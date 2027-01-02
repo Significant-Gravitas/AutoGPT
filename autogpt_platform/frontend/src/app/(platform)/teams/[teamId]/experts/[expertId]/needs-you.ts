@@ -4,9 +4,8 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import { formatMoney } from "@/lib/credits";
 import { isPausedByBudget, sayWhoPaused } from "@/services/experts/pause-words";
-
-import { formatMoney } from "./helpers";
 
 interface Need {
   kind: HomeAttentionItem["kind"];
