@@ -187,6 +187,19 @@ OS keychain (same backend as the OAuth tokens — see CROSS_PLATFORM.md
 "Keychain / credential storage"). The key is 32 bytes from
 `secrets.token_bytes(32)`. It NEVER leaves the machine.
 
+It is the keychain's item named `AutoGPT` with the account `audit_key`.
+Versions before that name kept it as `autogpt-local-executor` / `audit_key`.
+A start, or an `audit` command, that finds none under `AutoGPT` reads the
+earlier item and copies the key to the new name: the key is the one the log
+was signed with, so the log goes on verifying, and every later read finds it
+under `AutoGPT` and never looks under the earlier name again. The earlier
+item is left where it is. It holds the same key, which never changes, and a
+version from before the change that is started on this computer again finds
+it there and goes on with the same log. A computer whose first version
+already kept the key as `AutoGPT` has no earlier item: an older version
+started there finds a log and no key, and stops as for a key that was
+removed, until the log is moved aside.
+
 If the keychain is unavailable, a legacy audit-only fallback uses
 `AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE`. It uses HMAC-derived XOR obfuscation, without
 authenticated encryption or a slow password KDF. It makes a new key only while

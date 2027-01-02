@@ -224,7 +224,7 @@ def _probe_keychain() -> CheckResult:
 
 
 def _round_trip(keyring, name: str) -> CheckResult:
-    from .auth import KEYCHAIN_SERVICE
+    from .keychain import SERVICE as KEYCHAIN_SERVICE
 
     try:
         keyring.set_password(KEYCHAIN_SERVICE, KEYCHAIN_PROBE_NAME, "ok")

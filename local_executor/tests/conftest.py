@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from autogpt_local_executor import doctor, handlers, install
+from autogpt_local_executor import doctor, handlers, install, keychain
+from autogpt_local_executor.auth import KeychainTokenStore
 from autogpt_local_executor.computer_use import concealed
 from autogpt_local_executor.config import ShimConfig, environment_variable
 
@@ -36,6 +37,58 @@ def _away_from_the_real_file_keys(
     tests list. A test that needs either variable sets it."""
     monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path_factory.mktemp("fallback")))
     monkeypatch.delenv("AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE", raising=False)
+
+
+# The store's own look, which every test is kept from but the ones that ask
+# for it (the_real_look_for_a_start), and the run of macOS's keychain tool
+# (the_real_keychain_tool).
+_LOOK_FOR_A_START = KeychainTokenStore.look_for_a_start
+_RUN_SECURITY = keychain._run_security
+
+
+@pytest.fixture(autouse=True)
+def _away_from_the_real_keychain_at_a_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test's `start` from asking the keychain of whoever runs
+    the tests whether a sign-in is kept, and from macOS's own keychain
+    tool.
+
+    A start looks for its sign-in before it builds its daemon
+    (cli._end_where_no_sign_in_is_kept), and most tests of a start put a
+    daemon of their own in the real one's place and leave the token store
+    as it is. With the real look, such a test read the keychain of the
+    person or the runner (their own sign-in for the hosted AutoGPT, where
+    the test's settings name no other), moved one an earlier version kept
+    there, and then ended as "no sign-in" wherever the keychain answered,
+    without its daemon ever running. Here a start is told that a sign-in
+    is kept and reads nothing, so it goes on to its daemon as it did. A
+    test of the look itself asks for the_real_look_for_a_start, and gives
+    it a keychain of its own.
+
+    The tool (keychain._run_security) deletes an item by its two names
+    from the login keychain of whoever runs it: a test that got as far as
+    the real one on a Mac would delete that person's own item. Every test
+    is refused it, and one that means it to be run puts its own in."""
+
+    def refused(arguments: list[str]) -> object:
+        raise AssertionError(f"a test reached macOS's real keychain tool: {arguments}")
+
+    monkeypatch.setattr(KeychainTokenStore, "look_for_a_start", lambda _store: True)
+    monkeypatch.setattr(keychain, "_run_security", refused)
+
+
+@pytest.fixture
+def the_real_look_for_a_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store's own look for a sign-in at a start, for a test of it: the
+    test stands in for the keychain itself."""
+    monkeypatch.setattr(KeychainTokenStore, "look_for_a_start", _LOOK_FOR_A_START)
+
+
+@pytest.fixture
+def the_real_keychain_tool() -> object:
+    """The package's own run of macOS's keychain tool, handed to a test
+    that puts its own `subprocess.run` under it: it is put back in no
+    test's way, so nothing else in that test can reach the tool."""
+    return _RUN_SECURITY
 
 
 @pytest.fixture(autouse=True)

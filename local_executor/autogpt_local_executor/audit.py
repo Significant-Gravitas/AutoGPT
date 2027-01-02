@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import IO, Any
 
 from . import packaged
+from .keychain import EARLIER_SERVICE
+from .keychain import SERVICE as KEYCHAIN_SERVICE
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +54,8 @@ logger = logging.getLogger(__name__)
 ROTATE_MAX_BYTES = 64 * 1024 * 1024
 ROTATE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
-# Keychain/storage identifiers share the service id with the OAuth store.
-KEYCHAIN_SERVICE = "autogpt-local-executor"
+# The key's account in the keychain, under the name the sign-in is kept
+# under too (keychain.SERVICE).
 KEYCHAIN_AUDIT_KEY_USERNAME = "audit_key"
 
 
@@ -802,7 +804,7 @@ def get_or_create_audit_key(audit_log: Path | None = None, *, create: bool = Tru
         return _fallback_audit_key(may_make=lambda: _refuse_a_new_key(audit_log, create, holder))
     try:
         _load_keyring_backend(keyring)
-        stored = keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_AUDIT_KEY_USERNAME)
+        stored = _keychain_audit_key(keyring)
         if stored is not None:
             return _stored_audit_key(stored)
         if _fallback_path().exists() and os.environ.get("AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE"):
@@ -817,7 +819,7 @@ def get_or_create_audit_key(audit_log: Path | None = None, *, create: bool = Tru
             # the keychain (the service, and a `start` run by hand), or in the
             # file fallback (a start that found no keychain), which signed the
             # log. The log is signed with one key.
-            stored = keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_AUDIT_KEY_USERNAME)
+            stored = _keychain_audit_key(keyring)
             if stored is not None:
                 return _stored_audit_key(stored)
             if _fallback_path().exists():
@@ -867,6 +869,45 @@ def get_or_create_audit_key(audit_log: Path | None = None, *, create: bool = Tru
             f"The OS keychain couldn't be read for the audit key ({type(exc).__name__}); "
             "it may still be locked"
         ) from exc
+
+
+def _keychain_audit_key(keyring: Any) -> str | None:
+    """What the keychain holds for the audit key, or None: under the name
+    people read (keychain.SERVICE), and, where nothing is there, what a
+    version before that name kept under its own (keychain.EARLIER_SERVICE).
+
+    A key found under the earlier name is the one the log was signed with,
+    so it is the key from then on: it is copied to the name people read,
+    and every later read finds it there and never looks under the earlier
+    name again. On macOS that look is the one a person is asked about, once
+    for each build that makes it, while the earlier item is another
+    build's.
+
+    The earlier item is left where it is. It is the same key, which never
+    changes, and an older version started on this computer again finds it
+    and goes on with the same log, where without it that version would
+    refuse the log for good. A value there that is no key is copied
+    nowhere: _stored_audit_key says so, and it stays as it is.
+
+    A copy that can't be written is said and done without: the key is the
+    right one all the same, and the next read copies it."""
+    stored = keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_AUDIT_KEY_USERNAME)
+    if stored is not None:
+        return stored
+    earlier = keyring.get_password(EARLIER_SERVICE, KEYCHAIN_AUDIT_KEY_USERNAME)
+    if earlier is None:
+        return None
+    _stored_audit_key(earlier)
+    try:
+        keyring.set_password(KEYCHAIN_SERVICE, KEYCHAIN_AUDIT_KEY_USERNAME, earlier)
+    except Exception as exc:
+        # Its kind and not its text, as for every keychain failure.
+        logger.warning(
+            "The audit key an earlier version kept could not be copied to the name this "
+            "one keeps it under (%s). It is used as it is, and copied at a later start.",
+            type(exc).__name__,
+        )
+    return earlier
 
 
 def _stored_audit_key(stored: str) -> bytes:
@@ -1033,7 +1074,10 @@ def _keychain_key_meanwhile(keyring: Any) -> bytes | None:
     keychain keeps its failure backend, which can't see a keychain that came
     up since: a new process looks instead (_look_for_a_keychain_afresh)."""
     try:
-        stored = keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_AUDIT_KEY_USERNAME)
+        stored = _keychain_audit_key(keyring)
+    except AuditKeyError:
+        # A value an earlier version left that is no key: said as that.
+        raise
     except (keyring.errors.NoKeyringError, keyring.errors.InitError):
         if _kept_no_keychain(keyring):
             _look_for_a_keychain_afresh()

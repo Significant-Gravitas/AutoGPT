@@ -52,7 +52,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -283,10 +283,20 @@ def state_folders(own: Path) -> list[str]:
 
 
 def _sign_ins(held: list[dict[str, str]]) -> list[KeptSignIn]:
+    """Each sign-in the list holds, once. One that an earlier version
+    wrote down, under the name it kept sign-ins under, and that this
+    version wrote down again under the name people read, is one sign-in:
+    ending it looks under both names whichever is given (auth._names_of)."""
     from ..auth import KeptSignIn
+    from ..keychain import EARLIER_SERVICE, SERVICE
 
     names = [field.name for field in fields(KeptSignIn)]
-    return list(dict.fromkeys(KeptSignIn(**{name: one[name] for name in names}) for one in held))
+    kept = (KeptSignIn(**{name: one[name] for name in names}) for one in held)
+    return list(
+        dict.fromkeys(
+            replace(one, service=SERVICE) if one.service == EARLIER_SERVICE else one for one in kept
+        )
+    )
 
 
 def _states(held: list[dict[str, str]]) -> list[str]:
