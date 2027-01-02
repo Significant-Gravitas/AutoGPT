@@ -14,13 +14,16 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 
 from backend.copilot.db import (
+    MAX_LOADED_CHAT_MESSAGE_BYTES,
     ChatSessionSource,
     PaginatedMessages,
+    _Fit,
     add_chat_messages_batch,
     chat_message_has_assistant_reply,
     get_chat_messages_paginated,
     get_chat_session_sources,
     get_user_chat_sessions,
+    iter_chat_message_pages,
     set_turn_duration,
     update_chat_message_tool_calls,
     update_chat_session,
@@ -34,8 +37,10 @@ from backend.copilot.model import (
     ChatSessionInfo,
     ChatSessionSaveFields,
     get_chat_session,
+    invalidate_session_cache,
     upsert_chat_session,
 )
+from backend.data.db import transaction
 from backend.util.exceptions import NotAuthorizedError
 
 
@@ -195,10 +200,17 @@ def mock_db():
 
     find_first is used for the main query (session + included messages).
     find_many is used only for boundary expansion queries.
+    The byte-budget size query reports that every row fits.
     """
     with (
         patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
         patch.object(PrismaChatMessage, "prisma") as mock_msg_prisma,
+        patch(
+            "backend.copilot.db._newest_rows_within",
+            AsyncMock(
+                side_effect=lambda _session_id, limit, *_, **__: _Fit(limit, False, 0)
+            ),
+        ),
     ):
         find_first = AsyncMock()
         mock_session_prisma.return_value.find_first = find_first
@@ -293,6 +305,373 @@ async def test_no_where_on_messages_without_before_sequence(
     call_kwargs = find_first.call_args
     include = call_kwargs.kwargs.get("include") or call_kwargs[1].get("include")
     assert "where" not in include["Messages"]
+
+
+# ---------- Byte budget ----------
+
+
+@pytest.mark.asyncio
+async def test_byte_budget_lowers_limit_and_reports_has_more():
+    """Rows past the byte budget are not fetched; the page says there are more."""
+    size_query = AsyncMock(return_value=[{"fit": 2, "rows": 3, "size": 900}])
+    with (
+        patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
+        patch("backend.copilot.db.db.query_raw_with_schema", size_query),
+    ):
+        find_first = AsyncMock(
+            return_value=_make_session(messages=[_make_msg(9), _make_msg(8)])
+        )
+        mock_session_prisma.return_value.find_first = find_first
+
+        page = await get_chat_messages_paginated(
+            SESSION_ID, limit=50, before_sequence=10
+        )
+
+    assert find_first.call_args.kwargs["include"]["Messages"]["take"] == 2
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [8, 9]
+    assert page.has_more is True
+    assert page.oldest_sequence == 8
+    sql, *params = size_query.call_args.args
+    assert '"sequence" < $2::int' in sql
+    # 51 rows sized to learn a 52nd exists, 50 of them charged to the page.
+    assert params == [SESSION_ID, 10, 51, MAX_LOADED_CHAT_MESSAGE_BYTES, 50]
+
+
+@pytest.mark.asyncio
+async def test_byte_budget_keeps_the_limit_when_no_rows_are_stored():
+    with (
+        patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
+        patch(
+            "backend.copilot.db.db.query_raw_with_schema",
+            AsyncMock(return_value=[{"fit": 0, "rows": 0, "size": 0}]),
+        ),
+    ):
+        find_first = AsyncMock(return_value=_make_session(messages=[]))
+        mock_session_prisma.return_value.find_first = find_first
+
+        await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert find_first.call_args.kwargs["include"]["Messages"]["take"] == 51
+
+
+@pytest.mark.asyncio
+async def test_byte_budget_always_leaves_one_row():
+    """A newest row larger than the whole budget is still returned, so paging
+    never stalls on it."""
+    with (
+        patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
+        patch(
+            "backend.copilot.db.db.query_raw_with_schema",
+            AsyncMock(return_value=[{"fit": 0, "rows": 2, "size": 900}]),
+        ),
+    ):
+        find_first = AsyncMock(return_value=_make_session(messages=[_make_msg(9)]))
+        mock_session_prisma.return_value.find_first = find_first
+
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert find_first.call_args.kwargs["include"]["Messages"]["take"] == 1
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [9]
+    assert page.has_more is True
+
+
+@pytest.mark.asyncio
+async def test_one_oversized_row_alone_in_the_window_reports_no_more():
+    """The one-row floor can take the whole window: a single row larger than
+    the budget leaves nothing older, so the page must not claim a cap hit."""
+    with (
+        patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
+        patch(
+            "backend.copilot.db.db.query_raw_with_schema",
+            AsyncMock(return_value=[{"fit": 0, "rows": 1, "size": 5_000_000}]),
+        ),
+    ):
+        find_first = AsyncMock(return_value=_make_session(messages=[_make_msg(0)]))
+        mock_session_prisma.return_value.find_first = find_first
+
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert find_first.call_args.kwargs["include"]["Messages"]["take"] == 1
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [0]
+    assert page.has_more is False
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_byte_budget_bounds_whole_session_load(setup_test_user, test_user_id):
+    """The eager session load stops at the byte budget, not only at the row
+    cap: content and metadata both count, and the newest rows are kept."""
+    session = ChatSession.new(user_id=test_user_id, dry_run=False)
+    session.messages = [
+        CopilotChatMessage(role="user", content="x" * 1000, metadata={"n": "y" * 1000})
+        for _ in range(20)
+    ]
+    session = await upsert_chat_session(session)
+    await invalidate_session_cache(session.session_id)
+
+    with patch("backend.copilot.db.MAX_LOADED_CHAT_MESSAGE_BYTES", 10_000):
+        loaded = await get_chat_session(session.session_id, test_user_id)
+        page = await get_chat_messages_paginated(
+            session.session_id, limit=3, before_sequence=10, user_id=test_user_id
+        )
+        window = await get_chat_messages_paginated(
+            session.session_id,
+            limit=20,
+            user_id=test_user_id,
+            after_sequence=2,
+            before_sequence=12,
+        )
+        picked = await get_chat_messages_paginated(
+            session.session_id,
+            limit=20,
+            user_id=test_user_id,
+            message_sequences=[3, 5, 7, 9, 11, 13],
+        )
+        pages = [
+            [row.sequence for row in rows]
+            async for rows in iter_chat_message_pages(session.session_id)
+        ]
+    await invalidate_session_cache(session.session_id)
+
+    # Each row stores a little over 2,000 bytes, so four fit in 10,000.
+    assert loaded is not None
+    assert [m.sequence for m in loaded.messages] == [16, 17, 18, 19]
+    # Under the budget the row limit decides, as before.
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [7, 8, 9]
+    assert page.has_more is True
+    # A range keeps its newest rows that fit.
+    assert window is not None
+    assert [m.sequence for m in window.messages] == [8, 9, 10, 11]
+    assert window.has_more is True
+    # So does a selection of exact rows.
+    assert picked is not None
+    assert [m.sequence for m in picked.messages] == [7, 9, 11, 13]
+    assert picked.has_more is True
+    # A whole-chat read sees every row, a budget's worth at a time.
+    assert pages == [
+        [19, 18, 17, 16],
+        [15, 14, 13, 12],
+        [11, 10, 9, 8],
+        [7, 6, 5, 4],
+        [3, 2, 1, 0],
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_pager_sizes_and_reads_inside_the_callers_transaction(
+    setup_test_user, test_user_id
+):
+    """A share scans the chat under its row lock, so both of the pager's queries
+    must run in that transaction: a row only it can see is sized and returned."""
+    session = ChatSession.new(user_id=test_user_id, dry_run=False)
+    session.messages = [CopilotChatMessage(role="user", content="x" * 1000)]
+    session = await upsert_chat_session(session)
+    await invalidate_session_cache(session.session_id)
+
+    with patch("backend.copilot.db.MAX_LOADED_CHAT_MESSAGE_BYTES", 1_500):
+        async with transaction() as tx:
+            await PrismaChatMessage.prisma(tx).create(
+                data={
+                    "sessionId": session.session_id,
+                    "role": "user",
+                    "content": "y" * 1000,
+                    "sequence": 1,
+                }
+            )
+            pages = [
+                [row.sequence for row in rows]
+                async for rows in iter_chat_message_pages(session.session_id, tx=tx)
+            ]
+
+    assert pages == [[1], [0]]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_is_charged_only_for_the_rows_it_returns(
+    setup_test_user, test_user_id
+):
+    """A page sizes one row past itself to learn older rows exist, then drops
+    that row, so the bytes it reports cover what it returns and the expansions
+    start from the budget that is really left."""
+    session = ChatSession.new(user_id=test_user_id, dry_run=False)
+    session.messages = [
+        CopilotChatMessage(role="user", content="x" * 1000) for _ in range(8)
+    ]
+    session = await upsert_chat_session(session)
+    await invalidate_session_cache(session.session_id)
+
+    one = await get_chat_messages_paginated(
+        session.session_id, limit=1, user_id=test_user_id
+    )
+    three = await get_chat_messages_paginated(
+        session.session_id, limit=3, user_id=test_user_id
+    )
+    await invalidate_session_cache(session.session_id)
+
+    assert one is not None and three is not None
+    assert len(one.messages) == 1 and len(three.messages) == 3
+    assert one.has_more is True and three.has_more is True
+    # Every row stores the same bytes, so three of them weigh three times one —
+    # never the probe row on top.
+    assert three.loaded_bytes == 3 * one.loaded_bytes
+
+
+@pytest.mark.asyncio
+async def test_a_session_the_caller_cannot_see_is_not_sized():
+    sized = AsyncMock()
+    with (
+        patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
+        patch("backend.copilot.db._newest_rows_within", sized),
+    ):
+        mock_session_prisma.return_value.find_first = AsyncMock(return_value=None)
+
+        page = await get_chat_messages_paginated(SESSION_ID, user_id="someone-else")
+
+    assert page is None
+    sized.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expansions_fetch_within_what_the_page_left_of_the_budget(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """The page and each backward scan share one budget: every fetch is sized
+    against what the ones before it left."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(5, role="tool")])
+    find_many.side_effect = [[_make_msg(4, role="tool")], [_make_msg(3, role="user")]]
+    sized = AsyncMock(
+        side_effect=[_Fit(51, False, 3_000), _Fit(1, True, 500), _Fit(1, True, 200)]
+    )
+
+    with patch("backend.copilot.db._newest_rows_within", sized):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert [call.args[3] for call in sized.await_args_list] == [
+        MAX_LOADED_CHAT_MESSAGE_BYTES,
+        MAX_LOADED_CHAT_MESSAGE_BYTES - 3_000,
+        MAX_LOADED_CHAT_MESSAGE_BYTES - 3_500,
+    ]
+    assert [call.kwargs["take"] for call in find_many.await_args_list] == [1, 1]
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [3, 4, 5]
+
+
+@pytest.mark.asyncio
+async def test_a_scan_that_stops_part_way_is_charged_for_its_kept_rows(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """A batch the scan stops part-way through pays for the rows it keeps: the
+    page must not be charged for the rows left behind the stopping one."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(9, role="tool")])
+    find_many.side_effect = [
+        [
+            _make_msg(8, role="tool"),
+            _make_msg(7, role="assistant"),
+            _make_msg(6, role="user"),
+        ]
+    ]
+    # The page, then the batch of three, then that same window bounded to the two
+    # rows the scan keeps.
+    sized = AsyncMock(
+        side_effect=[
+            _Fit(51, True, 1_000),
+            _Fit(3, False, 3_000),
+            _Fit(3, False, 2_000),
+        ]
+    )
+
+    with patch("backend.copilot.db._newest_rows_within", sized):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [7, 8, 9]
+    assert [call.kwargs.get("keep") for call in sized.await_args_list] == [50, None, 2]
+    assert page.loaded_bytes == 3_000
+
+
+@pytest.mark.asyncio
+async def test_boundary_scan_reaches_the_owner_once_the_budget_is_spent(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """A page the byte budget cut mid-tool-group still gets its owning
+    assistant. With nothing left of the budget every fetch is one row, so the
+    scan has to keep going rather than stop on the first tool row it reads."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(9, role="tool")])
+    find_many.side_effect = [
+        [_make_msg(8, role="tool")],
+        [_make_msg(7, role="tool")],
+        [_make_msg(6, role="assistant")],
+    ]
+
+    # The page spends the whole budget, so every scan is down to its one-row
+    # floor and has to read on with nothing left.
+    sized = AsyncMock(
+        side_effect=[
+            _Fit(1, True, MAX_LOADED_CHAT_MESSAGE_BYTES),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+        ]
+    )
+
+    with patch("backend.copilot.db._newest_rows_within", sized):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [6, 7, 8, 9]
+    assert [call.kwargs["take"] for call in find_many.await_args_list] == [1, 1, 1]
+    # Nothing left of the budget from the first scan on.
+    assert [call.args[3] for call in sized.await_args_list] == [
+        MAX_LOADED_CHAT_MESSAGE_BYTES,
+        0,
+        -900,
+        -1_800,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_visibility_scan_reaches_a_message_once_the_budget_is_spent(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """A page of nothing but tool rows still carries a message to render, which
+    the frontend needs to draw any bubble at all for the turn: the visibility
+    scan keeps going a row at a time after the budget is gone."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(9, role="tool")])
+    find_many.side_effect = [
+        # The boundary scan stops on its own row limit without an owner...
+        [_make_msg(8, role="tool")],
+        # ...so the visibility scan walks back to the user message.
+        [_make_msg(7, role="tool")],
+        [_make_msg(6, role="user")],
+    ]
+
+    # The page spends the whole budget, so every scan is down to its one-row
+    # floor and has to read on with nothing left.
+    sized = AsyncMock(
+        side_effect=[
+            _Fit(1, True, MAX_LOADED_CHAT_MESSAGE_BYTES),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+        ]
+    )
+
+    with (
+        patch("backend.copilot.db._BOUNDARY_SCAN_LIMIT", 1),
+        patch("backend.copilot.db._newest_rows_within", sized),
+    ):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [6, 7, 8, 9]
+    assert [m.role for m in page.messages][0] == "user"
 
 
 # ---------- Visibility guarantee ----------
