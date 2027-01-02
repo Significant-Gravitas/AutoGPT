@@ -14,11 +14,18 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  CredentialsActionsContext,
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
 
+import { ConnectionsOrgContext } from "@/providers/agent-credentials/connections-org";
 import { MCPToolDialog } from "../MCPToolDialog";
+
+// What a request about Acme's connections names, whatever else is open.
+const IN_ACME = expect.objectContaining({
+  headers: expect.objectContaining({ "X-Org-Id": "org-acme" }),
+});
 
 vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2DiscoverAvailableToolsOnAnMcpServer: vi.fn(),
@@ -250,9 +257,12 @@ describe("MCPToolDialog credential binding", () => {
       popupBlocked: false,
       fallbackBlocked: false,
     });
+    const reload = vi.fn();
     render(
       <>
-        <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+        <CredentialsActionsContext.Provider value={{ reload, upsert: vi.fn() }}>
+          <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+        </CredentialsActionsContext.Provider>
         <Toaster />
       </>,
     );
@@ -260,16 +270,36 @@ describe("MCPToolDialog credential binding", () => {
       target: { value: PRIVATE_SERVER_URL },
     });
     fireEvent.click(screen.getByRole("button", { name: "Discover Tools" }));
+    return reload;
   }
 
   it("says in the dialog that the server refused the sign-in", async () => {
-    await discoverAndSignIn(
+    const reload = await discoverAndSignIn(
       Promise.reject(new OAuthCallbackError("refused", undefined)),
     );
     const line = await screen.findByText(
       /^private\.example\.com refused the sign-in\. Nothing changed\./,
     );
+    expect(reload).not.toHaveBeenCalled();
     expect(line.closest("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("doesn't say that nothing changed when our server's answer got lost", async () => {
+    const { postV2ExchangeOauthCodeForMcpTokens } = await import(
+      "@/app/api/__generated__/endpoints/mcp/mcp"
+    );
+    vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    const reload = await discoverAndSignIn(
+      Promise.resolve({ code: "auth-code", state: "state" }),
+    );
+    expect(
+      await screen.findByText(
+        "We don't know whether private.example.com is connected now. The answer got lost. Look for it in your connections before you try again.",
+      ),
+    ).toBeDefined();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("says in a message that the window was closed", async () => {
@@ -434,7 +464,11 @@ describe("MCPToolDialog credential binding", () => {
       postV2StoreABearerTokenForAnMcpServer,
     } = await import("@/app/api/__generated__/endpoints/mcp/mcp");
     const onConfirm = vi.fn();
-    render(<MCPToolDialog open onClose={() => {}} onConfirm={onConfirm} />);
+    render(
+      <ConnectionsOrgContext.Provider value="org-acme">
+        <MCPToolDialog open onClose={() => {}} onConfirm={onConfirm} />
+      </ConnectionsOrgContext.Provider>,
+    );
 
     await connectPrivateServer();
     fireEvent.click(screen.getByRole("button", { name: /private-tool/i }));
@@ -453,11 +487,15 @@ describe("MCPToolDialog credential binding", () => {
         server_url: PRIVATE_SERVER_URL,
         auth_token: "Bearer private-secret",
       },
+      IN_ACME,
     );
-    expect(postV2StoreABearerTokenForAnMcpServer).toHaveBeenCalledWith({
-      server_url: PRIVATE_SERVER_URL,
-      token: "Bearer private-secret",
-    });
+    expect(postV2StoreABearerTokenForAnMcpServer).toHaveBeenCalledWith(
+      {
+        server_url: PRIVATE_SERVER_URL,
+        token: "Bearer private-secret",
+      },
+      IN_ACME,
+    );
   });
 
   it("stores a manual credential through the credentials provider", async () => {
@@ -523,7 +561,11 @@ describe("MCPToolDialog credential binding", () => {
       apiResponse(200, CREDENTIAL),
     );
 
-    render(<MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />);
+    render(
+      <ConnectionsOrgContext.Provider value="org-acme">
+        <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+      </ConnectionsOrgContext.Provider>,
+    );
 
     fireEvent.change(screen.getByLabelText("Server URL"), {
       target: { value: PRIVATE_SERVER_URL },
@@ -540,10 +582,13 @@ describe("MCPToolDialog credential binding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect & Discover" }));
 
     await screen.findByRole("button", { name: /private-tool/i });
-    expect(postV2StoreABearerTokenForAnMcpServer).toHaveBeenCalledWith({
-      server_url: PRIVATE_SERVER_URL,
-      token: "Basic cGstbGYtYWJjZA==",
-    });
+    expect(postV2StoreABearerTokenForAnMcpServer).toHaveBeenCalledWith(
+      {
+        server_url: PRIVATE_SERVER_URL,
+        token: "Basic cGstbGYtYWJjZA==",
+      },
+      IN_ACME,
+    );
   });
 
   it("seeds the selector from the scheme already stored for the server", async () => {

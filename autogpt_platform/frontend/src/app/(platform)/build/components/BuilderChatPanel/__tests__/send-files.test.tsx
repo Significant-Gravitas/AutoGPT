@@ -11,11 +11,15 @@ import { useBuilderChatSend } from "../useBuilderChatSend";
 // back with a word.
 
 const uploadFileDirect = vi.hoisted(() => vi.fn());
+const queueFollowUpMessage = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/direct-upload", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/direct-upload")>()),
   uploadFileDirect,
+}));
+vi.mock("@/app/(platform)/copilot/helpers/queueFollowUpMessage", () => ({
+  queueFollowUpMessage,
 }));
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
@@ -94,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  sendMessage.mockReset();
   window.sessionStorage.clear();
 });
 
@@ -139,6 +144,36 @@ it("waits until the last answer has settled", async () => {
   view.update({ isFinishProbing: false });
   await act(() => sent);
   expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it("lets a follow-up that starts first have its turn", async () => {
+  // The server's turn has ended, so the follow-up is held for the next one.
+  queueFollowUpMessage.mockRejectedValueOnce(
+    Object.assign(new Error("no turn"), {
+      name: "QueueFollowUpNotActiveError",
+    }),
+  );
+  let turn = 0;
+  const sentIn: [number, string][] = [];
+  sendMessage.mockImplementation(({ text }) => sentIn.push([turn, text]));
+  const view = renderChat({ status: "streaming" });
+  const sent = view.send("Use these prices", [PRICES]);
+  await waitFor(() => expect(uploadFileDirect).toHaveResolved());
+  await act(() => view.send("And be quick"));
+
+  view.update({ status: "ready" });
+  await waitFor(() => expect(sentIn).toEqual([[0, "And be quick"]]));
+  expect(view.chat().pendingSend).toMatchObject({ text: "Use these prices" });
+
+  turn = 1;
+  view.update({ status: "streaming" });
+  view.update({ status: "ready" });
+  await act(() => sent);
+  expect(sentIn).toEqual([
+    [0, "And be quick"],
+    [1, "Use these prices"],
+  ]);
+  expect(view.chat().pendingSend).toBeNull();
 });
 
 it("fails aloud when nothing could be uploaded, for the composer to put it back", async () => {

@@ -7,12 +7,22 @@ import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/o
 import type { GraphTriggerInfo } from "@/app/api/__generated__/models/graphTriggerInfo";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import {
+  CredentialsOfOrganization,
+  CredentialsProvidersContext,
+  type CredentialsProvidersContextType,
+} from "@/providers/agent-credentials/credentials-provider";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { withShared, type RunPlace } from "./helpers";
 
 const RunPlaceContext = createContext<RunPlace | null>(null);
+
+// The person's own, without the others'. Undefined outside of any place, and
+// null while they are on their way.
+const OwnConnectionsContext = createContext<
+  CredentialsProvidersContextType | null | undefined
+>(undefined);
 
 /** Null for work on one's own, where every connection is one's own. */
 export function useRunPlace() {
@@ -30,18 +40,22 @@ interface Props {
 /** Offers the connections of the workflow's team and organization to every
  *  picker inside, next to the person's own. What it stands around stays as it
  *  is when the workflow or the organization is known later. */
-export function RunPlaceProvider({
-  organizationID,
-  teamID,
-  trigger,
-  children,
-}: Props) {
+export function RunPlaceProvider(props: Props) {
+  return (
+    <CredentialsOfOrganization organizationID={props.organizationID}>
+      <WithShared {...props} />
+    </CredentialsOfOrganization>
+  );
+}
+
+function WithShared({ organizationID, teamID, trigger, children }: Props) {
   // The workflow's own, which needn't be the one that is open: a link names it.
   const org = useOrgTeamStore(({ orgs }) =>
     orgs.find(({ id }) => id === organizationID),
   );
   const outer = useRunPlace();
   const own = useContext(CredentialsProvidersContext);
+  const outerOwn = useContext(OwnConnectionsContext);
   // One inside another has nothing to add.
   const company = !outer && org && !org.isPersonal ? org : null;
   const orgID = company?.id ?? "";
@@ -59,6 +73,7 @@ export function RunPlaceProvider({
     orgID,
     teamID ?? "",
     {
+      request: getTenantRequestInit(orgID, null),
       query: { select: okData, enabled: company !== null && !!teamID },
     },
   );
@@ -100,7 +115,28 @@ export function RunPlaceProvider({
 
   return (
     <RunPlaceContext.Provider value={outer ?? place}>
-      <CredentialsProvidersContext.Provider value={providers}>
+      <OwnConnectionsContext.Provider
+        value={outerOwn === undefined ? own : outerOwn}
+      >
+        <CredentialsProvidersContext.Provider value={providers}>
+          {children}
+        </CredentialsProvidersContext.Provider>
+      </OwnConnectionsContext.Provider>
+    </RunPlaceContext.Provider>
+  );
+}
+
+/** Around what the server does with the person's own connection only: inside,
+ *  there are no others and no place a run is in, and nothing waits for them.
+ *  A `RunPlaceProvider` in there would bring them back. */
+export function OwnConnectionsOnly({ children }: { children: ReactNode }) {
+  const all = useContext(CredentialsProvidersContext);
+  const own = useContext(OwnConnectionsContext);
+  return (
+    <RunPlaceContext.Provider value={null}>
+      <CredentialsProvidersContext.Provider
+        value={own === undefined ? all : own}
+      >
         {children}
       </CredentialsProvidersContext.Provider>
     </RunPlaceContext.Provider>

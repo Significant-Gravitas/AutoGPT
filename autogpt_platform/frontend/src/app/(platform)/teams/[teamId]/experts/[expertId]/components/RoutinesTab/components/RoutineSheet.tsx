@@ -1,6 +1,7 @@
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useRef, useState } from "react";
+import { ArrowRight01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { useRef, useState } from "react";
 
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
 import { Button } from "@/components/atoms/Button/Button";
@@ -15,12 +16,15 @@ import {
 } from "@/components/molecules/Sheet/Sheet";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
-import { sayWhen } from "../../../dates";
+import { sayWhen } from "@/services/experts/reader-dates";
 import { useTeamExpertTab } from "../../../useTeamExpertTab";
 import { useLastRun } from "../../../useTeamRuns";
 import { sayLastRun } from "../../RunsTab/helpers";
 import { listServices, nameService } from "../services";
+import type { Manage } from "../useRoutineManaging";
 import type { ShownRoutine } from "../useRoutinesTab";
+import { Part } from "./Part";
+import { RoutineSwitch } from "./RoutineSwitch";
 
 interface Props {
   /** Null while none is open. */
@@ -29,6 +33,8 @@ interface Props {
   timeZone: string;
   /** Only once the connections couldn't be read. */
   onRetryConnections?: () => void;
+  /** Null for somebody who only reads. */
+  manage: Manage | null;
   onClose: () => void;
 }
 
@@ -38,6 +44,7 @@ export function RoutineSheet({
   expert,
   timeZone,
   onRetryConnections,
+  manage,
   onClose,
 }: Props) {
   // The row that opened it, which has the keyboard again afterwards.
@@ -58,6 +65,7 @@ export function RoutineSheet({
       expert={expert}
       timeZone={timeZone}
       onRetryConnections={onRetryConnections}
+      manage={manage}
     />
   );
   const isOpen = shown !== null;
@@ -103,6 +111,7 @@ interface DetailsProps {
   expert: TeamExpert;
   timeZone: string;
   onRetryConnections?: () => void;
+  manage: Manage | null;
 }
 
 function RoutineDetails({
@@ -110,18 +119,32 @@ function RoutineDetails({
   expert,
   timeZone,
   onRetryConnections,
+  manage,
 }: DetailsProps) {
   const expertName = expert.name;
   const { routine, words, uses } = shown;
+  const asksRef = useRef<HTMLElement>(null);
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <Text variant="body" tone="secondary">
-          <Text as="span" variant="body" weight="medium" tone="primary">
-            {words.state}
+        <div className="flex items-center gap-2">
+          {manage && words.isSwitchable ? (
+            <RoutineSwitch
+              routine={routine}
+              manage={manage}
+              onAsk={() => {
+                asksRef.current?.scrollIntoView?.({ block: "nearest" });
+                asksRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          ) : null}
+          <Text variant="body" tone="secondary">
+            <Text as="span" variant="body" weight="medium" tone="primary">
+              {words.state}
+            </Text>
+            {` · ${words.times}`}
           </Text>
-          {` · ${words.times}`}
-        </Text>
+        </div>
         {words.responsibility ? (
           <Text
             variant="small"
@@ -129,6 +152,20 @@ function RoutineDetails({
           >
             {words.responsibility}
           </Text>
+        ) : null}
+        {manage && words.isStopped ? (
+          <div className="mt-1 flex">
+            <ReadOnlyReasonTooltip reason={manage.offReason}>
+              <Button
+                variant="secondary"
+                size="small"
+                disabled={manage.offReason !== null}
+                onClick={() => manage.takeOver(routine.id)}
+              >
+                Take it over
+              </Button>
+            </ReadOnlyReasonTooltip>
+          </div>
         ) : null}
         {routine.from_roster ? (
           <Text variant="small" tone="secondary">
@@ -187,7 +224,7 @@ function RoutineDetails({
         )}
       </Part>
       {routine.asks.length > 0 ? (
-        <Part title="Before it can be switched on">
+        <Part title="Before it can be switched on" ref={asksRef}>
           <ul className="flex list-disc flex-col gap-1 pl-5">
             {routine.asks.map((question) => (
               <Text as="li" key={question} variant="body" tone="secondary">
@@ -195,9 +232,36 @@ function RoutineDetails({
               </Text>
             ))}
           </ul>
+          {manage ? (
+            <Text variant="small" tone="muted">
+              Change the instructions or the time to answer them.
+            </Text>
+          ) : null}
         </Part>
       ) : null}
       <ItsRuns expert={expert} routineID={routine.id} timeZone={timeZone} />
+      {manage ? (
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="secondary"
+            size="small"
+            tone="danger"
+            disabled={manage.requests.isPending(routine.id)}
+            onClick={() => manage.remove(routine.id)}
+          >
+            Remove
+          </Button>
+          <Button
+            variant="secondary"
+            size="small"
+            leadingIcon={PencilEdit02Icon}
+            disabled={manage.requests.isPending(routine.id)}
+            onClick={() => manage.change(routine.id)}
+          >
+            Change
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -236,16 +300,5 @@ function ItsRuns({ expert, routineID, timeZone }: ItsRunsProps) {
       </span>
       <Icon icon={ArrowRight01Icon} size={16} tone="muted" />
     </button>
-  );
-}
-
-function Part({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-1.5">
-      <Text as="h3" variant="body" weight="medium" tone="primary">
-        {title}
-      </Text>
-      {children}
-    </section>
   );
 }

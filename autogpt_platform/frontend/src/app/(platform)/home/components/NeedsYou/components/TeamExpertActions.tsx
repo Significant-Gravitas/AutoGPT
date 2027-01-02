@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
+import { ResumeTeamExpertDialog } from "@/app/(platform)/experts/components/TeamSection/ResumeTeamExpertDialog";
 import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import {
@@ -8,21 +9,35 @@ import {
   type TakeOver,
   useTeamExpertAction,
 } from "../useTeamExpertAction";
-import { ResumeDialog } from "./ResumeDialog";
 import { TakeOverDialog } from "./TakeOverDialog";
 
 interface Props {
-  item: HomeAttentionItem;
+  /** One of Home's items, or what the expert's own page says of it. */
+  item: Pick<HomeAttentionItem, "kind" | "title">;
+  expertName: string;
+  /** Null for a pause that nobody wanted, or while that isn't known. */
+  whoPausedIt: string | null;
+  /** Where the button stands. */
+  surface: "home" | "expert_page";
+  /** While the expert is being fired. */
+  isBlocked?: boolean;
   action: HomeTeamExpertAction;
   // Why it can't be done now; the button is then off.
   offReason: string | null;
 }
 
-export function TeamExpertActions({ item, action, offReason }: Props) {
-  const { act, isPending } = useTeamExpertAction(item);
+export function TeamExpertActions({
+  item,
+  expertName,
+  whoPausedIt,
+  surface,
+  isBlocked = false,
+  action,
+  offReason,
+}: Props) {
+  const { act, isPending } = useTeamExpertAction(item.kind, surface);
   const [isAsking, setIsAsking] = useState(false);
   const label = TEAM_EXPERT_LABELS[action.action].ask;
-  const expertName = item.expert?.name ?? "The expert";
   const isPersonsPause =
     action.action === "resume" && action.paused_by_a_person;
   const asksFirst = action.action === "take_over" || isPersonsPause;
@@ -40,7 +55,7 @@ export function TeamExpertActions({ item, action, offReason }: Props) {
           variant="secondary"
           size="row"
           loading={isPending}
-          disabled={offReason !== null}
+          disabled={offReason !== null || isBlocked}
           aria-label={`${label}: ${item.title}`}
           onClick={() => (asksFirst ? setIsAsking(true) : void act(action))}
         >
@@ -50,6 +65,7 @@ export function TeamExpertActions({ item, action, offReason }: Props) {
       {action.action === "take_over" ? (
         <TakeOverDialog
           action={action}
+          offReason={offReason}
           isOpen={isAsking}
           isPending={isPending}
           onOpenChange={setIsAsking}
@@ -57,9 +73,9 @@ export function TeamExpertActions({ item, action, offReason }: Props) {
         />
       ) : null}
       {isPersonsPause ? (
-        <ResumeDialog
+        <ResumeTeamExpertDialog
           expertName={expertName}
-          whoPausedIt={item.description}
+          whoPausedIt={whoPausedIt}
           isOpen={isAsking}
           isPending={isPending}
           onOpenChange={setIsAsking}

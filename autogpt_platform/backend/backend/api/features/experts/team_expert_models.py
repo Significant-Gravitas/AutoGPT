@@ -466,7 +466,8 @@ class TeamExpertRoutine(BaseModel):
         "for another reason, such as an organization without a plan.",
     )
     version: str = Field(
-        description="Stands for what it does, when, with which accounts and for whom. "
+        description="Stands for what it does, when, with which connections, for whom "
+        "and whether it is on. "
         "Sent along when switching it on, changing or removing it, that is refused if "
         "any of it has changed."
     )
@@ -480,7 +481,7 @@ class TeamExpertRoutine(BaseModel):
     def of(row: prisma.models.ExpertRoutine) -> "TeamExpertRoutine":
         if row.expertId is None:
             raise ValueError(f"Routine #{row.id} is not an expert's")
-        enabled = row.enabledAt is not None and row.firedAt is None
+        enabled = _is_on(row)
         return TeamExpertRoutine(
             id=row.id,
             expert_id=row.expertId,
@@ -509,7 +510,12 @@ def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
     return row.firedAt if started_in_time else None
 
 
+def _is_on(row: prisma.models.ExpertRoutine) -> bool:
+    return row.enabledAt is not None and row.firedAt is None
+
+
 def _version(row: prisma.models.ExpertRoutine) -> str:
+    # Also whether it is on: a change to one that is moves who is responsible for it.
     shown = [
         row.title,
         row.prompt,
@@ -518,6 +524,7 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         row.runAt.isoformat() if row.runAt else None,
         sorted(row.connectionIds),
         row.responsibleUserId,
+        _is_on(row),
     ]
     if row.firedAt is not None:
         # It has run its single time, so a new one would have it run again.
@@ -554,7 +561,9 @@ class TeamExpertRoutineRefusal(BaseModel):
         default=None, description="Set when it isn't the `version` that was sent."
     )
     routine: TeamExpertRoutine | None = Field(
-        default=None, description="With that code, the routine as it is now."
+        default=None,
+        description="With that code, the routine as it is now. None if it was removed "
+        "in the same moment.",
     )
 
 

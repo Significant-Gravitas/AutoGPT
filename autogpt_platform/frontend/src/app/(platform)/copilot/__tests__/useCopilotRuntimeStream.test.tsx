@@ -106,7 +106,9 @@ it("puts back the text of a refused send, even after a second send was refused w
   // The composer gets back the text of the send the backend refused, not the
   // one the chat refused while that send was out.
   await waitFor(() =>
-    expect(useCopilotUIStore.getState().initialPrompt).toBe(FIRST),
+    expect(
+      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
+    ).toBe(FIRST),
   );
 });
 

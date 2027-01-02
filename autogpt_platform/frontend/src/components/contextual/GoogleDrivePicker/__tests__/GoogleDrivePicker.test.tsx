@@ -37,7 +37,13 @@ import {
   postV1GetPickerToken,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/lib/autogpt-server-api";
+import { ConnectionsOrgContext } from "@/providers/agent-credentials/connections-org";
 import { GoogleDrivePicker } from "../GoogleDrivePicker";
+
+// What a request about Acme's connections names, whatever else is open.
+const IN_ACME = expect.objectContaining({
+  headers: expect.objectContaining({ "X-Org-Id": "org-acme" }),
+});
 
 const mockUseCredentials = useCredentials as unknown as ReturnType<
   typeof vi.fn
@@ -168,21 +174,24 @@ afterEach(() => {
 
 function renderPicker(
   overrides: Partial<Parameters<typeof GoogleDrivePicker>[0]> = {},
+  connectionsOrgID: string | null = null,
 ) {
   const onPicked = vi.fn();
   const onCanceled = vi.fn();
   const onError = vi.fn();
   const utils = render(
-    <GoogleDrivePicker
-      scopes={["drive.file", "drive.metadata"]}
-      developerKey="dev-key"
-      clientId="client-id"
-      appId="app-id"
-      onPicked={onPicked}
-      onCanceled={onCanceled}
-      onError={onError}
-      {...overrides}
-    />,
+    <ConnectionsOrgContext.Provider value={connectionsOrgID}>
+      <GoogleDrivePicker
+        scopes={["drive.file", "drive.metadata"]}
+        developerKey="dev-key"
+        clientId="client-id"
+        appId="app-id"
+        onPicked={onPicked}
+        onCanceled={onCanceled}
+        onError={onError}
+        {...overrides}
+      />
+    </ConnectionsOrgContext.Provider>,
   );
   return { ...utils, onPicked, onCanceled, onError };
 }
@@ -290,7 +299,7 @@ describe("GoogleDrivePicker – click-to-open flow", () => {
       data: { access_token: "ya29.picker-token" },
     });
 
-    const { onError } = renderPicker();
+    const { onError } = renderPicker({}, "org-acme");
 
     const button = await screen.findByRole("button", {
       name: /choose file\(s\) from google drive/i,
@@ -298,7 +307,14 @@ describe("GoogleDrivePicker – click-to-open flow", () => {
     fireEvent.click(button);
 
     await waitFor(() => {
-      expect(mockPostPickerToken).toHaveBeenCalledWith("google", "full-cred");
+      expect(mockPostPickerToken).toHaveBeenCalledWith(
+        "google",
+        "full-cred",
+        IN_ACME,
+      );
+    });
+    expect(mockGetQueryOptions).toHaveBeenCalledWith("google", "full-cred", {
+      request: IN_ACME,
     });
     expect(build).toHaveBeenCalled();
     expect(setOAuthToken).toHaveBeenCalledWith("ya29.picker-token");

@@ -1,6 +1,6 @@
 import re
 from enum import Enum
-from typing import Mapping
+from typing import Literal, Mapping
 
 
 class BlockError(Exception):
@@ -607,11 +607,14 @@ class RoutineChangedError(CodedError, ConflictError):
     """The routine isn't any more what the caller agreed to, or wrote their change on.
     Nothing was done."""
 
+    # The one that `TeamExpertRoutineRefusal`, its answer, knows.
+    code: Literal["routine_changed"]
+
     def __init__(
         self,
         message: str = "Somebody has changed this routine meanwhile. Look at it again "
         "first.",
-        code: str = "routine_changed",
+        code: Literal["routine_changed"] = "routine_changed",
     ) -> None:
         super().__init__(message, code)
 

@@ -11373,7 +11373,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "402": {
-            "description": "The plan of the organization the expert is in"
+            "description": "The plan of the organization the expert is in. Only removing needs none"
           },
           "404": { "description": "Expert or skill not found" },
           "422": {
@@ -31215,6 +31215,11 @@
             "title": "Rollout Wait Count",
             "default": 0
           },
+          "expert_paused_wait_count": {
+            "type": "integer",
+            "title": "Expert Paused Wait Count",
+            "default": 0
+          },
           "user_timezone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "User Timezone"
@@ -50612,7 +50617,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, changing or removing it, that is refused if any of it has changed."
+            "description": "Stands for what it does, when, with which connections, for whom and whether it is on. Sent along when switching it on, changing or removing it, that is refused if any of it has changed."
           },
           "notice": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -50683,7 +50688,7 @@
               { "$ref": "#/components/schemas/TeamExpertRoutine" },
               { "type": "null" }
             ],
-            "description": "With that code, the routine as it is now."
+            "description": "With that code, the routine as it is now. None if it was removed in the same moment."
           }
         },
         "type": "object",

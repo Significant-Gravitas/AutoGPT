@@ -10,6 +10,7 @@ import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { useOpeningWallet } from "@/services/org-team/useOpeningWallet";
 import confetti, { type Options as ConfettiOptions } from "canvas-confetti";
 import { useEffect, useRef, useState } from "react";
 import { getTaskGroups } from "./helpers";
@@ -19,11 +20,17 @@ export function useWallet() {
   const { state, updateState } = useOnboarding();
   const api = useBackendAPI();
   const identityKey = useAuthStore((store) => store.user?.id ?? null);
-  const { credits, isCreditsForbidden, formatCredits, fetchCredits } =
-    useCredits({
-      identityKey,
-      fetchInitialCredits: identityKey !== null,
-    });
+  const { mayAsk, mayShow } = useOpeningWallet();
+  const {
+    credits: balance,
+    isCreditsForbidden,
+    formatCredits,
+    fetchCredits,
+  } = useCredits({
+    identityKey,
+    fetchInitialCredits: identityKey !== null && mayAsk,
+  });
+  const credits = mayShow ? balance : null;
   const { isTeamOrg } = useActiveOrgWallet();
 
   const groups = getTaskGroups(state);

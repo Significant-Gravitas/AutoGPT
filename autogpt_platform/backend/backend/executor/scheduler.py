@@ -660,9 +660,11 @@ async def _skip_inactive_expert_scope(
 
     Only ``missing`` deletes the schedule: archive, pause, and a visibility
     change are reversible, and copilot-turn schedules have no persisted
-    cadence to revive from, so they must outlive all three. A transient
-    lookup failure re-schedules a one-shot because APScheduler drops it
-    after the fire regardless."""
+    cadence to revive from, so they must outlive all three. APScheduler drops
+    a one-shot once it fires, so a cron schedule outlives them by staying
+    registered, while a one-shot must be put back: a transient lookup failure
+    re-schedules it a few minutes out, and a paused expert holds it, checking
+    again hourly, so it runs within the hour of the expert being resumed."""
     logger.warning(
         "Copilot turn schedule %s skipped — expert scope %s is %s",
         args.schedule_id,
@@ -673,6 +675,8 @@ async def _skip_inactive_expert_scope(
         await _self_delete_copilot_turn_schedule(args)
     elif status == "unavailable" and args.run_at is not None:
         await _reschedule_one_shot_after_expert_unavailable(args)
+    elif status == "paused" and args.run_at is not None:
+        await _hold_one_shot_until_expert_resumed(args)
 
 
 async def schedule_turn(
@@ -933,6 +937,7 @@ async def _execute_copilot_turn(**kwargs):
                 args.schedule_id,
             )
             return
+        args = await _without_a_lifted_expert_pause(args)
         if await _organizations_refuse(args):
             return
         if args.organization_id is not None:
@@ -959,6 +964,8 @@ async def _execute_copilot_turn(**kwargs):
                 if expert_status != "active":
                     await _skip_inactive_expert_scope(args, expert_status)
                     return
+                # Resumed: paused again later, its 90 days start over.
+                args = args.model_copy(update={"expert_paused_wait_count": 0})
             llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
                 args.user_id, organization_id=args.organization_id
             )
@@ -1091,6 +1098,7 @@ async def _execute_copilot_turn(**kwargs):
             # A turn saved without a scope runs in its chat's, recovered just
             # now: asked about that scope here, as any other turn was above.
             if "organization_id" in scope_updates:
+                args = await _without_a_lifted_expert_pause(args)
                 if await _organizations_refuse(args):
                     return
                 args = args.model_copy(update={"rollout_wait_count": 0})
@@ -1099,6 +1107,8 @@ async def _execute_copilot_turn(**kwargs):
                 if expert_status != "active":
                     await _skip_inactive_expert_scope(args, expert_status)
                     return
+                # Resumed: paused again later, its 90 days start over.
+                args = args.model_copy(update={"expert_paused_wait_count": 0})
             admitted = await _admit_scheduled_turn(
                 args,
                 session.metadata.llm_auth_provider,
@@ -1421,8 +1431,20 @@ _MAX_PLAN_ENDED_WAITS = 24 * PLAN_RENEWAL_WAIT_DAYS
 # days.
 _ROLLOUT_RECHECK = timedelta(hours=1)
 _MAX_ROLLOUT_WAITS = 24 * 90
+# A one-shot turn whose expert is paused (`schedulesPausedAt`, a manual pause
+# or a budget breach) checks again hourly too, so it runs within the hour of
+# the expert being resumed; it gives up after 90 days.
+_EXPERT_PAUSED_RECHECK = timedelta(hours=1)
+_MAX_EXPERT_PAUSED_WAITS = 24 * 90
 _RetryKind = Literal[
-    "cap", "expert_lookup", "plan_lookup", "limits", "usage", "plan_ended", "rollout"
+    "cap",
+    "expert_lookup",
+    "plan_lookup",
+    "limits",
+    "usage",
+    "plan_ended",
+    "rollout",
+    "expert_paused",
 ]
 # The job field that counts each kind of retry: the one list the retry path
 # and the plan hold read.
@@ -1434,9 +1456,12 @@ _RETRY_COUNT_FIELDS: dict[_RetryKind, str] = {
     "usage": "usage_wait_count",
     "plan_ended": "plan_ended_wait_count",
     "rollout": "rollout_wait_count",
+    "expert_paused": "expert_paused_wait_count",
 }
 # The holds that check again hourly, for up to 90 days each.
-_HOURLY_HOLDS: frozenset[_RetryKind] = frozenset({"plan_ended", "rollout"})
+_HOURLY_HOLDS: frozenset[_RetryKind] = frozenset(
+    {"plan_ended", "rollout", "expert_paused"}
+)
 # Every retry count but the holds' own, which each hourly re-check starts
 # over: only a hold's own re-checks count toward its 90 days.
 _RETRIES_EACH_HOURLY_RECHECK_STARTS_OVER = {
@@ -1450,6 +1475,7 @@ _MAX_RETRIES: dict[_RetryKind, int] = {
     "usage": _MAX_USAGE_WAITS,
     "plan_ended": _MAX_PLAN_ENDED_WAITS,
     "rollout": _MAX_ROLLOUT_WAITS,
+    "expert_paused": _MAX_EXPERT_PAUSED_WAITS,
 }
 # How long a skipped run may spend telling its chat why. It holds a pooled
 # scheduler worker meanwhile, and the skip itself has already happened.
@@ -1569,6 +1595,19 @@ async def _hold_one_shot_until_organizations_are_on(
         name_suffix="rollout-wait",
         retry_kind="rollout",
         run_at=datetime.now(tz=timezone.utc) + _ROLLOUT_RECHECK,
+    )
+
+
+async def _hold_one_shot_until_expert_resumed(args: "CopilotTurnJobArgs") -> bool:
+    """Keep a one-shot whose expert is paused, checking again hourly, so it
+    runs once the expert is resumed instead of being dropped, as one held for
+    an ended plan does."""
+    return await _reschedule_one_shot(
+        args.model_copy(update=_RETRIES_EACH_HOURLY_RECHECK_STARTS_OVER),
+        reason="paused expert",
+        name_suffix="expert-paused-wait",
+        retry_kind="expert_paused",
+        run_at=datetime.now(tz=timezone.utc) + _EXPERT_PAUSED_RECHECK,
     )
 
 
@@ -1786,6 +1825,20 @@ async def _otto_start_refusal(
         return "unreadable"
 
 
+async def _without_a_lifted_expert_pause(
+    args: "CopilotTurnJobArgs",
+) -> "CopilotTurnJobArgs":
+    """*args* with its paused-expert wait started over when the expert is
+    active again. Asked before the organization rollout, which can hold the
+    job before its expert is checked: held there, a resume would go unseen,
+    and a later pause would go on from the earlier one's count."""
+    if args.expert_id is None or args.expert_paused_wait_count == 0:
+        return args
+    if await _expert_scope_status(args.user_id, args.expert_id) != "active":
+        return args
+    return args.model_copy(update={"expert_paused_wait_count": 0})
+
+
 async def _organizations_refuse(args: "CopilotTurnJobArgs") -> bool:
     """Whether the organization rollout refuses an Otto turn a schedule
     starts (`_otto_start_refusal`); a refused one is skipped or held
@@ -1833,6 +1886,9 @@ async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) 
         chat = await _at_reset_chat(args)
         if chat is None:
             return
+        # The expert is active (or there is none): paused again later, its
+        # 90 days start over.
+        args = args.model_copy(update={"expert_paused_wait_count": 0})
         refusal = await _otto_start_refusal(args)
         if refusal is not None:
             count_refused_background_start("otto_schedule", refusal)
@@ -1904,7 +1960,8 @@ async def _at_reset_chat(args: "CopilotTurnJobArgs") -> PaginatedMessages | None
     """The chat an at-reset turn fires into, or None once that's been handled.
 
     A chat that is gone, someone else's, or out of the job's scope removes the
-    job, as for a follow-up; an expert that can't be looked up tries again.
+    job, as for a follow-up; an expert that can't be looked up tries again,
+    and a paused one holds the job until it is resumed.
     """
     chat = (
         await load_at_reset_chat(args.session_id, args.user_id)
@@ -1932,6 +1989,9 @@ async def _at_reset_chat(args: "CopilotTurnJobArgs") -> PaginatedMessages | None
     status = await _expert_scope_status(args.user_id, args.expert_id)
     if status == "unavailable":
         await _rearm_at_reset_turn(args, reason="the expert could not be looked up")
+        return None
+    if status == "paused":
+        await _hold_at_reset_turn_until_expert_resumed(args)
         return None
     if status != "active":
         await _skip_inactive_expert_scope(args, status)
@@ -2025,6 +2085,31 @@ async def _hold_at_reset_turn_until_organizations_are_on(
     )
 
 
+async def _hold_at_reset_turn_until_expert_resumed(
+    args: "CopilotTurnJobArgs",
+) -> None:
+    """Keep an at-reset turn whose expert is paused, checking again hourly,
+    so it fires within the hour of the expert being resumed instead of being
+    lost; as one held for an ended plan does, it gives up after 90 days."""
+    label = _session_id_label(args)
+    waits = args.expert_paused_wait_count
+    if waits >= _MAX_EXPERT_PAUSED_WAITS:
+        logger.info(
+            f"Dropping {args.purpose}-at-reset turn for session {label}: its "
+            f"expert was not resumed in {waits} hourly checks"
+        )
+        return
+    logger.info(
+        f"{args.purpose}-at-reset turn for session {label} waits: its expert "
+        "is paused; checking again in an hour"
+    )
+    await _readd_at_reset_turn(
+        args.model_copy(update={"expert_paused_wait_count": waits + 1}),
+        run_at=datetime.now(tz=timezone.utc) + _EXPERT_PAUSED_RECHECK,
+        retries=0,
+    )
+
+
 async def _rearm_at_reset_turn(args: "CopilotTurnJobArgs", *, reason: str) -> None:
     """Try an at-reset turn again in five minutes, a bounded number of times."""
     label = _session_id_label(args)
@@ -2087,6 +2172,7 @@ async def _put_back_at_reset_turn(
             cap_retry_count=retries,
             plan_ended_wait_count=args.plan_ended_wait_count,
             rollout_wait_count=args.rollout_wait_count,
+            expert_paused_wait_count=args.expert_paused_wait_count,
             organization_id=args.organization_id,
             team_id=args.team_id,
             expert_id=args.expert_id,
@@ -4616,6 +4702,7 @@ class Scheduler(AppService):
         usage_wait_count: int = 0,
         plan_ended_wait_count: int = 0,
         rollout_wait_count: int = 0,
+        expert_paused_wait_count: int = 0,
         purpose: Literal["followup", "resume", "send"] = "followup",
         schedule_id: str | None = None,
         created_at: datetime | None = None,
@@ -4648,8 +4735,8 @@ class Scheduler(AppService):
         fire runs under it.
 
         *plan_hold* marks the hourly re-check of a held follow-up, held for
-        an ended plan or for organizations off for its owner, which isn't
-        recorded as a new follow-up.
+        an ended plan, for organizations off for its owner or for a paused
+        expert, which isn't recorded as a new follow-up.
         """
         # Mirror add_graph_execution_schedule: validate the expert scope at
         # creation (active, owned, PRIVATE) and pin the schedule to the
@@ -4667,6 +4754,11 @@ class Scheduler(AppService):
                 return newer
             if newer is not None:
                 message, created_at = _put_back_onto(newer, message)
+                # The newer send the user set is the one that stands: its own
+                # hourly holds, not the ones the old send ran up.
+                plan_ended_wait_count = newer.plan_ended_wait_count
+                rollout_wait_count = newer.rollout_wait_count
+                expert_paused_wait_count = newer.expert_paused_wait_count
 
         user_timezone = _resolve_timezone(user_timezone, user_id)
         trigger = _build_trigger(cron=cron, run_at=run_at, user_timezone=user_timezone)
@@ -4684,6 +4776,7 @@ class Scheduler(AppService):
             usage_wait_count=usage_wait_count,
             plan_ended_wait_count=plan_ended_wait_count,
             rollout_wait_count=rollout_wait_count,
+            expert_paused_wait_count=expert_paused_wait_count,
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
@@ -4715,10 +4808,10 @@ class Scheduler(AppService):
         )
         # The feed and the schedule metrics count a follow-up when it is set,
         # and each time a refused fire is retried, but not each hourly
-        # re-check of one held for an ended plan or for organizations off,
-        # which would count it every hour for up to 90 days. An at-reset turn,
-        # put back under its own id whenever it can't fire yet, is never
-        # counted.
+        # re-check of one held for an ended plan, for organizations off or
+        # for a paused expert, which would count it every hour for up to 90
+        # days. An at-reset turn, put back under its own id whenever it can't
+        # fire yet, is never counted.
         if purpose == "followup" and not plan_hold:
             _record_copilot_turn_schedule_created(
                 job_args, job, title=name or message[:80] or "Follow-up"

@@ -168,8 +168,7 @@ function RunList({ tab, expertName, onOpen }: ListProps) {
           />
         ))}
       </ul>
-      {/* While a named run is looked for, its notice says so. */}
-      {tab.isOlderError && tab.sought !== "failed" ? (
+      {tab.isOlderError ? (
         <LoadFailure
           className="mt-1 px-1.5"
           isRetrying={tab.isLoadingOlder}
