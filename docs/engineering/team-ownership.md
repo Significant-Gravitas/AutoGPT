@@ -52,6 +52,10 @@ and admins on any team, and on an open team anyone whose org role covers
 workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
+Anyone in the org joins an open team. Its owner and admins may add themselves to a
+private one (`team_db.join_team`), as a plain member. That is audit-logged as
+`TEAM_JOINED_BY_ORGANIZATION_ADMIN`, and the team's list of members says of them that
+they added themselves (`added_themselves`).
 They do read who is in any team, a private one too, since they add and remove its
 members; everybody else reads that of an open team or one they are in
 (`GET /api/orgs/{org_id}/workspaces/{ws_id}/members`).

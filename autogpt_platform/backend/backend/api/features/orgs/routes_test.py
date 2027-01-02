@@ -1642,6 +1642,7 @@ class TestWorkspaceDbJoinLeave:
 
         private_ws = _make_workspace(joinPolicy="PRIVATE")
         self.prisma.team.find_unique = AsyncMock(return_value=private_ws)
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=_make_member())
 
         with pytest.raises(ValueError, match="Cannot self-join a PRIVATE"):
             await join_team(WS_ID, OTHER_USER_ID, ORG_ID)
@@ -2102,6 +2103,7 @@ class TestWorkspaceRouteValueErrorsBecome400:
         self.prisma.team.find_unique = AsyncMock(
             return_value=_make_workspace(joinPolicy="PRIVATE", orgId=ORG_ID)
         )
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=_make_member())
         ctx = _member_ctx(org_id=ORG_ID)
 
         with pytest.raises(fastapi.HTTPException) as exc_info:

@@ -20691,6 +20691,7 @@
       "post": {
         "tags": ["v2", "orgs", "workspaces", "orgs", "workspaces"],
         "summary": "Self-join open workspace",
+        "description": "Anybody in the organization joins an open team. Its owner and admins may add\nthemselves to a private one too: the members' list then says that they did.",
         "operationId": "postV2Self-join open workspace",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -50510,6 +50511,12 @@
             "type": "string",
             "format": "date-time",
             "title": "Joined At"
+          },
+          "added_themselves": {
+            "type": "boolean",
+            "title": "Added Themselves",
+            "description": "Whether they added themselves to this private team, as the organization's owner or an admin of it",
+            "default": false
           }
         },
         "type": "object",
@@ -50702,7 +50709,7 @@
           "can_join": {
             "type": "boolean",
             "title": "Can Join",
-            "description": "Whether they may join it themselves"
+            "description": "Whether it is open, so that anybody joins it. The organization's owner and admins may add themselves to a private one too."
           }
         },
         "type": "object",
