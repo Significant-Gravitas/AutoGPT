@@ -2,10 +2,9 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
-import { matchesRoute } from "@/lib/utils";
+import { isCopilotPathname, matchesRoute } from "@/lib/utils";
 
 import { getRouteTitle } from "./components/InsetHeaderTitle/InsetHeaderTitle";
-import { isCopilotPathname } from "./helpers";
 
 // Routes that render without the app sidebar. Login, signup and onboarding
 // already live in the (no-navbar) group. Settings and admin bring their own

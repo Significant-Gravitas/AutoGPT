@@ -9,30 +9,71 @@ import {
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
 import { SetupAnalytics } from "../index";
 
-vi.mock("next/script", () => ({
-  default: ({
-    id,
-    src,
-    strategy,
-    dangerouslySetInnerHTML: inline,
-    onLoad: _onLoad,
-    ...attributes
-  }: {
-    id?: string;
-    src?: string;
-    strategy?: string;
-    dangerouslySetInnerHTML?: { __html?: string };
-    onLoad?: unknown;
-  }) => (
-    <div
-      data-testid={`script:${id ?? src}`}
-      data-src={src}
-      data-strategy={strategy}
-      data-inline={inline?.__html}
-      {...attributes}
-    />
-  ),
+// Every src the page ever mounted, which is what next/script starts loading;
+// unmounting the element afterwards does not call that back.
+const mounted = vi.hoisted(() => ({ srcs: [] as string[] }));
+vi.mock("next/script", async () => {
+  const { useEffect } = await import("react");
+  return {
+    default: function Script({
+      id,
+      src,
+      strategy,
+      dangerouslySetInnerHTML: inline,
+      onLoad: _onLoad,
+      ...attributes
+    }: {
+      id?: string;
+      src?: string;
+      strategy?: string;
+      dangerouslySetInnerHTML?: { __html?: string };
+      onLoad?: unknown;
+    }) {
+      useEffect(() => {
+        if (src) mounted.srcs.push(src);
+      }, [src]);
+      return (
+        <div
+          data-testid={`script:${id ?? src}`}
+          data-src={src}
+          data-strategy={strategy}
+          data-inline={inline?.__html}
+          {...attributes}
+        />
+      );
+    },
+  };
+});
+
+// The root layout re-renders on client navigation only through usePathname,
+// and Next writes the new URL to history in an insertion effect after that render.
+const route = vi.hoisted(() => ({
+  url: "/",
+  listeners: new Set<() => void>(),
 }));
+vi.mock("next/navigation", async () => {
+  const { useInsertionEffect, useSyncExternalStore } = await import("react");
+  function useRouteURL() {
+    return useSyncExternalStore(
+      (listener) => {
+        route.listeners.add(listener);
+        return () => route.listeners.delete(listener);
+      },
+      () => route.url,
+    );
+  }
+  return {
+    usePathname: () => {
+      const url = useRouteURL();
+      useInsertionEffect(() => setBrowserURL(url), [url]);
+      return new URL(url, "https://platform.agpt.co").pathname;
+    },
+    useSearchParams: () =>
+      new URLSearchParams(
+        new URL(useRouteURL(), "https://platform.agpt.co").search,
+      ),
+  };
+});
 
 const GA = { gaId: "G-TEST" };
 const DATAFAST_SRC = "https://datafa.st/js/script.js";
@@ -42,14 +83,46 @@ function queryScript(name: string) {
 }
 
 beforeEach(() => {
+  mounted.srcs.length = 0;
   vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
   vi.stubEnv("NEXT_PUBLIC_COOKIEBOT_CBID", "");
 });
 
 afterEach(() => {
   removeCookiebot();
+  setBrowserURL("/");
+  route.url = "/";
+  // An own property, so deleting it gives the document its own getter back.
+  Reflect.deleteProperty(document, "referrer");
   vi.unstubAllEnvs();
 });
+
+function setPage(path: string, referrer: string) {
+  setBrowserURL(path);
+  route.url = path;
+  Object.defineProperty(document, "referrer", {
+    configurable: true,
+    value:
+      referrer &&
+      (referrer.startsWith("http")
+        ? referrer
+        : `https://platform.agpt.co${referrer}`),
+  });
+}
+
+function navigate(path: string) {
+  act(() => {
+    route.url = path;
+    route.listeners.forEach((listener) => listener());
+  });
+}
+
+function setBrowserURL(path: string) {
+  const { happyDOM } = window as unknown as {
+    happyDOM?: { setURL: (url: string) => void };
+  };
+  happyDOM?.setURL(`https://platform.agpt.co${path}`);
+}
 
 describe("without NEXT_PUBLIC_COOKIEBOT_CBID", () => {
   it("loads no analytics, even for a browser holding an old answer", () => {
@@ -129,6 +202,63 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
 
     act(() => answerCookiebot({ statistics: true }));
     expect(queryScript("_custom-ga")).not.toBeNull();
+  });
+
+  it("holds DataFast back on a page whose URL holds a credential, and loads it on the next page", () => {
+    installCookiebot({ statistics: true });
+    setPage("/reset-password?token=one-time-link-value", "");
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+    expect(queryScript(DATAFAST_SRC)).toBeNull();
+    // Held from the first commit: a mount starts the load whatever follows.
+    expect(mounted.srcs).not.toContain(DATAFAST_SRC);
+
+    navigate("/marketplace");
+
+    expect(queryScript(DATAFAST_SRC)).not.toBeNull();
+  });
+
+  it("holds DataFast back for a whole page load whose referrer holds a credential", () => {
+    installCookiebot({ statistics: true });
+    setPage("/login", "/link/one-time-link-value");
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+
+    // An in-app navigation keeps the document's referrer.
+    navigate("/marketplace");
+
+    expect(queryScript(DATAFAST_SRC)).toBeNull();
+  });
+
+  it("loads DataFast once the page has stripped the credential from its query", () => {
+    installCookiebot({ statistics: true });
+    // The Briefing footer's one-click preference link (generate_preference_link).
+    setPage("/settings/account?f=digest_off&t=one-time-link-value", "");
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+    expect(queryScript(DATAFAST_SRC)).toBeNull();
+
+    // The page applies the choice and drops the token with
+    // `router.replace(pathname)`, so only the query changes.
+    navigate("/settings/account");
+
+    expect(queryScript(DATAFAST_SRC)).not.toBeNull();
+  });
+
+  // A chat's `sessionId` is masked for PostHog and the Google tag, which send
+  // the URL itself; DataFast's gate reads it as the chat id it is.
+  it.each([
+    ["/copilot?sessionId=chat-1", "", true],
+    ["/home?sessionId=chat-1", "", true],
+    ["/marketplace", "/copilot?sessionId=chat-1", true],
+    ["/copilot?sessionId=chat-1&token=one-time-link-value", "", false],
+    // Only the browser sees a fragment, which is why the check runs there.
+    ["/auth/callback#access_token=one-time-link-value", "", false],
+    ["/marketplace", "https://other.site/copilot?sessionId=chat-1", false],
+  ])("loads DataFast on %s after %s: %s", (path, referrer, loads) => {
+    installCookiebot({ statistics: true });
+    setPage(path, referrer);
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+
+    expect(queryScript(DATAFAST_SRC) !== null).toBe(loads);
+    expect(mounted.srcs.includes(DATAFAST_SRC)).toBe(loads);
   });
 });
 

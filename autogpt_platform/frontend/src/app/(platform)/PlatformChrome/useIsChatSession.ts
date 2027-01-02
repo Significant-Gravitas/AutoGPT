@@ -1,6 +1,6 @@
 import { usePathname, useSearchParams } from "next/navigation";
 
-import { isCopilotPathname } from "./helpers";
+import { isCopilotPathname } from "@/lib/utils";
 
 // An open chat carries the sidebar and workspace-files buttons in its thread
 // chip. Kept out of usePlatformChrome on purpose: reading the search params
