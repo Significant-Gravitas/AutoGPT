@@ -96,7 +96,7 @@ export function version(
 
 const HISTORY = [
   version(3, day(12, 20), { is_active: true, created_by_user_id: "nicholas" }),
-  version(2, day(12, 1)),
+  version(2, day(12, 11)),
   version(1, day(11, 2)),
 ];
 
@@ -149,6 +149,8 @@ export class ShareServer {
   grants: ReturnType<typeof grant>[] = [];
   teams = TEAMS;
   versions: unknown = HISTORY;
+  /** The version the workflow is on. */
+  active = 3;
   /** Who is in the workflow's team. */
   teamMembers: unknown = [
     inTeam("mo", "Mo Haddad"),
@@ -210,7 +212,7 @@ export class ShareServer {
         const made = grant(teamId, {
           // A share that ended and began again is a new one.
           id: old?.id ?? `grant-${teamId}-${this.shares.length}`,
-          agent_graph_version: body.graph_version ?? 3,
+          agent_graph_version: body.graph_version ?? this.active,
           capability: body.capability,
           follow_latest: body.follow_latest,
           created_at: old?.created_at ?? NOW.toISOString(),

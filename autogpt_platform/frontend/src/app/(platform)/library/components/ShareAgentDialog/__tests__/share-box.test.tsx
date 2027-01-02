@@ -122,12 +122,12 @@ describe("the share box, first", () => {
     [
       "changes sent after it was shared",
       { agent_graph_version: 2, created_at: day(11, 5) },
-      "as it was on Dec 1",
+      "as it was on Dec 11",
     ],
     [
       "an older version shared again after the workflow changed",
       { agent_graph_version: 2, created_at: day(12, 22) },
-      "as it was on Dec 1",
+      "as it was on Dec 11",
     ],
   ])("says what a team keeps: %s", async (_what, kept, words) => {
     acme.grants = [grant("sales", kept)];
@@ -145,7 +145,7 @@ describe("the share box, first", () => {
     });
 
     it.each([
-      ["the newest one listed", 9, day(12, 21), "as it was yesterday"],
+      ["the newest one listed", 9, day(12, 21), "as it was on Dec 20"],
       ["one saved before that", 8, day(12, 22), "as it was on Dec 1"],
       ["one that isn't listed", 2, day(11, 5), "as it was earlier"],
       ["one saved since the list was read", 10, day(12, 22), ""],
@@ -168,17 +168,21 @@ describe("the share box, first", () => {
 
   it.each([
     [day(12, 21), "as it was yesterday"],
-    [day(12, 22), "as it was earlier today"],
-  ])("names a day close by: shared %s", async (sharedAt, words) => {
-    acme.versions = [
-      version(3, day(12, 22, 11), { is_active: true }),
-      version(2, day(12, 1)),
-    ];
-    acme.grants = [grant("sales", { created_at: sharedAt })];
-    openBox();
+    [day(12, 22, 8), "as it was earlier today"],
+    [day(12, 1), "as it was on Dec 1"],
+  ])(
+    "names the day it was saved, %s, whenever it was shared",
+    async (savedAt, words) => {
+      acme.versions = [
+        version(3, day(12, 22, 11), { is_active: true }),
+        version(2, savedAt),
+      ];
+      acme.grants = [grant("sales", { created_at: day(12, 22, 10) })];
+      openBox();
 
-    await waitFor(async () => expect((await rows())[1]).toContain(words));
-  });
+      await waitFor(async () => expect((await rows())[1]).toContain(words));
+    },
+  );
 
   it("leaves out what it can't know, and still shares, without the history", async () => {
     acme.versions = { failsWith: 404 };

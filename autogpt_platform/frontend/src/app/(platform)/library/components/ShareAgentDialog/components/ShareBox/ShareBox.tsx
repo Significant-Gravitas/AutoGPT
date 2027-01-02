@@ -75,6 +75,7 @@ export function ShareBox({
             rows={rows}
             teams={teams}
             versions={box.versions}
+            members={box.members ?? []}
             organizationName={organizationName}
             mayShare={box.mayShare}
             whoCanShareAgain={null}
@@ -164,6 +165,7 @@ export function ShareBox({
           rows={rows}
           teams={teams}
           versions={box.versions}
+          members={box.members ?? []}
           organizationName={organizationName}
           mayShare={view.kind === "form"}
           whoCanShareAgain={whoCanShareAgain(view)}

@@ -1,5 +1,6 @@
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Team } from "@/services/org-team/store";
 
@@ -16,6 +17,7 @@ interface Props {
   rows: SharedRow[];
   teams: Team[];
   versions: GraphModel[];
+  members: OrgMemberResponse[];
   organizationName: string;
   /** Whether they may share and change a share, beside stopping one. */
   mayShare: boolean;
@@ -29,6 +31,7 @@ export function SharedWith({
   rows,
   teams,
   versions,
+  members,
   organizationName,
   mayShare,
   whoCanShareAgain,
@@ -59,6 +62,7 @@ export function SharedWith({
             since={since}
             team={teamOf(grant)}
             versions={versions}
+            members={members}
             organizationName={organizationName}
             mayShare={mayShare}
             whoCanShareAgain={whoCanShareAgain}
