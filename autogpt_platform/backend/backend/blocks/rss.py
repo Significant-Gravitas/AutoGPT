@@ -1,5 +1,5 @@
 import logging
-from asyncio import sleep, to_thread
+from asyncio import sleep
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -14,7 +14,12 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
-from backend.util.feed.reader import FeedTooLargeError, read_feed
+from backend.util.feed.process import (
+    FeedReaderStoppedError,
+    FeedTooSlowError,
+    read_feed_in_process,
+)
+from backend.util.feed.reader import FeedTooLargeError
 from backend.util.request import (
     HTTPClientError,
     HTTPServerError,
@@ -135,11 +140,12 @@ class ReadRSSFeedBlock(Block):
             raise _unreadable(url, e, _why_not_loaded(e)) from e
 
         try:
-            # In a thread: it can take seconds when every entry is wanted
-            return await to_thread(read_feed, response.content, since)
-        except FeedTooLargeError as e:
+            return await read_feed_in_process(response.content, since)
+        except (FeedTooLargeError, FeedTooSlowError) as e:
             raise _unreadable(url, e, str(e)) from e
-        except Exception as e:
+        except FeedReaderStoppedError as e:
+            raise _unreadable(url, e, "its reader stopped unexpectedly") from e
+        except ValueError as e:
             raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:

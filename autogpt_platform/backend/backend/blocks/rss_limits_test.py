@@ -1,13 +1,10 @@
 """What reading a feed may cost, however large or strange it is."""
 
-import threading
 import time
-from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
 
-from backend.blocks import rss
 from backend.blocks.test.rss_feeds import (
     DAY,
     NEW,
@@ -35,20 +32,6 @@ async def test_a_large_feed_is_read_quickly(monkeypatch):
 
     assert [entry.title for entry in outputs["entries"]] == ["a"]
     assert time.process_time() - started < 5
-
-
-async def test_a_feed_is_read_outside_the_event_loop(monkeypatch):
-    threads = []
-
-    def read_feed(content: bytes, since: datetime | None):
-        threads.append(threading.get_ident())
-        return reader.read_feed(content, since)
-
-    monkeypatch.setattr(rss, "read_feed", read_feed)
-
-    await read_with_the_block(monkeypatch, rss_feed(item("a", NEW)).encode(), DAY)
-
-    assert threads and threading.get_ident() not in threads
 
 
 UNUSUAL = rss_feed(item("a", OLD)).removesuffix("</channel></rss>")

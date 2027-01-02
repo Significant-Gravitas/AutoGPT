@@ -8,7 +8,6 @@ from datetime import datetime
 import feedparser
 import pytest
 
-from backend.blocks import rss
 from backend.blocks.test.rss_feeds import (
     BOTH_TEXTS,
     DAY,
@@ -109,9 +108,9 @@ async def assert_reads_like_feedparser(
         warnings = warnings_in(caplog)
 
         caplog.clear()
-        monkeypatch.setattr(rss, "read_feed", read_with_feedparser_alone)
+        monkeypatch.setattr(reader, "read_feed", read_with_feedparser_alone)
         expected = await read_with_the_block(monkeypatch, body, minutes)
-        monkeypatch.setattr(rss, "read_feed", read_feed)
+        monkeypatch.setattr(reader, "read_feed", read_feed)
 
         assert outputs == expected
         assert warnings == warnings_in(caplog)

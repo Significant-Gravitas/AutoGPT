@@ -1,6 +1,7 @@
 import asyncio
 import socket
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import ANY, AsyncMock, call, patch
 
 import feedparser
@@ -8,8 +9,10 @@ import pytest
 from aiohttp import web
 
 from backend.blocks.rss import MAX_FEED_SIZE, ReadRSSFeedBlock, RSSEntry
+from backend.blocks.test.rss_feeds import item, rss_feed
 from backend.data.execution import ExecutionContext
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
+from backend.util.feed.process import FeedReaderStoppedError, FeedTooSlowError
 from backend.util.request import UnresolvableHostError
 from backend.util.request_test_helpers import serve, trust_endpoints
 
@@ -176,6 +179,61 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 
     assert outputs == []
     assert str(error) == f"Could not read the feed: {why}"
+
+
+async def test_an_entry_read_by_the_reader_process_comes_out_whole(monkeypatch):
+    """Dates and tags cross as JSON on the way back."""
+    published = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    more = (
+        "<description>Notes</description><author>Ana</author><category>News</category>"
+    )
+    feed = rss_feed(item("a", format_datetime(published, usegmt=True), more))
+
+    outputs, error, _ = await read_polls(monkeypatch, [(200, feed.encode())])
+
+    entry = RSSEntry(
+        title="a",
+        link="https://feed.example/a",
+        description="Notes",
+        pub_date=published,
+        author="Ana",
+        categories=["News"],
+    )
+    assert error is None
+    assert outputs == [("entry", entry), ("entries", [entry])]
+
+
+@pytest.mark.parametrize(
+    ("failure", "why"),
+    [
+        (FeedTooSlowError(12), "it took longer than 12 seconds to read"),
+        (FeedReaderStoppedError("Exit code -9"), "its reader stopped unexpectedly"),
+    ],
+)
+async def test_a_reader_that_does_not_finish_fails_with_the_reason(
+    monkeypatch, failure, why
+):
+    read = AsyncMock(side_effect=failure)
+    monkeypatch.setattr("backend.blocks.rss.read_feed_in_process", read)
+
+    outputs, error, _ = await read_polls(
+        monkeypatch, [(200, RSS_WITHOUT_ENTRIES.encode())]
+    )
+
+    assert outputs == []
+    assert str(error) == f"Could not read the feed: {why}"
+
+
+async def test_a_reader_that_cannot_be_started_is_not_blamed_on_the_feed(monkeypatch):
+    """That's ours to fix, so it isn't taken for a failed poll."""
+    read = AsyncMock(side_effect=OSError("Too many open files"))
+    monkeypatch.setattr("backend.blocks.rss.read_feed_in_process", read)
+    polls = [(200, RSS_WITHOUT_ENTRIES.encode())] * 3
+
+    with pytest.raises(BlockUnknownError, match="Too many open files"):
+        await read_polls(monkeypatch, polls, continuously=True)
+
+    read.assert_awaited_once()
 
 
 async def test_a_feed_over_the_limit_fails_before_it_is_downloaded(monkeypatch):
