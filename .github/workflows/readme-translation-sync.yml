@@ -163,7 +163,7 @@ jobs:
         run: python3 .github/workflows/scripts/readme_translation_sync.py apply --from "$RUNNER_TEMP/readme-translations"
 
       # Minted after the files are checked, and handed only to the PR steps.
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         if: steps.apply.outputs.changed == 'true'
         id: app-token
         with:
@@ -175,7 +175,7 @@ jobs:
       - name: Open or update the sync PR
         if: steps.apply.outputs.changed == 'true'
         id: pr
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5
         with:
           token: ${{ steps.app-token.outputs.token }}
           # Commits made through the API as the App, so they are signed and
@@ -252,7 +252,7 @@ jobs:
             --json number --jq '.[0].number // empty')
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         if: steps.outdated.outputs.number != ''
         id: app-token
         with:
