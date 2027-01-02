@@ -5,6 +5,7 @@ import {
   selectIsSessionUnknown,
   useAuthStore,
 } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import {
   resetQueriesForFirstOrganization,
@@ -21,6 +22,7 @@ import {
   keepUntilAnswered,
   type LastOrganization,
   readLastOrganization,
+  readRememberedPlace,
 } from "@/services/org-team/last-organization";
 import { tellOfLostOrganization } from "./tell-of-lost-organization";
 import { useLostOrganizationMessage } from "./useLostOrganizationMessage";
@@ -101,6 +103,14 @@ export function useOrgTeamProvider() {
     answer: Promise<Lookup<PersonalWorkspace>>;
   } | null>(null);
 
+  // The list of organizations, asked for beside the flags where a company was
+  // open last. Nothing reads it until they say that organizations are on, and
+  // then the lookup that ends with it drops it: a later one asks anew.
+  const earlyList = useRef<{
+    key: string;
+    answer: ReturnType<typeof fetchOrgList>;
+  } | null>(null);
+
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
       const askedAt = Date.now();
@@ -155,6 +165,7 @@ export function useOrgTeamProvider() {
         // clearContext forgets the personal organization, so the next
         // sign-in asks for it afresh.
         personalLookup.current = null;
+        earlyList.current = null;
         openedFor.current = null;
         askedAbout.current = null;
         useOrgTeamStore.getState().clearContext();
@@ -167,6 +178,7 @@ export function useOrgTeamProvider() {
       isUntouched.current = false;
       personalScope.current = null;
       personalLookup.current = null;
+      earlyList.current = null;
       useOrgTeamStore.getState().dropScope();
       useOrgTeamStore.getState().clearContext();
     }
@@ -176,6 +188,15 @@ export function useOrgTeamProvider() {
     // it answers off.
     if (!collaborationReady) {
       void lookUpPersonalWorkspace(lookupKey);
+      const { personalOrgID } = useOrgTeamStore.getState();
+      // While staff act as somebody else, this browser says nothing of where
+      // that person was.
+      const isForCompany =
+        !ImpersonationState.get() &&
+        readRememberedPlace(personalOrgID) === "company";
+      if (isForCompany && earlyList.current?.key !== lookupKey) {
+        earlyList.current = { key: lookupKey, answer: fetchOrgList() };
+      }
       return;
     }
 
@@ -216,8 +237,12 @@ export function useOrgTeamProvider() {
     }
 
     async function openListedOrg() {
-      const list = await fetchOrgList();
+      const early = earlyList.current;
+      let list = early?.key === lookupKey ? await early.answer : null;
       if (cancelled) return;
+      if (!list || !doesEarlyListStand(list)) list = await fetchOrgList();
+      if (cancelled) return;
+      earlyList.current = null;
       const store = useOrgTeamStore.getState();
       if (!list.ok || list.value.length === 0) {
         if (list.ok) store.setOrgs([]);
@@ -262,6 +287,7 @@ export function useOrgTeamProvider() {
       collaborationAnswered ||
       !isOtherOrgActive(useOrgTeamStore.getState())
     ) {
+      earlyList.current = null;
       // Organizations just turned off with another workspace open (a shared
       // one, say): the API refuses anything but the personal scope now, so it
       // closes at once rather than once the personal lookup answers.
@@ -350,6 +376,16 @@ export function useOrgTeamProvider() {
       failedLookup === lookupKey && isLoggedIn && !collaborationEnabled,
     retry: retryLookup,
   };
+}
+
+// Whether the list asked for before the flags came is the answer, or is asked
+// for once more. The server lists only the personal organization while it can't
+// read the flags itself: taking that would open it, and save it as the choice,
+// in place of the company that was open last.
+function doesEarlyListStand(list: Lookup<Org[]>) {
+  if (!list.ok) return list.refused;
+  const saved = readSavedOrg();
+  return list.value.some(({ id }) => id === saved);
 }
 
 // An organization other than the caller's own personal one is active, such as

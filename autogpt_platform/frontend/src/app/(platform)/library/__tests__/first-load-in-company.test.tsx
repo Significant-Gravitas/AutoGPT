@@ -1,6 +1,7 @@
 import { PlatformChrome } from "@/app/(platform)/PlatformChrome/PlatformChrome";
 import { Providers } from "@/app/providers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import AutoGPTServerAPI from "@/lib/autogpt-server-api";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -9,7 +10,7 @@ import { Key, storage } from "@/services/storage/local-storage";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import LibraryPage from "../page";
 
 vi.mock("@/providers/posthog/posthog-provider", () => ({
@@ -283,8 +284,18 @@ it("holds somebody's own balance back in a browser that is about to open their c
     ),
   );
   const answerOrganizations = holdOrganizations();
+  const readBalance = vi.spyOn(AutoGPTServerAPI.prototype, "getUserCredit");
+  onTestFinished(() => readBalance.mockRestore());
   openLibrary();
-  await untilAsked(["/credits"]);
+  await untilAsked(["/credits", "/onboarding", "/platform-config"]);
+  // The wallet and the top-up prompt each have their own balance by now.
+  await waitFor(() =>
+    expect(readBalance.mock.calls.length).toBeGreaterThanOrEqual(2),
+  );
+  const balances = await act(() =>
+    Promise.all(readBalance.mock.results.map(({ value }) => value)),
+  );
+  expect(balances).toEqual(balances.map(() => ({ credits: 1200 })));
   expect(screen.queryByRole("button", wallet)).toBeNull();
 
   await answerOrganizations();
