@@ -1,6 +1,8 @@
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Union
 
+from backend.data import schedule_versions
 from backend.data.db_accessors import experts_db, schedule_versions_db
 from backend.data.schedule_versions import ScheduledWorkflow
 
@@ -53,24 +55,25 @@ async def as_they_run(
     if not asked:
         return schedules
     try:
-        versions = await schedule_versions_db().versions_to_run(
-            [
-                ScheduledWorkflow(
-                    user_id=schedule.user_id,
-                    graph_id=schedule.graph_id,
-                    graph_version=schedule.graph_version,
-                    organization_id=schedule.organization_id,
-                    team_id=schedule.team_id,
-                )
-                for schedule in asked
-            ]
-        )
+        async with asyncio.timeout(schedule_versions.ASK_TIMEOUT_SECONDS):
+            versions = await schedule_versions_db().versions_to_run(
+                [
+                    ScheduledWorkflow(
+                        user_id=schedule.user_id,
+                        graph_id=schedule.graph_id,
+                        graph_version=schedule.graph_version,
+                        organization_id=schedule.organization_id,
+                        team_id=schedule.team_id,
+                    )
+                    for schedule in asked
+                ]
+            )
+        version_of = dict(zip([each.id for each in asked], versions, strict=True))
     except Exception:
         logger.warning(
             "Could not ask which versions the schedules run now", exc_info=True
         )
         return schedules
-    version_of = dict(zip([schedule.id for schedule in asked], versions, strict=True))
     return [
         schedule.model_copy(
             update={

@@ -4,8 +4,10 @@ A schedule keeps the version it was made on, and its maker may have the workflow
 share with their team: then it runs what the team has now (`schedule_versions`).
 """
 
+import asyncio
 import logging
 
+from backend.data import schedule_versions
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.schedule_versions import ScheduledWorkflow
 from backend.executor import utils as execution_utils
@@ -61,21 +63,22 @@ class ScheduledRun:
 async def version_now(args: GraphExecutionJobArgs) -> int:
     """The version a run of this schedule starts on. The one it was made on while that
     can't be asked, also of a database service on an older release: the run's own check
-    decides whether it may start. Asked once, without the retries of other calls, which
+    decides whether it may start. Asked once and not for long, without the retries of other calls, which
     would hold each start and edit for minutes while that service is being released."""
     db = get_database_manager_async_client(should_retry=False)
     try:
-        [version] = await db.versions_to_run(
-            [
-                ScheduledWorkflow(
-                    user_id=args.user_id,
-                    graph_id=args.graph_id,
-                    graph_version=args.graph_version,
-                    organization_id=args.organization_id or None,
-                    team_id=args.team_id,
-                )
-            ]
-        )
+        async with asyncio.timeout(schedule_versions.ASK_TIMEOUT_SECONDS):
+            [version] = await db.versions_to_run(
+                [
+                    ScheduledWorkflow(
+                        user_id=args.user_id,
+                        graph_id=args.graph_id,
+                        graph_version=args.graph_version,
+                        organization_id=args.organization_id or None,
+                        team_id=args.team_id,
+                    )
+                ]
+            )
         return version
     except Exception as e:
         logger.warning(

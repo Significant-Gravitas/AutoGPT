@@ -11,11 +11,18 @@ it.
 import asyncio
 
 from prisma.enums import GrantCapability
-from prisma.models import AgentGraph, AgentGraphGrant
+from prisma.models import AgentGraphGrant
 from pydantic import BaseModel, ConfigDict
 
-from backend.data.grants import resolve_graph_grants, version_it_opens
+from backend.data.grants import resolve_graph_grants, versions_opened
 from backend.data.graph import rights_without_a_share
+
+# How long a start, an edit or a list waits for the answer before it goes on with the
+# version the schedule holds. An answer takes a few milliseconds.
+ASK_TIMEOUT_SECONDS = 5.0
+# Schedules of one list looked at together, each with several queries: a long list
+# mustn't take every connection there is.
+_AT_A_TIME = 4
 
 
 class ScheduledWorkflow(BaseModel):
@@ -36,7 +43,13 @@ async def versions_to_run(workflows: list[ScheduledWorkflow]) -> list[int]:
     no share opens it any more; the run's own check refuses that one."""
     shared = await _shared_to_run(workflows)
     asked = [each for each in dict.fromkeys(workflows) if _place(each) in shared]
-    found = dict(zip(asked, await asyncio.gather(*map(_version_shared, asked))))
+    slots = asyncio.Semaphore(_AT_A_TIME)
+
+    async def in_turn(workflow: ScheduledWorkflow) -> int:
+        async with slots:
+            return await _version_shared(workflow)
+
+    found = dict(zip(asked, await asyncio.gather(*map(in_turn, asked))))
     return [found.get(each, each.graph_version) for each in workflows]
 
 
@@ -71,20 +84,15 @@ async def _version_shared(workflow: ScheduledWorkflow) -> int:
     )
     if rights.may_run:
         return kept
-    opened = [
-        graph.version
-        for grant in await resolve_graph_grants(
-            workflow.user_id,
-            workflow.graph_id,
-            capability=GrantCapability.EXECUTE,
-            organization_id=workflow.organization_id,
-            team_id_restriction=workflow.team_id,
-        )
-        if (
-            graph := await AgentGraph.prisma().find_first(
-                where=version_it_opens(grant), order={"version": "desc"}
-            )
-        )
-    ]
-    # Without a team, the schedule may run by any of its maker's teams' shares.
+    grants = await resolve_graph_grants(
+        workflow.user_id,
+        workflow.graph_id,
+        capability=GrantCapability.EXECUTE,
+        organization_id=workflow.organization_id,
+        team_id_restriction=workflow.team_id,
+    )
+    by_grant = await versions_opened(grants)
+    opened = [by_grant[grant.id].version for grant in grants if grant.id in by_grant]
+    # Without a team, the schedule may run by any of its maker's teams' shares: then
+    # the one that gets every change comes first, and after it the newest version.
     return kept if kept in opened or not opened else opened[0]

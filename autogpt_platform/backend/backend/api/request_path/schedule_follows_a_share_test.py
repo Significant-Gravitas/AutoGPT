@@ -28,17 +28,19 @@ from backend.blocks.io import AgentInputBlock
 from backend.data import db_accessors
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
+from backend.data import schedule_versions
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManagerAsyncClient
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
-from backend.data.schedule_versions import ScheduledWorkflow
+from backend.data.schedule_versions import ScheduledWorkflow, versions_to_run
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobArgs, _execute_graph
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.test import SpinTestServer
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -70,6 +72,8 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> 
     mocker.patch.object(
         execution_utils, "get_async_execution_queue", AsyncMock(return_value=queue)
     )
+    # A slow machine must not make a start go on without the answer.
+    mocker.patch.object(schedule_versions, "ASK_TIMEOUT_SECONDS", 60)
     # The balance isn't what this is about.
     mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
 
@@ -330,24 +334,34 @@ async def test_a_share_changed_as_the_run_is_written_waits_for_it(
     mocker.patch.object(
         execution_db, "_create_graph_execution_locked", while_it_is_shared_again
     )
-    await _start(shared)
-    await sharing[0]
+    try:
+        await _start(shared)
+        async with asyncio.timeout(30):
+            await sharing[0]
+    finally:
+        await cancel_left_running(*sharing)
     mocker.patch.object(execution_db, "_create_graph_execution_locked", write)
     await _start(shared)
 
     assert await _runs(shared) == [1, 2]
 
 
+@pytest.mark.parametrize("answer", ["an error", "none in time"])
 async def test_it_runs_the_version_it_holds_while_the_question_gets_no_answer(
-    api: httpx.AsyncClient, shared: Shared, mocker: MockerFixture
+    api: httpx.AsyncClient, shared: Shared, mocker: MockerFixture, answer: str
 ):
-    """The database service answers with an error."""
+    async def versions_to_run(_workflows: list[ScheduledWorkflow]) -> list[int]:
+        if answer == "none in time":
+            await asyncio.Event().wait()
+        raise RuntimeError("no answer")
+
+    mocker.patch.object(schedule_versions, "ASK_TIMEOUT_SECONDS", 0.05)
     await _share(api, shared, version=1)
     await _schedule(api, shared)
     asked = mocker.patch.object(
         get_database_manager_async_client(should_retry=False),
         "versions_to_run",
-        AsyncMock(side_effect=RuntimeError("no answer")),
+        AsyncMock(side_effect=versions_to_run),
     )
 
     await _start(shared)
@@ -388,6 +402,46 @@ async def test_a_database_service_on_an_older_release_holds_up_nothing(
     assert "MissingRouteError" in caplog.text
 
 
+async def test_one_without_a_team_runs_what_any_of_its_makers_teams_has(
+    api: httpx.AsyncClient, shared: Shared, accounts: Accounts
+):
+    """Its own version while one of them has it. Then the newest one they have, and
+    before all the one of a team that gets every change."""
+    sales = await accounts.team(shared.org_id, shared.maker)
+    for _ in range(3):
+        await _save(api, shared)
+
+    async def runs_now(**given: int | None) -> int:
+        """With what each team has: a version, or every change (None)."""
+        for team, version in given.items():
+            await _share(
+                api,
+                shared,
+                version=version,
+                every_change=version is None,
+                team_id={"design": shared.design, "sales": sales}[team],
+            )
+        workflow = ScheduledWorkflow(
+            user_id=shared.maker.user_id,
+            graph_id=shared.graph_id,
+            graph_version=1,
+            organization_id=shared.org_id,
+        )
+        [version] = await versions_to_run([workflow])
+        return version
+
+    assert await runs_now(design=1, sales=3) == 1
+    assert await runs_now(design=2) == 3
+    assert await runs_now(sales=2, design=3) == 3
+    await prisma.agentgraph.update_many(
+        where={"id": shared.graph_id}, data={"isActive": False}
+    )
+    await prisma.agentgraph.update_many(
+        where={"id": shared.graph_id, "version": 2}, data={"isActive": True}
+    )
+    assert await runs_now(sales=None, design=4) == 2
+
+
 def _step_with_a_key() -> graph_db.Node:
     return graph_db.Node(
         block_id=AllQuietCreateIncidentBlock().id, input_default={"title": "Down"}
@@ -401,13 +455,14 @@ async def _share(
     version: int | None = None,
     every_change: bool = False,
     capability: str = "EXECUTE",
+    team_id: str | None = None,
 ) -> str:
-    """Alpha's admin gives Design a version of the workflow, or every change; the
+    """Alpha's admin gives Design, or *team_id*, a version of the workflow, or every change; the
     share's id."""
     answer = await api.post(
         f"/api/orgs/{shared.org_id}/graphs/{shared.graph_id}/grants",
         json={
-            "principal_id": shared.design,
+            "principal_id": team_id or shared.design,
             "capability": capability,
             "graph_version": version,
             "follow_latest": every_change,
