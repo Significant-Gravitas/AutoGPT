@@ -33755,6 +33755,28 @@
         "title": "EnableShareRequest",
         "description": "Whether to auto-link every ``run_agent`` execution in this chat.\n\nWhen true, the backend creates ``ChatLinkedShare`` rows for every\nexisting agent run AND auto-links any new runs that land while the\nshare is active.  When false, only the chat messages are shared\n(cards in the viewer render in their \"execution not shared\" state)."
       },
+      "EndedShare": {
+        "properties": {
+          "problem": {
+            "type": "string",
+            "enum": ["not_shared", "only_to_view"],
+            "title": "Problem"
+          },
+          "team": { "type": "string", "title": "Team" },
+          "from_team": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team"
+          },
+          "from_person": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Person"
+          }
+        },
+        "type": "object",
+        "required": ["problem", "team"],
+        "title": "EndedShare",
+        "description": "A schedule's workflow is no longer shared with the schedule's team, or only to\nview. Only names everybody in the organization may know: the schedule's whole team\nreads them."
+      },
       "EntityInvalidation": {
         "properties": {
           "entity_uuid": { "type": "string", "title": "Entity Uuid" },
@@ -48092,11 +48114,23 @@
               "key_removed",
               "key_unusable",
               "inputs_invalid",
-              "step_disabled"
+              "step_disabled",
+              "not_shared",
+              "only_to_view"
             ],
             "title": "Problem"
           },
-          "since": { "type": "string", "format": "date-time", "title": "Since" }
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "ended_share": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/EndedShare" },
+              { "type": "null" }
+            ]
+          }
         },
         "type": "object",
         "required": ["problem", "since"],

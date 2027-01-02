@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from backend.notifications.alert_causes import ScheduleProblem
+from backend.notifications.alert_causes import EndedShare, ScheduleProblem
 
 # raising: written, its alert not raised yet (or the raise failed).
 # told: its alert is raised.
@@ -32,6 +32,10 @@ class RunsSkipped(BaseModel):
     # schedule's notice names.
     generation: str
     state: NoticeState
+    # The workflow's version its alert links to. None, as in a notice from before this
+    # was kept, is the schedule's own.
+    linked_version: int | None = None
+    ended_share: EndedShare | None = None
 
 
 class SkippedRunsView(BaseModel):
@@ -39,6 +43,8 @@ class SkippedRunsView(BaseModel):
 
     problem: ScheduleProblem
     since: datetime
+    # Names, where a share with the schedule's team ended or is only to view now.
+    ended_share: EndedShare | None = None
 
 
 def skipped_runs_view(notice: RunsSkipped | None) -> SkippedRunsView | None:
@@ -48,7 +54,11 @@ def skipped_runs_view(notice: RunsSkipped | None) -> SkippedRunsView | None:
         return None
     try:
         return SkippedRunsView.model_validate(
-            {"problem": notice.problem, "since": notice.since}
+            {
+                "problem": notice.problem,
+                "since": notice.since,
+                "ended_share": notice.ended_share,
+            }
         )
     except ValidationError:
         return None

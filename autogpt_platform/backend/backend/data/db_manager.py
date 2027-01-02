@@ -68,6 +68,7 @@ from backend.api.features.orgs.db import (
     resolve_default_tenancy,
     resolve_member_tenancy,
 )
+from backend.api.features.orgs.ended_shares import ended_share
 from backend.api.features.search.embeddings import (
     cleanup_orphaned_embeddings,
     delete_content_embedding,
@@ -135,6 +136,7 @@ from backend.data.alerts import (
     resolve_alert_condition,
     resolve_alert_conditions_by_ids,
     resolve_alert_conditions_for_scopes,
+    update_alert_data,
 )
 from backend.data.analytics import (
     get_accuracy_trends_and_alerts,
@@ -271,6 +273,7 @@ from backend.data.push_subscription import (
     get_user_push_subscriptions,
     increment_fail_count,
 )
+from backend.data.schedule_versions import versions_to_run
 from backend.data.scoped_writes import (
     ScopedWriteRefused,
     checked_in_call,
@@ -762,6 +765,8 @@ class DatabaseManager(AppService):
     update_library_agent = _(update_library_agent)
     update_graph_in_library = _(update_graph_in_library)
     validate_graph_execution_permissions = _(validate_graph_execution_permissions)
+    versions_to_run = _(versions_to_run)
+    ended_share = _(ended_share)
     setup_triggered_preset = _(setup_triggered_preset)
     update_triggered_preset = _(update_triggered_preset)
     delete_preset_with_webhook_cleanup = _(delete_preset_with_webhook_cleanup)
@@ -821,6 +826,7 @@ class DatabaseManager(AppService):
     # ============ Alerts ============ #
     get_alert_condition = _(get_alert_condition)
     raise_alert_condition = _(raise_alert_condition)
+    update_alert_data = _(update_alert_data)
     resolve_alert_condition = _(resolve_alert_condition)
     # The notification service drives the Alert and Briefing passes from here;
     # it owns no Prisma connection of its own.
@@ -1505,6 +1511,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Alerts ============ #
     get_alert_condition = d.get_alert_condition
     raise_alert_condition = d.raise_alert_condition
+    update_alert_data = d.update_alert_data
     resolve_alert_condition = d.resolve_alert_condition
     count_scheduled_agents = d.count_scheduled_agents
     get_recent_daily_spend = d.get_recent_daily_spend
@@ -1563,6 +1570,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_library_agent = d.update_library_agent
     update_graph_in_library = d.update_graph_in_library
     validate_graph_execution_permissions = d.validate_graph_execution_permissions
+    versions_to_run = d.versions_to_run
+    ended_share = d.ended_share
     setup_triggered_preset = d.setup_triggered_preset
     update_triggered_preset = d.update_triggered_preset
     delete_preset_with_webhook_cleanup = d.delete_preset_with_webhook_cleanup

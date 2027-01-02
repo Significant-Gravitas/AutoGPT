@@ -36,8 +36,28 @@ SEVERITY: dict[AlertCause, int] = {
 
 # Why a schedule's runs fail the workflow's checks when they fire.
 ScheduleProblem = Literal[
-    "key_removed", "key_unusable", "inputs_invalid", "step_disabled"
+    "key_removed",
+    "key_unusable",
+    "inputs_invalid",
+    "step_disabled",
+    "not_shared",
+    "only_to_view",
 ]
+
+
+class EndedShare(BaseModel):
+    """A schedule's workflow is no longer shared with the schedule's team, or only to
+    view. Only names everybody in the organization may know: the schedule's whole team
+    reads them."""
+
+    problem: Literal["not_shared", "only_to_view"]
+    # The schedule's team.
+    team: str
+    # Who shares it: the team that owns it, or the person whose own it is. Neither
+    # where that team is private, or the person has left.
+    from_team: str | None = None
+    from_person: str | None = None
+
 
 AlertCauseT = TypeVar("AlertCauseT", bound=AlertCause)
 
@@ -161,7 +181,8 @@ class AuthExpiredCause(BaseCause[Literal[AlertCause.AUTH_EXPIRED]]):
 
 
 class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
-    """A schedule whose runs fail the workflow's checks when they fire.
+    """A schedule whose runs fail the workflow's checks when they fire, or whose
+    workflow its team may no longer run.
 
     The schedule is kept and each run skipped, so it can run again; deleting
     it is the owner's call. Edit Schedule picks a schedule's keys (#17543),
@@ -181,6 +202,7 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
     step: str | None = None
     # The schedule runs for an expert: Edit Schedule offers it no keys.
     for_expert: bool = False
+    ended_share: EndedShare | None = None
 
     @property
     def headline(self) -> str:
@@ -188,7 +210,12 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
 
     @property
     def subject_line(self) -> str:
-        return f"{self.headline}: {_SKIP_REASONS[self.problem]}"
+        reason = (
+            _share_ended(self.ended_share)
+            if self.ended_share
+            else _SKIP_REASONS[self.problem]
+        )
+        return f"{self.headline}: {reason}"
 
     @property
     def preheader(self) -> str:
@@ -204,11 +231,18 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
                 f"The inputs {schedule} runs with no longer pass the workflow’s "
                 "checks."
             )
+        if self.ended_share:
+            ended = _share_ended(self.ended_share)
+            if self.ended_share.problem == "not_shared":
+                ended = f"I{ended[1:]}"
+            return f"{ended}, so {schedule} can’t start a run."
         step = f"Its step “{self.step}”" if self.step else "One of its steps"
         return f"{step} is switched off, so {schedule} can’t start a run."
 
     @property
     def body(self) -> str:
+        if self.ended_share:
+            return f"{self.preheader} {_ended_share_fix(self.ended_share)}"
         expert_fix = _EXPERT_KEY_FIXES.get(self.problem) if self.for_expert else None
         return f"{self.preheader} {expert_fix or _SKIP_FIXES[self.problem]}"
 
@@ -245,6 +279,23 @@ _SKIP_REASONS: dict[ScheduleProblem, str] = {
     "inputs_invalid": "its inputs no longer pass the workflow’s checks",
     "step_disabled": "one of its steps is switched off",
 }
+
+
+def _share_ended(ended: EndedShare) -> str:
+    if ended.problem == "only_to_view":
+        return f"{ended.team} can only view it now"
+    return f"it is no longer shared with {ended.team}"
+
+
+def _ended_share_fix(ended: EndedShare) -> str:
+    who = ended.from_person or "whoever shares it"
+    if ended.from_team:
+        who = f"a team admin of {ended.from_team}"
+    return (
+        f"The schedule is kept and skips each run until {ended.team} can run it "
+        f"again: ask {who}, or delete the schedule."
+    )
+
 
 _SKIP_FIXES: dict[ScheduleProblem, str] = {
     "key_removed": (

@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.api.features import schedule_visibility
 from backend.copilot.credential_selection import CredentialPin
 from backend.data.model import CredentialsMetaInput
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
@@ -16,6 +17,18 @@ _NOON = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
     hour=12, minute=0, second=0, microsecond=0
 )
 _MESSAGE = "Check whether the repo is trending and post if it is."
+
+
+@pytest.fixture(autouse=True)
+def versions(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """What each schedule runs: the version it was made on, unless a test says so."""
+    versions = AsyncMock(side_effect=lambda asked: [s.graph_version for s in asked])
+    monkeypatch.setattr(
+        schedule_visibility,
+        "schedule_versions_db",
+        lambda: MagicMock(versions_to_run=versions),
+    )
+    return versions
 
 
 def _followup(**overrides) -> CopilotTurnJobInfo:
@@ -177,6 +190,14 @@ async def _find_graph_schedule(job, session=None, **request):
 @pytest.mark.asyncio
 async def test_the_same_workflow_schedule_under_another_name_is_a_duplicate():
     found = await _find_graph_schedule(_graph_schedule(name="Daily trending"))
+    assert found is not None and found.id == "existing"
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_is_compared_by_the_version_it_runs_now(versions: AsyncMock):
+    """Made on another version, before its team got this one."""
+    versions.side_effect = lambda asked: [2 for _ in asked]
+    found = await _find_graph_schedule(_graph_schedule(graph_version=1))
     assert found is not None and found.id == "existing"
 
 

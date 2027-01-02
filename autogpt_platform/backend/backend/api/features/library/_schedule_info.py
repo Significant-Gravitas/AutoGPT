@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+from backend.api.features.schedule_visibility import as_they_run
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
 
@@ -63,6 +64,8 @@ async def _earliest_next_runs(
     schedules = await scheduler_client.get_graph_execution_schedules(
         graph_id=graph_id, user_id=user_id
     )
+    if exact_scope:
+        schedules = await as_they_run(schedules)
     earliest: dict[str | ScheduleScopeKey, tuple[datetime, str]] = {}
     for schedule in schedules:
         parsed = _parse_iso_datetime(schedule.next_run_time)

@@ -138,7 +138,6 @@ from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.data.api_activity import no_plan_report_enabled
 from backend.data.db_accessors import LiveResourceAccessRevoked, experts_db
 from backend.data.entitlement import org_plan_has_ended
-from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.memory_schedule import ScopeRunKind
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.redis_client import get_redis_async
@@ -159,6 +158,7 @@ from backend.executor.schedule_skip_notice import (
     NoticeState,
     RunsSkipped,
 )
+from backend.executor.scheduled_run import ScheduledRun, version_now
 from backend.executor.scheduler_models import CopilotTurnJobArgs as CopilotTurnJobArgs
 from backend.executor.scheduler_models import CopilotTurnJobInfo as CopilotTurnJobInfo
 from backend.executor.scheduler_models import (
@@ -416,6 +416,7 @@ async def _execute_graph(**kwargs):
     args = GraphExecutionJobArgs(**kwargs)
     start_time = asyncio.get_event_loop().time()
     db = get_database_manager_async_client()
+    run = ScheduledRun(args)
     try:
         if not args.organization_id and args.team_id is None:
             resolved_scope = (
@@ -467,19 +468,7 @@ async def _execute_graph(**kwargs):
         if await _paused_for_an_ended_plan(args):
             return
         logger.info(f"Executing recurring job for graph #{args.graph_id}")
-        graph_exec: GraphExecutionWithNodes = await execution_utils.add_graph_execution(
-            user_id=args.user_id,
-            graph_id=args.graph_id,
-            graph_version=args.graph_version,
-            inputs=args.input_data,
-            graph_credentials_inputs=args.input_credentials,
-            organization_id=args.organization_id,
-            team_id=args.team_id,
-            expert_id=args.expert_id,
-            trigger=ExecutionTrigger.SCHEDULE,
-            trigger_ref=args.schedule_id,
-            schedule_id=args.schedule_id,
-        )
+        graph_exec = await run.start()
         await schedule_skips.note_run_started(args)
         await db.increment_onboarding_runs(args.user_id)
         product_analytics.track_schedule_fired(
@@ -505,7 +494,9 @@ async def _execute_graph(**kwargs):
     except GraphNotFoundError as e:
         await _handle_graph_not_available(e, args, start_time)
     except GraphNotInLibraryError as e:
-        await _handle_graph_not_available(e, args, start_time)
+        # On the Marketplace too, so it isn't out of reach: kept all the same.
+        if not await schedule_skips.skip_run_of_ended_share(args):
+            await _handle_graph_not_available(e, args, start_time)
     except GraphValidationError as e:
         if e.credentials_lookup_failed:
             # The owner's keys couldn't be read, so none is known to be
@@ -516,9 +507,9 @@ async def _execute_graph(**kwargs):
         else:
             # A removed key or inputs that no longer pass: kept, like the
             # skips below, and its owner is told once (#17245).
-            await schedule_skips.skip_invalid_run(args, e)
+            await schedule_skips.skip_invalid_run(args, e, run.graph_version)
     except BlockDisabledError as e:
-        await schedule_skips.skip_run_of_disabled_step(args, e)
+        await schedule_skips.skip_run_of_disabled_step(args, e, run.graph_version)
     except ExpertRunPausedError as e:
         # Expected while an expert is paused (budget/archive): skip quietly;
         # the schedule stays registered for one-click resume.
@@ -550,10 +541,11 @@ async def _execute_graph(**kwargs):
             "expert unavailable"
         )
     except NotAuthorizedError:
-        logger.warning(
-            "Skipping scheduled graph %s because execution access was revoked",
-            args.graph_id,
-        )
+        if not await schedule_skips.skip_run_of_ended_share(args):
+            logger.warning(
+                "Skipping scheduled graph %s because execution access was revoked",
+                args.graph_id,
+            )
     except Exception as e:
         _log_failed_run(args, start_time, e)
 
@@ -3630,6 +3622,19 @@ def _updated_graph_job_args(
     return GraphExecutionJobArgs.model_validate(edited)
 
 
+async def _check_as_it_runs(args: GraphExecutionJobArgs) -> None:
+    """Check the schedule's inputs and keys on the version it runs now."""
+    await execution_utils.validate_and_construct_node_execution_input(
+        graph_id=args.graph_id,
+        user_id=args.user_id,
+        graph_inputs=args.input_data,
+        graph_version=await version_now(args),
+        graph_credentials_inputs=args.input_credentials,
+        organization_id=args.organization_id,
+        team_id_restriction=args.team_id,
+    )
+
+
 def _refits(
     input_data: GraphInput | None,
     input_credentials: dict[str, CredentialsMetaInput] | None,
@@ -3643,6 +3648,16 @@ def _notice_state(notice: RunsSkipped | None) -> tuple[str, NoticeState] | None:
     """What the notice's writes compare the stored notice by: its generation
     and state."""
     return None if notice is None else (notice.generation, notice.state)
+
+
+def _is_as_wanted(stored: RunsSkipped | None, wanted: RunsSkipped) -> bool:
+    """Whether a notice's write has nothing to do: also the version that its alert
+    links to is the wanted one."""
+    return (
+        stored is not None
+        and _notice_state(stored) == _notice_state(wanted)
+        and stored.linked_version == wanted.linked_version
+    )
 
 
 class _NoticeChange(BaseModel):
@@ -4978,7 +4993,7 @@ class Scheduler(AppService):
         team_ids: list[str] | None = None,
     ) -> None:
         """Check the edit against the size limits, a field left out at its
-        stored value, and its inputs against the schedule's graph. Runs
+        stored value, and its inputs against the version the schedule runs now. Runs
         without the jobstore lock, which would hold up every pause, resume and
         fire while the check reads the database."""
         _, info = self._authorized_graph_job(
@@ -4992,17 +5007,7 @@ class Scheduler(AppService):
             input_credentials=input_credentials,
         )
         _check_schedule_size(merged.model_dump(mode="json"))
-        run_async(
-            execution_utils.validate_and_construct_node_execution_input(
-                graph_id=merged.graph_id,
-                user_id=user_id,
-                graph_inputs=merged.input_data,
-                graph_version=merged.graph_version,
-                graph_credentials_inputs=merged.input_credentials,
-                organization_id=merged.organization_id,
-                team_id_restriction=merged.team_id,
-            )
-        )
+        run_async(_check_as_it_runs(merged))
         if merged.expert_id is not None:
             # As at creation, on the keys each run will carry after the edit.
             run_async(
@@ -5208,7 +5213,7 @@ class Scheduler(AppService):
             stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
             if _as_json(stored) != fired_fields:
                 return _NoticeChange(answer=False)
-            if _notice_state(info.runs_skipped) == _notice_state(runs_skipped):
+            if _is_as_wanted(info.runs_skipped, runs_skipped):
                 return _NoticeChange(answer=True)
             if _notice_state(info.runs_skipped) != _notice_state(fired.runs_skipped):
                 return _NoticeChange(answer=False)

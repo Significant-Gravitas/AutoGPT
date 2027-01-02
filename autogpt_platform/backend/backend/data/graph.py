@@ -55,6 +55,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    SkipValidation,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
@@ -3619,92 +3620,18 @@ async def validate_graph_execution_permissions(
         NotAuthorizedError: If the user lacks execution permissions for other reasons
     """
     is_sub_graph = is_sub_graph or parent_graph_exec_id is not None
-    team_ids = []
-    if organization_id is not None:
-        team_ids = (
-            [team_id_restriction]
-            if team_id_restriction is not None
-            else await get_user_team_ids(user_id, organization_id)
-        )
-    graph, library_agent, any_live_library_entry, parent_run_scope = (
-        await asyncio.gather(
-            AgentGraph.prisma().find_unique(
-                where={"graphVersionId": {"id": graph_id, "version": graph_version}}
-            ),
-            # The read gate's own predicate, reused rather than restated, so the
-            # two can't drift apart.
-            LibraryAgent.prisma().find_first(
-                where=graph_in_library_filter(
-                    user_id,
-                    graph_id,
-                    graph_version,
-                    organization_id=organization_id,
-                    team_ids=team_ids,
-                    team_id_restriction=team_id_restriction,
-                )
-            ),
-            # Only the owner branch reads this, but an owner running their own
-            # unpublished agent never matches the filter above, so fetching it
-            # here keeps the common case at one round trip instead of two.
-            LibraryAgent.prisma().find_first(
-                where={
-                    "agentGraphId": graph_id,
-                    "isDeleted": False,
-                    "organizationId": organization_id,
-                    # Two ORs, so each under AND: as sibling keys the second
-                    # would replace the first.
-                    "AND": [
-                        # Their own entry, or the one their team or
-                        # organization keeps for a graph it owns.
-                        {"OR": [{"userId": user_id}, {"userId": None}]},
-                        (
-                            {"teamId": team_id_restriction}
-                            if team_id_restriction is not None
-                            else {
-                                "OR": [{"teamId": None}, {"teamId": {"in": team_ids}}]
-                            }
-                        ),
-                    ],
-                }
-            ),
-            _parent_run_scope(user_id, parent_graph_exec_id),
-        )
+    rights, parent_run_scope = await asyncio.gather(
+        rights_without_a_share(
+            user_id,
+            graph_id,
+            graph_version,
+            organization_id=organization_id,
+            team_id_restriction=team_id_restriction,
+        ),
+        _parent_run_scope(user_id, parent_graph_exec_id),
     )
+    graph, user_owns_graph = rights.graph, rights.owns_it
     parent_graph_owner, parent_run_org_id = parent_run_scope
-
-    graph_in_context = bool(
-        graph
-        and (
-            organization_id is None
-            or (
-                graph.organizationId == organization_id
-                and (
-                    graph.teamId == team_id_restriction
-                    if team_id_restriction is not None
-                    else graph.teamId is None or graph.teamId in team_ids
-                )
-            )
-        )
-    )
-    # A graph their team or organization owns is theirs to run as their role
-    # there allows.
-    user_owns_graph = bool(
-        graph_in_context
-        and graph
-        and (
-            graph.userId == user_id
-            or (
-                ownership.is_shared(graph.ownerType)
-                and await ownership.shared_role_refusal(
-                    user_id,
-                    graph.organizationId,
-                    graph.teamId,
-                    ownership.SharedAction.RUN,
-                )
-                is None
-            )
-        )
-    )
 
     owner_grants_access = bool(
         user_owns_graph
@@ -3716,11 +3643,11 @@ async def validate_graph_execution_permissions(
     )
 
     # Step 2: Check if the exact graph version is readable from the library.
-    version_readable_from_library = library_agent is not None
+    version_readable_from_library = rights.version_in_library
     # Owners may execute a new version while some live entry for the graph
     # remains; non-owners stay version-specific.
     owner_has_live_library_entry = version_readable_from_library or (
-        user_owns_graph and any_live_library_entry is not None
+        user_owns_graph and rights.any_library_entry
     )
 
     # Step 3: Check for a team EXECUTE grant on this exact version. Pinned
@@ -3791,6 +3718,118 @@ async def validate_graph_execution_permissions(
     # For now, the above check logic is sufficient for execution permission.
     # Future enhancements can add more granular permission checks here.
     # When adding new checks, raise NotAuthorizedError for non-library issues.
+
+
+class RightsWithoutAShare(BaseModel):
+    """What opens one version of a workflow to a person, team shares left out."""
+
+    graph: SkipValidation[AgentGraph | None]
+    # Their own, or their team's or organization's and their role there runs it.
+    owns_it: bool
+    # This very version is in a library entry of theirs or of a team of theirs, and was
+    # submitted to the marketplace.
+    version_in_library: bool
+    # Any version: their own entry, or the one their team or organization keeps.
+    any_library_entry: bool
+
+    @property
+    def may_run(self) -> bool:
+        return self.version_in_library or (self.owns_it and self.any_library_entry)
+
+
+async def rights_without_a_share(
+    user_id: str,
+    graph_id: str,
+    graph_version: int,
+    *,
+    organization_id: str | None,
+    team_id_restriction: str | None,
+) -> RightsWithoutAShare:
+    team_ids = []
+    if organization_id is not None:
+        team_ids = (
+            [team_id_restriction]
+            if team_id_restriction is not None
+            else await get_user_team_ids(user_id, organization_id)
+        )
+    graph, library_agent, any_live_library_entry = await asyncio.gather(
+        AgentGraph.prisma().find_unique(
+            where={"graphVersionId": {"id": graph_id, "version": graph_version}}
+        ),
+        # The read gate's own predicate, reused rather than restated, so the
+        # two can't drift apart.
+        LibraryAgent.prisma().find_first(
+            where=graph_in_library_filter(
+                user_id,
+                graph_id,
+                graph_version,
+                organization_id=organization_id,
+                team_ids=team_ids,
+                team_id_restriction=team_id_restriction,
+            )
+        ),
+        # Only the owner branch reads this, but an owner running their own
+        # unpublished agent never matches the filter above, so fetching it
+        # here keeps the common case at one round trip instead of two.
+        LibraryAgent.prisma().find_first(
+            where={
+                "agentGraphId": graph_id,
+                "isDeleted": False,
+                "organizationId": organization_id,
+                # Two ORs, so each under AND: as sibling keys the second
+                # would replace the first.
+                "AND": [
+                    # Their own entry, or the one their team or
+                    # organization keeps for a graph it owns.
+                    {"OR": [{"userId": user_id}, {"userId": None}]},
+                    (
+                        {"teamId": team_id_restriction}
+                        if team_id_restriction is not None
+                        else {"OR": [{"teamId": None}, {"teamId": {"in": team_ids}}]}
+                    ),
+                ],
+            }
+        ),
+    )
+    graph_in_context = bool(
+        graph
+        and (
+            organization_id is None
+            or (
+                graph.organizationId == organization_id
+                and (
+                    graph.teamId == team_id_restriction
+                    if team_id_restriction is not None
+                    else graph.teamId is None or graph.teamId in team_ids
+                )
+            )
+        )
+    )
+    # A graph their team or organization owns is theirs to run as their role
+    # there allows.
+    user_owns_graph = bool(
+        graph_in_context
+        and graph
+        and (
+            graph.userId == user_id
+            or (
+                ownership.is_shared(graph.ownerType)
+                and await ownership.shared_role_refusal(
+                    user_id,
+                    graph.organizationId,
+                    graph.teamId,
+                    ownership.SharedAction.RUN,
+                )
+                is None
+            )
+        )
+    )
+    return RightsWithoutAShare(
+        graph=graph,
+        owns_it=user_owns_graph,
+        version_in_library=library_agent is not None,
+        any_library_entry=any_live_library_entry is not None,
+    )
 
 
 async def _parent_run_scope(

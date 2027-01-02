@@ -27,7 +27,7 @@ from prisma.models import AgentGraphExecution, AlertCondition
 from prisma.types import AlertConditionWhereInput
 from pydantic import BaseModel
 
-from backend.data.db import prisma
+from backend.data.db import execute_raw_with_schema, prisma
 from backend.data.notifications import NotificationScope
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
@@ -36,7 +36,7 @@ from backend.data.tenancy import (
     alert_condition_mutation_barriers,
 )
 from backend.util.exceptions import DatabaseError
-from backend.util.json import SafeJson
+from backend.util.json import SafeJson, dumps, sanitize_json
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[Alerts]")
@@ -124,6 +124,27 @@ def _still_these_revisions(
             for condition_id in condition_ids
         ]
     }
+
+
+async def update_alert_data(user_id: str, cause_key: str, data: dict) -> None:
+    """What a live condition says, changed in place: whoever was alerted to it isn't
+    alerted again, and one that is over stays as it is.
+
+    Its ``updatedAt`` stays too, which any write through Prisma moves. That is its
+    revision (`revisions_of`): moved while its email is going out, the condition would
+    stay pending, and the same email go out again."""
+    async with alert_condition_identity_mutation_barrier(user_id, cause_key):
+        await execute_raw_with_schema(
+            """
+            UPDATE {schema_prefix}"AlertCondition"
+            SET "data" = $3::jsonb
+            WHERE "userId" = $1 AND "causeKey" = $2 AND "status"::text <> $4
+            """,
+            user_id,
+            cause_key,
+            dumps(sanitize_json(data)),
+            AlertConditionStatus.RESOLVED.value,
+        )
 
 
 async def raise_alert_condition(

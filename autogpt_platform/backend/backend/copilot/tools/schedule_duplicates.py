@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from backend.api.features.schedule_visibility import as_they_run
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession
 from backend.data.model import CredentialsMetaInput
@@ -104,12 +105,14 @@ async def find_duplicate_graph_schedule(
     jobs = await scheduler.get_execution_schedules(
         user_id=user_id, graph_id=graph_id, kind="graph"
     )
+    jobs = await as_they_run(
+        [job for job in jobs if isinstance(job, GraphExecutionJobInfo)]
+    )
     wanted_accounts = _account_ids(credentials)
     wanted_inputs = _as_run_sees(inputs, input_defaults)
     for job in jobs:
         if not (
-            isinstance(job, GraphExecutionJobInfo)
-            and _is_same_scope(job, session)
+            _is_same_scope(job, session)
             and job.graph_id == graph_id
             and job.graph_version == graph_version
             and _same_words(job.cron, cron)

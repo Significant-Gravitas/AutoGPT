@@ -1,3 +1,4 @@
+import type { EndedShare } from "@/app/api/__generated__/models/endedShare";
 import type { SkippedRunsViewProblem } from "@/app/api/__generated__/models/skippedRunsViewProblem";
 
 interface SkippedRunsCopy {
@@ -10,7 +11,10 @@ interface SkippedRunsCopy {
 // new schedule. The alert email says the same in the backend's _SKIP_REASONS,
 // _SKIP_FIXES and _EXPERT_KEY_FIXES (notifications/alert_causes.py): change
 // them together.
-const SKIPPED_RUNS_COPY: Record<SkippedRunsViewProblem, SkippedRunsCopy> = {
+const SKIPPED_RUNS_COPY: Record<
+  Exclude<SkippedRunsViewProblem, EndedShare["problem"]>,
+  SkippedRunsCopy
+> = {
   key_removed: {
     reason: "The key it used was removed.",
     fix: "Edit the schedule and choose another key.",
@@ -28,6 +32,20 @@ const SKIPPED_RUNS_COPY: Record<SkippedRunsViewProblem, SkippedRunsCopy> = {
     fix: "It runs again once its switched-off steps are back on. To run it sooner, replace them and make a new schedule, then delete this one.",
   },
 };
+
+// The alert email says the same (`_share_ended` and `_ended_share_fix` there).
+function endedShareCopy(ended: EndedShare): SkippedRunsCopy {
+  const who = ended.from_team
+    ? `a team admin of ${ended.from_team}`
+    : ended.from_person || "whoever shares it";
+  return {
+    reason:
+      ended.problem === "only_to_view"
+        ? `${ended.team} can only view this workflow now.`
+        : `This workflow is no longer shared with ${ended.team}.`,
+    fix: `The schedule is kept and skips each run until ${ended.team} can run it again: ask ${who}, or delete the schedule.`,
+  };
+}
 
 // Edit Schedule offers no keys on a schedule that runs for an expert, so its
 // key problems are fixed with a new schedule.
@@ -48,9 +66,15 @@ const UNNAMED_PROBLEM_COPY: SkippedRunsCopy = {
 interface Args {
   problem: string;
   forExpert: boolean;
+  endedShare?: EndedShare | null;
 }
 
-export function skippedRunsCopy({ problem, forExpert }: Args): SkippedRunsCopy {
+export function skippedRunsCopy({
+  problem,
+  forExpert,
+  endedShare,
+}: Args): SkippedRunsCopy {
+  if (endedShare) return endedShareCopy(endedShare);
   const known: Partial<Record<string, SkippedRunsCopy>> = SKIPPED_RUNS_COPY;
   const expertFixes: Partial<Record<string, string>> = EXPERT_KEY_FIXES;
   const copy = known[problem] ?? UNNAMED_PROBLEM_COPY;

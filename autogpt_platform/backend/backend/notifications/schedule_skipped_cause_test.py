@@ -88,6 +88,41 @@ def test_each_problem_names_its_own_fix(problem, slots, subject, preheader, cta)
     assert "reconnect" not in cause.body.lower()
 
 
+@pytest.mark.parametrize(
+    "names, asked",
+    [
+        ({"from_team": "Platform"}, "a team admin of Platform"),
+        ({"from_person": "Lee"}, "Lee"),
+        ({}, "whoever shares it"),
+    ],
+)
+@pytest.mark.parametrize(
+    "problem, subject, sentence",
+    [
+        (
+            "not_shared",
+            "it is no longer shared with Sales",
+            "It is no longer shared with Sales",
+        ),
+        ("only_to_view", "Sales can only view it now", "Sales can only view it now"),
+    ],
+)
+def test_an_ended_share_names_the_team_and_whom_to_ask(
+    problem, subject, sentence, names, asked
+):
+    cause = _cause(problem, ended_share={"problem": problem, "team": "Sales", **names})
+
+    assert cause.subject_line == (
+        f"Daily digest is skipping its scheduled runs: {subject}"
+    )
+    assert cause.body == (
+        f"{sentence}, so its schedule “Morning run” can’t start a run. The schedule "
+        f"is kept and skips each run until Sales can run it again: ask {asked}, or "
+        "delete the schedule."
+    )
+    assert cause.cta_label == "See the schedule"
+
+
 def test_a_removed_key_reads_well_without_its_name_or_its_schedules():
     cause = _cause("key_removed", schedule=None)
 
