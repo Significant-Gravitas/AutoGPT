@@ -370,6 +370,7 @@ describe("the message after putting a team back", () => {
     expect(
       await screen.findByText("Sales now has it as it is today."),
     ).toBeDefined();
+    expect(acme.shares).toEqual([{ ...SALES_AS_SHARED, graph_version: null }]);
   });
 
   it("says nothing once the box was closed before the answer", async () => {
@@ -429,5 +430,11 @@ describe("the message after putting a team back", () => {
       await screen.findByText("Sales now has it as it was on Dec 3."),
     ).toBeDefined();
     expect((await rowOf("Sales")).textContent).not.toContain("We couldn't");
+    expect(acme.shares).toEqual([{ ...SALES_AS_SHARED, graph_version: 2 }]);
+
+    acme.share = null;
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await salesSays("as it was on Dec 11");
+    expect(acme.shares[1]).toEqual(SALES_AS_SHARED);
   });
 });

@@ -20,7 +20,6 @@ import {
   keptIfNotEveryChange,
   sendChangesWords,
 } from "../../../../keptVersion";
-import { namesInPutBack } from "./helpers";
 import type { TermsProps } from "./TeamTerms";
 
 const EVERY_CHANGE = "every-change";
@@ -34,6 +33,7 @@ interface Props extends TermsProps {
 
 export function TermsMenu({
   names,
+  putBackNames,
   capability,
   kept,
   earlier,
@@ -107,7 +107,7 @@ export function TermsMenu({
             size={16}
             className="mr-2 shrink-0"
           />
-          Put {namesInPutBack(names).inside} back to an earlier day…
+          Put {putBackNames.inside} back to an earlier day…
         </DropdownMenuItem>
       ) : null}
       <DropdownMenuSeparator />

@@ -34,6 +34,8 @@ export interface TeamNames {
 
 export interface TermsProps {
   names: TeamNames;
+  /** The same in the sentences about putting it back. */
+  putBackNames: TeamNames;
   capability: string;
   kept: Kept;
   /** The days it can be put back to. Null when there are none. */
@@ -46,7 +48,7 @@ export interface TermsProps {
   onStop: () => void;
 }
 
-interface Props extends TermsProps {
+interface Props extends Omit<TermsProps, "putBackNames"> {
   head: ReactNode;
   isBusy: boolean;
   isDisabled: boolean;
@@ -62,7 +64,7 @@ export function TeamTerms({ head, isBusy, isDisabled, ...terms }: Props) {
   // What was open in the other layout doesn't come back with it.
   if (!isLarge && open !== null) setOpen(null);
   if (isLarge && isDrawerOpen) setIsDrawerOpen(false);
-  const names = namesInPutBack(terms.names);
+  const putBackNames = namesInPutBack(terms.names);
   const level = capabilityLabel(terms.capability);
   const button = (
     <Button
@@ -99,6 +101,7 @@ export function TeamTerms({ head, isBusy, isDisabled, ...terms }: Props) {
             </PopoverAnchor>
             <TermsMenu
               {...terms}
+              putBackNames={putBackNames}
               onShowDays={() => setOpen("days")}
               // Its closing would take the keyboard back from the days.
               keepsFocus={open === "days"}
@@ -109,19 +112,19 @@ export function TeamTerms({ head, isBusy, isDisabled, ...terms }: Props) {
               variant="menu"
               align="end"
               className="w-80"
-              aria-label={`Put ${names.inside} back to an earlier day`}
+              aria-label={`Put ${putBackNames.inside} back to an earlier day`}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
                 if (open === null) focus();
               }}
             >
               <DayList
-                names={names}
+                names={putBackNames}
                 earlier={terms.earlier}
                 getsEveryChange={terms.kept.kind === "every-change"}
                 onPick={(day) => {
                   setOpen(null);
-                  if (!day.isKept) terms.onPutBack(day, names.atStart);
+                  if (!day.isKept) terms.onPutBack(day, putBackNames.atStart);
                 }}
                 onCancel={() => setOpen("menu")}
               />
@@ -136,6 +139,7 @@ export function TeamTerms({ head, isBusy, isDisabled, ...terms }: Props) {
       {button}
       <TermsDrawer
         {...terms}
+        putBackNames={putBackNames}
         head={head}
         isOpen={isDrawerOpen}
         setIsOpen={setIsDrawerOpen}

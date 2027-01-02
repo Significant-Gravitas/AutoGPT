@@ -8,7 +8,8 @@ import {
   type Version,
 } from "./keptVersion";
 
-/** The server lists no more than a workflow's newest 50 versions. */
+/** The server lists no more than a workflow's newest 50 versions:
+ *  `MAX_GRAPH_VERSIONS_FETCH` in the backend's `data/graph.py`. */
 const MOST_LISTED = 50;
 
 type SavedVersion = Version & { created_by_user_id?: string | null };

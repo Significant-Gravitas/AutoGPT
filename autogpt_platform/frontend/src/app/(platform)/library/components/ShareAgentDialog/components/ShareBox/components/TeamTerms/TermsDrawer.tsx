@@ -17,7 +17,6 @@ import {
 import { ChoiceGroup } from "../ChoiceGroup";
 import { ChoiceWords } from "../ChoiceWords";
 import { DayList } from "./DayList";
-import { namesInPutBack } from "./helpers";
 import type { TermsProps } from "./TeamTerms";
 
 interface Props extends TermsProps {
@@ -29,6 +28,7 @@ interface Props extends TermsProps {
 
 export function TermsDrawer({
   names,
+  putBackNames,
   capability,
   kept,
   earlier,
@@ -46,7 +46,6 @@ export function TermsDrawer({
   const [isListing, setIsListing] = useState(false);
   // Back from the days, the keyboard is on the button that opened them.
   const [isBack, setIsBack] = useState(false);
-  const putBackNames = namesInPutBack(names);
 
   function setOpen(isOpen: boolean) {
     setIsOpen(isOpen);
