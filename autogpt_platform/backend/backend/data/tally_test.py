@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -549,6 +550,92 @@ async def test_extract_business_understanding_filters_nulls():
     assert result.user_name == "Alice"
     assert result.business_name is None
     assert result.industry is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("absent", ["null", "None", " NULL ", ""])
+async def test_extract_business_understanding_reads_a_null_string_as_absent(absent):
+    """A field the model filled with the string "null" is absent, and the rest of
+    the profile survives it."""
+    reply = {
+        "business_name": "Acme Bakery",
+        "industry": absent,
+        "bottlenecks": absent,
+        "existing_automation": absent,
+    }
+
+    with patch(
+        "backend.data.tally.get_openai_client", return_value=_client_replying(reply)
+    ):
+        result = await extract_business_understanding("Q: Name?\nA: Alice")
+
+    assert result.business_name == "Acme Bakery"
+    assert result.industry is None
+    assert result.bottlenecks is None
+    assert result.existing_automation is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field, value, kept",
+    [
+        pytest.param("pain_points", [{"text": "Slow"}], None, id="dict-in-a-list"),
+        pytest.param("key_workflows", [1, 2], None, id="list-of-non-strings"),
+        pytest.param("industry", ["Food"], None, id="list-in-a-string-field"),
+        pytest.param(
+            "suggested_prompts",
+            {"Learn": "Slow", "Create": ["Draft a menu"]},
+            {"Create": ["Draft a menu"]},
+            id="theme-that-is-not-a-list",
+        ),
+    ],
+)
+async def test_extract_business_understanding_drops_only_the_wrongly_typed_field(
+    field, value, kept
+):
+    reply = {"business_name": "Acme Bakery", "pain_points": ["Late invoices"]}
+    reply[field] = value
+
+    with patch(
+        "backend.data.tally.get_openai_client", return_value=_client_replying(reply)
+    ):
+        result = await extract_business_understanding("Q: Name?\nA: Alice")
+
+    assert result.business_name == "Acme Bakery"
+    assert getattr(result, field) == kept
+    if field != "pain_points":
+        assert result.pain_points == ["Late invoices"]
+
+
+@pytest.mark.asyncio
+async def test_extract_business_understanding_logs_a_dropped_field_without_its_value(
+    caplog,
+):
+    reply = {
+        "business_name": "Acme Bakery",
+        "pain_points": [{"text": "Customer list from the spring fair"}],
+        "key_workflows": [7],
+    }
+    caplog.set_level(logging.WARNING, logger="backend.data.tally")
+
+    with patch(
+        "backend.data.tally.get_openai_client", return_value=_client_replying(reply)
+    ):
+        await extract_business_understanding("Q: Name?\nA: Alice")
+
+    assert "pain_points (string_type)" in caplog.text
+    assert "key_workflows (string_type)" in caplog.text
+    assert "spring fair" not in caplog.text
+
+
+def _client_replying(reply: dict) -> AsyncMock:
+    mock_choice = MagicMock()
+    mock_choice.message.content = json.dumps(reply)
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create.return_value = mock_response
+    return mock_client
 
 
 @pytest.mark.asyncio
