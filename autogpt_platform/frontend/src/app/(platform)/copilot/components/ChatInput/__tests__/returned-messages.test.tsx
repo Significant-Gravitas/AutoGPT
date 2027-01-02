@@ -20,6 +20,7 @@ import {
 import {
   returnMessage,
   useReturnedMessagesStore,
+  whereItIs,
 } from "../../../returnedMessages";
 import { ChatErrorBanner } from "../../ChatMessagesContainer/components/ChatErrorBanner/ChatErrorBanner";
 import {
@@ -203,6 +204,28 @@ describe("while a word is being composed", () => {
     expect(box().selectionStart).toBe(box().value.length);
   });
 
+  it("leaves it to its chat when that is left meanwhile", () => {
+    const chat = (sessionId: string) => (
+      <ChatInput sessionId={sessionId} onSend={onSend} />
+    );
+    const { rerender, unmount } = render(chat("chat-1"));
+    compose("", "にほ");
+    refuse("chat-1", "First");
+    rerender(chat("chat-2"));
+    fireEvent.compositionEnd(box());
+    expect(box().value).toBe("にほ");
+
+    type("");
+    rerender(chat("chat-1"));
+    expect(box().value).toBe("First");
+    type("");
+    compose("", "にほ");
+    refuse("chat-1", "Second");
+    unmount();
+    open("chat-1");
+    expect(box().value).toBe("Second");
+  });
+
   it("takes two after one that is there already, in their order", () => {
     open("chat-1");
     refuse("chat-1", "First");
@@ -324,6 +347,36 @@ describe("its own chat", () => {
     await boxHolds("prices");
   });
 
+  it("is the one that began with it", async () => {
+    // As in the expert's drawer, whose box stays as the chat begins.
+    let fail = () => {};
+    onSend.mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          fail = () => reject(new Error("offline"));
+        }),
+    );
+    const chat = (sessionId: string | null) => (
+      <ChatInput sessionId={sessionId} onSend={onSend} />
+    );
+    const { rerender } = render(chat(null));
+    refuse("chat-input", "Before");
+    expect(box().value).toBe("Before");
+    rerender(chat("chat-1"));
+    expect(box().value).toBe("Before");
+
+    rerender(chat(null));
+    type("Use these prices");
+    attach(NOTES);
+    await boxHolds("notes");
+    send();
+    await waitFor(() => expect(box().value).toBe(""));
+    rerender(chat("chat-2"));
+    await act(async () => fail());
+    await waitFor(() => expect(box().value).toBe("Use these prices"));
+    await boxHolds("notes");
+  });
+
   it("has nothing left of it once it is sent", async () => {
     open("chat-1");
     refuse("chat-1", "Use these prices", [PRICES]);
@@ -345,6 +398,22 @@ describe("its own chat", () => {
     await boxHolds();
     expect(useReturnedMessagesStore.getState().messages).toEqual({});
   });
+});
+
+it("goes to its own box when two are on the page", () => {
+  render(
+    <>
+      <ChatInput inputId="one" sessionId="chat-1" onSend={onSend} />
+      <ChatInput inputId="two" draftKey="new:chat" onSend={onSend} />
+    </>,
+  );
+  refuse("chat-1", "First");
+  // A box whose chat hasn't begun is named by its id.
+  refuse("two", "Second");
+  const values = screen
+    .getAllByLabelText<HTMLTextAreaElement>("Chat message input")
+    .map((field) => field.value);
+  expect(values).toEqual(["First", "Second"]);
 });
 
 describe("room for its files", () => {
@@ -390,6 +459,30 @@ describe("room for its files", () => {
     );
     await waitFor(() =>
       expect(inBox()).toHaveLength(one.held.length - 1 + one.message.length),
+    );
+  });
+
+  it.each([
+    [files("a", 1), "file is", "file: a message holds 20"],
+    [files("a", 2), "files are", "2 files: a message holds 20"],
+    [folders("a", 1), "folder is", "folder: a message holds 20 attachments"],
+    [
+      folders("a", 2),
+      "folders are",
+      "2 folders: a message holds 20 attachments",
+    ],
+    [
+      [...files("a", 2), ...folders("b", 1)],
+      "attachments are",
+      "3 attachments: a message holds 20",
+    ],
+  ])("names what it carries: %#", (attachments, back, waits) => {
+    const message = { text: "", attachments, order: 1 };
+    expect(whereItIs({ ...message, place: "alone" }, "It")).toBe(
+      `Its ${back} back in the composer`,
+    );
+    expect(whereItIs({ ...message, place: "needs-files-room" }, "It")).toBe(
+      `It goes back in the composer once there's room for its ${waits}`,
     );
   });
 

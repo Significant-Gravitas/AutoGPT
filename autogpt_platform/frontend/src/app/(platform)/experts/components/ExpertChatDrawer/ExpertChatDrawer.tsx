@@ -19,7 +19,7 @@ import {
   IdentityAvatar,
   PanelIdentity,
 } from "../ExpertSidePanel/IdentityAvatar";
-import type { ChatTarget } from "./helpers";
+import { EXPERT_COMPOSER_ID, type ChatTarget } from "./helpers";
 import { useDrawerPlan } from "./useDrawerPlan";
 import { useExpertChatDrawer } from "./useExpertChatDrawer";
 
@@ -202,7 +202,7 @@ function ChatPanelBody({ target, identity, chat, plan }: BodyProps) {
         )}
         <div className="shrink-0 px-3 pt-2 pb-5">
           <ChatInput
-            inputId="expert-chat-input"
+            inputId={EXPERT_COMPOSER_ID}
             variant="compact"
             onSend={onSend}
             disabled={isResolvingSession || isCreating || plan.isOff}

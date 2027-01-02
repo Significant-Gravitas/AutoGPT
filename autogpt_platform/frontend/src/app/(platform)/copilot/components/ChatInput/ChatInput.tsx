@@ -24,6 +24,7 @@ import {
   ReactNode,
   memo,
   useEffect,
+  useInsertionEffect,
   useRef,
   useState,
 } from "react";
@@ -69,7 +70,6 @@ import {
   isInBox,
   nextSendOrder,
   returnAndSay,
-  returnMessage,
   useReturnedMessagesStore,
 } from "../../returnedMessages";
 import { useCopilotUIStore } from "../../store";
@@ -239,8 +239,12 @@ export const ChatInput = memo(function ChatInput({
   const showAdvancedComposerControls = useGetFlag(Flag.CHAT_MODE_OPTION);
   const showWorkspaceFiles = useGetFlag(Flag.CHAT_WORKSPACE_FILES);
   const draftStorageKey = useDraftKey(draftKey);
-  // Whose returned messages the box shows.
+  // Whose returned messages the box shows: before the chat has begun, its own.
   const chat = sessionId ?? draftStorageKey ?? inputId;
+  const shownChatRef = useRef(chat);
+  useInsertionEffect(() => {
+    shownChatRef.current = chat;
+  });
   const returned = useReturnedMessagesStore((s) => s.messages[chat]);
   const changeReturned = useReturnedMessagesStore((s) => s.change);
   const returnedFiles = (returned ?? [])
@@ -344,17 +348,15 @@ export const ChatInput = memo(function ChatInput({
     setSendingFiles([]);
   }
 
-  function giveBack(text: string, from: "send" | "queue" | "elsewhere") {
-    if (from === "elsewhere") {
-      returnMessage(chat, { text, attachments: [] });
-      return "";
-    }
+  function giveBack(text: string, from: "send" | "queue") {
+    // Sent before the chat had begun: it belongs to the one that came of it.
+    const own = sessionId ? chat : shownChatRef.current;
     const sending = from === "send" ? sendingRef.current : null;
     if (sending) {
       sendingRef.current = null;
       flushSync(() => setSendingFiles([]));
     }
-    return returnAndSay(chat, {
+    return returnAndSay(own, {
       text,
       attachments: sending?.files ?? [],
       order: sending?.order,
@@ -427,6 +429,7 @@ export const ChatInput = memo(function ChatInput({
 
   const { onCompositionStart, onCompositionEnd } = useReturnedMessages({
     chat,
+    hasBegun: !!sessionId,
     inputId,
     value,
     setValue,

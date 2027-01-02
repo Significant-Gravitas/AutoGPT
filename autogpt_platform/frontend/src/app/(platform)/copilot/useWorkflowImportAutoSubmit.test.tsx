@@ -1,6 +1,7 @@
 import { useCaptureMarketingPrompt } from "@/hooks/useCaptureMarketingPrompt";
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useReturnedMessagesStore } from "./returnedMessages";
 import { useCopilotUIStore } from "./store";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 
@@ -16,7 +17,11 @@ function renderOnOpenChat() {
   const onSend = vi.fn().mockResolvedValue(undefined);
   const setPendingFileParts = vi.fn();
   renderHook(() =>
-    useWorkflowImportAutoSubmit({ onSend, setPendingFileParts }),
+    useWorkflowImportAutoSubmit({
+      onSend,
+      chat: "chat-1",
+      setPendingFileParts,
+    }),
   );
   return { onSend, setPendingFileParts };
 }
@@ -25,7 +30,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   window.history.replaceState({}, "", "/copilot");
   useCopilotUIStore.getState().setInitialPrompt(null);
-  useCopilotUIStore.getState().clearRecoveredDraft();
+  useReturnedMessagesStore.setState({ messages: {} });
 });
 
 describe("useWorkflowImportAutoSubmit", () => {
@@ -38,6 +43,7 @@ describe("useWorkflowImportAutoSubmit", () => {
       ({ isSendLocked }) =>
         useWorkflowImportAutoSubmit({
           onSend,
+          chat: "chat-1",
           setPendingFileParts,
           isSendLocked,
         }),
@@ -60,6 +66,7 @@ describe("useWorkflowImportAutoSubmit", () => {
     const { rerender } = renderHook(() =>
       useWorkflowImportAutoSubmit({
         onSend,
+        chat: "chat-1",
         setPendingFileParts: vi.fn(),
         ...props,
       }),
@@ -78,12 +85,15 @@ describe("useWorkflowImportAutoSubmit", () => {
     renderHook(() =>
       useWorkflowImportAutoSubmit({
         onSend: vi.fn().mockRejectedValue(new Error("offline")),
+        chat: "chat-1",
         setPendingFileParts: vi.fn(),
       }),
     );
 
     await waitFor(() =>
-      expect(useCopilotUIStore.getState().recoveredDraft).toBe(PROMPT),
+      expect(
+        useReturnedMessagesStore.getState().messages["chat-1"]?.[0].text,
+      ).toBe(PROMPT),
     );
     expect(useCopilotUIStore.getState().initialPrompt).toBeNull();
   });
@@ -96,6 +106,7 @@ describe("useWorkflowImportAutoSubmit", () => {
     renderHook(() =>
       useWorkflowImportAutoSubmit({
         onSend,
+        chat: "chat-1",
         setPendingFileParts,
         isSendLocked: true,
       }),

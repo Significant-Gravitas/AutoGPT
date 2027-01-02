@@ -46,8 +46,7 @@ import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
 import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import { useChatConnections } from "./components/ChatInput/components/ConnectionPicker/useChatConnections";
 import { useCopilotUIStore } from "./store";
-import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
-import { sessionDraftKey } from "./components/SendAtReset/helpers";
+import { EMPTY_COMPOSER_ID } from "./components/SendAtReset/helpers";
 import { useChatSession } from "./useChatSession";
 import { useCopilotNotifications } from "./useCopilotNotifications";
 import { useCopilotPendingChips } from "./useCopilotPendingChips";
@@ -599,12 +598,9 @@ function useCopilotPageChat(
   });
 
   // Every follow-up queued before a Stop was either read by the stopped turn
-  // or discarded. The discarded ones go to this chat's own draft, which is
-  // still right if the user switched chats while the cancel ran. When the
-  // server can't tell which it discarded, the chips stay as they are.
-  const stoppedChatDraft = useChatDraftAccess(
-    sessionId ? sessionDraftKey(sessionId) : undefined,
-  );
+  // or discarded. The discarded ones go back to this chat, which is still
+  // right if the user switched chats while the cancel ran. When the server
+  // can't tell which it discarded, the chips stay as they are.
   async function stopAndGiveBackQueued() {
     const queued = queuedMessages;
     const settleQueue = holdForStop();
@@ -613,9 +609,9 @@ function useCopilotPageChat(
       throw error;
     });
     settleQueue(discarded ? queuedOrDiscarded(queued, discarded) : []);
-    if (!discarded?.length) return;
+    if (!sessionId || !discarded?.length) return;
     const text = discarded.join("\n\n");
-    stoppedChatDraft.giveBack(text);
+    returnMessage(sessionId, { text, attachments: [] });
     const one = discarded.length === 1;
     toast({
       title: one ? "Queued message not sent" : "Queued messages not sent",
@@ -818,6 +814,7 @@ function useCopilotPageChat(
 
   useWorkflowImportAutoSubmit({
     onSend: sendInOrder,
+    chat: sessionId ?? EMPTY_COMPOSER_ID,
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,

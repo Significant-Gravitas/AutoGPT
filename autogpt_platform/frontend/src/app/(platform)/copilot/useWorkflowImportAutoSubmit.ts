@@ -1,6 +1,7 @@
 import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import type { FileUIPart } from "ai";
 import { useEffect, useRef } from "react";
+import { returnMessage } from "./returnedMessages";
 import { useCopilotUIStore } from "./store";
 
 /** Whether the prompt waiting for this page is one the app asked to send. */
@@ -99,11 +100,14 @@ function extractPromptFromUrl(): {
  */
 export function useWorkflowImportAutoSubmit({
   onSend,
+  chat,
   setPendingFileParts,
   isSendLocked = false,
   isPrefillLocked = isSendLocked,
 }: {
   onSend: (message: string) => Promise<unknown>;
+  /** Whose message box gets the prompt back when it can't be sent. */
+  chat: string;
   setPendingFileParts: (parts: FileUIPart[]) => void;
   isSendLocked?: boolean;
   /** Holds back a prompt that is only prefilled. It must be off once the
@@ -111,7 +115,6 @@ export function useWorkflowImportAutoSubmit({
   isPrefillLocked?: boolean;
 }) {
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
-  const restoreDraft = useCopilotUIStore((s) => s.restoreDraft);
   const hasProcessedUrlPrompt = useRef(false);
 
   // After every commit, not just on mount: a workflow import can stash its
@@ -130,7 +133,7 @@ export function useWorkflowImportAutoSubmit({
         setPendingFileParts([urlPrompt.filePart]);
       }
       void onSend(urlPrompt.prompt).catch(() => {
-        restoreDraft(urlPrompt.prompt);
+        returnMessage(chat, { text: urlPrompt.prompt, attachments: [] });
       });
     } else {
       setInitialPrompt(urlPrompt.prompt);

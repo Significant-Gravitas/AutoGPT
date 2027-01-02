@@ -4,7 +4,7 @@ import {
   takeHeldFollowUps,
 } from "@/app/(platform)/copilot/helpers/heldFollowUps";
 import { toastSendFailure } from "@/app/(platform)/copilot/helpers/sendFailureToast";
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { returnMessage } from "@/app/(platform)/copilot/returnedMessages";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useEffect, useRef, useState } from "react";
 
@@ -55,7 +55,8 @@ export function useHeldFollowUps(
     if (!sessionId || !heldKey) return;
     shownUnderKey.set(heldKey, sessionId);
     const leftBehind = takeHeldFollowUps(heldKey);
-    if (leftBehind.length > 0) returnLeftBehind(leftBehind.join("\n\n"));
+    if (leftBehind.length > 0)
+      returnLeftBehind(sessionId, leftBehind.join("\n\n"));
     return () => {
       if (shownUnderKey.get(heldKey) === sessionId) {
         shownUnderKey.delete(heldKey);
@@ -115,13 +116,13 @@ export function useHeldFollowUps(
 }
 
 /** For a follow-up whose chat went away before it could go out. */
-export function returnLeftBehind(text: string) {
-  returnToComposer(text, "You left the chat before it could go out.");
+export function returnLeftBehind(chat: string, text: string) {
+  returnToComposer(chat, text, "You left the chat before it could go out.");
 }
 
 /** For a follow-up that never went out: its text goes back in the composer. */
-export function returnToComposer(text: string, reason: string) {
-  useCopilotUIStore.getState().restoreDraft(text);
+export function returnToComposer(chat: string, text: string, reason: string) {
+  returnMessage(chat, { text, attachments: [] });
   toast({
     title: "Follow-up not sent",
     description: `${reason} It's back in the composer.`,
@@ -129,8 +130,12 @@ export function returnToComposer(text: string, reason: string) {
 }
 
 /** For a held follow-up that failed once the composer had moved on. */
-export function returnFailedFollowUp(text: string, error: unknown) {
-  useCopilotUIStore.getState().restoreDraft(text);
+export function returnFailedFollowUp(
+  chat: string,
+  text: string,
+  error: unknown,
+) {
+  returnMessage(chat, { text, attachments: [] });
   toastSendFailure({
     title: "Couldn't send message",
     error,

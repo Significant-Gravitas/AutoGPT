@@ -4,14 +4,7 @@ import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { restoreFailedDraft, useChatDraft } from "./useChatDraft";
-import {
-  ChangeEvent,
-  FormEvent,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 
 interface Args {
   onSend: (message: string) => void;
@@ -28,9 +21,9 @@ interface Args {
   inputId?: string;
   draftKey?: string;
   autoFocus?: boolean;
-  /** Puts text back that didn't go out: the message just sent or queued, or one
-   *  from elsewhere. Returns where it is, for the toast of the first two. */
-  giveBack?: (text: string, from: "send" | "queue" | "elsewhere") => string;
+  /** Puts back the message just sent or queued, which didn't go out. Returns
+   *  where it is, for the toast. */
+  giveBack?: (text: string, from: "send" | "queue") => string;
   /** Names what failed in the toast, e.g. a scheduled send. */
   failureTitle?: string | ((error: unknown) => string);
 }
@@ -62,8 +55,6 @@ export function useChatInput({
   const isEnqueueingRef = useRef(false);
   const initialPrompt = useCopilotUIStore((s) => s.initialPrompt);
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
-  const recoveredDraft = useCopilotUIStore((s) => s.recoveredDraft);
-  const clearRecoveredDraft = useCopilotUIStore((s) => s.clearRecoveredDraft);
   const notifyMessageSent = useCopilotUIStore((s) => s.notifyMessageSent);
 
   useEffect(
@@ -79,15 +70,6 @@ export function useChatInput({
       if (!isTouchDevice()) focusComposer(inputId);
     },
     [initialPrompt, setInitialPrompt, inputId, setValue],
-  );
-
-  useLayoutEffect(
-    function consumeRecoveredDraft() {
-      if (!recoveredDraft) return;
-      giveBack(recoveredDraft, "elsewhere");
-      clearRecoveredDraft();
-    },
-    [recoveredDraft, clearRecoveredDraft, giveBack],
   );
 
   // On a phone, focus opens the keyboard over half the thread, so the

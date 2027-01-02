@@ -1,3 +1,4 @@
+import { onAccountChange } from "@/lib/auth/on-account-change";
 import { flushSync } from "react-dom";
 import { create } from "zustand";
 import {
@@ -21,8 +22,9 @@ export interface ReturnedMessage {
 }
 
 interface ReturnedMessagesStore {
-  /** By chat, in the order they were sent. They stay here, in the box or not,
-   *  until they are sent again or taken out. */
+  /** By chat, in the order they were sent, or by the id of a box whose chat
+   *  hasn't begun. They stay here, in the box or not, until they are sent again
+   *  or taken out. */
   messages: Record<string, ReturnedMessage[]>;
   change: (
     chat: string,
@@ -48,6 +50,16 @@ export const useReturnedMessagesStore = create<ReturnedMessagesStore>(
   }),
 );
 
+// On a tab where another account signs in, none of it is theirs.
+onAccountChange(() => useReturnedMessagesStore.setState({ messages: {} }));
+
+// The refusals behind which there was a message of the person's.
+const refusedWith = new WeakSet<Error>();
+
+export function gaveMessageBack(error: Error) {
+  return refusedWith.has(error);
+}
+
 export function returnedTo(chat: string) {
   return useReturnedMessagesStore.getState().messages[chat] ?? NONE;
 }
@@ -67,6 +79,7 @@ type Returning = Omit<ReturnedMessage, "order" | "place"> & {
 /** Gives a message back to its chat, whose box takes it once it is shown. */
 export function returnMessage(chat: string, { order, ...message }: Returning) {
   const returned = { ...message, order: order ?? nextSendOrder() };
+  if (message.error) refusedWith.add(message.error);
   useReturnedMessagesStore
     .getState()
     .change(chat, (messages) =>
@@ -166,16 +179,41 @@ export function whereItIs(
   { text, attachments, place }: ReturnedMessage,
   subject: "It" | "your message",
 ) {
-  if (place === "needs-files-room")
-    return `${subject} goes back in the composer once there's room for its ${count(attachments.length, "file")}: a message holds ${MAX_ATTACHMENTS}`;
-  if (place === "needs-folder-room") {
-    const folders = attachments.filter(({ kind }) => kind === "folder").length;
-    return `${subject} goes back in the composer once there's room for its ${count(folders, "folder")}: a message holds ${MAX_FOLDER_ATTACHMENTS}`;
+  if (place === "needs-files-room" || place === "needs-folder-room")
+    return `${subject} goes back in the composer once there's room for its ${roomFor(attachments, place)}`;
+  if (!text) {
+    const own = subject === "It" ? "Its" : "your";
+    const noun = nounFor(attachments);
+    return attachments.length === 1
+      ? `${own} ${noun} is back in the composer`
+      : `${own} ${noun}s are back in the composer`;
   }
-  if (!text)
-    return `${subject === "It" ? "Its" : "your"} files are back in the composer`;
   const above = place === "above" ? ", above what you were typing" : "";
   return `${subject}${subject === "It" ? "'s" : " is"} back in the composer${above}`;
+}
+
+// What needs the room, and the limit, which names its noun where it could be
+// read as another one.
+function roomFor(
+  attachments: Attachment[],
+  place: "needs-files-room" | "needs-folder-room",
+) {
+  const folders = attachments.filter(isFolder);
+  if (place === "needs-folder-room")
+    return `${count(folders.length, "folder")}: a message holds ${MAX_FOLDER_ATTACHMENTS}`;
+  const noun = nounFor(attachments);
+  const limit =
+    noun === "folder" ? `${MAX_ATTACHMENTS} attachments` : MAX_ATTACHMENTS;
+  return `${count(attachments.length, noun)}: a message holds ${limit}`;
+}
+
+function nounFor(attachments: Attachment[]) {
+  if (attachments.every(isFolder)) return "folder";
+  return attachments.some(isFolder) ? "attachment" : "file";
+}
+
+function isFolder({ kind }: Attachment) {
+  return kind === "folder";
 }
 
 function count(number: number, noun: string) {

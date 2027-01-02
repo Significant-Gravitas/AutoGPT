@@ -5,6 +5,7 @@ import {
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { organizationRefusalMessage } from "@/services/org-team/lost-organization";
 import { CopilotAuthError } from "./helpers";
+import { gaveMessageBack } from "./returnedMessages";
 import {
   ChatUnavailableError,
   DroppedSendError,
@@ -85,7 +86,8 @@ export function describeChatError(
       action: "plans",
     };
   // Another reply holds the chat; the server says when to send it again.
-  if (status === 409)
+  // One nobody typed, such as an expert's first hello, isn't "this message".
+  if (status === 409 && gaveMessageBack(error))
     return {
       title: "This message wasn't sent.",
       action: null,

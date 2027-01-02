@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { describeChatError } from "../chatErrorGuidance";
 import { CopilotAuthError } from "../helpers";
+import { returnMessage } from "../returnedMessages";
 import {
   ChatUnavailableError,
   DroppedSendError,
@@ -131,6 +132,10 @@ describe("describeChatError", () => {
       new SendRefusedError("Couldn't reach the server (HTTP 502).", 502),
     ],
     ["a 500", new SendRefusedError('{"detail":"Internal error"}', 500)],
+    [
+      "an expert's first hello refused while another reply runs",
+      new SendRefusedError('{"detail":"busy"}', 409),
+    ],
     ["an unknown failure", new Error("kaboom")],
   ])("%s says to send again, since that can work", (_state, error) => {
     const guidance = describeChatError(error);
@@ -144,6 +149,7 @@ describe("describeChatError", () => {
   ])(
     "gives the server's reason while another reply runs, on %s",
     (_, error) => {
+      returnMessage("chat-1", { text: "Hi", attachments: [], error });
       expect(describeChatError(error)).toEqual({
         title: "This message wasn't sent.",
         action: null,

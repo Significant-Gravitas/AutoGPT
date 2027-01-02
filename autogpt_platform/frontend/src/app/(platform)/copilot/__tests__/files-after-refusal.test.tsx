@@ -189,8 +189,8 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       await attachAndSend("Use these prices");
       await expectRefused();
       await waitFor(() => expect(box().value).toBe("Use these prices"));
-      const banner = screen.getByTestId("chat-error-banner");
-      expect(banner.textContent).toContain("It's back in the composer.");
+      const banner = await screen.findByTestId("chat-error-banner");
+      await within(banner).findByText(/It's back in the composer\.$/);
 
       refusal = null;
       fireEvent.click(submit());
@@ -297,7 +297,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
   );
 
   it.each([
-    ["", "Its files are back in the composer."],
+    ["", "Its file is back in the composer."],
     [
       "Use these prices",
       "It's back in the composer, above what you were typing.",

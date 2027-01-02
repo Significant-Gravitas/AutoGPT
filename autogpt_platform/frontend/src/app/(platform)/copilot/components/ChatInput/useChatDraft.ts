@@ -7,7 +7,6 @@ import {
 } from "react";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
-import { useCopilotUIStore } from "../../store";
 
 const subscribers = new Map<string, Set<(value: string) => void>>();
 // Drafts browser storage refused, for a reader that doesn't follow the draft.
@@ -107,14 +106,7 @@ export function useChatDraftAccess(draftKey?: string) {
   function write(update: SetStateAction<string>) {
     writeDraft(key, typeof update === "function" ? update(read()) : update);
   }
-  /** Puts back text that didn't go out. A composer that shows this draft does
-   *  it itself, without getting in the way of somebody typing. */
-  function giveBack(text: string) {
-    if (key && subscribers.has(key))
-      useCopilotUIStore.getState().restoreDraft(text);
-    else write((current) => restoreFailedDraft(current, text));
-  }
-  return { read, write, giveBack };
+  return { read, write };
 }
 
 /** A failed send must never cost the user their words. The composer was

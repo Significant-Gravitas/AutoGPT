@@ -8,7 +8,8 @@ import {
 import type { SendInput } from "@/app/(platform)/copilot/stream/turnRuntime";
 import { toastSendFailure } from "@/app/(platform)/copilot/helpers/sendFailureToast";
 import { useSettleGate } from "@/app/(platform)/copilot/useSettleGate";
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { returnMessage } from "@/app/(platform)/copilot/returnedMessages";
+import { EXPERT_COMPOSER_ID } from "./helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import * as Sentry from "@sentry/nextjs";
 import type { ChatStatus } from "ai";
@@ -97,13 +98,18 @@ export function useExpertChatSend({
    *  uploads outlived its own thread goes back to the composer instead. */
   function isStillShown(targetSessionId: string, message: OutgoingMessage) {
     if (sessionIdRef.current === targetSessionId) return true;
-    returnToComposer(message, "new-task");
+    const shown = sessionIdRef.current ?? EXPERT_COMPOSER_ID;
+    returnToComposer(shown, message, "new-task");
     return false;
   }
 
-  function wasNotStopped(stopCount: number, message: OutgoingMessage) {
+  function wasNotStopped(
+    targetSessionId: string,
+    stopCount: number,
+    message: OutgoingMessage,
+  ) {
     if (stopCountRef.current === stopCount) return true;
-    returnToComposer(message, "stopped");
+    returnToComposer(targetSessionId, message, "stopped");
     return false;
   }
 
@@ -132,7 +138,7 @@ export function useExpertChatSend({
             isStillShown(targetSessionId, message) &&
             (await waitForReplyToEnd()) &&
             isStillShown(targetSessionId, message) &&
-            wasNotStopped(stopCount, message)
+            wasNotStopped(targetSessionId, stopCount, message)
         : undefined,
     });
     // The send above put the message on screen in this same tick, as the
@@ -159,10 +165,11 @@ const UNSENT_BECAUSE = {
 /** The user started a new task, or stopped the reply, while the message's
  *  files uploaded or it waited on the reply. */
 function returnToComposer(
+  chat: string,
   message: OutgoingMessage,
   reason: keyof typeof UNSENT_BECAUSE,
 ) {
-  if (message.text) useCopilotUIStore.getState().restoreDraft(message.text);
+  returnMessage(chat, { text: message.text, attachments: [] });
   toast({
     title: "Message not sent",
     description: message.text
@@ -173,12 +180,16 @@ function returnToComposer(
 
 /** For a send whose caller has already moved on. A kickoff prompt is ours,
  *  not the user's, so there is nothing to hand back for it. */
-export function recoverUnsentMessage(message: OutgoingMessage, error: unknown) {
+export function recoverUnsentMessage(
+  chat: string,
+  message: OutgoingMessage,
+  error: unknown,
+) {
   if (message.metadata) {
     Sentry.captureException(error);
     return;
   }
-  if (message.text) useCopilotUIStore.getState().restoreDraft(message.text);
+  returnMessage(chat, { text: message.text, attachments: [] });
   toastSendFailure({
     title: "Couldn't send message",
     error,

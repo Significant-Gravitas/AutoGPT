@@ -1,3 +1,4 @@
+import { useReturnedMessagesStore } from "@/app/(platform)/copilot/returnedMessages";
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import { useCopilotStreamStore } from "@/app/(platform)/copilot/copilotStreamStore";
 import {
@@ -317,6 +318,7 @@ function pendingBubble() {
 }
 
 beforeEach(() => {
+  useReturnedMessagesStore.setState({ messages: {} });
   window.localStorage.clear();
   useOrgTeamStore.getState().clearContext();
   // OrgTeamProvider resolves the workspace before any screen mounts, and a new

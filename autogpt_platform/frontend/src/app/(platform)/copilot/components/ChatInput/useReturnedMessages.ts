@@ -15,6 +15,8 @@ import {
 
 interface Args {
   chat: string;
+  /** False before the first message, when `chat` only stands for the box. */
+  hasBegun: boolean;
   inputId: string;
   value: string;
   setValue: (update: (current: string) => string) => void;
@@ -37,6 +39,7 @@ interface Args {
  *  first, as writing to the field cancels it. */
 export function useReturnedMessages({
   chat,
+  hasBegun,
   inputId,
   value,
   setValue,
@@ -67,6 +70,28 @@ export function useReturnedMessages({
       });
     };
   }, [chat, isDraftKept, change]);
+
+  // What came back before the chat had begun goes along into it.
+  const previous = useRef({ chat, hasBegun });
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { chat, hasBegun };
+    if (before.chat === chat || before.hasBegun || !hasBegun) return;
+    const messages = returnedTo(before.chat);
+    if (messages.length === 0) return;
+    change(before.chat, () => []);
+    change(chat, (held) => [...messages, ...held]);
+  }, [chat, hasBegun, change]);
+
+  // What is meant for the box before its chat has begun names it by its id.
+  const addressed = useReturnedMessagesStore((state) =>
+    hasBegun || chat === inputId ? undefined : state.messages[inputId],
+  );
+  useLayoutEffect(() => {
+    if (!addressed) return;
+    change(inputId, () => []);
+    change(chat, (held) => [...held, ...addressed]);
+  }, [addressed, chat, inputId, change]);
 
   // Cleared, or sent without going through the files.
   const hadWords = useRef(false);

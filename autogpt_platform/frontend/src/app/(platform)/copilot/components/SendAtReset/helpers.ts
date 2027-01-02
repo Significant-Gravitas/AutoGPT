@@ -33,6 +33,9 @@ export function sendAtResetFailureTitle(error: unknown): string {
 /** The input id of an open chat's composer. */
 export const SESSION_COMPOSER_ID = "chat-input-session";
 
+/** The message box of a chat that hasn't begun. */
+export const EMPTY_COMPOSER_ID = "chat-input-empty";
+
 export function sessionDraftKey(sessionId: string) {
   return `session:${sessionId}`;
 }
