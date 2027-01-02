@@ -10,6 +10,7 @@ import fastapi
 import fastapi.testclient
 import httpx
 import pytest
+import pytest_asyncio
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
@@ -750,3 +751,31 @@ def test_apply_edited_requires_an_edited_body(store, test_user_id, payload):
     assert resp.status_code == 422
     decisions = client.get("/skill-learning/decisions").json()
     assert [d["id"] for d in decisions["items"]] == [proposal.id]
+
+
+@pytest_asyncio.fixture
+async def open_proposal(store, test_user_id):
+    _, version = await _publish(store, test_user_id)
+    head = await store.get_head(test_user_id, OWNER, "csv-import-checks")
+    proposal = await store.create_version(
+        test_user_id,
+        head=head,
+        content=version.content + "\n3. Log it\n",
+        description="Import CSV",
+        triggers=[],
+        origin="saved_overnight",
+        state="needs_decision",
+        base_version_id=head.current_version_id,
+    )
+    yield proposal
+
+
+def test_apply_edited_rejects_nul_character(open_proposal):
+    resp = client.post(
+        f"/skill-learning/skills/csv-import-checks/decisions/{open_proposal.id}",
+        params={"expert_id": EXPERT},
+        json={"action": "apply_edited", "edited_body": "## Steps\n1. Check\x00"},
+    )
+    assert resp.status_code == 422
+    decisions = client.get("/skill-learning/decisions").json()
+    assert [d["id"] for d in decisions["items"]] == [open_proposal.id]

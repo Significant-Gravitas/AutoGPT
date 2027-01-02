@@ -5,7 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+def _reject_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Value cannot contain NUL characters")
+    return value
+
 
 STATE_LABELS: dict[str, str] = {
     "ready": "Ready to use",
@@ -195,6 +202,18 @@ class EditSkillRequest(BaseModel):
         ),
     )
 
+    @field_validator("description", "body")
+    @classmethod
+    def text_fields_no_nul(cls, value: str) -> str:
+        return _reject_nul(value)
+
+    @field_validator("triggers")
+    @classmethod
+    def triggers_no_nul(cls, value: list[str]) -> list[str]:
+        for trigger in value:
+            _reject_nul(trigger)
+        return value
+
 
 class RestoreVersionRequest(BaseModel):
     version_id: str = Field(min_length=1, max_length=128)
@@ -203,6 +222,11 @@ class RestoreVersionRequest(BaseModel):
 class DecisionRequest(BaseModel):
     action: Literal["apply", "keep_current", "apply_edited"]
     edited_body: str | None = Field(default=None, max_length=20_000)
+
+    @field_validator("edited_body")
+    @classmethod
+    def edited_body_no_nul(cls, value: str | None) -> str | None:
+        return _reject_nul(value) if value is not None else None
 
     @model_validator(mode="after")
     def edits_carry_a_body(self) -> "DecisionRequest":
@@ -215,6 +239,11 @@ class OutcomeReportRequest(BaseModel):
     version_id: str = Field(min_length=1, max_length=128)
     outcome: Literal["succeeded", "failed", "unknown"]
     detail: str = Field(default="", max_length=1000)
+
+    @field_validator("detail")
+    @classmethod
+    def detail_no_nul(cls, value: str) -> str:
+        return _reject_nul(value)
 
 
 class ExpertLearningPolicyRequest(BaseModel):
