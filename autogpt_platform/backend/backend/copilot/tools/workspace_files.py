@@ -1214,7 +1214,7 @@ class WriteWorkspaceFileTool(BaseTool):
             # arguments to `{}`, and we receive nothing.  Return an
             # actionable error instead of a generic "filename required".
             has_any_content = any(
-                kwargs.get(k) for k in ("content", "content_base64", "source_path")
+                arg is not None for arg in (content, content_base64, source_path)
             )
             if not has_any_content:
                 return ErrorResponse(
