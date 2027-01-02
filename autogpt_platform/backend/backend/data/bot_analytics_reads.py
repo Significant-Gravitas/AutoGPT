@@ -98,7 +98,7 @@ async def get_bot_analytics_summary(
             count(*) FILTER (WHERE "eventType" = 'stream_error') AS errors,
             avg("durationMs") FILTER (WHERE "eventType" = 'reply_sent') AS avg_reply_ms
         FROM {{schema_prefix}}"BotEvent"
-        WHERE "createdAt" >= $1::timestamptz {event_filter}
+        WHERE "createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC') {event_filter}
         """,
         *event_params,
     )
@@ -136,18 +136,19 @@ async def get_bot_message_timeseries(
 ) -> list[BotTimeseriesPoint]:
     params: list = [_since(days)]
     platform_filter = _platform_filter(platform, params)
-    # date_trunc on a timestamptz uses the session's time zone by default —
-    # convert to UTC explicitly via AT TIME ZONE so days are bucketed by UTC
-    # regardless of the connection's TZ (mirrors platform_cost's pattern).
+    # BotEvent."createdAt" is a naive UTC timestamp (Prisma's default DateTime),
+    # so convert the timestamptz cutoff to naive UTC via AT TIME ZONE 'UTC' and
+    # truncate "createdAt" directly to keep both the cutoff and daily buckets
+    # independent of the database session's time zone (matching get_bot_server_timeseries).
     rows = await query_raw_with_schema(
         f"""
         SELECT
-            date_trunc('day', "createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS day,
+            date_trunc('day', "createdAt") AS day,
             count(*) FILTER (WHERE "eventType" = 'message_received') AS messages,
             count(*) FILTER (WHERE "eventType" = 'reply_sent') AS replies,
             count(*) FILTER (WHERE "eventType" = 'stream_error') AS errors
         FROM {{schema_prefix}}"BotEvent"
-        WHERE "createdAt" >= $1::timestamptz {platform_filter}
+        WHERE "createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC') {platform_filter}
         GROUP BY day
         ORDER BY day
         """,
@@ -223,7 +224,7 @@ async def get_bot_top_servers(
         FROM {{schema_prefix}}"BotEvent" e
         LEFT JOIN {{schema_prefix}}"BotGuild" g
             ON g."serverId" = e."serverId" AND g."platform" = e."platform"
-        WHERE e."createdAt" >= $1::timestamptz AND e."serverId" IS NOT NULL {platform_filter}
+        WHERE e."createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC') AND e."serverId" IS NOT NULL {platform_filter}
         GROUP BY e."serverId", e."platform", g."name"
         ORDER BY messages DESC
         LIMIT ${len(params)}::int
@@ -253,7 +254,7 @@ async def get_bot_command_usage(
         FROM {{schema_prefix}}"BotEvent"
         WHERE "eventType" = 'command_used'
             AND "commandName" IS NOT NULL
-            AND "createdAt" >= $1::timestamptz {platform_filter}
+            AND "createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC') {platform_filter}
         GROUP BY "commandName", "platform"
         ORDER BY uses DESC
         """,
