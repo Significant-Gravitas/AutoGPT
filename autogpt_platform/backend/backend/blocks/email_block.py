@@ -162,15 +162,25 @@ class SendEmailBlock(Block):
         msg.attach(MIMEText(body, "plain"))
 
         try:
+            tls_context = verified_tls_context()
+            implicit_tls = smtp_port == smtplib.SMTP_SSL_PORT
             with PinnedSMTP(
                 smtp_server,
                 smtp_port,
                 addresses,
                 timeout=SendEmailBlock.SMTP_TIMEOUT_SECONDS,
                 deadline=deadline,
+                implicit_tls_context=tls_context if implicit_tls else None,
             ) as server:
-                server.starttls(context=verified_tls_context())
-                server.login(smtp_username, smtp_password)
+                if not implicit_tls:
+                    server.starttls(context=tls_context)
+                try:
+                    server.login(smtp_username, smtp_password)
+                except smtplib.SMTPNotSupportedError as exc:
+                    raise ValueError(
+                        f"SMTP server '{smtp_server}' does not support authentication "
+                        f"on port {smtp_port}. Check your provider's SMTP settings."
+                    ) from exc
                 server.sendmail(smtp_username, to_email, msg.as_string())
         finally:
             deadline.release()

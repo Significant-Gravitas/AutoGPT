@@ -56,7 +56,7 @@ class SMTPDeadline:
         """Let ``expire()`` shut ``connection`` down; close it if that already ran."""
         with self._lock:
             if not self._expired:
-                # A duplicate, because STARTTLS replaces the socket object
+                # A duplicate, because TLS replaces the socket object
                 # smtplib holds with an SSL one around the same connection.
                 self._connections.append(connection.dup())
                 return
@@ -79,7 +79,7 @@ class SMTPDeadline:
 
 
 def verified_tls_context() -> ssl.SSLContext:
-    """TLS for STARTTLS that requires a valid certificate for the server's name;
+    """Require a valid certificate for the server's name with either TLS mode;
     ``smtplib``'s own default checks neither the certificate nor the name."""
     return ssl.create_default_context()
 
@@ -102,8 +102,7 @@ class BoundedSMTP(smtplib.SMTP):
 
 class PinnedSMTP(BoundedSMTP):
     """``BoundedSMTP`` that connects only to ``addresses``, not to what ``host``
-    resolves to. ``starttls()`` still sends ``host`` as the TLS server name and
-    checks the certificate against it."""
+    resolves to. Both TLS modes use ``host`` for certificate verification."""
 
     def __init__(
         self,
@@ -113,6 +112,7 @@ class PinnedSMTP(BoundedSMTP):
         *,
         timeout: float,
         deadline: SMTPDeadline,
+        implicit_tls_context: ssl.SSLContext | None = None,
     ):
         # IP addresses only, since a name would be resolved again; and each once,
         # since getaddrinfo lists an address once per socket type.
@@ -120,6 +120,7 @@ class PinnedSMTP(BoundedSMTP):
             str(ipaddress.ip_address(address)) for address in dict.fromkeys(addresses)
         ]
         self._deadline = deadline
+        self._implicit_tls_context = implicit_tls_context
         super().__init__(host, port, timeout=timeout)
 
     def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
@@ -134,6 +135,10 @@ class PinnedSMTP(BoundedSMTP):
                 errors.append(e)
                 continue
             self._deadline.watch(connection)
+            if self._implicit_tls_context is not None:
+                return self._implicit_tls_context.wrap_socket(
+                    connection, server_hostname=host
+                )
             return connection
         raise errors[-1] if errors else OSError(f"No address to connect to for {host}")
 

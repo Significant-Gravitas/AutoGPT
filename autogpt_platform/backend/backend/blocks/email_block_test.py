@@ -465,11 +465,15 @@ def _certificate(
 
 
 class _MailHost:
-    """Takes one email over STARTTLS, recording the commands and the message."""
+    """Takes one email over TLS, recording the commands and the message."""
 
-    def __init__(self, tls: ssl.SSLContext):
+    def __init__(
+        self, tls: ssl.SSLContext, *, implicit_tls: bool, supports_auth: bool = True
+    ):
         tls.sni_callback = self._note_server_name
         self._tls = tls
+        self._implicit_tls = implicit_tls
+        self._supports_auth = supports_auth
         self.server_names: list[str | None] = []
         self.commands: list[bytes] = []
         self.message = b""
@@ -478,13 +482,23 @@ class _MailHost:
         self.server_names.append(name)
 
     def __call__(self, connection: socket.socket) -> None:
-        connection.sendall(b"220 smtp.example.test ESMTP\r\n")
-        connection.recv(1024)  # EHLO
-        connection.sendall(b"250-smtp.example.test\r\n250 STARTTLS\r\n")
-        connection.recv(1024)  # STARTTLS
-        connection.sendall(b"220 Ready\r\n")
+        greeting = b"220 smtp.example.test ESMTP\r\n"
+        if not self._implicit_tls:
+            connection.sendall(greeting)
+            connection.recv(1024)  # EHLO
+            connection.sendall(b"250-smtp.example.test\r\n250 STARTTLS\r\n")
+            connection.recv(1024)  # STARTTLS
+            connection.sendall(b"220 Ready\r\n")
         with self._tls.wrap_socket(connection, server_side=True) as secure:
+            if self._implicit_tls:
+                secure.sendall(greeting)
             lines = secure.makefile("rb")
+            if not self._supports_auth:
+                lines.readline()  # EHLO
+                secure.sendall(b"250 smtp.example.test\r\n")
+                lines.readline()  # QUIT
+                secure.sendall(b"221 Bye\r\n")
+                return
             for reply in (
                 b"250-smtp.example.test\r\n250 AUTH PLAIN",  # to EHLO
                 b"235 Accepted",  # AUTH
@@ -504,20 +518,21 @@ class _MailHost:
 
 
 @pytest.mark.asyncio
-async def test_sends_over_tls_valid_for_the_server_name(tmp_path: Path):
+@pytest.mark.parametrize("port", [587, 465])
+async def test_sends_over_tls_valid_for_the_server_name(tmp_path: Path, port: int):
     """The email goes to the checked address, over TLS that names the configured
     server and requires a certificate for that name."""
     authority = _CertificateAuthority(tmp_path)
-    mail = _MailHost(authority.server_context(SERVER_NAME))
+    mail = _MailHost(authority.server_context(SERVER_NAME), implicit_tls=port == 465)
 
     with (
-        _smtp_server(mail) as server,
+        _smtp_server(mail),
         patch(
             "backend.blocks.email_block.verified_tls_context",
             authority.client_context,
         ),
     ):
-        outputs = await _send(SERVER_NAME, server.port)
+        outputs = await _send(SERVER_NAME, port)
 
     assert outputs == {"status": "Email sent successfully"}
     assert mail.server_names == [SERVER_NAME]
@@ -526,27 +541,50 @@ async def test_sends_over_tls_valid_for_the_server_name(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("port", [587, 465])
+async def test_missing_auth_after_tls(tmp_path: Path, port: int):
+    authority = _CertificateAuthority(tmp_path)
+    mail = _MailHost(
+        authority.server_context(SERVER_NAME),
+        implicit_tls=port == 465,
+        supports_auth=False,
+    )
+
+    with (
+        _smtp_server(mail),
+        patch(
+            "backend.blocks.email_block.verified_tls_context", authority.client_context
+        ),
+    ):
+        outputs = await _send(SERVER_NAME, port)
+
+    assert "does not support authentication" in outputs["error"]
+    assert "STARTTLS" not in outputs["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("port", [587, 465])
 @pytest.mark.parametrize(
     "issued_for,issuer_trusted",
     [("other.example.test", True), (SERVER_NAME, False)],
 )
 async def test_no_login_without_a_certificate_for_the_server_name(
-    tmp_path: Path, issued_for: str, issuer_trusted: bool
+    tmp_path: Path, issued_for: str, issuer_trusted: bool, port: int
 ):
     """No login is sent to a server whose certificate is for another name, or is
     not from a trusted authority."""
     authority = _CertificateAuthority(tmp_path / "trusted")
     issuer = authority if issuer_trusted else _CertificateAuthority(tmp_path / "other")
-    mail = _MailHost(issuer.server_context(issued_for))
+    mail = _MailHost(issuer.server_context(issued_for), implicit_tls=port == 465)
 
     with (
-        _smtp_server(mail) as server,
+        _smtp_server(mail),
         patch(
             "backend.blocks.email_block.verified_tls_context",
             authority.client_context,
         ),
     ):
-        outputs = await _send(SERVER_NAME, server.port)
+        outputs = await _send(SERVER_NAME, port)
 
     assert outputs["error"].startswith(
         f"The TLS certificate of SMTP server '{SERVER_NAME}' could not be verified: "
