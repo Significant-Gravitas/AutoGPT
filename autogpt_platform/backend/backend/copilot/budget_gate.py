@@ -21,7 +21,10 @@ from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession, upsert_chat_session
-from backend.copilot.pending_messages import peek_pending_count
+from backend.copilot.pending_messages import (
+    hold_pending_messages,
+    peek_pending_count,
+)
 from backend.copilot.rate_limit import RateLimitExceeded
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data.entitlement_limits import (
@@ -132,8 +135,10 @@ async def gate_auto_continue(
             "the next turn: the allowance couldn't be checked",
             exc_info=True,
         )
+        await hold_pending_messages(session.session_id)
         return AutoContinueGate(proceed=False)
     if pause is None:
         return AutoContinueGate(proceed=True)
+    await hold_pending_messages(session.session_id)
     await record_refusal(session, pause)
     return AutoContinueGate(proceed=False, pause=pause)
