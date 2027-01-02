@@ -2624,3 +2624,41 @@ class TestStampPostHogTrace:
         )
         saved_at = src.index("asyncio.ensure_future(upsert_chat_session(session))")
         assert stamped_at < saved_at
+
+
+class TestHoldFinalSave:
+    """A turn's cleanup counts as a pending end-of-turn save before the save
+    is registered, so a Stop's refresh notice cannot go out early (#17373)."""
+
+    async def test_the_save_counts_as_pending_while_cleanup_runs(self):
+        from backend.copilot.sdk import service
+
+        release = asyncio.Event()
+
+        async def cleanup() -> None:
+            done = service._hold_final_save("held-chat")
+            await release.wait()
+            done()
+
+        task = asyncio.create_task(cleanup())
+        await asyncio.sleep(0)
+        assert not await service.wait_for_final_save("held-chat", timeout=0.01)
+        release.set()
+        await task
+        assert await service.wait_for_final_save("held-chat", timeout=0.01)
+        assert "held-chat" not in service._final_saves
+
+    async def test_the_hold_ends_when_cleanup_is_cancelled_before_the_save(self):
+        from backend.copilot.sdk import service
+
+        async def cleanup() -> None:
+            service._hold_final_save("cancelled-chat")
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(cleanup())
+        await asyncio.sleep(0)
+        assert not await service.wait_for_final_save("cancelled-chat", timeout=0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await service.wait_for_final_save("cancelled-chat", timeout=0.01)
