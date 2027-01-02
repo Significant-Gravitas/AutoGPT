@@ -277,11 +277,14 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
         id = f"team-paused-{need.expert.id}"
         title = f"{name} is paused"
         outside = ", from outside the team" if need.from_outside else ""
-        description = (
-            f"Weekly budget reached: {need.spent} of {need.limit} credits."
-            if need.paused_by is None
-            else f"{need.paused_by} paused it{outside}."
-        )
+        if need.paused_by is not None:
+            description = f"{need.paused_by} paused it{outside}."
+        elif need.spent is None or need.limit is None:
+            description = "Weekly budget reached."
+        else:
+            description = (
+                f"Weekly budget reached: {need.spent} of {need.limit} credits."
+            )
         why = "Its routines, workflows and paid tools don't run for anyone in the team."
     return HomeAttentionItem(
         id=id,

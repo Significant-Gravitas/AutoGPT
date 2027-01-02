@@ -36,7 +36,7 @@ async def pauses_of(
         id: (
             PauseOfTeamExpert(
                 why="weekly_budget",
-                used=spends[id].spent or 0,
+                used=spends[id].spent,
                 weekly_budget=effective_weekly_budget(row),
             )
             if id in spends

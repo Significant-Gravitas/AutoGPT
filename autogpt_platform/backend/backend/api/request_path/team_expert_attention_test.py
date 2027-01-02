@@ -474,7 +474,7 @@ async def test_who_reads_that_an_expert_waits_for_someone(
 
 
 async def test_a_pause_is_told_with_its_reason_until_it_ends(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     routine = await _on(api, scene)
     expert_id = str(routine.expertId)
@@ -555,6 +555,13 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
         "paused_by_name": None,
         "from_outside_the_team": False,
     }
+    # What can't be read is left unsaid, not given as nothing.
+    with monkeypatch.context() as unread:
+        unread.setattr(expert_spend, "get_redis_async", AsyncMock(side_effect=OSError))
+        [item] = await _needs(api, scene, second)
+        assert item["description"] == "Weekly budget reached."
+        pause = (await _pauses(api, scene, expert_id))["member"]
+        assert pause == by_its_budget | {"used": None}
     await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
 
@@ -824,7 +831,7 @@ async def test_a_counter_that_is_no_number_costs_only_its_expert(
         for need in needs
     }
     assert said == expected | {
-        id: what if "Lee" in what else "resume None 0/40"
+        id: what if "Lee" in what else "resume None None/40"
         for id, what in broken.items()
         if what.startswith("resume")
     }
@@ -925,7 +932,7 @@ async def _pauses(
 
 
 async def test_managers_set_when_it_waits_for_approval(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     routine = await _on(api, scene)
     expert_id = str(routine.expertId)
@@ -945,7 +952,9 @@ async def test_managers_set_when_it_waits_for_approval(
         waits = detail["waits_for_spend_approval"]
         assert (needed is not None) is waits
         assert bool(await _needs(api, scene, scene.lead)) is waits
-        return detail["expert"]["budgets"]["approval_threshold"], waits
+        budgets = detail["expert"]["budgets"]
+        assert budgets["approval_threshold_default"] == 50, "whatever its own is"
+        return budgets["approval_threshold"], waits
 
     [item] = await _needs(api, scene, scene.lead)
     assert item["title"] == "Ada needs approval to spend more"
@@ -986,6 +995,16 @@ async def test_managers_set_when_it_waits_for_approval(
     await threshold(60)
     await _post(api, scene, expert_id, "/spending/approve")
     assert await _needs(api, scene, scene.lead) == []
+
+    # An installation where nothing waits, unless somebody sets it.
+    config = spend_approval.settings.config
+    monkeypatch.setattr(config, "expert_spend_approval_threshold_default", 0)
+    read = await api.get(
+        scene.experts(f"/{expert_id}"), headers=scene.headers(scene.member)
+    )
+    budgets = read.json()["expert"]["budgets"]
+    assert budgets["approval_threshold"] == 60
+    assert budgets["approval_threshold_default"] is None
 
 
 async def test_an_expert_of_a_persons_own_keeps_the_platforms_threshold(
