@@ -45,6 +45,7 @@ def judged_call(
         unreadable=tuple(files.unreadable) if files else (),
         unclear=tuple(files.unclear) if files else (),
         too_many=bool(files and (files.too_many or files.cut)),
+        image=told.screenshot if told else None,
     )
 
 

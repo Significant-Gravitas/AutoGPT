@@ -14,6 +14,10 @@ enforced, ``local_pc_computer`` runs only on the gate's word on what the call
 acts on (``computer_use_approval``). Elsewhere it needs the pop-up's yes for
 this machine, driver release and tool set, and a call that reaches the disk is
 refused, as nobody can approve it. A reconnect in between fails closed.
+
+What each answer shows of the computer is kept for the calls after it
+(``computer_use_seen``), so that the gate's judge can be told what they act on
+(``computer_use_told``).
 """
 
 from __future__ import annotations
@@ -56,6 +60,14 @@ from backend.copilot.sdk.computer_use_policy import (
     guard_scope,
 )
 from backend.copilot.sdk.computer_use_results import catalog_view, err, mcp_result, ok
+from backend.copilot.sdk.computer_use_seen import (
+    as_asked,
+    last,
+    remember,
+    seen_key,
+    with_list,
+)
+from backend.copilot.sdk.computer_use_told import computer_told
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimComputerUseError,
@@ -119,16 +131,22 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         refusal = _unapproved(call, used)
         if refusal is not None:
             return refusal
+        # A look asks for the driver's list of elements too, which is what names them.
+        sent = with_list(spec, call.tool, call.arguments)
         result = await computer.call(
             call.tool,
-            call.arguments,
+            sent,
             timeout_seconds=call.timeout,
             approved_arguments=used,
             _guard=guard,
         )
     except ShimComputerUseError as exc:
         return err(exc.code, str(exc), exc.details)
-    return mcp_result(result)
+    place = place_of(guard, call.use.session)
+    await remember(
+        seen_key(call.use.session.session_id, place), call.tool, sent, result
+    )
+    return mcp_result(as_asked(result, call.arguments, sent))
 
 
 async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
@@ -154,7 +172,9 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
         await answer_unasked(_too_long(call))
         return None
     computer = await computer_of(use.shim, use.guard, use.session)
-    return computer_subject(call.tool, call.arguments, spec, computer)
+    seen = await last(seen_key(use.session.session_id, computer.place))
+    told = computer_told(call.tool, call.arguments, seen, computer)
+    return computer_subject(call.tool, call.arguments, spec, computer, told)
 
 
 def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:

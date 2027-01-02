@@ -19,8 +19,10 @@ class PreparedState(BaseModel):
 
 
 def prepare_state(
-    state: Any, questions: dict[str, Choice | Score | Noul]
+    state: Any, questions: dict[str, Choice | Score | Noul], *, reserve: int = 0
 ) -> PreparedState:
+    """``reserve``: what of the budget the text leaves free, for an image that goes with
+    it (``_images.IMAGE_TOKENS``)."""
     if not questions:
         raise ValueError("At least one Jev question is required.")
     text, json_state = _state_text(state)
@@ -38,7 +40,7 @@ def prepare_state(
             "Jev questions and request framing exceed the shared request budget "
             f"of {MAX_REQUEST_BYTES:,} UTF-8 bytes. Shorten the questions or criteria."
         )
-    available = MAX_REQUEST_BYTES - framing_bytes
+    available = max(0, MAX_REQUEST_BYTES - framing_bytes - reserve)
     if len(serialize(text)) - 2 <= available:
         return PreparedState(state=text, truncated=False, truncation_note="")
     prefix = _fitting_prefix(text, available)

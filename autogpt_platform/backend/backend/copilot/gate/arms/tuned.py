@@ -72,7 +72,7 @@ async def judged(call: ArmCall) -> Judged:
     prompt = await asyncio.to_thread(jev_prompt, call)
     if prompt is None:
         return await _second_stage(call, escalated_for="jev_overflow")
-    first = await jev(prompt.text)
+    first = await jev(prompt.text, call.image)
     if first is None:
         return await _second_stage(call, escalated_for="jev_error", jev_failed=True)
     if why := _for_sonnet(call, first):
@@ -147,7 +147,7 @@ async def _second_stage(
         )
         return Judged(verdict=verdict)
     rubric = OUTWARD_RUBRIC if call.told_kind else LLM_RUBRIC
-    second = await llm_retried(prompt.text, rubric)
+    second = await llm_retried(prompt.text, rubric, call.image)
     known |= {
         "llm_calls": second.calls,
         "llm_model": config.gate_tuned_llm_model,
@@ -220,7 +220,11 @@ def _first_fields(first: FirstStage) -> dict[str, Any]:
 def _told_fields(call: ArmCall) -> dict[str, Any]:
     if not call.told_kind:
         return {}
-    return {"told_kind": call.told_kind, "least_tier": call.least_tier}
+    return {
+        "told_kind": call.told_kind,
+        "least_tier": call.least_tier,
+        "screenshot_shown": call.image is not None,
+    }
 
 
 def _prompt_fields(prompt: Prompt) -> dict[str, Any]:

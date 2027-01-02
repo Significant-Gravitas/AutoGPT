@@ -99,7 +99,7 @@ async def outward_judgement(
     if effect is not Effect.EXTERNAL or subject is None or subject.told is None:
         return None
     started = time.monotonic()
-    if not await _is_served_the_tuned(user_id, session):
+    if not await _is_served_the_tuned(user_id, session, subject):
         return None
     return _timed(await tuned(), started)
 
@@ -109,16 +109,26 @@ def _timed(answer: Judgement, started: float) -> Judgement:
     return answer.model_copy(update={"judge_ms": judge_ms})
 
 
-async def _is_served_the_tuned(user_id: str, session: ChatSession) -> bool:
+async def _is_served_the_tuned(
+    user_id: str, session: ChatSession, subject: Subject | None = None
+) -> bool:
     """Nobody is in three kinds of chat, for the tuned judge is not told yet what sets them
     apart: where others can write too, where commands run on the person's own computer, and
-    where another chat gave the work."""
+    where another chat gave the work. On that computer it is told of computer use, and
+    decides that."""
     if _others_write_in(session) or _works_for_another(session):
         return False
-    if is_local_pc_executor(get_current_sandbox()):
+    if is_local_pc_executor(get_current_sandbox()) and not _is_computer_use(subject):
         return False
     served = await get_flag_variant(Flag.COPILOT_GATE_JUDGE, user_id)
     return served is True or served == TUNED
+
+
+def _is_computer_use(subject: Subject | None) -> bool:
+    """A call that sees the screen or works the mouse and keyboard, with what it does
+    there told (``sdk/computer_use_told``)."""
+    told = subject.told if subject is not None else None
+    return told is not None and told.kind == "computer"
 
 
 def _others_write_in(session: ChatSession) -> bool:

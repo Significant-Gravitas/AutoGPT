@@ -4,6 +4,7 @@ import logging
 import re
 from time import perf_counter
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel
 from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy, Score
@@ -18,6 +19,7 @@ from typesafe_sdk._core.response_types import SystemOneResponse
 from typesafe_sdk.constants import DEFAULT_BASE_URL, DEFAULT_MODEL
 
 from ._budget import PreparedState, prepare_state
+from ._images import IMAGE_TOKENS, IMAGES_HEADER, JevImage
 from ._wire import WireCapture, capture_wire
 
 logger = logging.getLogger(__name__)
@@ -49,13 +51,15 @@ async def call_jev(
     *,
     model: str | None = None,
     timeout: float | None = None,
+    image: JevImage | None = None,
 ) -> JevCallResult:
     """A pinned ``model`` that TypeSafe has retired runs on ``jev-latest``
-    instead, with one ERROR per process naming the pin to update."""
+    instead, with one ERROR per process naming the pin to update. ``image`` goes beside
+    the state; without one the request is the state alone, as it always was."""
     if model in _retired_models:
         model = DEFAULT_MODEL
     try:
-        result = await _call_jev(api_key, state, questions, model, timeout)
+        result = await _call_jev(api_key, state, questions, model, timeout, image)
     except _RetiredModel as retired:
         if retired.model not in _retired_models:
             _retired_models.add(retired.model)
@@ -64,7 +68,7 @@ async def call_jev(
                 f"to it now run on {DEFAULT_MODEL}. Pin a current Jev version."
             )
         model = DEFAULT_MODEL
-        result = await _call_jev(api_key, state, questions, model, timeout)
+        result = await _call_jev(api_key, state, questions, model, timeout, image)
     return result.model_copy(update={"model": model})
 
 
@@ -74,8 +78,9 @@ async def _call_jev(
     questions: dict[str, Choice | Score | Noul],
     model: str | None,
     timeout: float | None,
+    image: JevImage | None,
 ) -> JevCallResult:
-    prepared = prepare_state(state, questions)
+    prepared = prepare_state(state, questions, reserve=IMAGE_TOKENS if image else 0)
     async with AsyncTypeSafeClient(
         api_key=api_key, base_url=DEFAULT_BASE_URL, retry=RetryPolicy(max_retries=0)
     ) as client:
@@ -83,10 +88,10 @@ async def _call_jev(
             started = perf_counter()
             try:
                 result = await client.system_one(
-                    state=prepared.state,
                     questions=questions,
                     model=model,
                     timeout=timeout,
+                    **_with_image(prepared.state, image),
                 )
             except TypeSafeAPIResponseValidationError as error:
                 return _failure(
@@ -124,6 +129,19 @@ async def _call_jev(
                     wire.request_id,
                 )
             return _success(result, wire, prepared, started)
+
+
+def _with_image(state: str, image: JevImage | None) -> dict[str, Any]:
+    """The state, and where there is an image the image beside it: a string in the state
+    that names the asset the request declares."""
+    if image is None:
+        return {"state": state}
+    reference = str(uuid4())
+    return {
+        "state": [state, reference],
+        "extra_headers": {IMAGES_HEADER: "true"},
+        "extra_body": {"assets": {reference: image.asset()}},
+    }
 
 
 class _RetiredModel(Exception):

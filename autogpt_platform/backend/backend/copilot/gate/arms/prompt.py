@@ -7,9 +7,10 @@ the proposed call, each in its own fence.
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.blocks._base import BlockEffect
+from backend.blocks.typesafe._images import JevImage
 from backend.copilot.gate.classifier import fence
 from backend.copilot.gate.file_finder import shortened
 from backend.copilot.gate.told import Kind
@@ -92,6 +93,8 @@ class ArmCall(BaseModel):
     unclear: tuple[str, ...] = ()
     # It runs more scripts, or a longer one, than is read.
     too_many: bool = False
+    # Shown beside the prompt to both stages, where there is one (``Told.screenshot``).
+    image: JevImage | None = Field(default=None, exclude=True, repr=False)
 
 
 class Prompt(BaseModel):
