@@ -667,10 +667,12 @@ CP = TypeVar("CP", bound=ProviderName)
 CT = TypeVar("CT", bound=CredentialsType)
 
 # A combined workflow credential field is named after its providers, and saved
-# presets and triggers hold their credentials under that name. When a block's
-# choices gain a provider, the old name goes here so the field keeps it.
-_AI_BLOCK_PROVIDERS = "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0"
-_KEPT_FIELD_NAMES = {f"{_AI_BLOCK_PROVIDERS}-xai": _AI_BLOCK_PROVIDERS}
+# presets and triggers hold their credentials under that name. These are the
+# providers the AI blocks' field was saved with: a field that accepts all of
+# them keeps the same name after more providers join the AI blocks.
+_AI_BLOCK_PROVIDERS = frozenset(
+    "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0".split("-")
+)
 
 
 def is_credentials_field_name(field_name: str) -> bool:
@@ -858,9 +860,14 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
 
             # Generate the key for the combined result
             providers_key, supported_types_key = key
-            providers_name = "-".join(sorted(providers_key))
+            named_providers = (
+                _AI_BLOCK_PROVIDERS
+                if providers_key.issuperset(_AI_BLOCK_PROVIDERS)
+                else providers_key
+            )
+            providers_name = "-".join(sorted(named_providers))
             group_key = (
-                _KEPT_FIELD_NAMES.get(providers_name, providers_name)
+                providers_name
                 + "_"
                 + "-".join(sorted(supported_types_key))
                 + "_credentials"
