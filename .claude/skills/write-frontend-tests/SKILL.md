@@ -193,7 +193,7 @@ server.use(
   http.get("http://localhost:3000/api/proxy/api/v2/library/agents", () => {
     return HttpResponse.json({
       agents: [{ id: "1", name: "Test Agent", description: "A test agent" }],
-      pagination: { total_items: 1, total_pages: 1, page: 1, page_size: 10 },
+      pagination: { total_items: 1, total_pages: 1, current_page: 1, page_size: 10 },
     });
   }),
 );
