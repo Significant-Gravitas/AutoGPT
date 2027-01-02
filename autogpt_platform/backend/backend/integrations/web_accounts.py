@@ -292,6 +292,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_limble",
         "mcp_linear",
         "mcp_lofty",
+        "mcp_logbrew",
         "mcp_loop_returns",
         "mcp_magicplan",
         "mcp_mailchimp",
