@@ -149,4 +149,28 @@ describe("OAuthAppsSection - logo upload", () => {
       );
     });
   });
+
+  it("applies overflow, truncation, and wrapping guards to OAuth app cards", async () => {
+    render(<OAuthAppsSection />);
+    await screen.findByText("My App");
+
+    const card = screen.getByTestId("oauth-app-card");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("overflow-hidden");
+
+    const grid = card.parentElement;
+    expect(grid?.className).toContain("grid-cols-1");
+    expect(grid?.className).toContain("xl:grid-cols-2");
+
+    const heading = screen.getByRole("heading", { name: "My App" });
+    expect(heading.className).toContain("truncate");
+    expect(heading.className).toContain("min-w-0");
+    expect(heading.getAttribute("title")).toBe("My App");
+
+    const badge = screen.getByText("Active");
+    expect(badge.className).toContain("shrink-0");
+
+    const disableBtn = screen.getByRole("button", { name: /Disable/i });
+    expect(disableBtn.parentElement?.className).toContain("flex-wrap");
+  });
 });

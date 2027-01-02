@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "OAuth Apps - AutoGPT Platform" };
 
 const OAuthAppsPage = () => {
   return (
-    <div className="container space-y-6 py-10">
+    <div className="container min-w-0 space-y-6 py-10">
       <div className="flex flex-col gap-2">
         <Text variant="h3">OAuth Applications</Text>
         <Text variant="large">

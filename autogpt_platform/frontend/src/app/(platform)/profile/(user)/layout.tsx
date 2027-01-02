@@ -68,7 +68,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen w-full max-w-[1360px] flex-col lg:flex-row">
       <ProfileSidebar links={sidebarLinks} />
-      <div className="flex-1 pl-4">{children}</div>
+      <div className="min-w-0 flex-1 px-4 lg:pr-0 lg:pl-4">{children}</div>
     </div>
   );
 }

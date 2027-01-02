@@ -58,15 +58,15 @@ export function OAuthAppsSection() {
   }
 
   return (
-    <div className="grid gap-4 sm:grid-cols-1 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
       {oauthApps.map((app) => (
         <div
           key={app.id}
           data-testid="oauth-app-card"
-          className="flex flex-col gap-4 rounded-xl border bg-surface p-5"
+          className="flex min-w-0 flex-col gap-4 overflow-hidden rounded-xl border bg-surface p-5"
         >
           {/* Header: Logo, Name, Status */}
-          <div className="flex items-start gap-4">
+          <div className="flex min-w-0 items-start gap-4">
             <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-surface-hover text-foreground-tertiary">
               {app.logo_url ? (
                 // eslint-disable-next-line @next/next/no-img-element -- the logo URL can be on any host
@@ -80,10 +80,15 @@ export function OAuthAppsSection() {
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h3 className="truncate text-lead font-semibold">{app.name}</h3>
+              <div className="flex min-w-0 items-center gap-2">
+                <h3
+                  className="min-w-0 flex-1 truncate text-lead font-semibold"
+                  title={app.name}
+                >
+                  {app.name}
+                </h3>
                 <Badge
-                  className="ml-2"
+                  className="shrink-0"
                   variant={app.is_active ? "success" : "error"}
                 >
                   {app.is_active ? "Active" : "Disabled"}
@@ -98,7 +103,7 @@ export function OAuthAppsSection() {
           </div>
 
           {/* Client ID */}
-          <div>
+          <div className="min-w-0">
             <span className="text-caption font-medium text-foreground-tertiary">
               Client ID
             </span>
@@ -115,7 +120,7 @@ export function OAuthAppsSection() {
             <span className="text-caption text-foreground-tertiary">
               Created {new Date(app.created_at).toLocaleDateString()}
             </span>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Button
                 variant={app.is_active ? "outline" : "primary"}
                 size="small"
