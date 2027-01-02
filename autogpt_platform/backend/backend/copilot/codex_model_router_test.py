@@ -71,7 +71,7 @@ def _transport(monkeypatch, models: list[CodexModelInfo]):
     [
         ("fast", "standard", "gpt-6-luna", "low"),
         ("fast", "advanced", "gpt-6.3-astra", "medium"),
-        ("thinking", "standard", "gpt-5.6-terra", "high"),
+        ("thinking", "standard", "gpt-6.1-terra", "high"),
         ("thinking", "advanced", "gpt-6.3-astra", "xhigh"),
     ],
 )
@@ -86,6 +86,7 @@ async def test_catalog_cells_select_latest_advertised_model(
     models = [
         _model("gpt-6-luna"),
         _model("gpt-5.6-terra"),
+        _model("gpt-6.1-terra"),
         _model("gpt-5.6-sol", default=True),
         _model("gpt-6-astra"),
         _model("gpt-6.2-astra"),
@@ -102,6 +103,21 @@ async def test_catalog_cells_select_latest_advertised_model(
 
     assert resolved == (expected_model, expected_effort, "catalog")
     transport.models.assert_awaited_once_with(lease)
+
+
+@pytest.mark.asyncio
+async def test_thinking_standard_falls_back_to_gpt_5_6_terra(
+    monkeypatch,
+    catalog_state,
+):
+    _transport(
+        monkeypatch,
+        [_model("gpt-5.6-sol", default=True), _model("gpt-5.6-terra")],
+    )
+
+    resolved = await resolve_codex_model_route("thinking", "standard", _lease())
+
+    assert resolved == ("gpt-5.6-terra", "high", "preferred")
 
 
 @pytest.mark.asyncio
