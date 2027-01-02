@@ -265,7 +265,14 @@ class AirtableCreateRecordsBlock(Block):
             credentials,
             input_data.base_id,
             input_data.table_id_or_name,
-            records=[{"fields": record} for record in input_data.records],
+            records=[
+                (
+                    record
+                    if len(record) == 1 and isinstance(record.get("fields"), dict)
+                    else {"fields": record}
+                )
+                for record in input_data.records
+            ],
             typecast=input_data.typecast if input_data.typecast else None,
             return_fields_by_field_id=input_data.return_fields_by_field_id,
         )
