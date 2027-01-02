@@ -13,7 +13,13 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
-from backend.util.json import dumps, loads
+from backend.util.json import (
+    MAX_STORABLE_INT,
+    MIN_STORABLE_INT,
+    dumps,
+    loads,
+    whole_number_past_64_bits,
+)
 from backend.util.type import check_json_value_count
 
 
@@ -89,6 +95,14 @@ class JSONDecoderBlock(Block):
         check_json_value_count(input_data.json_str)
         try:
             parsed_data = loads(input_data.json_str)
-            yield "data", parsed_data
         except orjson.JSONDecodeError as e:
             raise ValueError(f"JSON Decoding Error: {str(e)}") from e
+        location = whole_number_past_64_bits(input_data.json_str, parsed_data)
+        if location is not None:
+            at = f" at {location}" if location else ""
+            raise ValueError(
+                f"JSON Decoding Error: the whole number{at} is too large to keep "
+                f"exactly. Whole numbers must be between {MIN_STORABLE_INT} and "
+                f"{MAX_STORABLE_INT}; put a larger one in quotes to keep it as text."
+            )
+        yield "data", parsed_data

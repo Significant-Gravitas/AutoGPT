@@ -7,6 +7,8 @@ import json
 import pathlib
 import re
 import threading
+import time
+import tracemalloc
 import urllib.request
 import uuid
 from collections import OrderedDict, deque
@@ -34,6 +36,7 @@ from backend.util.json import (
     describe_validation_error,
     sanitize_string,
     validate_with_jsonschema,
+    whole_number_past_64_bits,
 )
 
 
@@ -1701,3 +1704,57 @@ def test_a_stripe_object_is_encoded_as_its_fields_and_never_its_api_key(encode):
         "last": None,
     }
     assert "sk_test" not in encoded
+
+
+def test_whole_number_scan_stays_linear_on_an_unclosed_string():
+    # An unclosed string of punctuation made the earlier token pattern
+    # backtrack exponentially: 30 characters took about 30 seconds.
+    text = '[12345678901234567890123, "' + "!" * 30
+
+    started = time.thread_time()
+    whole_number_past_64_bits(text, [1.5])
+
+    assert time.thread_time() - started < 1
+
+
+_TOO_LARGE = "12345678901234567890123"
+_LONG_KEY = "k" * 100_000
+
+
+def _peak_scan_bytes(text: str) -> tuple[str | None, int]:
+    parsed = json_util.loads(text)
+    tracemalloc.start()
+    try:
+        found = whole_number_past_64_bits(text, parsed)
+        return found, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param(
+            # Every number sits under one long key, which a later duplicate
+            # replaces: each number kept its own decoded copy of the key.
+            '{"%s":[%s],"%s":0,"x":0.5}'
+            % (_LONG_KEY, ",".join([_TOO_LARGE] * 2000), _LONG_KEY),
+            None,
+            id="many numbers under a long replaced key",
+        ),
+        pytest.param(
+            # Every number kept a path as long as the nesting.
+            "[0.5," + "[" * 1000 + ",".join([_TOO_LARGE] * 2000) + "]" * 1000 + "]",
+            "[1]" + "[0]" * 1000,
+            id="many numbers deep down",
+        ),
+    ],
+)
+def test_whole_number_scan_memory_follows_the_text_not_numbers_times_depth(
+    text, expected
+):
+    found, peak = _peak_scan_bytes(text)
+
+    assert found == expected
+    # The scan used to hold 201 MB and 18 MB here; a few times the text is plenty.
+    assert peak < 4 * len(text) + 2_000_000
