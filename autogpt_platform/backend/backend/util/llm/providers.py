@@ -799,12 +799,15 @@ async def _call_openai_responses(
             )
             for tc in raw_tool_calls
         ]
-    prompt_tokens, completion_tokens = extract_responses_usage(response)
+    prompt_tokens, completion_tokens, cache_read_tokens = extract_responses_usage(
+        response
+    )
 
     return ProviderResponse(
         content=extract_responses_content(response),
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        cache_read_tokens=cache_read_tokens,
         tool_calls=tool_calls,
         reasoning=extract_responses_reasoning(response),
         raw_response=response,

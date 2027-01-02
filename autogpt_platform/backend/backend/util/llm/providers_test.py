@@ -141,7 +141,7 @@ class TestExecutionModeStubs:
             return_value=[],
         ), patch(
             "backend.util.llm.providers.extract_responses_usage",
-            return_value=(1, 1),
+            return_value=(1, 1, 0),
         ), patch(
             "backend.util.llm.providers.extract_responses_reasoning",
             return_value=None,
@@ -196,7 +196,7 @@ class TestExecutionModeStubs:
             return_value=[],
         ), patch(
             "backend.util.llm.providers.extract_responses_usage",
-            return_value=(1, 1),
+            return_value=(1, 1, 0),
         ), patch(
             "backend.util.llm.providers.extract_responses_reasoning",
             return_value=None,
@@ -365,7 +365,7 @@ class TestOpenAIResponses:
             ),
             patch(
                 "backend.util.llm.providers.extract_responses_usage",
-                return_value=(11, 22),
+                return_value=(11, 22, 0),
             ),
         ):
             result = await call_provider(
@@ -421,7 +421,7 @@ class TestOpenAIResponses:
             ),
             patch(
                 "backend.util.llm.providers.extract_responses_usage",
-                return_value=(11, 22),
+                return_value=(11, 22, 0),
             ),
         ):
             await call_provider(
@@ -917,7 +917,7 @@ class TestSmallCallNativeReasoning:
             ),
             patch(
                 "backend.util.llm.providers.extract_responses_usage",
-                return_value=(10, 1),
+                return_value=(10, 1, 0),
             ),
         ):
             await call_provider(
@@ -2569,7 +2569,7 @@ class TestTemperatureThreading:
             ),
             patch(
                 "backend.util.llm.providers.extract_responses_usage",
-                return_value=(1, 1),
+                return_value=(1, 1, 0),
             ),
         ):
             await call_provider(
@@ -2610,7 +2610,7 @@ class TestTemperatureThreading:
             ),
             patch(
                 "backend.util.llm.providers.extract_responses_usage",
-                return_value=(1, 1),
+                return_value=(1, 1, 0),
             ),
         ):
             await call_provider(
@@ -2836,7 +2836,7 @@ class TestTimeoutThreading:
                 return_value=None,
             ), patch(
                 "backend.util.llm.providers.extract_responses_usage",
-                return_value=(1, 1),
+                return_value=(1, 1, 0),
             ):
                 yield
 

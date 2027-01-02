@@ -82,24 +82,52 @@ def extract_responses_tool_calls(response: Any) -> list[dict] | None:
     return tool_calls if tool_calls else None
 
 
-def extract_responses_usage(response: Any) -> tuple[int, int]:
+def extract_responses_usage(response: Any) -> tuple[int, int, int]:
     """Extract token usage from Responses API response.
 
-    The Responses API uses input_tokens/output_tokens (not prompt_tokens/completion_tokens).
+    The Responses API uses input_tokens/output_tokens (not prompt_tokens/completion_tokens),
+    and ``input_tokens`` includes ``input_tokens_details.cached_tokens``. Cached tokens are
+    subtracted so ``uncached_input_tokens`` and ``cache_read_tokens`` are disjoint and match
+    the additive billing formula in ``block_cost_config``.
 
     Args:
         response: The Responses API response object
 
     Returns:
-        Tuple of (input_tokens, output_tokens)
+        Tuple of (uncached_input_tokens, output_tokens, cache_read_tokens)
     """
-    if not getattr(response, "usage", None):
-        return 0, 0
+    usage = getattr(response, "usage", None)
+    if not usage:
+        return 0, 0, 0
 
-    return (
-        getattr(response.usage, "input_tokens", 0),
-        getattr(response.usage, "output_tokens", 0),
+    raw_input = getattr(usage, "input_tokens", 0)
+    raw_output = getattr(usage, "output_tokens", 0)
+    input_tokens = (
+        raw_input
+        if isinstance(raw_input, int) and not isinstance(raw_input, bool)
+        else 0
     )
+    output_tokens = (
+        raw_output
+        if isinstance(raw_output, int) and not isinstance(raw_output, bool)
+        else 0
+    )
+
+    details = getattr(usage, "input_tokens_details", None)
+    if isinstance(details, dict):
+        raw_cached = details.get("cached_tokens", 0)
+    elif details is not None:
+        raw_cached = getattr(details, "cached_tokens", 0)
+    else:
+        raw_cached = 0
+
+    if isinstance(raw_cached, int) and not isinstance(raw_cached, bool):
+        cache_read_tokens = max(0, min(raw_cached, input_tokens))
+    else:
+        cache_read_tokens = 0
+
+    uncached_input_tokens = max(0, input_tokens - cache_read_tokens)
+    return uncached_input_tokens, output_tokens, cache_read_tokens
 
 
 def extract_responses_content(response: Any) -> str:

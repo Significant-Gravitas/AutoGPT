@@ -65,6 +65,48 @@ async def test_responses_omits_absent_tools(responses_requests, tools):
 
 
 @pytest.mark.asyncio
+async def test_responses_forwards_cached_tokens_and_subtracts_from_prompt_tokens(
+    monkeypatch,
+):
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_cached",
+                "object": "response",
+                "created_at": 0,
+                "model": "gpt-4.1",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "ok"}],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 100,
+                    "input_tokens_details": {"cached_tokens": 90},
+                    "output_tokens": 20,
+                    "total_tokens": 120,
+                },
+            },
+        )
+
+    async with openai.AsyncOpenAI(
+        api_key="test-not-a-real-key",
+        base_url="https://responses.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        max_retries=0,
+    ) as client:
+        monkeypatch.setattr(providers.openai, "AsyncOpenAI", lambda **kwargs: client)
+        result = await _call_responses(None)
+
+    assert result.prompt_tokens == 10
+    assert result.completion_tokens == 20
+    assert result.cache_read_tokens == 90
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("function", [{}, {"name": ""}, {"name": None}])
 async def test_responses_rejects_missing_function_name_before_request(
     responses_requests, function
