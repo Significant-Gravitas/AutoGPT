@@ -779,6 +779,7 @@ async def normalize_records(
     records: list[dict],
     table_schema: dict,
     include_field_metadata: bool = False,
+    return_fields_by_field_id: bool | None = None,
 ) -> dict:
     """
     Normalize Airtable records to include all fields with proper empty values.
@@ -787,6 +788,7 @@ async def normalize_records(
         records: List of record objects from Airtable API
         table_schema: Table schema containing field definitions
         include_field_metadata: Whether to include field metadata in response
+        return_fields_by_field_id: Whether record fields are keyed by ID instead of name
 
     Returns:
         Dict with normalized records and optionally field metadata
@@ -807,15 +809,13 @@ async def normalize_records(
 
         # Add all fields from schema, using empty values for missing ones
         for field in fields:
-            field_name = field["name"]
+            field_key = field["id"] if return_fields_by_field_id else field["name"]
             field_type = field["type"]
 
-            if field_name in existing_fields:
-                # Field exists, use its value
-                normalized["fields"][field_name] = existing_fields[field_name]
+            if field_key in existing_fields:
+                normalized["fields"][field_key] = existing_fields[field_key]
             else:
-                # Field is missing, add appropriate empty value
-                normalized["fields"][field_name] = get_empty_value_for_field(field_type)
+                normalized["fields"][field_key] = get_empty_value_for_field(field_type)
 
         normalized_records.append(normalized)
 

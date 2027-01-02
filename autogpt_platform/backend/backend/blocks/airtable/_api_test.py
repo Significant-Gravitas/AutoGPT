@@ -9,6 +9,7 @@ import pytest
 from backend.sdk import APIKeyCredentials, SecretStr
 from backend.util.request import Response
 
+from . import records
 from ._api import (
     AirtableWebhookEvent,
     TableFieldType,
@@ -31,6 +32,47 @@ from ._api import (
     update_record,
     update_table,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "by_id,fields,expected",
+    [
+        (True, {"fldA": "Ada", "fldB": 125}, {"fldA": "Ada", "fldB": 125}),
+        (True, {"fldA": "Ada"}, {"fldA": "Ada", "fldB": 0}),
+        (None, {"Name": "Ada", "Amount": 125}, {"Name": "Ada", "Amount": 125}),
+    ],
+)
+async def test_create_records_normalizes_returned_fields(by_id, fields, expected):
+    block = records.AirtableCreateRecordsBlock()
+    credentials = APIKeyCredentials(provider="airtable", api_key=SecretStr("test"))
+    inputs = block.Input.model_validate(
+        {
+            "credentials": {
+                "id": credentials.id,
+                "provider": "airtable",
+                "type": "api_key",
+            },
+            "base_id": "appX",
+            "table_id_or_name": "Orders",
+            "records": [{"Name": "Ada", "Amount": 125}],
+            "return_fields_by_field_id": by_id,
+        }
+    )
+    schema = {
+        "fields": [
+            {"id": "fldA", "name": "Name", "type": "singleLineText"},
+            {"id": "fldB", "name": "Amount", "type": "number"},
+        ]
+    }
+    response = {"records": [{"fields": fields}]}
+    with (
+        patch.object(records, "create_record", return_value=response),
+        patch.object(records, "get_table_schema", return_value=schema),
+    ):
+        output = {k: v async for k, v in block.run(inputs, credentials=credentials)}
+
+    assert output["records"][0]["fields"] == expected
 
 
 @pytest.mark.asyncio

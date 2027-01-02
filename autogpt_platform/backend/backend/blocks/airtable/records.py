@@ -280,7 +280,9 @@ class AirtableCreateRecordsBlock(Block):
 
             # Normalize the records
             normalized_data = await normalize_records(
-                result_records, table_schema, include_field_metadata=False
+                result_records,
+                table_schema,
+                return_fields_by_field_id=input_data.return_fields_by_field_id,
             )
             result_records = normalized_data["records"]
 
