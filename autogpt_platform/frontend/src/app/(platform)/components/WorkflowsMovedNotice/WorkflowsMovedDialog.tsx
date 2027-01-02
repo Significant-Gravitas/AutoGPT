@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { ReachMessages } from "@/components/molecules/Toast/components/MessageLayer/ReachMessages";
 import { isComposingEvent } from "@/lib/keyboard";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -42,6 +43,7 @@ export function WorkflowsMovedDialog({ isOpen, onDismiss }: Props) {
               previousFocus.current.focus();
           }}
         >
+          <ReachMessages />
           <Button
             variant="icon"
             size="icon-sm"

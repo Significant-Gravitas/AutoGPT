@@ -19,9 +19,7 @@ export function AccountStandsNow({ userID }: Props) {
         variant="secondary"
         size="small"
         tone="on-color"
-        // An open record or dialog turns presses off for all that is outside it,
-        // and a message is.
-        className="pointer-events-auto whitespace-nowrap"
+        className="whitespace-nowrap"
       >
         {"Admin > Users"}
       </Link>

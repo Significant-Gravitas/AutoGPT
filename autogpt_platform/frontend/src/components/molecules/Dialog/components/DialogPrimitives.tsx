@@ -4,6 +4,7 @@ import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { ReachMessages } from "@/components/molecules/Toast/components/MessageLayer/ReachMessages";
 
 import { cn } from "@/lib/utils";
 
@@ -114,6 +115,7 @@ const DialogContent = React.forwardRef<
         )}
         {...props}
       >
+        <ReachMessages />
         {children}
         {!hasDialogDescription(children) && !("aria-describedby" in props) ? (
           <DialogPrimitive.Description
