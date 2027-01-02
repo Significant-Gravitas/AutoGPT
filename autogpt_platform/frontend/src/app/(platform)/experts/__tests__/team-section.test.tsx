@@ -120,17 +120,15 @@ let permissions: TeamExpertPermissions;
 function serveMembers(members: [name: string, isAdmin: boolean][]) {
   server.use(
     getGetV2ListWorkspaceMembersMockHandler(
-      members.map(
-        ([name, isAdmin]): TeamMemberResponse => ({
-          id: name,
-          user_id: name,
-          email: `${name}@example.com`,
-          name,
-          is_admin: isAdmin,
-          is_billing_manager: false,
-          joined_at: new Date("2026-12-01T00:00:00Z"),
-        }),
-      ),
+      members.map(([name, isAdmin]): TeamMemberResponse => ({
+        id: name,
+        user_id: name,
+        email: `${name}@example.com`,
+        name,
+        is_admin: isAdmin,
+        is_billing_manager: false,
+        joined_at: new Date("2026-12-01T00:00:00Z"),
+      })),
     ),
   );
 }

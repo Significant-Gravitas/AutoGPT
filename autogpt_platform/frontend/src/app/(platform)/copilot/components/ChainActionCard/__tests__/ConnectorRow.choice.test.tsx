@@ -220,15 +220,13 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
   });
 
   it("does not fill an empty third card when the first two accounts differ", async () => {
-    const cards = [work, personal].map(
-      (account): ConnectorRequest => ({
-        id: account.id,
-        fields: [["account", row().schema]],
-        selected: { account: { ...account, type: "api_key" } },
-        onChange: vi.fn(),
-        onConnected: vi.fn(),
-      }),
-    );
+    const cards = [work, personal].map((account): ConnectorRequest => ({
+      id: account.id,
+      fields: [["account", row().schema]],
+      selected: { account: { ...account, type: "api_key" } },
+      onChange: vi.fn(),
+      onConnected: vi.fn(),
+    }));
     cards.push({ ...cards[0], id: "empty", selected: {}, onChange: vi.fn() });
     const [merged] = toConnectorRows(cards, []);
     expect(merged.fillMissing).toBeUndefined();

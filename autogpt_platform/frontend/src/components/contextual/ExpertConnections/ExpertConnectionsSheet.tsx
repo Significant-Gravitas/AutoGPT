@@ -15,8 +15,10 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
 import { ExpertConnections } from "./ExpertConnections";
 
-interface Props
-  extends Omit<ComponentProps<typeof ExpertConnections>, "isShown"> {
+interface Props extends Omit<
+  ComponentProps<typeof ExpertConnections>,
+  "isShown"
+> {
   isOpen: boolean;
   onClose: () => void;
 }

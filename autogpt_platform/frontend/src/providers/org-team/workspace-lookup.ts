@@ -21,8 +21,7 @@ import { handleRefusedLookup } from "./helpers";
 // A lookup's answer, or that it failed, and whether because the API refused
 // the account itself (closed or banned), which has no workspace to load.
 export type Lookup<T> =
-  | { ok: true; value: T }
-  | { ok: false; refused: boolean };
+  { ok: true; value: T } | { ok: false; refused: boolean };
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 

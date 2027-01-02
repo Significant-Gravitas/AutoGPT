@@ -23,8 +23,7 @@ const CODES: string[] = [
 ];
 
 export type RefusalCode =
-  | NonNullable<SetupRefusalCode>
-  | typeof CHARACTER_IN_ADDRESS;
+  NonNullable<SetupRefusalCode> | typeof CHARACTER_IN_ADDRESS;
 
 /** Why the server says no, or null for a no without a code, or with one that
  * this page doesn't know. */

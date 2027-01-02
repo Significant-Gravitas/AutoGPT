@@ -281,8 +281,7 @@ async function runAndGetKey(
   await waitFor(() => expect(executeBodies).toHaveLength(1));
   return (
     executeBodies[0].credentials_inputs as
-      | Record<string, { id?: string }>
-      | undefined
+      Record<string, { id?: string }> | undefined
   )?.[field]?.id;
 }
 

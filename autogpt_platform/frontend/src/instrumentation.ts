@@ -4,9 +4,8 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     // Next re-raises from here out of server startup, so a TRUSTED_PROXIES entry
     // it cannot parse stops the server instead of the first request that signs in.
-    const { isForwardedForTrusted, trustedProxies } = await import(
-      "@/lib/auth/client-ip"
-    );
+    const { isForwardedForTrusted, trustedProxies } =
+      await import("@/lib/auth/client-ip");
     trustedProxies();
     if (
       process.env.TRUST_X_FORWARDED_FOR === "true" &&

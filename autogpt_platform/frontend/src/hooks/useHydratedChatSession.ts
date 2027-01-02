@@ -32,8 +32,7 @@ export function useHydratedChatSession(
     stats: converted?.stats,
     hydration: {
       hydratedMessages: converted?.messages as
-        | UIMessage<unknown, UIDataTypes, UITools>[]
-        | undefined,
+        UIMessage<unknown, UIDataTypes, UITools>[] | undefined,
       activeTurnStartMessageId: converted?.activeTurnStartId ?? null,
       activeTurnStartedAt,
       hasActiveStream,

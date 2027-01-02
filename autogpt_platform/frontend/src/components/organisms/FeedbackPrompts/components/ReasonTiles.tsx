@@ -7,12 +7,7 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { motion } from "framer-motion";
 
 export type Tone =
-  | "accent"
-  | "warning"
-  | "info"
-  | "success"
-  | "error"
-  | "neutral";
+  "accent" | "warning" | "info" | "success" | "error" | "neutral";
 
 export interface Reason {
   value: string;

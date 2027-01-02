@@ -1,13 +1,7 @@
 import type { WorkPlace } from "./workPlace";
 
 export type TeamAction =
-  | "import"
-  | "upload"
-  | "save"
-  | "duplicate"
-  | "schedule"
-  | "folder"
-  | "add";
+  "import" | "upload" | "save" | "duplicate" | "schedule" | "folder" | "add";
 
 interface ActionWords {
   /** The button in a person's own place, where there is no team to name. */

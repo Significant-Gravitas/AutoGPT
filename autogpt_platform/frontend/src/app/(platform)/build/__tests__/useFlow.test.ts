@@ -211,9 +211,8 @@ describe("useFlow", () => {
           flowExecutionID: null,
         };
 
-        const { useFlow } = await import(
-          "../components/FlowEditor/Flow/useFlow"
-        );
+        const { useFlow } =
+          await import("../components/FlowEditor/Flow/useFlow");
         renderHook(() => useFlow());
 
         expect(mockSetQueryStates.mock.calls).toEqual(writes);

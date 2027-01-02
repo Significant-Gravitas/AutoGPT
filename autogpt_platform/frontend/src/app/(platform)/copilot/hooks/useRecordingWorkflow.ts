@@ -14,11 +14,7 @@ import type { LocalPCExecutorStatus } from "./useLocalPCExecutor";
 import { useRecordingRequests } from "./useRecordingRequests";
 
 export type RecordingPhase =
-  | "idle"
-  | "recording"
-  | "review"
-  | "consent"
-  | "ready";
+  "idle" | "recording" | "review" | "consent" | "ready";
 
 export function useRecordingWorkflow(
   sessionID: string | null,

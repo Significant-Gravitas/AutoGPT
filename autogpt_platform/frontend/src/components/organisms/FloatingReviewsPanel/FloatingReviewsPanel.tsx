@@ -52,8 +52,7 @@ export function FloatingReviewsPanel({
         refetchInterval: (q) => {
           // Note: refetchInterval callback receives raw data before select transform
           const rawData = q.state.data as
-            | { status: number; data?: { status?: string } }
-            | undefined;
+            { status: number; data?: { status?: string } } | undefined;
           if (rawData?.status !== 200) return false;
 
           const status = rawData?.data?.status;

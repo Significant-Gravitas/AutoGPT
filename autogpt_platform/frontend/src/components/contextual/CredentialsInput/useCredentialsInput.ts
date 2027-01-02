@@ -184,8 +184,8 @@ export function useCredentialsInput({
     // read as the user's own choice to the form around the picker.
     const isRefusedPlatformKey = Boolean(
       selectedRecord &&
-        isSystemCredential(selectedRecord) &&
-        schema.refuses_platform_credentials,
+      isSystemCredential(selectedRecord) &&
+      schema.refuses_platform_credentials,
     );
     const replacement =
       autoSelect && isRefusedPlatformKey && availableCreds.length === 1

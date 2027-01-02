@@ -55,12 +55,10 @@ describe("/signup when localStorage is unavailable", () => {
     const { renderToString } = await import("react-dom/server");
     // Imported after resetModules so it is the same React Query the provider
     // reads its flag through; the app mounts it above OrgTeamProvider.
-    const { QueryClient, QueryClientProvider } = await import(
-      "@tanstack/react-query"
-    );
-    const { default: OrgTeamProvider } = await import(
-      "@/providers/org-team/OrgTeamProvider"
-    );
+    const { QueryClient, QueryClientProvider } =
+      await import("@tanstack/react-query");
+    const { default: OrgTeamProvider } =
+      await import("@/providers/org-team/OrgTeamProvider");
     const { default: SignupPage } = await import("../page");
 
     const html = renderToString(
@@ -84,9 +82,8 @@ describe("/signup when localStorage is unavailable", () => {
       },
       configurable: true,
     });
-    const { default: OrgTeamProvider } = await import(
-      "@/providers/org-team/OrgTeamProvider"
-    );
+    const { default: OrgTeamProvider } =
+      await import("@/providers/org-team/OrgTeamProvider");
     const { default: SignupPage } = await import("../page");
 
     render(

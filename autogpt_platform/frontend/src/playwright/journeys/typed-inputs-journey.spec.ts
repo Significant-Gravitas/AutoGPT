@@ -170,9 +170,10 @@ test.describe("typed inputs journey", () => {
       "text that looks like a number or JSON reaches the workflow, and shows in the run view, exactly as typed",
       { annotation: issue(17307) },
       async ({ page, journeyUser: _user }, testInfo) => {
-        const inputs = Object.keys(LOOKS_LIKE_DATA).map(
-          (name): TypedInput => ({ name, kind: "short text" }),
-        );
+        const inputs = Object.keys(LOOKS_LIKE_DATA).map((name): TypedInput => ({
+          name,
+          kind: "short text",
+        }));
         const agent = await createTypedInputsAgent(page, inputs);
         const dialog = await openRunDialog(page, agent);
         for (const [name, text] of Object.entries(LOOKS_LIKE_DATA)) {

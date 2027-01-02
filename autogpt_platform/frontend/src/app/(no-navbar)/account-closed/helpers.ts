@@ -17,12 +17,7 @@ export const OPEN_PROBE = {
 };
 
 export type PageView =
-  | "loading"
-  | "error"
-  | "closed"
-  | "too_late"
-  | "open"
-  | "leaving";
+  "loading" | "error" | "closed" | "too_late" | "open" | "leaving";
 
 interface PageViewArgs {
   isKept: boolean;

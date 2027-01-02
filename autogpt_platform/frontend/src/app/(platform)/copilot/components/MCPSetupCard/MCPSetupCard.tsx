@@ -128,8 +128,8 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
   // at all is not one of them.
   const tokenOnly = Boolean(
     catalog &&
-      !catalog.auth_methods.includes("oauth") &&
-      catalog.auth_methods.some((m) => m === "bearer" || m === "basic"),
+    !catalog.auth_methods.includes("oauth") &&
+    catalog.auth_methods.some((m) => m === "bearer" || m === "basic"),
   );
   const setupInstructions = tokenOnly
     ? (catalog?.setup_instructions ?? null)

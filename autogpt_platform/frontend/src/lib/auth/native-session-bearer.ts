@@ -14,7 +14,7 @@ const BROWSER_HEADERS = [
 export function isNativeRequest(headers: Headers | null | undefined) {
   return Boolean(
     headers?.get("X-AutoGPT-Native") === "1" &&
-      !BROWSER_HEADERS.some((header) => headers.has(header)),
+    !BROWSER_HEADERS.some((header) => headers.has(header)),
   );
 }
 

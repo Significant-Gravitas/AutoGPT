@@ -9,8 +9,10 @@ type ChatProps = Extract<
   { chatSessionId: string }
 >;
 
-interface Props
-  extends Omit<ChatProps, "chatSessionId" | "alsoWaiting" | "onWaitingChange"> {
+interface Props extends Omit<
+  ChatProps,
+  "chatSessionId" | "alsoWaiting" | "onWaitingChange"
+> {
   chatSessionId: string | null | undefined;
   runs: RunReviewTarget[];
 }

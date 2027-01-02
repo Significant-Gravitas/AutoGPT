@@ -94,8 +94,8 @@ export function useLibraryAgentList({
 
   const isFolderScopeUnavailable = Boolean(
     storedFolderScope &&
-      (storedFolderScope.organizationId !== activeOrgID ||
-        (!showOrgSettings && storedFolderScope.teamId !== activeTeamID)),
+    (storedFolderScope.organizationId !== activeOrgID ||
+      (!showOrgSettings && storedFolderScope.teamId !== activeTeamID)),
   );
   const selectedFolderScope = isFolderScopeUnavailable
     ? null

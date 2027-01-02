@@ -9,10 +9,7 @@ import { ConnectToolsEvent } from "@/services/analytics/posthog-events";
 export type ConnectToolsSurface = "onboarding_step" | "tour_dialog";
 
 export type ConnectToolsOrigin =
-  | "conversation_pick"
-  | "inbox_chip"
-  | "popular_fallback"
-  | "search";
+  "conversation_pick" | "inbox_chip" | "popular_fallback" | "search";
 
 export type ConnectToolsAuthMethod =
   | "oauth2"

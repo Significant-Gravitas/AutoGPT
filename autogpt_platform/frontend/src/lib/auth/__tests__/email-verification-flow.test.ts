@@ -83,9 +83,8 @@ vi.mock("../ban-record", () => ({ assertNotBannedAddress: vi.fn() }));
 vi.mock("../email", () => ({
   sendAuthEmail: vi.fn(async (email: (typeof sentEmails)[number]) => {
     if (refusedAtSend.has(email.to)) {
-      const { undeliverableEmailError } = await import(
-        "../email-deliverability"
-      );
+      const { undeliverableEmailError } =
+        await import("../email-deliverability");
       throw undeliverableEmailError();
     }
     sentEmails.push(email);

@@ -104,12 +104,7 @@ export const ANOMALY_TOAST = {
 };
 
 export type RuntimePhase =
-  | "idle"
-  | "connecting"
-  | "live"
-  | "resuming"
-  | "finished"
-  | "failed";
+  "idle" | "connecting" | "live" | "resuming" | "finished" | "failed";
 
 /** A passive, inline state; never a toast. */
 export type RuntimeNotice = "catching-up" | "reconnecting" | "offline" | null;

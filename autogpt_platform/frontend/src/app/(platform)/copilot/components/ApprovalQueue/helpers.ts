@@ -19,12 +19,7 @@ import {
 } from "./plainWords";
 
 export type ReasonKind =
-  | "mode"
-  | "subject"
-  | "supervisor"
-  | "rule"
-  | "content"
-  | "spend";
+  "mode" | "subject" | "supervisor" | "rule" | "content" | "spend";
 
 // Microdollars, as the server sends them.
 export interface ApprovalSpend {

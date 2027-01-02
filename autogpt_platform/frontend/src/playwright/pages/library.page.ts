@@ -1074,8 +1074,7 @@ export async function importAgentFromFile(
       .filter({ visible: true })
       .first();
     let uploadingState:
-      | Awaited<ReturnType<typeof readUploadingState>>
-      | undefined;
+      Awaited<ReturnType<typeof readUploadingState>> | undefined;
     await expect(async () => {
       uploadingState = await readUploadingState(page, visibleUploadingButton);
     }, 'the "Uploading..." button should be readable').toPass({

@@ -146,8 +146,7 @@ function leftOutOfSavedCopy(part: MessagePart): boolean {
 }
 
 type InterviewSegment =
-  | ChainSegment
-  | { kind: "lookup"; part: MessagePart; index: number };
+  ChainSegment | { kind: "lookup"; part: MessagePart; index: number };
 
 // An interview's message, in the order it was written: every text part on
 // its own, each lookup as its own plain line, and back-to-back question

@@ -129,11 +129,7 @@ function str(value: unknown): string | null {
 }
 
 export type HeldOutcomeKind =
-  | "approved"
-  | "rejected"
-  | "expired"
-  | "closed"
-  | "unknown";
+  "approved" | "rejected" | "expired" | "closed" | "unknown";
 
 type AnswerKind = HeldOutcomeKind | "closed-read";
 

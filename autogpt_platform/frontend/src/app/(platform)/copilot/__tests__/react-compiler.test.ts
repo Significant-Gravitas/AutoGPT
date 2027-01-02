@@ -88,8 +88,7 @@ function compile(file: string) {
 
 function category(event: CompilerEvent) {
   const detail = event.detail as
-    | { category?: string; options?: { category?: string } }
-    | undefined;
+    { category?: string; options?: { category?: string } } | undefined;
   return detail?.category ?? detail?.options?.category ?? event.kind;
 }
 

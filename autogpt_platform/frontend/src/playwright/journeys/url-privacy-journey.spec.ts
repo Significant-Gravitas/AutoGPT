@@ -83,8 +83,7 @@ const test = journeyTest.extend<Fixtures>({
   asAdmin: async ({ page }, provide) => {
     let admin: JourneyUser | undefined;
     let signedIn:
-      | Promise<{ page: Page; storageState: StorageState }>
-      | undefined;
+      Promise<{ page: Page; storageState: StorageState }> | undefined;
     async function signInAnAdmin() {
       admin = await provisionNewJourneyUser(page);
       await grantAdminRole(page, admin);

@@ -75,9 +75,8 @@ interface Instance {
 // A frontend process running this release: its own copy of the module state.
 async function startThisRelease(): Promise<Instance> {
   vi.resetModules();
-  const { SIGNING_KEY_OPTIONS, settledRotation } = await import(
-    "../signing-keys"
-  );
+  const { SIGNING_KEY_OPTIONS, settledRotation } =
+    await import("../signing-keys");
   return startInstance(SIGNING_KEY_OPTIONS, settledRotation);
 }
 

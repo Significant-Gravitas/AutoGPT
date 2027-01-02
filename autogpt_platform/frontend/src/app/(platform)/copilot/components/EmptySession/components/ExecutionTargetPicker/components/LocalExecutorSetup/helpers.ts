@@ -150,9 +150,7 @@ export async function fetchWindowsApp(signal: AbortSignal) {
 // "checking": the deployment has not said yet whether the newest release has
 // the app, and a link shown meanwhile is one GitHub may have no file for.
 export type WindowsAppOffer =
-  | { kind: "checking" }
-  | { kind: "none" }
-  | { kind: "download"; url: string };
+  { kind: "checking" } | { kind: "none" } | { kind: "download"; url: string };
 
 // Once the question has an answer that is not a yes or a no (GitHub could
 // not be asked, or the deployment's own answer failed), the link is the

@@ -296,7 +296,7 @@ function redirectsIn(levels: number, text: string) {
 
 function decodedFully(text: string) {
   let decoded = text;
-  for (let next = decodeURIComponent(decoded); next !== decoded; ) {
+  for (let next = decodeURIComponent(decoded); next !== decoded;) {
     decoded = next;
     next = decodeURIComponent(decoded);
   }

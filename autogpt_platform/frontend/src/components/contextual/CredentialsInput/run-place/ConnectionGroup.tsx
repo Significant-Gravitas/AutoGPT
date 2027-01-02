@@ -24,11 +24,10 @@ import {
 } from "./helpers";
 import { useWhoConnects } from "./useWhoConnects";
 
-export interface PickedConnection
-  extends Pick<
-    CredentialsMetaResponse,
-    "id" | "title" | "username" | "is_system" | "owner_type" | "mcp_auth_scheme"
-  > {
+export interface PickedConnection extends Pick<
+  CredentialsMetaResponse,
+  "id" | "title" | "username" | "is_system" | "owner_type" | "mcp_auth_scheme"
+> {
   type: string;
 }
 

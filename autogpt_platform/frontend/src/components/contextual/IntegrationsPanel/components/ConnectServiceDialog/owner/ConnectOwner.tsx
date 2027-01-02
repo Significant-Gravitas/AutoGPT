@@ -32,7 +32,8 @@ export const JUST_YOU: ConnectOwner = {
 };
 
 interface ConnectOwnerChoice
-  extends ReturnType<typeof useConnectOwners>,
+  extends
+    ReturnType<typeof useConnectOwners>,
     ReturnType<typeof useSignInAsks> {
   owner: ConnectOwner;
   setOwner: (owner: ConnectOwner) => void;

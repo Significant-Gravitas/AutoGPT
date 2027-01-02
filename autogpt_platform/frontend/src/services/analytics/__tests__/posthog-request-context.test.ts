@@ -19,8 +19,7 @@ const { posthog } = vi.hoisted(() => ({
     __loaded: true,
     get_session_id: vi.fn(() => "0192f0c4-5f4e-7b4c-9d6e-1a2b3c4d5e6f"),
     sessionRecording: { status: "active" } as
-      | { status: SessionRecordingStatus }
-      | undefined,
+      { status: SessionRecordingStatus } | undefined,
     get_session_replay_url: vi.fn(
       () => "https://eu.posthog.com/project/1/replay/session-1?t=10",
     ),
