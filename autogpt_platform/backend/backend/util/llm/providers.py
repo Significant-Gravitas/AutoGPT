@@ -689,6 +689,7 @@ async def _dispatch_sync(
             },
         )
     if provider in _PLAIN_OPENAI_COMPAT_URLS:
+        reasoning_effort, max_tokens = small_call_xai_reasoning(model, max_tokens)
         return await _call_openai_compat(
             base_url=_PLAIN_OPENAI_COMPAT_URLS[provider],
             model=model,
@@ -701,11 +702,7 @@ async def _dispatch_sync(
             parallel_tool_calls=parallel_tool_calls,
             timeout_seconds=timeout_seconds,
             include_openrouter_extras=False,
-            reasoning_effort=(
-                _XAI_LEAST_REASONING_EFFORT.get(model)
-                if max_tokens <= NO_REASONING_MAX_TOKENS
-                else None
-            ),
+            reasoning_effort=reasoning_effort,
         )
 
     raise ValueError(f"Unsupported LLM provider: {provider}")
@@ -1658,6 +1655,20 @@ def small_call_anthropic_thinking(
     if "output_config" in least:
         max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     return least, max_tokens
+
+
+def small_call_xai_reasoning(model: str, max_tokens: int) -> tuple[str | None, int]:
+    """``reasoning_effort`` and ``max_tokens`` for a direct xAI call.
+
+    A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
+    ``_XAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. xAI
+    does not count reasoning tokens against ``max_tokens``, so the cap is left
+    as it is. Any other call goes as it is.
+    """
+    effort = _XAI_LEAST_REASONING_EFFORT.get(model)
+    if effort is None or max_tokens > NO_REASONING_MAX_TOKENS:
+        return None, max_tokens
+    return effort, max_tokens
 
 
 def timeout_error(target: str, timeout_seconds: float) -> TimeoutError:

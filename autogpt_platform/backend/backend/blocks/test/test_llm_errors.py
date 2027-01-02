@@ -152,6 +152,15 @@ def test_format_llm_error_message_interpolates_openai_provider():
     assert "Check OpenAI's current model list" in message
 
 
+def test_format_llm_error_message_links_the_xai_model_list():
+    error = _make_openai_status_error("invalid model ID: grok-imaginary")
+
+    message = format_llm_error_message(error, llm.LLMModel.XAI_GROK_4_7)
+
+    assert "Check xAI's current model list" in message
+    assert "https://docs.grok.com/developers/models" in message
+
+
 def test_format_llm_error_message_uses_precomputed_flag():
     error = ValueError("prompt rejected by moderation")
 
