@@ -50,6 +50,7 @@ def test_every_service_is_on_a_list() -> None:
     ("service", "passes_on", "keeps"),
     [
         ("tavily", True, False),
+        ("famulor", True, True),
         ("exa", True, True),
         ("mcp_monid", True, True),
         ("mcp_aimlapi", True, True),

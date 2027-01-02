@@ -624,6 +624,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Facebook Get New Conversations](block-integrations/facebook/conversations.md#facebook-get-new-conversations) | Get the Messenger conversations in which somebody wrote to your Facebook Page since the last check, with who they are, what was said and whether your Page has answered |
 | [Facebook Send Message](block-integrations/facebook/messages.md#facebook-send-message) | Send a Messenger message from your Facebook Page to somebody who wrote to it in the last 24 hours |
 | [Facebook Send Private Reply](block-integrations/facebook/messages.md#facebook-send-private-reply) | Send a private Messenger message from your Facebook Page to somebody who commented on one of its posts |
+| [Famulor Get Call](block-integrations/famulor/calls.md#famulor-get-call) | Gets a Famulor call with its status, AI summary and transcript |
+| [Famulor List Assistants](block-integrations/famulor/assistants.md#famulor-list-assistants) | Lists the AI voice assistants in your Famulor workspace, so a workflow can pick one to start calls with |
+| [Famulor List Calls](block-integrations/famulor/calls.md#famulor-list-calls) | Lists Famulor calls, newest first, filtered by assistant, status, direction or time |
+| [Famulor Make Call](block-integrations/famulor/calls.md#famulor-make-call) | Starts an outbound phone call in which a Famulor AI voice assistant talks to the person at the given number |
 | [Gmail Add Label](block-integrations/google/gmail.md#gmail-add-label) | A block that adds a label to a specific email message in Gmail, creating the label if it doesn't exist |
 | [Gmail Create Draft](block-integrations/google/gmail.md#gmail-create-draft) | Create draft emails in Gmail with automatic HTML detection and proper text formatting |
 | [Gmail Draft Reply](block-integrations/google/gmail.md#gmail-draft-reply) | Create draft replies to Gmail threads with automatic HTML detection and proper text formatting |

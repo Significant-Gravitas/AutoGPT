@@ -72,6 +72,10 @@ class World(BaseModel):
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    # The deployment offers chats on its own model route, as the hosted
+    # platform does; this stack has no model key, so its dummy engine stands
+    # in. Without a route, a chat with an expert is refused before its plan.
+    monkeypatch.setattr(transports.config, "test_mode", True)
     set_platform_payment(True)
     pin_usage_clock(monkeypatch)
     # Off the cloud, a chat opens only with a provider key, and fork CI has none.
