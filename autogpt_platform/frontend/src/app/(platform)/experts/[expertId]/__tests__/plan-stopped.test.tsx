@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import {
   getGetV2GetExpertComputerMockHandler,
+  getGetExpertIdleInstructionMockHandler,
   getGetExpertMockHandler,
   getListExpertCredentialsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
@@ -13,6 +14,7 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { getListCopilotSkillsMockHandler200 } from "@/app/api/__generated__/endpoints/skills/skills.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
+import type { IdleInstruction } from "@/app/api/__generated__/models/idleInstruction";
 import {
   servePlan,
   STOPPED,
@@ -64,6 +66,27 @@ const FRANKIE: Expert = {
   ],
 };
 const ON_TOP = ["Chat", "Reset weekly spend", "Resume schedules"];
+const PAUSED_IDLE_INSTRUCTION: IdleInstruction = {
+  id: "idle-1",
+  expert_id: "expert-frankie",
+  prompt: "Check the inbox.",
+  workflow_id: null,
+  workflow_name: null,
+  idle_minutes: 60,
+  cooldown_minutes: null,
+  paused: true,
+  count_automation_activity: false,
+  use_connected_services: false,
+  active_days: [],
+  active_start_minute: null,
+  active_end_minute: null,
+  active_timezone: null,
+  last_run_at: null,
+  last_run_session_id: null,
+  last_skip_reason: null,
+  created_at: new Date("2026-12-01T00:00:00Z"),
+  updated_at: new Date("2026-12-01T00:00:00Z"),
+};
 
 beforeEach(() => {
   vi.useFakeTimers({
@@ -73,6 +96,7 @@ beforeEach(() => {
   openCompany();
   server.use(
     getGetExpertMockHandler(FRANKIE),
+    getGetExpertIdleInstructionMockHandler(PAUSED_IDLE_INSTRUCTION),
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
     getListCopilotSkillsMockHandler200([]),
     getListExpertCredentialsMockHandler([]),
@@ -146,7 +170,7 @@ it.each([
   ["Computer", ["Turn on screen"]],
   ["Integrations", ["Use existing", "Add integration", "Add integration"]],
   ["Skills", ["Add skill", "Add skill"]],
-  ["Settings", []],
+  ["Settings", ["Resume", "Save"]],
 ])("starts nothing new under %s", async (tab, off) => {
   await openTab(tab, "ended");
   expect(whatIsOff()).toEqual([...ON_TOP, ...off]);

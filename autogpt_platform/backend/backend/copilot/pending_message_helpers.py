@@ -301,6 +301,7 @@ async def queue_user_message(
     metadata: dict[str, Any] | None = None,
     message_id: str | None = None,
     own_turn_only: bool = False,
+    author_user_id: str | None = None,
 ) -> QueuePendingMessageResponse:
     """Push *message* into the per-session pending buffer.
 
@@ -354,6 +355,7 @@ async def queue_user_message(
         file_ids=resolved_file_ids,
         context=context,
         metadata=metadata or None,
+        author_user_id=author_user_id,
     )
     if message_id is not None:
         pending.id = message_id
@@ -513,6 +515,7 @@ async def queue_pending_for_http(
             require_turn_in_flight=True,
             message_id=client_message_id,
             own_turn_only=True,
+            author_user_id=user_id,
         )
     )
     try:

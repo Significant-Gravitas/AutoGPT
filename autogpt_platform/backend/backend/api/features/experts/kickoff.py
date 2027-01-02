@@ -15,7 +15,11 @@ from prisma.enums import ChatSessionStatus
 from prisma.models import ChatSession as PrismaChatSession
 
 from backend.api.features.experts.models import HireSurface
-from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
+from backend.copilot.active_turns import (
+    ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
+    SessionNotIdle,
+)
 from backend.copilot.db import chat_message_has_assistant_reply
 from backend.copilot.executor.utils import schedule_chat_turn
 from backend.copilot.expert_kickoff import (
@@ -120,11 +124,12 @@ async def _start(
     except SessionNotIdle:
         # Another kickoff (a browser's) holds the session.
         return False
-    except ConcurrentTurnLimitError:
-        # The owner is at the running cap. Queuing would race the owner's own
-        # next message into this session, so leave no trace instead: drop the
-        # thread if it is still empty, and the expert introduces itself when
-        # it is first opened, as a browser hire does.
+    except (ConcurrentTurnLimitError, ExpertAdmitLockTimeout):
+        # The owner is at the running cap, or the expert is starting a turn.
+        # Queuing would race the owner's own next message into this session, so
+        # leave no trace instead: drop the thread if it is still empty, and the
+        # expert introduces itself when it is first opened, as a browser hire
+        # does.
         await _drop_if_untouched(user_id, session_id)
         return False
     return turn_id is not None

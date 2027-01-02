@@ -70,7 +70,7 @@
         "is_multiplayer": false,
         "messages": [
           {
-            "author_user_id": null,
+            "author_user_id": "<you>",
             "content": "Plan my week",
             "created_at": "<time>",
             "duration_ms": null,

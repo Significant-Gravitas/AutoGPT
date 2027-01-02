@@ -7,7 +7,11 @@ import pytest
 import pytest_mock
 
 from backend.api.features.experts import kickoff
-from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
+from backend.copilot.active_turns import (
+    ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
+    SessionNotIdle,
+)
 from backend.copilot.expert_kickoff import (
     EXPERT_KICKOFF_KIND,
     EXPERT_KICKOFF_PROMPT,
@@ -144,6 +148,15 @@ async def test_kickoff_at_the_running_cap_leaves_no_empty_thread(mocks):
     """Queuing would race the owner's own next message into the session, so
     the empty thread goes and the first open kicks the expert off instead."""
     mocks.schedule.side_effect = ConcurrentTurnLimitError("at cap")
+
+    assert await kickoff.start_expert_kickoff("user-1", "expert-1") is False
+
+    mocks.drop.assert_awaited_once_with("user-1", "session-1")
+
+
+@pytest.mark.asyncio
+async def test_kickoff_while_the_expert_starts_a_turn_leaves_no_empty_thread(mocks):
+    mocks.schedule.side_effect = ExpertAdmitLockTimeout("busy")
 
     assert await kickoff.start_expert_kickoff("user-1", "expert-1") is False
 

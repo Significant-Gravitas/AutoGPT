@@ -9,6 +9,8 @@ import pytest
 from fastapi import HTTPException
 
 from backend.copilot import pending_message_helpers as helpers_module
+from backend.copilot import pending_message_reconciliation as reconciliation_module
+from backend.copilot.model import ChatSession
 from backend.copilot.pending_message_helpers import (
     PENDING_CALL_LIMIT,
     QueuePendingMessageResponse,
@@ -355,6 +357,36 @@ async def test_queue_pending_charges_rate_only_after_successful_push(
     assert result is response
     queue_mock.assert_awaited_once()
     rate_mock.assert_awaited_once_with("user-1")
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_typed_mid_turn_is_stored_as_the_senders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_a_push(monkeypatch, kept=True)
+    queue = AsyncMock(
+        return_value=QueuePendingMessageResponse(
+            buffer_length=1,
+            max_buffer_length=MAX_PENDING_MESSAGES,
+            turn_in_flight=True,
+        )
+    )
+    monkeypatch.setattr(helpers_module, "queue_user_message", queue)
+
+    await _queue_and_tell(AsyncMock())
+
+    assert queue.await_args.kwargs["author_user_id"] == "user-1"
+    pending = PendingMessage(content="and this", author_user_id="user-1")
+    session = ChatSession.new("user-1", dry_run=False)
+    monkeypatch.setattr(
+        reconciliation_module,
+        "chat_db",
+        lambda: MagicMock(get_chat_messages_by_ids=AsyncMock(return_value=[])),
+    )
+    rows = await reconciliation_module.reconcile_pending_rows(
+        session, [pending], lambda message: message.content
+    )
+    assert [row.author_user_id for row in rows] == ["user-1"]
 
 
 @pytest.mark.asyncio
@@ -1087,11 +1119,13 @@ def _make_chat_message_class(
             content: str,
             metadata: dict[str, Any] | None = None,
             id: str | None = None,
+            author_user_id: str | None = None,
         ) -> None:
             self.id = id
             self.role = role
             self.content = content
             self.metadata = metadata
+            self.author_user_id = author_user_id
             self.sequence: int | None = None
 
     monkeypatch.setattr(helpers_module, "ChatMessage", _Msg)

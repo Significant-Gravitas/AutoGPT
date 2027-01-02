@@ -12,6 +12,7 @@ from backend.api.features.onboarding_dump.interview import (
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
     get_inflight_turn_limit,
     inflight_turn_limit_message,
 )
@@ -65,6 +66,10 @@ async def start_turn(attempt: SendAttempt) -> SendOutcome:
             detail="Another reply started while this message was being sent. "
             "Please send this message again.",
         ) from exc
+    except ExpertAdmitLockTimeout as exc:
+        # Contention, not the running cap: refused rather than queued.
+        await claim.release()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConcurrentTurnLimitError as exc:
         await _queue_behind_cap(attempt, claim, exc)
         queued_behind_cap = True
@@ -177,6 +182,7 @@ async def _queue_behind_cap(
             message_id=attempt.message_id,
             message_metadata=attempt.message_metadata,
             is_user_message=request.is_user_message,
+            author_user_id=user_id if request.is_user_message else None,
             context=request.context,
             file_ids=attempt.file_ids,
             model=request.model,

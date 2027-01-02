@@ -2635,6 +2635,12 @@ async def _default_route_metadata(
     return ChatSessionMetadata(**fields)
 
 
+def _as_server_post(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Mark a message the server posted between turns: it moves the chat's
+    ``updatedAt`` without anybody using the chat."""
+    return {**(metadata or {}), "server_post": True}
+
+
 async def append_expert_run_message(
     user_id: str,
     expert_id: str,
@@ -2663,6 +2669,7 @@ async def append_expert_run_message(
     existing = await PrismaChatMessage.prisma().find_unique(where={"id": message_id})
     if existing is not None:
         return None
+    metadata = _as_server_post(metadata)
 
     where: ChatSessionWhereInput = {
         "userId": user_id,
@@ -2756,7 +2763,7 @@ async def append_session_message(
             sequence=await get_next_sequence(session_id),
             content=content,
             message_id=message_id,
-            metadata=metadata,
+            metadata=_as_server_post(metadata),
         )
 
     # Same Redis NX lock as append_expert_run_message: the sequence read and

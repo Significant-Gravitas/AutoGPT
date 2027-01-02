@@ -105,3 +105,42 @@ async def test_a_failed_volume_delete_fails_the_reset():
         pytest.raises(RuntimeError),
     ):
         await reset._erase_computer("e1")
+
+
+@pytest.mark.asyncio
+async def test_a_reset_pauses_the_idle_instruction_before_the_chats_go():
+    """With its chats archived the expert looks idle since it was hired, so
+    an instruction left running would start a billed turn within a minute."""
+    calls: list[str] = []
+    instructions = MagicMock()
+    instructions.update_many = AsyncMock(
+        side_effect=lambda **_: calls.append("pause") or 1
+    )
+    expert = SimpleNamespace(name="Scout", sourceTemplateId=None)
+    forgetting = MagicMock()
+    forgetting.return_value.__aenter__ = AsyncMock()
+    forgetting.return_value.__aexit__ = AsyncMock(return_value=False)
+    with (
+        patch(f"{_MODULE}.prisma.models.Expert.prisma") as experts,
+        patch(
+            f"{_MODULE}.prisma.models.ExpertIdleInstruction.prisma",
+            return_value=instructions,
+        ),
+        patch(f"{_MODULE}._has_turn_in_flight", AsyncMock(return_value=False)),
+        patch(f"{_MODULE}.forgetting", forgetting),
+        patch(f"{_MODULE}.erase_scope", AsyncMock(return_value=0)),
+        patch(f"{_MODULE}._erase_computer", AsyncMock(return_value=False)),
+        patch(
+            f"{_MODULE}._archive_chats",
+            AsyncMock(side_effect=lambda *_: calls.append("archive") or 1),
+        ),
+        patch(f"{_MODULE}._decline_waiting_approvals", AsyncMock(return_value=0)),
+        patch(f"{_MODULE}.emit_funnel_event"),
+    ):
+        experts.return_value.find_first = AsyncMock(return_value=expert)
+        await reset.reset_expert("user-1", "e1")
+
+    assert calls == ["pause", "archive"]
+    where = instructions.update_many.await_args.kwargs["where"]
+    assert where == {"expertId": "e1", "userId": "user-1", "pausedAt": None}
+    assert instructions.update_many.await_args.kwargs["data"]["pausedAt"]

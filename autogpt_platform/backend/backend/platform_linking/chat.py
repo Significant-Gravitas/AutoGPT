@@ -12,6 +12,7 @@ from backend.api.org_rollout import (
 )
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
     TurnSlot,
     acquire_turn_slot,
     get_inflight_turn_limit,
@@ -696,13 +697,23 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
         ):
             try:
                 async with acquire_turn_slot(
-                    owner_user_id, session_id, capacity=inflight_cap
+                    owner_user_id,
+                    session_id,
+                    capacity=inflight_cap,
+                    expert_id=session.expert_id,
                 ) as slot:
                     turn_id = await _persist_and_dispatch(
                         request, slot, session, owner_user_id, model
                     )
             except ConcurrentTurnLimitError as exc:
                 return _busy_handle(owner_user_id, inflight_cap, used=exc.used)
+            except ExpertAdmitLockTimeout as exc:
+                return ChatTurnHandle(
+                    session_id="",
+                    turn_id="",
+                    user_id=owner_user_id,
+                    denial=TurnDenial(reason="unavailable", message=str(exc)),
+                )
             except ScopedWriteRefused as refused:
                 # The check above passed, and the access went before the
                 # message was written: answered as that check would have.
@@ -776,9 +787,12 @@ async def _persist_and_dispatch(
     session_id = session.session_id
     # Persist the user message before enqueueing, mirroring the REST chat
     # endpoint — otherwise the executor runs against empty history.
+    # A DM's sender is the owner; anyone in a linked server can send one.
+    author = owner_user_id if request.platform_server_id is None else None
     is_duplicate = (
         await append_and_save_message(
-            session_id, ChatMessage(role="user", content=request.message)
+            session_id,
+            ChatMessage(role="user", content=request.message, author_user_id=author),
         )
     ) is None
     if is_duplicate:

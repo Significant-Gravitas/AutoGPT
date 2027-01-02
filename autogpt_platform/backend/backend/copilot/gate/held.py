@@ -431,6 +431,7 @@ async def wake(
     # Deferred: the executor utilities import the tool registry.
     from backend.copilot.active_turns import (
         ConcurrentTurnLimitError,
+        ExpertAdmitLockTimeout,
         acquire_turn_slot,
         get_delegated_turn_limit,
         get_inflight_turn_limit,
@@ -503,7 +504,10 @@ async def wake(
         with restore_cost_context(user_id, latest.cost_context):
             try:
                 async with acquire_turn_slot(
-                    user_id, session_id, capacity=capacity
+                    user_id,
+                    session_id,
+                    capacity=capacity,
+                    expert_id=info.expert_id,
                 ) as slot:
                     # Not admitted: a turn is already running, and its end wakes us.
                     if not slot.admitted:
@@ -570,6 +574,12 @@ async def wake(
                     f"{refused.message} {WAKE_LATER}",
                     message_id=refusal_id,
                     tree_id=_tree_of(latest),
+                )
+            except ExpertAdmitLockTimeout as busy_expert:
+                # Another chat of this expert is being admitted, and that turn's
+                # end wakes only that chat: say so here, not a silent no-op.
+                await post_refusal(
+                    session_id, f"{busy_expert} {WAKE_LATER}", message_id=refusal_id
                 )
     except InflightCapExceeded as inflight_cap:
         track_turn_cap(user_id, inflight_cap, surface="background", outcome="refused")

@@ -54,6 +54,9 @@ export function ResetConfirm({
         <ResetLine>The skills {expertName} has learned</ResetLine>
         <ResetLine>Their workflows, and the schedules on them</ResetLine>
         <ResetLine>Their connections, budget and run history</ResetLine>
+        <ResetLine>
+          What they do when idle, paused until you resume it
+        </ResetLine>
         <ResetLine>{resetKeeps}</ResetLine>
         {hasTemplate ? null : (
           <ResetLine>

@@ -1,3 +1,4 @@
+import { useGetExpertIdleInstruction } from "@/app/api/__generated__/endpoints/experts/experts";
 import { getResetExpertMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { kickoffStorageKey } from "@/app/(platform)/copilot/expertKickoff";
@@ -108,6 +109,9 @@ describe("Reset expert", () => {
     expect(text).toContain("Routines you switched on are switched off.");
     expect(text).toContain("The ones Maria came with come back, also off");
     expect(text).toContain("Removed");
+    expect(text).toContain(
+      "What they do when idle, paused until you resume it",
+    );
     expect(text).toContain("can't be opened again");
     expect(text).toContain("Approvals from those chats waiting in Needs you");
     expect(text).toContain("The skills Maria has learned");
@@ -259,4 +263,33 @@ describe("Reset expert", () => {
     );
     expect(screen.getByRole("dialog", { name: "Reset Maria?" })).toBeTruthy();
   });
+});
+
+function IdleReader() {
+  useGetExpertIdleInstruction("expert-maria");
+  return null;
+}
+
+test("reads the idle instructions again once a reset has paused them", async () => {
+  let reads = 0;
+  server.use(
+    getResetExpertMockHandler(DONE),
+    http.get("*/api/experts/expert-maria/idle-instruction", () => {
+      reads += 1;
+      return HttpResponse.json(null);
+    }),
+  );
+  const user = userEvent.setup();
+  render(
+    <>
+      <IdleReader />
+      <ExpertResetSection expert={maria} />
+    </>,
+  );
+  await waitFor(() => expect(reads).toBe(1));
+
+  await user.click(screen.getByTestId("expert-reset-button"));
+  await user.click(await screen.findByTestId("reset-expert-confirm"));
+
+  await waitFor(() => expect(reads).toBe(2));
 });

@@ -1,5 +1,6 @@
 import { getGetV2ListSessionsQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import {
+  getGetExpertIdleInstructionQueryKey,
   getGetExpertQueryKey,
   useResetExpert,
 } from "@/app/api/__generated__/endpoints/experts/experts";
@@ -50,6 +51,10 @@ export function useResetExpertDialog({ expertId, expertName, open }: Args) {
           }),
           queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_KEY }),
           invalidateAllScheduleQueries(queryClient),
+          // A reset pauses the expert's idle instructions.
+          queryClient.invalidateQueries({
+            queryKey: getGetExpertIdleInstructionQueryKey(expertId),
+          }),
         ]);
       },
       onError: (error) => {

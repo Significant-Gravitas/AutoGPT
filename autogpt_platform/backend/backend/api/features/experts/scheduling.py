@@ -695,6 +695,7 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
             f"{expert.name} hit her weekly credit budget ({spent}/{budget}); "
             "schedules are paused until you resume them.",
             expert.id,
+            spend_limit=True,
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
@@ -754,6 +755,7 @@ async def _enforce_team_budget(
             f"{expert.name} has used its credits for this week ({spent}/{budget}), "
             f"so it is paused. {_MANAGERS} can resume it.",
             expert.id,
+            spend_limit=True,
         )
     if not short_windows:
         return
@@ -765,6 +767,7 @@ async def _enforce_team_budget(
             f"{window_end(window):%H:%M} UTC, or once someone who manages "
             "the team's experts resets the limit.",
             expert.id,
+            spend_limit=True,
         )
 
 
@@ -837,6 +840,7 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
             f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
             "new runs can start again when it resets.",
             expert.id,
+            spend_limit=True,
         )
 
 

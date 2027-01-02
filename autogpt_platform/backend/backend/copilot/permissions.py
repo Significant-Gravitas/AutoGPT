@@ -311,6 +311,79 @@ def routine_disabled_tools(*, granted: bool) -> frozenset[str]:
     return UNGRANTED_ROUTINE_DENIED_TOOLS | ROUTINE_SELF_ESCALATION_TOOLS
 
 
+# Refused on every idle run, granted or not: ``message_session`` starts a turn
+# under the other chat's own permissions, and ``resume_schedule`` restarts work
+# the owner stopped.
+_IDLE_RUN_ALWAYS_DENIED: frozenset[str] = ROUTINE_SELF_ESCALATION_TOOLS | {
+    "message_session",
+    "resume_schedule",
+}
+# What an idle run may call until its owner grants more: read, search and draft.
+# An allowlist, unlike a routine's, so that a new tool stays out until somebody
+# decides it acts on nothing.
+_UNGRANTED_IDLE_RUN_TOOLS: frozenset[str] = frozenset(
+    {
+        "browser_navigate",
+        "browser_screenshot",
+        "describe_capability",
+        "find_agent",
+        "find_capability",
+        "find_library_agent",
+        "find_session",
+        "get_agent_building_guide",
+        "get_doc_page",
+        "get_platform_info",
+        "get_sub_session_result",
+        "list_agent_triggers",
+        "list_chat_platform_channels",
+        "list_expert_chats",
+        "list_expert_workflows",
+        "list_folders",
+        "list_presets",
+        "list_routines",
+        "list_schedules",
+        "list_skills",
+        "list_team",
+        "list_workspace_files",
+        "memory_search",
+        "memory_store",
+        "read_expert_chat",
+        "read_last_result",
+        "read_skill",
+        "read_workspace_file",
+        # A subtask runs under its parent's filter.
+        "run_sub_session",
+        "search_docs",
+        "search_feature_requests",
+        "validate_agent_graph",
+        "view_agent_output",
+        "web_fetch",
+        "web_search",
+        "write_workspace_file",
+        # SDK built-ins, which work on the chat's own box.
+        "Agent",
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Task",
+        "TodoWrite",
+        "WebSearch",
+        "Write",
+    }
+)
+
+
+def idle_run_permissions(*, granted: bool) -> CopilotPermissions:
+    """The filter an idle run's turn runs under. *granted* is the owner's answer
+    to "may idle runs use my connected services"."""
+    if granted:
+        return CopilotPermissions(tools=sorted(_IDLE_RUN_ALWAYS_DENIED))
+    return CopilotPermissions(
+        tools=sorted(_UNGRANTED_IDLE_RUN_TOOLS), tools_exclude=False
+    )
+
+
 """Tool names accepted only for backwards compatibility with saved graphs.
 
 These names are intentionally absent from ``ToolName`` and

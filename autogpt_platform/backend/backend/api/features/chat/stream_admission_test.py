@@ -37,6 +37,7 @@ from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
     SessionNotIdle,
     get_inflight_turn_limit,
     inflight_turn_limit_message,
@@ -430,6 +431,12 @@ def _another_reply_started(world: _World, mocker) -> dict:
     return {"message": "hello"}
 
 
+def _expert_starting_another_turn(world: _World, mocker) -> dict:
+    world.schedule.side_effect = ExpertAdmitLockTimeout("Try again in a moment.")
+    world.queue_behind_cap.side_effect = AssertionError("queued")
+    return {"message": "hello"}
+
+
 def _too_many_tasks(world: _World, mocker) -> dict:
     world.schedule.side_effect = ConcurrentTurnLimitError("busy", cap=5)
     world.queue_behind_cap.side_effect = turn_queue.InflightCapExceeded(used=15, cap=15)
@@ -572,6 +579,12 @@ _DEGRADED = {"detail": "Chat service degraded, retry shortly"}
                 "detail": "Another reply started while this message was being "
                 "sent. Please send this message again."
             },
+            {},
+        ),
+        (
+            _expert_starting_another_turn,
+            409,
+            {"detail": "Try again in a moment."},
             {},
         ),
         (
@@ -935,6 +948,7 @@ def test_a_turn_queued_behind_the_running_cap_carries_the_request(
         "message_id": scoped_client_message_id(world.user_id, CHAT_ID, "click-1"),
         "message_metadata": None,
         "is_user_message": True,
+        "author_user_id": world.user_id,
         "context": _CONTEXT,
         "file_ids": None,
         "model": "standard",

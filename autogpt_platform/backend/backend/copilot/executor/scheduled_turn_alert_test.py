@@ -607,6 +607,37 @@ async def test_executor_records_a_scheduled_turns_outcome(database_manager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("output", "failed"),
+    [(_run_agent_failure, True), (_run_agent_success, False)],
+)
+async def test_executor_counts_an_idle_turn_on_its_instruction(
+    database_manager, output, failed
+):
+    """No scheduler job stands behind an idle run, so no streak is kept."""
+    database_manager.record_idle_run_outcome = AsyncMock()
+    origin = ScheduledTurnOrigin(schedule_id="idle-instruction-1")
+
+    await _run_turn(_entry(origin), [output()])
+
+    database_manager.record_idle_run_outcome.assert_awaited_once_with(
+        "instruction-1", "user-1", failed=failed
+    )
+    database_manager.record_scheduled_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_turn_that_tried_nothing_keeps_the_count(database_manager):
+    """A run that only says something still needs connecting proves nothing."""
+    database_manager.record_idle_run_outcome = AsyncMock()
+    origin = ScheduledTurnOrigin(schedule_id="idle-instruction-1")
+
+    await _run_turn(_entry(origin), [])
+
+    database_manager.record_idle_run_outcome.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_executor_records_after_the_turn_is_marked_done(database_manager):
     """The owner never waits on the streak: the turn is done first."""
     order = MagicMock()

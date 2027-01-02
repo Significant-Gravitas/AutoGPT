@@ -48,7 +48,7 @@ from backend.data.activity_event import ActivityEventDraft
 from backend.monitoring.instrumentation import COPILOT_SCHEDULED_TURN_FAILURES
 from backend.util.clients import get_database_manager_async_client
 
-from .utils import CoPilotExecutionEntry, ScheduledTurnOrigin
+from .utils import IDLE_SCHEDULE_PREFIX, CoPilotExecutionEntry, ScheduledTurnOrigin
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +181,11 @@ class ScheduledTurnWatch:
             return
         outcome = self.outcome(turn_error)
         await self._log_finished(turn_error, outcome)
+        if (self._origin.schedule_id or "").startswith(IDLE_SCHEDULE_PREFIX):
+            # An idle run has no scheduler job: its failures are counted on the
+            # instruction, which is what a streak of them pauses.
+            await self._record_idle_outcome(outcome)
+            return
         schedule_key = self._origin.routine_id or self._origin.schedule_id
         if outcome.neutral or schedule_key is None or self._entry.user_id is None:
             return
@@ -202,6 +207,29 @@ class ScheduledTurnWatch:
             logger.warning(
                 "Could not record scheduled copilot turn %s toward its schedule's "
                 "failure streak",
+                self._entry.turn_id,
+                exc_info=True,
+            )
+
+    async def _record_idle_outcome(self, outcome: RunOutcome) -> None:
+        """Never raises, and bounded, like ``record``. A run that failed only
+        in part still did its work, so it ends the count. One that tried
+        nothing proves nothing either way."""
+        if outcome.neutral or outcome.idle or self._entry.user_id is None:
+            return
+        schedule_id = self._origin.schedule_id or ""
+        try:
+            await asyncio.wait_for(
+                get_database_manager_async_client().record_idle_run_outcome(
+                    schedule_id.removeprefix(IDLE_SCHEDULE_PREFIX),
+                    self._entry.user_id,
+                    failed=outcome.failure is not None and outcome.whole_run,
+                ),
+                timeout=_RECORD_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.warning(
+                "Could not record how idle copilot turn %s ended",
                 self._entry.turn_id,
                 exc_info=True,
             )

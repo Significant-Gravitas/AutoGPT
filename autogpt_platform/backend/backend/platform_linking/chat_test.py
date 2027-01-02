@@ -215,10 +215,11 @@ def _bot_message(*texts: str) -> str:
     return format_batch(batch, dm)
 
 
-async def _start_turn_with_writes_mocked(message: str):
+async def _start_turn_with_writes_mocked(message: str, **request):
     """``start_chat_turn`` on ``message``, with every write it could make mocked."""
     db_mock = MagicMock()
     db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+    db_mock.find_server_link_owner = AsyncMock(return_value="owner-1")
     writes = SimpleNamespace(
         create=AsyncMock(
             return_value=MagicMock(
@@ -243,7 +244,7 @@ async def _start_turn_with_writes_mocked(message: str):
         ),
         patch("backend.platform_linking.chat.dispatch_turn", new=writes.dispatch),
     ):
-        handle = await start_chat_turn(_request(message=message))
+        handle = await start_chat_turn(_request(message=message, **request))
     return handle, writes
 
 
@@ -291,7 +292,7 @@ class TestStartChatTurn:
         slot = MagicMock()
 
         @asynccontextmanager
-        async def granted(_user_id, _session_id, capacity=None):
+        async def granted(_user_id, _session_id, capacity=None, **_kwargs):
             yield slot
 
         acquire = MagicMock(side_effect=granted)
@@ -357,6 +358,48 @@ class TestStartChatTurn:
             "chat_bot",
         )
         assert (event["used"], event["cap"]) == (3, 3)
+
+    @pytest.mark.asyncio
+    async def test_an_expert_admission_timeout_is_a_retryable_denial(self, turn_slot):
+        from backend.copilot.active_turns import ExpertAdmitLockTimeout
+
+        turn_slot.acquire.side_effect = ExpertAdmitLockTimeout(
+            "This expert is starting another turn. Try again in a moment."
+        )
+        db_mock = MagicMock()
+        db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+        mock_append = AsyncMock(return_value=MagicMock())
+        mock_dispatch = AsyncMock()
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat.create_chat_session",
+                new=AsyncMock(
+                    return_value=MagicMock(
+                        session_id="sess-new", organization_id=None, team_id=None
+                    )
+                ),
+            ),
+            patch(
+                "backend.platform_linking.chat.append_and_save_message",
+                new=mock_append,
+            ),
+            patch(
+                "backend.platform_linking.chat.resolve_default_chat_route",
+                new=AsyncMock(return_value=("platform", None)),
+            ),
+            patch("backend.platform_linking.chat.dispatch_turn", new=mock_dispatch),
+        ):
+            handle = await start_chat_turn(_request())
+
+        assert handle.denial is not None
+        assert handle.denial.reason == "unavailable"
+        assert "Try again" in handle.denial.message
+        mock_append.assert_not_awaited()
+        mock_dispatch.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_anyone_in_a_linked_server_runs_as_the_linking_account(self):
@@ -669,7 +712,12 @@ class TestStartChatTurn:
         mock_enqueue.assert_awaited_once()
         assert mock_enqueue.await_args.args == (turn_slot.slot,)
         assert mock_enqueue.await_args.kwargs["turn_id"] == handle.turn_id
-        turn_slot.acquire.assert_called_once_with("owner-1", "sess-new", capacity=3)
+        turn_slot.acquire.assert_called_once_with(
+            "owner-1",
+            "sess-new",
+            capacity=3,
+            expert_id=mock_create_chat_session.return_value.expert_id,
+        )
         # Its paid reads count against, and ask on, this chat's spend ceiling.
         envelope = mock_enqueue.await_args.kwargs["envelope"]
         assert envelope.tainted and envelope.spend_session_id == "sess-new"
@@ -753,6 +801,21 @@ class TestStartChatTurn:
         stored = writes.append.await_args.args[1].content
         assert stored == message
         assert writes.dispatch.await_args.kwargs["message"] == stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "server_id, author",
+        [(None, "owner-1"), ("guild-1", None)],
+        ids=["dm", "server"],
+    )
+    async def test_only_a_dm_message_is_stored_as_the_owners(self, server_id, author):
+        """Who wrote a row is how a chat tells its owner was last in it. A DM's
+        sender is the owner; anyone in a linked server can send one."""
+        handle, writes = await _start_turn_with_writes_mocked(
+            "hello", platform_server_id=server_id
+        )
+        assert handle.denial is None
+        assert writes.append.await_args.args[1].author_user_id == author
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

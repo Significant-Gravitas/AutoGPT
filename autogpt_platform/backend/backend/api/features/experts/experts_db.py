@@ -55,6 +55,34 @@ from backend.api.features.experts.errors import (
     ExpertTemplateNotFoundError,
     RaisedExpertLifetimeLimitExceededError,
 )
+from backend.api.features.experts.idle_instructions import (
+    claim_idle_instruction as claim_idle_instruction,
+)
+from backend.api.features.experts.idle_instructions import (
+    expert_is_busy as expert_is_busy,
+)
+from backend.api.features.experts.idle_instructions import (
+    has_unpaused_idle_instruction as has_unpaused_idle_instruction,
+)
+from backend.api.features.experts.idle_instructions import (
+    instruction_still_due as instruction_still_due,
+)
+from backend.api.features.experts.idle_instructions import (
+    list_due_idle_instructions as list_due_idle_instructions,
+)
+from backend.api.features.experts.idle_instructions import (
+    record_idle_run_outcome as record_idle_run_outcome,
+)
+from backend.api.features.experts.idle_instructions import (
+    record_idle_run_session as record_idle_run_session,
+)
+from backend.api.features.experts.idle_instructions import (
+    record_idle_skip as record_idle_skip,
+)
+from backend.api.features.experts.idle_instructions import (
+    release_idle_claim as release_idle_claim,
+)
+from backend.api.features.experts.live_workflows import LIVE_WORKFLOWS
 from backend.api.features.experts.models import (
     PROTECTED_SOUL_RULES,
     CheckedExpert,
@@ -199,16 +227,6 @@ def raised_identity(name: str) -> str:
 # Postgres promises no row order without this, so the profile's workflow grid
 # could reshuffle between loads; createdAt keeps the roster's authored order.
 _WORKFLOW_ORDER = [{"createdAt": "asc"}, {"id": "asc"}]
-# A template workflow has no LibraryAgent until hired (template rows always
-# carry storeListingVersionId), whereas a row whose library agent was deleted
-# (or orphaned with both source columns NULL) would link to a page that 404s.
-LIVE_WORKFLOWS: prisma.types.ExpertWorkflowWhereInput = {
-    "OR": [
-        {"libraryAgentId": None, "NOT": [{"storeListingVersionId": None}]},
-        {"LibraryAgent": {"is": {"isDeleted": False}}},
-    ]
-}
-
 _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     # AgentGraph carries the name/description of a user-created library agent;
     # LibraryAgent.name is only populated from a marketplace snapshot.
