@@ -6,6 +6,7 @@ import type { GraphExecution } from "@/app/api/__generated__/models/graphExecuti
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { retryUnlessClientError } from "../../../helpers";
 
 interface Args {
@@ -31,6 +32,7 @@ export function useVersionAgent({ agent, source, enabled }: Args) {
       source?.graph_id ?? "",
       { version: source?.graph_version },
       {
+        request: getTenantRequestInit(agent?.organization_id, agent?.team_id),
         query: {
           enabled: isReading,
           retry: retryUnlessClientError,

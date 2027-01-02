@@ -333,6 +333,7 @@ class RunSubSessionTool(BaseTool):
                 origin="automation",
                 # The parent receives only the sub's final text.
                 text_only_result=True,
+                for_workflow=session.metadata.for_workflow,
                 # It starts in the mode the parent's gate enforces.
                 inherited_autopilot_mode=child_autopilot_mode(session, None),
             )

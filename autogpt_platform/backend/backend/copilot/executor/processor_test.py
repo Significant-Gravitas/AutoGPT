@@ -81,7 +81,7 @@ from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data import db_accessors, tenancy
 from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
-from backend.data.model import OAuth2Credentials
+from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.pro_activation import UsageActivationState
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
@@ -2915,7 +2915,10 @@ class TestSyncFailCloseSession:
                 "backend.copilot.executor.manager.ClusterLock",
                 return_value=cluster_lock,
             ),
-            patch("backend.copilot.executor.manager.redis.get_redis"),
+            patch(
+                "backend.copilot.executor.manager.redis.get_redis",
+                return_value=MagicMock(exists=MagicMock(return_value=0)),
+            ),
             # The done-callback's registry bookkeeping without its Redis-backed
             # engine switch: a turn left registered would defer later wakes.
             patch(
@@ -3496,3 +3499,129 @@ class TestExecuteAsyncLoadTestAccounts:
 
         assert calls == {}
         assert [call.args[1] for call in tagged.call_args_list] == ["dummy"]
+
+
+def _xai_entry() -> CoPilotExecutionEntry:
+    return CoPilotExecutionEntry(
+        session_id="sess-xai",
+        turn_id="turn-xai",
+        user_id="user-1",
+        message="hi",
+        llm_auth_provider="xai",
+        llm_credential_id="cred-xai",
+    )
+
+
+def _xai_session() -> ChatSession:
+    session = ChatSession.new(
+        "user-1",
+        dry_run=False,
+        llm_auth_provider="xai",
+        llm_credential_id="cred-xai",
+    )
+    session.session_id = "sess-xai"
+    return session
+
+
+async def _run_xai_turn(
+    credentials, *, reads_key: bool = True
+) -> tuple[MagicMock, MagicMock]:
+    """Run one xAI turn; returns the two engines."""
+    manager = MagicMock()
+    manager.get = (
+        AsyncMock(side_effect=credentials)
+        if isinstance(credentials, Exception)
+        else AsyncMock(return_value=credentials)
+    )
+    baseline_stream = MagicMock()
+    sdk_stream = MagicMock()
+
+    with (
+        patch(
+            "backend.copilot.model.get_chat_session",
+            new=AsyncMock(return_value=_xai_session()),
+        ),
+        patch(
+            "backend.copilot.executor.processor.IntegrationCredentialsManager",
+            return_value=manager,
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_chat_completion_baseline",
+            baseline_stream,
+        ),
+        patch(
+            "backend.copilot.sdk.service.stream_chat_completion_sdk",
+            sdk_stream,
+        ),
+        patch(
+            "backend.copilot.executor.processor.wrap_stream_with_heartbeat",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.stream_and_publish",
+            return_value=_TrackedStream(events=[]),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.publish_chunk",
+            new=AsyncMock(),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.mark_session_completed",
+            new=AsyncMock(),
+        ),
+    ):
+        await CoPilotProcessor()._execute_async(
+            _xai_entry(), threading.Event(), MagicMock(), _make_log()
+        )
+
+    if reads_key:
+        manager.get.assert_awaited_once_with("user-1", "cred-xai")
+    # A lease would hold up every other chat and run on the same key.
+    manager.acquire_lease.assert_not_called()
+    return baseline_stream, sdk_stream
+
+
+@pytest.mark.asyncio
+async def test_xai_route_reads_the_users_key_and_runs_the_baseline_engine():
+    key = APIKeyCredentials(
+        id="cred-xai", provider="xai", api_key=SecretStr("xai-key"), title="k"
+    )
+
+    baseline_stream, sdk_stream = await _run_xai_turn(key)
+
+    baseline_stream.assert_called_once()
+    assert baseline_stream.call_args.kwargs["xai_credentials"] is key
+    sdk_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_xai_route_leaves_a_deleted_key_to_the_engine_to_report():
+    """The engine says it in words and calls no model (see xai_route_test)."""
+    baseline_stream, sdk_stream = await _run_xai_turn(None)
+
+    assert baseline_stream.call_args.kwargs["xai_credentials"] is None
+    sdk_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_test_mode_turn_on_an_xai_chat_calls_no_model():
+    with (
+        patch(
+            "backend.copilot.executor.processor.ChatConfig",
+            return_value=MagicMock(test_mode=True),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_chat_completion_dummy"
+        ) as dummy,
+    ):
+        baseline_stream, sdk_stream = await _run_xai_turn(None, reads_key=False)
+
+    dummy.assert_called_once()
+    baseline_stream.assert_not_called()
+    sdk_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_xai_route_starts_no_engine_when_the_key_cannot_be_read():
+    with pytest.raises(RuntimeError, match="xai_credential_unavailable"):
+        await _run_xai_turn(ConnectionError("db down"))

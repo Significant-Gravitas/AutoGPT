@@ -143,6 +143,7 @@ def setup_app_auth(
     mocker: pytest_mock.MockerFixture,
     chat_access_holds: None,
     chat_lookups_read_routes: None,
+    organizations_restrict_nobody: None,
 ):
     """Setup auth overrides for all tests in this module"""
     from autogpt_libs.auth.dependencies import get_request_context
@@ -304,6 +305,22 @@ def test_update_title_empty_rejected(
     assert response.status_code == 422
 
 
+def test_update_title_nul_rejected(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """Titles containing NUL must be rejected with 422, not misreported
+    as 404 when Postgres refuses the UPDATE."""
+    mock_update = _mock_update_session_title(mocker, success=False)
+    response = client.patch(
+        "/sessions/sess-1/title",
+        json={"title": "Mic\u0000unavailable"},
+    )
+    assert response.status_code == 422
+    assert "Title contains an invisible character" in response.text
+    mock_update.assert_not_called()
+
+
 # ─── Update title: session not found or wrong user → 404 ──────────────
 
 
@@ -429,6 +446,7 @@ def _mock_stream_internals(
         is_multiplayer=False,
     )
     mock_session.metadata.team_expert = False
+    mock_session.is_on_someone_elses_computer.return_value = False
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
@@ -2526,10 +2544,12 @@ def test_list_chat_transports_hosted_omits_codex_without_required_plan(
         ]
     }
     access.assert_awaited_once_with(test_user_id)
-    # Only Microsoft connections are read; ChatGPT ones are never looked up.
+    # Only Microsoft and xAI connections are read; ChatGPT ones are never
+    # looked up.
     assert [call.args for call in lookup.await_args_list] == [
         (test_user_id, ProviderName.MICROSOFT),
         (test_user_id, ProviderName.MICROSOFT_365_COPILOT),
+        (test_user_id, ProviderName.XAI),
     ]
 
 
@@ -4187,7 +4207,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """The client goes away while the expert and the connection are being
-    looked up: every lookup stops with the request, the connection's three
+    looked up: every lookup stops with the request, the connection's four
     reads included, and nothing is created."""
     mock_create = _mock_create_chat_session(mocker)
     started: list[str] = []
@@ -4196,7 +4216,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
 
     async def lookup(name: str) -> None:
         started.append(name)
-        if len(started) == 4:
+        if len(started) == 5:
             all_started.set()
         try:
             await asyncio.Event().wait()
@@ -4208,7 +4228,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
         await lookup("expert")
 
     async def connections(_user_id: str, provider: str) -> None:
-        await lookup("chatgpt" if provider == "codex" else "microsoft")
+        await lookup({"codex": "chatgpt", "xai": "xai"}.get(provider, "microsoft"))
 
     async def saved_default(_user_id: str) -> None:
         await lookup("saved default")
@@ -4236,7 +4256,13 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
 
-    assert sorted(started) == ["chatgpt", "expert", "microsoft", "saved default"]
+    assert sorted(started) == [
+        "chatgpt",
+        "expert",
+        "microsoft",
+        "saved default",
+        "xai",
+    ]
     assert sorted(stopped) == sorted(started)
     mock_create.assert_not_called()
 
@@ -4310,6 +4336,7 @@ def _mock_stream_queue_internals(
     if session_exists:
         mock_session = mocker.MagicMock()
         mock_session.metadata.team_expert = False
+        mock_session.is_on_someone_elses_computer.return_value = False
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         # A chat in the user's personal organization.
@@ -5402,9 +5429,11 @@ def test_delete_local_session_only_cleans_up_after_deletion(
         chat_routes, "delete_chat_session", AsyncMock(return_value=deleted)
     )
 
+    machine = SimpleNamespace(connection_id="connection-1")
+
     async def presence_after_delete(*args, **kwargs):
         delete.assert_awaited_once()
-        return None
+        return machine
 
     presence = mocker.patch.object(
         chat_routes,
@@ -5423,12 +5452,59 @@ def test_delete_local_session_only_cleans_up_after_deletion(
     assert response.status_code == (204 if deleted else 404)
     manager.get_or_create_shim_for_session.assert_not_called()
     if deleted:
-        detach.assert_awaited_once_with(None, "sess-1")
+        detach.assert_awaited_once_with(machine, "sess-1")
         manager.close_existing_session.assert_awaited_once_with("sess-1")
     else:
         presence.assert_not_awaited()
         detach.assert_not_awaited()
         manager.close_existing_session.assert_not_awaited()
+
+
+def test_delete_session_detaches_and_closes_every_folder(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="directory-1",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    session.metadata.local_folders = [
+        chat_routes.LocalFolderGrant(
+            folder_id=folder_id,
+            directory_ref=f"directory-{folder_id}",
+            allowed_root=f"/other-{folder_id}",
+            root_fingerprint="b" * 64,
+            root_grant=f"grant-{folder_id}",
+        )
+        for folder_id in ("f1", "f2")
+    ]
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    mocker.patch.object(
+        chat_routes, "delete_chat_session", AsyncMock(return_value=True)
+    )
+    machine = SimpleNamespace(connection_id="connection-1")
+    mocker.patch.object(
+        chat_routes, "get_machine_presence", AsyncMock(return_value=machine)
+    )
+    detach = mocker.patch.object(chat_routes, "detach_machine_session", AsyncMock())
+    manager = MagicMock()
+    manager.close_existing_session = AsyncMock()
+    mocker.patch.object(chat_routes, "get_shim_manager", return_value=manager)
+    mocker.patch.dict("os.environ", {"CHAT_USE_E2B_SANDBOX": "false"})
+
+    response = client.delete("/sessions/sess-1")
+
+    assert response.status_code == 204
+    expected = ["sess-1", "sess-1-f1", "sess-1-f2"]
+    assert [call.args[1] for call in detach.await_args_list] == expected
+    assert [
+        call.args[0] for call in manager.close_existing_session.await_args_list
+    ] == (expected)
 
 
 def _mock_validate_session(
@@ -7272,6 +7348,7 @@ def _session_like(expert_id: str | None):
         box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
         archived_at=None,
+        is_on_someone_elses_computer=MagicMock(return_value=False),
     )
 
 
@@ -8757,3 +8834,53 @@ def test_an_ordinary_chat_still_takes_the_request_s_switches(
     assert response.status_code == 200
     apply_mode.assert_awaited_once_with(mocks.session, test_user_id, "auto")
     assert mocks.enqueue.await_args.kwargs["model"] == "advanced"
+
+
+def test_change_connection_keeps_a_local_pc_chat_off_xai(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = _mock_route_change(mocker, transports=[_transport("xai", "cred-xai")])
+    session = _make_session_info()
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="ref",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session,
+    )
+
+    response = client.put(
+        "/sessions/sess-1/connection",
+        json={"llm_auth_provider": "xai", "llm_credential_id": "cred-xai"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "xai_local_pc_unsupported"
+    mock_update.assert_not_called()
+
+
+def test_change_connection_keeps_a_builder_chat_off_xai(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = _mock_route_change(mocker, transports=[_transport("xai", "cred-xai")])
+    session = _make_session_info()
+    session.metadata.builder_graph_id = "graph-1"
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session,
+    )
+
+    response = client.put(
+        "/sessions/sess-1/connection",
+        json={"llm_auth_provider": "xai", "llm_credential_id": "cred-xai"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "xai_builder_session_unsupported"
+    mock_update.assert_not_called()

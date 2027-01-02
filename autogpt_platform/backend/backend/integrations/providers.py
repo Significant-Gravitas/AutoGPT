@@ -62,6 +62,7 @@ class ProviderName(str, Enum):
     UNREAL_SPEECH = "unreal_speech"
     V0 = "v0"
     WEBSHARE_PROXY = "webshare_proxy"
+    XAI = "xai"
     ZEROBOUNCE = "zerobounce"
 
     @classmethod
@@ -129,6 +130,11 @@ def provider_key(provider: "ProviderName | str") -> str:
     ``hasattr``/``getattr`` at every call site.
     """
     return getattr(provider, "value", None) or str(provider)
+
+
+# The services AutoGPT can hold a person's account for. Whether a saved login is such
+# a one is inside its encrypted part; its service isn't.
+MANAGED_PROVIDERS = frozenset({"agent_mail", "ayrshare"})
 
 
 def canonical_provider(stored: str) -> str:

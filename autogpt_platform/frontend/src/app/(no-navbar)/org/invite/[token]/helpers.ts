@@ -1,5 +1,6 @@
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { invitePath } from "@/services/org-team/invitation-link";
 
 // An invitation's token is a UUID. This looser shape keeps anything far off it
 // from ever reaching the backend.
@@ -10,6 +11,8 @@ export type InviteView =
   | "loading"
   | "signed-out"
   | "ready"
+  | "step-first"
+  | "joined"
   | "wrong-account"
   | "member"
   | "expired"
@@ -22,24 +25,29 @@ export type InviteView =
 
 interface ViewArgs {
   hasToken: boolean;
-  isUserLoading: boolean;
+  isOpening: boolean;
   isSignedIn: boolean;
   details: InvitationDetailsResponse | undefined;
   detailsError: unknown;
+  isAddressUnproven: boolean;
+  hasJoined: boolean;
   hasDeclined: boolean;
 }
 
 export function resolveView({
   hasToken,
-  isUserLoading,
+  isOpening,
   isSignedIn,
   details,
   detailsError,
+  isAddressUnproven,
+  hasJoined,
   hasDeclined,
 }: ViewArgs): InviteView {
   if (!hasToken) return "invalid";
-  if (isUserLoading) return "loading";
+  if (isOpening) return "loading";
   if (!isSignedIn) return "signed-out";
+  if (hasJoined) return "joined";
   if (hasDeclined) return "declined";
   if (detailsError) return viewForError(detailsError);
   if (!details) return "loading";
@@ -48,7 +56,11 @@ export function resolveView({
   if (details.status === "expired") return "expired";
   if (details.status === "revoked") return "revoked";
   if (details.status === "accepted") return "used";
-  return "ready";
+  return hasRole(details) && isAddressUnproven ? "step-first" : "ready";
+}
+
+export function hasRole(details: InvitationDetailsResponse) {
+  return Boolean(details.is_admin || details.is_billing_manager);
 }
 
 function viewForError(error: unknown): InviteView {
@@ -58,26 +70,6 @@ function viewForError(error: unknown): InviteView {
   return "error";
 }
 
-export function invitePath(token: string) {
-  return `/org/invite/${token}`;
-}
-
 export function getLoginRedirect(token: string) {
   return `/login?next=${encodeURIComponent(invitePath(token))}`;
-}
-
-export function getSignupRedirect(token: string) {
-  return `/signup?next=${encodeURIComponent(invitePath(token))}`;
-}
-
-export function roleDescription(details: {
-  is_admin: boolean | null;
-  is_billing_manager: boolean | null;
-}) {
-  if (details.is_admin && details.is_billing_manager) {
-    return "an admin and billing manager";
-  }
-  if (details.is_admin) return "an admin";
-  if (details.is_billing_manager) return "a billing manager";
-  return "a member";
 }

@@ -24,7 +24,7 @@ from backend.copilot.constants import AUTOPILOT_BLOCK_TOOL_NAME
 from backend.copilot.credit_billing import record_credit_billed_cost
 from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
-from backend.copilot.expert_check_test import CHECK
+from backend.copilot.expert_check_test_data import CHECK
 from backend.copilot.expert_context import (
     EXPERT_SESSION_MISSING_MESSAGE,
     EXPERT_SESSION_TEMPORARY_MESSAGE,

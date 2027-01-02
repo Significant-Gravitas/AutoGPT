@@ -49,6 +49,16 @@ _LLM_STREAM_MAX_CONCURRENT = 4
 # The longest the companion runs one command. HELLO_ACK sends it, and the
 # companion keeps the smaller of this and its own setting.
 COMMAND_TIMEOUT_SECONDS = 30
+# How long a command may wait on the computer for its turn, when the chats there
+# already run as many as it takes at once. The wait is no part of the time above.
+# HELLO_ACK sends it to a companion that offers COMMAND_WAIT_CAPABILITY, which
+# keeps the smaller of this and its own setting.
+COMMAND_WAIT_SECONDS = 30
+# Commands wait for their turn on this companion, and one that still waits can
+# be called off (CANCEL_COMMAND).
+COMMAND_WAIT_CAPABILITY = "command_wait"
+# The call-offs being sent, kept so that none is collected before it is.
+_call_offs: set[asyncio.Task[None]] = set()
 # The most the companion reads or writes in one file message. HELLO_ACK sends
 # it, and the companion keeps the smaller of this and its own setting.
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
@@ -1204,6 +1214,9 @@ class _CommandsProxy:
         # still has to be stopped and reported, and an RPC that gave up first
         # would report a plain timeout as an unconfirmed side effect.
         deadline = min(timeout or COMMAND_TIMEOUT_SECONDS, COMMAND_TIMEOUT_SECONDS)
+        if COMMAND_WAIT_CAPABILITY in self._shim.capabilities:
+            # That deadline runs from the command's turn, which it may wait for.
+            deadline += COMMAND_WAIT_SECONDS
         try:
             resp = await self._shim._rpc(
                 "EXECUTE_COMMAND",
@@ -1546,6 +1559,76 @@ class _RpcAttemptFailed(Exception):
         self.timed_out = timed_out
 
 
+def _path_key(path: str, platform: str | None) -> str:
+    """*path* as a prefix-comparable string: no trailing separator, and on
+    Windows one separator and no case. POSIX paths keep both: a backslash is a
+    legal file name character there, and a volume may be case-sensitive, so two
+    roots differing only by case stay distinct."""
+    windows = platform in ("windows", "win32")
+    if windows:
+        path = path.replace("\\", "/")
+    key = path.rstrip("/") or "/"
+    return key.casefold() if windows else key
+
+
+def _under(path_key: str, root_key: str) -> bool:
+    return path_key == root_key or path_key.startswith(root_key.rstrip("/") + "/")
+
+
+class _RoutedFiles:
+    """The file surface of a chat with more than one folder.
+
+    Each folder is a shim of its own, jailed to its own root by the computer,
+    so a path goes to the shim whose folder holds it and a path in no folder
+    goes to the first, which refuses it. Nothing here widens a jail.
+    """
+
+    def __init__(self, shim: "LocalPCShim") -> None:
+        self._shim = shim
+
+    def _target(self, path: str) -> _FilesProxy:
+        return self._shim.shim_for_path(path)._own_files
+
+    async def read(self, path: str, **kwargs: Any) -> str | bytes:
+        return await self._target(path).read(path, **kwargs)
+
+    async def read_capped(self, path: str, max_bytes: int) -> bytes:
+        return await self._target(path).read_capped(path, max_bytes)
+
+    async def write(self, path: str, content: str | bytes) -> None:
+        await self._target(path).write(path, content)
+
+    async def stat(self, path: str, **kwargs: Any) -> dict:
+        return await self._target(path).stat(path, **kwargs)
+
+    async def list(self, path: str, **kwargs: Any) -> dict:
+        return await self._target(path).list(path, **kwargs)
+
+    async def delete(self, path: str, **kwargs: Any) -> None:
+        await self._target(path).delete(path, **kwargs)
+
+    async def move(self, src: str, dst: str, **kwargs: Any) -> None:
+        if self._shim.shim_for_path(src) is not self._shim.shim_for_path(dst):
+            raise OSError(
+                "Cannot move a file from one folder to another. Write it in "
+                "the other folder, then delete the original."
+            )
+        await self._target(src).move(src, dst, **kwargs)
+
+
+class _RoutedCommands:
+    """Runs a command in the folder its working directory is in; with none,
+    in the chat's first folder."""
+
+    def __init__(self, shim: "LocalPCShim") -> None:
+        self._shim = shim
+
+    async def run(self, command: str = "", **kwargs: Any) -> Any:
+        cwd = kwargs.get("cwd")
+        target = self._shim.shim_for_path(cwd) if cwd else self._shim
+        return await target._own_commands.run(command, **kwargs)
+
+
 class LocalPCShim(LocalPCExecutorMarker):
     """
     Drop-in replacement for E2B AsyncSandbox that routes execution to the
@@ -1555,7 +1638,7 @@ class LocalPCShim(LocalPCExecutorMarker):
                        .pause(), .kill(), .sandbox_id
 
     Extended attributes (LocalPC-only; safe to read via isinstance check):
-        .allowed_root, .machine_id, .platform, .arch, .capabilities,
+        .allowed_root, .machine_id, .display_name, .platform, .arch, .capabilities,
         .shim_version, .screen_resolution, .local_llm_models, .hardware_devices,
         .computer_use_driver, .computer_use_tools
 
@@ -1613,8 +1696,10 @@ class LocalPCShim(LocalPCExecutorMarker):
         self._pending_capacity: int | None = None
         self._capacity_available = asyncio.Event()
         self._capacity_available.set()  # default: assume open until told otherwise
-        self.files = _FilesProxy(self)
-        self.commands = _CommandsProxy(self)
+        self._own_files = _FilesProxy(self)
+        self._own_commands = _CommandsProxy(self)
+        self.files: Any = self._own_files
+        self.commands: Any = self._own_commands
         self.computer = _ComputerProxy(self)
         self.local_llm = _LocalLLMProxy(self)
         self.recording = _RecordingProxy(self)
@@ -1645,6 +1730,7 @@ class LocalPCShim(LocalPCExecutorMarker):
 
     def _apply_hello(self, hello: ShimHello) -> None:
         self.machine_id = hello.machine_id
+        self.display_name = hello.display_name
         self.platform = hello.platform
         self.arch = hello.arch
         self.shim_version = hello.shim_version
@@ -1659,6 +1745,47 @@ class LocalPCShim(LocalPCExecutorMarker):
         self.recording_channels = list(hello.recording_channels)
         self.recording_routes = list(hello.recording_routes)
         self.protocol_version = hello.protocol_version
+
+    @property
+    def folder_shims(self) -> dict[str, "LocalPCShim"]:
+        """The chat's other folders, by folder id. Made on first use so a shim
+        built without ``__init__`` (a test double) has an empty set."""
+        return self.__dict__.setdefault("_folder_shims", {})
+
+    @property
+    def unreachable_folders(self) -> list[str]:
+        """The roots of the chat's other folders that the computer couldn't
+        open this turn. Made on first use, as ``folder_shims`` is."""
+        return self.__dict__.setdefault("_unreachable_folders", [])
+
+    @property
+    def refused_folders(self) -> list[str]:
+        """The roots of the chat's other folders that the computer refused: moved
+        or replaced, or not usable any more. Reconnecting doesn't change it."""
+        return self.__dict__.setdefault("_refused_folders", [])
+
+    def add_folder_shim(self, folder_id: str, folder_shim: "LocalPCShim") -> None:
+        """Serve *folder_shim*'s folder from this chat's file and command
+        tools."""
+        self.folder_shims[folder_id] = folder_shim
+        if not isinstance(self.files, _RoutedFiles):
+            self.files = _RoutedFiles(self)
+            self.commands = _RoutedCommands(self)
+
+    def shim_for_path(self, path: str) -> "LocalPCShim":
+        """The shim whose folder holds *path*: the deepest one when folders
+        nest, and this chat's first folder for a path no folder holds."""
+        key = _path_key(path, self.platform)
+        best: LocalPCShim = self
+        best_len = -1
+        for candidate in (self, *self.folder_shims.values()):
+            root = candidate.allowed_root
+            if not root:
+                continue
+            root_key = _path_key(root, candidate.platform)
+            if _under(key, root_key) and len(root_key) > best_len:
+                best, best_len = candidate, len(root_key)
+        return best
 
     def capture_connection_guard(self) -> ShimConnectionGuard:
         return ShimConnectionGuard(
@@ -1805,6 +1932,16 @@ class LocalPCShim(LocalPCExecutorMarker):
             # into a typed OpUnconfirmedError (non-idempotent ops) or trigger
             # a single auto-retry (idempotent ops).
             raise _RpcAttemptFailed(msg_id, msg_type, timed_out=True) from exc
+        except asyncio.CancelledError:
+            if (
+                msg_type == "EXECUTE_COMMAND"
+                and COMMAND_WAIT_CAPABILITY in self.capabilities
+            ):
+                # In a task of its own, as this one is being cancelled.
+                sending = asyncio.create_task(_call_off_command(websocket, msg_id))
+                _call_offs.add(sending)
+                sending.add_done_callback(_call_offs.discard)
+            raise
         except Exception as exc:
             outcome = "error"
             # WS disconnect / send error / recv loop closure — the response
@@ -2267,6 +2404,9 @@ class LocalPCShim(LocalPCExecutorMarker):
         pass  # no billing on local machine
 
     async def kill(self) -> None:
+        for folder_shim in list(self.folder_shims.values()):
+            await folder_shim.kill()
+        self.folder_shims.clear()
         try:
             await self._ws.close()
         except Exception:
@@ -2279,6 +2419,24 @@ class LocalPCShim(LocalPCExecutorMarker):
                 pass
         if self._manager is not None:
             self._manager.remove_shim(self.sandbox_id, self)
+
+
+async def _call_off_command(websocket: TextTransport, request_id: str) -> None:
+    """Tell the computer that nobody waits for this command any more: the turn
+    that sent it was stopped. One still waiting for its turn there is dropped,
+    so nothing starts on the computer after a Stop; one that runs already runs
+    on."""
+    message = {
+        "type": "CANCEL_COMMAND",
+        "id": str(uuid.uuid4()),
+        "ts": time.time(),
+        "payload": {"request_id": request_id},
+    }
+    try:
+        await websocket.send_text(json.dumps(message))
+    except Exception:
+        # The connection is gone, and what waited on it went with it.
+        logger.debug("[LocalPC] A command was not called off", exc_info=True)
 
 
 def _record_response_outcome(msg_type: str, response: dict) -> str:

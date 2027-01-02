@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs";
 import { ExpertAvatar } from "./ExpertAvatar";
 import { MANAGED_IDENTITIES } from "./helpers";
 import { getExpertTopicHex } from "./colors";
-import { ExpertCover } from "@/app/(platform)/team/components/ExpertTeamCard/components/ExpertCover";
+import { ExpertCover } from "@/app/(platform)/experts/components/ExpertTeamCard/components/ExpertCover";
 
 const meta = {
   title: "Molecules/ExpertAvatar",

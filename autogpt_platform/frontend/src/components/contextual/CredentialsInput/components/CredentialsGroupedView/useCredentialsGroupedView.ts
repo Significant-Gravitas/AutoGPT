@@ -7,6 +7,7 @@ import {
   CredentialsProvidersContext,
   CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
+import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   areSystemCredentialProvidersLoading,
@@ -19,6 +20,7 @@ import {
   awaitsUserChoice,
   CredentialFieldSchema,
   findOwnCredentialProvider,
+  getFittingCredentials,
   getNodeCredentialsKey,
   getStartingCredential,
   isOwnCredential,
@@ -31,6 +33,7 @@ interface Args {
   onCredentialChange: (key: string, value?: CredentialsMetaInput) => void;
   onAutoSelect?: (key: string, value: CredentialsMetaInput) => void;
   nodeCredentials: CredentialsMetaInput[];
+  stepKeyStates?: ReadonlyMap<string, "per-step" | "incomplete">;
   nodeCredentialsUnknown: boolean;
   clearedFields: string[];
   // Each field left for the user to pick, with the provider of the key it had
@@ -53,11 +56,13 @@ export function useCredentialsGroupedView({
   onCredentialChange,
   onAutoSelect,
   nodeCredentials,
+  stepKeyStates,
   nodeCredentialsUnknown,
   clearedFields,
   fieldsToPick,
 }: Args) {
   const allProviders = useContext(CredentialsProvidersContext);
+  const place = useRunPlace();
 
   const { userCredentialFields, systemCredentialFields } = useMemo(
     () => splitCredentialFieldsBySystem(credentialFields, allProviders),
@@ -78,6 +83,7 @@ export function useCredentialsGroupedView({
   // system credentials, so they can see which key the run will use, and so
   // is one left for them to pick, or a required one they have to add a key for.
   function isShownAbove([key, schema]: CredentialField) {
+    if (stepKeyStates?.has(key)) return true;
     if (pinnedAbove.includes(key) || isFieldToPick(fieldsToPick, key)) {
       return true;
     }
@@ -85,7 +91,20 @@ export function useCredentialsGroupedView({
     if (isOwnCredential(inputCredentials?.[key], allProviders)) return true;
     if (inputCredentials?.[key]) return false;
     const isRequired = requiredCredentials.has(key);
-    if (isRequired && !getPickerSchema(schema, undefined, allProviders)) {
+    // What the run waits for, and who can connect it, isn't hidden away.
+    if (
+      place &&
+      isRequired &&
+      getFittingCredentials(schema, allProviders).length === 0
+    ) {
+      return true;
+    }
+    // After reopening, a different provider's key cannot fill this choice.
+    if (
+      isRequired &&
+      (clearedFields.includes(key) ||
+        !getPickerSchema(schema, undefined, allProviders))
+    ) {
       return true;
     }
     return awaitsUserChoice({
@@ -130,7 +149,9 @@ export function useCredentialsGroupedView({
       // their choice: its picker doesn't take even its only key, which can
       // be the platform's
       autoSelect:
-        !clearedFields.includes(key) && !isFieldToPick(fieldsToPick, key),
+        !stepKeyStates?.has(key) &&
+        !clearedFields.includes(key) &&
+        !isFieldToPick(fieldsToPick, key),
     }));
   }
 
@@ -160,6 +181,7 @@ export function useCredentialsGroupedView({
       // left for them to pick waits for them.
       if (
         inputCredentials?.[key] ||
+        stepKeyStates?.has(key) ||
         clearedFields.includes(key) ||
         isFieldToPick(fieldsToPick, key)
       ) {
@@ -173,7 +195,12 @@ export function useCredentialsGroupedView({
       const credential = getStartingCredential({
         schema,
         isRequired,
-        nodeCredentials,
+        // Builder already checked the exact receiving inputs. An empty field
+        // may use its normal fallback, but never an unrelated step's key.
+        nodeCredentials:
+          stepKeyStates && "credential_bindings" in schema
+            ? []
+            : nodeCredentials,
         nodeCredentialsUnknown,
         allProviders,
         findFallbackCredential: () =>
@@ -199,6 +226,7 @@ export function useCredentialsGroupedView({
     onAutoSelect,
     onCredentialChange,
     requiredCredentials,
+    stepKeyStates,
     systemCredentialFields,
   ]);
 
@@ -217,7 +245,7 @@ export function useCredentialsGroupedView({
 // A picker shows one provider's keys. A field open to several, like an LLM
 // step's whose model comes from a link, shows the provider of the key it
 // holds, or of the key it had when it's left to pick, else the first one the
-// user has a key of their own for; with none of these it has no picker. The
+// user, or else the team, has a key for; with none of these it has no picker. The
 // discriminator is left out: the picker goes by provider, not by the step's
 // other inputs.
 function getPickerSchema<Schema extends CredentialFieldSchema>(

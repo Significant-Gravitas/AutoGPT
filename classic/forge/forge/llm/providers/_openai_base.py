@@ -30,6 +30,7 @@ from openai.types.chat import (
 from openai.types.shared_params import FunctionDefinition
 
 from forge.json.parsing import json_loads
+from forge.utils.exceptions import InvalidAgentResponseError
 
 from .schema import (
     AssistantChatMessage,
@@ -49,7 +50,7 @@ from .schema import (
     _ModelName,
     _ModelProviderSettings,
 )
-from .utils import InvalidFunctionCallError, validate_tool_calls
+from .utils import CUT_OFF_ERROR, InvalidFunctionCallError, validate_tool_calls
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
@@ -199,6 +200,11 @@ class BaseOpenAIChatProvider(
             )
             parse_errors += _errors
 
+            if _response.choices[0].finish_reason == "length" and (
+                functions or not _assistant_msg.content
+            ):
+                parse_errors = [InvalidAgentResponseError(CUT_OFF_ERROR)]
+
             # Validate tool calls
             if not parse_errors and tool_calls and functions:
                 parse_errors += validate_tool_calls(tool_calls, functions)
@@ -275,7 +281,9 @@ class BaseOpenAIChatProvider(
                     )
                     continue
                 else:
-                    raise parse_errors[0]
+                    raise InvalidAgentResponseError(
+                        f"No usable response in {attempts} attempts: {parse_errors[0]}"
+                    ) from parse_errors[0]
 
     def _get_chat_completion_args(
         self,

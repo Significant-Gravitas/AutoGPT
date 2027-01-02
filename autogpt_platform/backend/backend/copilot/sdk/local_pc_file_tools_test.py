@@ -71,6 +71,17 @@ class TestResolveExecutorPath:
         shim = _shim(allowed_root="/Users/test/ws")
         assert resolve_executor_path("file.txt", shim) == "/Users/test/ws/file.txt"
 
+    def test_localpc_takes_a_path_in_any_of_the_chats_folders(self):
+        shim = _shim(allowed_root="/Users/test/ws")
+        shim.add_folder_shim("f1", _shim(allowed_root="/Users/test/docs"))
+
+        assert resolve_executor_path("a.md", shim) == "/Users/test/ws/a.md"
+        in_the_second = "/Users/test/docs/a.md"
+        assert resolve_executor_path(in_the_second, shim) == in_the_second
+        for outside in ("/Users/test/a.md", "/Users/test/docs/../secret/a.md"):
+            with pytest.raises(ValueError, match="must be within"):
+                resolve_executor_path(outside, shim)
+
     def test_localpc_absolute_inside_root_passes(self):
         shim = _shim(allowed_root="/Users/test/ws")
         assert (
@@ -256,6 +267,36 @@ class TestLocalPCGrep:
         assert payload["argv"][-2:] == ["absent", "/Users/test/ws"]
         assert payload["cwd"] == "/Users/test/ws"
         assert payload["timeout_seconds"] == 15
+
+    @pytest.mark.asyncio
+    async def test_a_search_runs_in_the_folder_it_searches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        found = "/Users/test/docs/a.md:1:absent"
+        first = _grep_on_shim(monkeypatch, {"stdout": "", "exit_code": 1})
+        second = _shim(allowed_root="/Users/test/docs")
+        second._own_commands = _CommandsProxy(second)
+        second._rpc = AsyncMock(
+            return_value={
+                "type": "COMMAND_RESULT",
+                "payload": {"stdout": found, "exit_code": 0},
+            }
+        )
+        first._own_commands = first.commands
+        first.add_folder_shim("f1", second)
+
+        result = await _handle_grep(
+            {"pattern": "absent", "path": "/Users/test/docs/sub"}
+        )
+
+        assert _text(result) == found
+        payload = second._rpc.await_args.args[1]
+        assert payload["cwd"] == "/Users/test/docs"
+        assert payload["argv"][-1] == "/Users/test/docs/sub"
+        first._rpc.assert_not_awaited()
+
+        await _handle_grep({"pattern": "absent"})
+        assert first._rpc.await_args.args[1]["cwd"] == "/Users/test/ws"
 
     @pytest.mark.asyncio
     async def test_truncated_matches_say_more_exist(

@@ -25,6 +25,7 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
     on_graph_deactivate,
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.models import GraphVersion
 
 from .integrations.helpers import get_credential_requirements
 from .models import (
@@ -98,7 +99,7 @@ async def list_graphs(
 )
 async def get_graph(
     graph_id: str,
-    version: Optional[int] = Query(
+    version: Optional[GraphVersion] = Query(
         default=None,
         description="Specific version to retrieve (default: active version)",
     ),

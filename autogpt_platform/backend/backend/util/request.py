@@ -1,7 +1,9 @@
 import asyncio
 import codecs
+import io
 import ipaddress
 import logging
+import os
 import random
 import re
 import socket
@@ -52,12 +54,29 @@ class UnresolvableHostError(ValueError):
     blocked."""
 
 
+class BlockedHostError(ValueError):
+    """A host the URL check refuses, as an address it resolves to is in
+    ``BLOCKED_IP_NETWORKS``."""
+
+
 class ResponseTooLargeError(ValueError):
     """The response body is over the caller's size limit."""
 
     def __init__(self, limit: int):
         super().__init__(f"Response body is larger than {limit} bytes")
         self.limit = limit
+
+
+class ReplyBytes(BaseModel):
+    """What the replies to some requests have come to, and the most they may.
+    A reply that would pass *limit* is refused while it is read."""
+
+    read: int = 0
+    limit: int | None = None
+
+    @property
+    def left(self) -> int | None:
+        return None if self.limit is None else max(self.limit - self.read, 0)
 
 
 # Default User-Agent for all requests
@@ -380,10 +399,9 @@ async def _resolve_host(hostname: str) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(hostname, None)
-    except socket.gaierror:
-        raise UnresolvableHostError(
-            f"Unable to resolve IP address for hostname {hostname}"
-        )
+    except socket.gaierror as error:
+        logger.info(f"Found no address for a host: {error}")
+        raise UnresolvableHostError(_cannot_reach(hostname)) from error
 
     # AF_INET/AF_INET6 sockaddrs start with the address string; anything else is not
     # an IP we could validate or connect to.
@@ -393,8 +411,20 @@ async def _resolve_host(hostname: str) -> list[str]:
     ip_addresses = ipv4 + ipv6
 
     if not ip_addresses:
-        raise UnresolvableHostError(f"No IP addresses found for {hostname}")
+        logger.info("Found no address for a host")
+        raise UnresolvableHostError(_cannot_reach(hostname))
     return ip_addresses
+
+
+def _cannot_reach(hostname: str) -> str:
+    """What ``UnresolvableHostError`` and ``BlockedHostError`` both say. Whoever
+    runs the workflow reads it, and Otto, so it leaves to the log what is about
+    our own network: which of the two it was, and the address. The log leaves the
+    host out in turn, as it can be a secret input (the SQL block's)."""
+    return (
+        f"{hostname} could not be found, or is on a private network, "
+        "which is not allowed."
+    )
 
 
 async def validate_url_host(
@@ -420,7 +450,8 @@ async def validate_url_host(
         - if the URL has a disallowed URL scheme
         - if the URL/host string can't be parsed
         - if the hostname contains invalid or unsupported (non-ASCII) characters
-        - if the host resolves to a blocked IP
+        - if the host has no address (UnresolvableHostError)
+        - if the host resolves to a blocked IP (BlockedHostError)
 
     Returns:
         1. The validated, canonicalized, parsed host/URL,
@@ -502,16 +533,19 @@ def matches_allowed_host(url: URL, allowed: URL) -> bool:
 
 async def resolve_and_check_blocked(hostname: str) -> list[str]:
     """
-    Resolves hostname to IPs and raises ValueError if any resolve to
-    a blocked network. Returns the list of resolved IP addresses.
+    Resolves hostname to IPs and returns the list of them. Raises a ValueError
+    if there are none (UnresolvableHostError) or any is in a blocked network
+    (BlockedHostError); the two read the same, and the log tells them apart.
     """
     ip_addresses = await _resolve_host(hostname)
     for ip_str in ip_addresses:
         if _is_ip_blocked(ip_str):
-            raise ValueError(
-                f"Access to blocked or private IP address {ip_str} "
-                f"for hostname {hostname} is not allowed."
+            logger.warning(
+                f"Refused a host that resolves to {ip_str}, a private or reserved "
+                "address. TRUST_ENDPOINTS_FOR_REQUESTS in backend/.env.default "
+                "says how to allow a host of your own."
             )
+            raise BlockedHostError(_cannot_reach(hostname))
     return ip_addresses
 
 
@@ -716,6 +750,17 @@ def http_status_error(status: int, reason: str | None, body: bytes) -> Exception
     if 500 <= status <= 599:
         return HTTPServerError(message, status, body)
     return Exception(message)
+
+
+def _without_addresses(
+    error: aiohttp.ClientConnectorError,
+) -> aiohttp.ClientConnectorError:
+    """A copy of a failed connection's error, of the same class, with the system's
+    own word for the failure, such as "Connection refused". asyncio's names each
+    address it tried, and a host the operator trusts can have a private one."""
+    connection_key, _ = error.args
+    why = os.strerror(error.errno) if error.errno else "Connection failed"
+    return type(error)(connection_key, OSError(error.errno, why))
 
 
 def _is_throttled(response: Response) -> bool:
@@ -953,6 +998,9 @@ class Requests:
     sent again, never the hops that redirected to it, and a redirect chain
     shares the attempts: it makes at most that many throttled sends in all.
 
+    An error about a host never names an address the host resolved to: its
+    text reaches whoever runs the workflow. The log has the address.
+
     A redirect is followed as RFC 9110 §15.4 has it, and as browsers and
     aiohttp's own redirects do. After a 303, and after a 301 or 302 that
     answers a POST, the next hop is a GET without the body, the headers that
@@ -996,8 +1044,12 @@ class Requests:
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         sensitive_headers: Iterable[str] = (),
         keep_post_on_same_origin_redirect: bool = False,
+        reply_bytes: ReplyBytes | None = None,
     ):
         self.max_response_bytes = max_response_bytes
+        # Each body read counts toward it, and has what is left of it as its
+        # limit: a retry's reply too, whose caller sees only the last.
+        self.reply_bytes = reply_bytes
         self.keep_post_on_same_origin_redirect = keep_post_on_same_origin_redirect
         # Headers bound to the request's origin under names neither
         # ``SENSITIVE_HEADERS`` nor ``is_credential_header`` knows: a
@@ -1120,6 +1172,15 @@ class Requests:
                 ):
                     continue
                 raise
+            except (aiohttp.ClientConnectorDNSError, aiohttp.ClientSSLError):
+                raise  # It says why itself, and names no address.
+            except aiohttp.ClientConnectorError as error:
+                # This line can name the host: the SQL block's, which is secret,
+                # is only looked up and never requested.
+                logger.warning(
+                    f"Cannot connect to {error.host}:{error.port}: {error.os_error}"
+                )
+                raise _without_addresses(error) from error
             if not isinstance(hop, _Redirect) and _is_throttled(hop):
                 if await budget.send_again():
                     continue
@@ -1216,9 +1277,7 @@ class Requests:
                     try:
                         response.raise_for_status()
                     except ClientResponseError as e:
-                        body = await _read_body(
-                            response, self.max_response_bytes, max_body_bytes
-                        )
+                        body = await self._read_body(response, max_body_bytes)
                         raise http_status_error(
                             response.status, response.reason, body
                         ) from e
@@ -1233,9 +1292,7 @@ class Requests:
                         return Response(
                             response=response,
                             url=original_url,
-                            body=await _read_body(
-                                response, self.max_response_bytes, max_body_bytes
-                            ),
+                            body=await self._read_body(response, max_body_bytes),
                         )
 
                     return _next_hop(
@@ -1264,10 +1321,17 @@ class Requests:
                 return Response(
                     response=response,
                     url=original_url,
-                    body=await _read_body(
-                        response, self.max_response_bytes, max_body_bytes
-                    ),
+                    body=await self._read_body(response, max_body_bytes),
                 )
+
+    async def _read_body(self, response: ClientResponse, cut_at: int | None) -> bytes:
+        counted, limit = self.reply_bytes, self.max_response_bytes
+        if counted is not None and counted.left is not None:
+            limit = min(limit, counted.left)
+        body = await _read_body(response, limit, cut_at)
+        if counted is not None:
+            counted.read += len(body)
+        return body
 
     async def _checked_url(self, url: str) -> tuple[URL, bool, list[str]]:
         """*url* through the checks each send makes of it: the SSRF checks,
@@ -1337,9 +1401,10 @@ def _carries_a_body(response: ClientResponse) -> bool:
 
 
 async def _read_up_to(response: ClientResponse, size: int) -> bytes:
-    body = bytearray()
+    # Its getvalue() hands over what it holds, so a large body is in memory once
+    body = io.BytesIO()
     async for chunk in response.content.iter_chunked(RESPONSE_READ_CHUNK_SIZE):
-        body.extend(chunk[: size - len(body)])
-        if len(body) >= size:
+        body.write(chunk[: size - body.tell()])
+        if body.tell() >= size:
             break
-    return bytes(body)
+    return body.getvalue()

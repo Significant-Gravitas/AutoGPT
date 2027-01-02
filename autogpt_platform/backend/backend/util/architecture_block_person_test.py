@@ -50,6 +50,7 @@ _HARMLESS_MODULES = frozenset(
         "backend.integrations.providers",
         "backend.util.e2b_network",
         "backend.util.exceptions",
+        "backend.util.feed.reader",
         "backend.util.file",
         "backend.util.file_content_parser",
         "backend.util.filename",
@@ -59,6 +60,7 @@ _HARMLESS_MODULES = frozenset(
         "backend.util.mock",
         "backend.util.prompt",
         "backend.util.request",
+        "backend.util.request_body",
         "backend.util.retry",
         "backend.util.sandbox_files",
         "backend.util.sandbox_metadata",
@@ -115,7 +117,7 @@ def test_a_block_that_can_tell_whose_run_it_is_says_what_it_does_with_them():
         "These blocks can tell whose run it is: `run` takes an id of the "
         "person's, or the block's file, or one it imports, reads it from the "
         "run's context or imports a part of the platform. Give each a "
-        "`person_use`, and take it out of `blocks/_person_unaware.py` if it is "
+        "`person_use` of its own (one it inherits doesn't count), and take it out of `blocks/_person_unaware.py` if it is "
         "there:\n"
         "- PersonUse.THEIR_ACCOUNT when it reads or changes something of the "
         "person's own that no connection guards, such as their library, inbox or "

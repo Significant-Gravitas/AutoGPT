@@ -89,6 +89,32 @@ async def test_unconsumed_checkout_without_end_date_does_not_publish(trial):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["started", "ended"])
+async def test_a_trial_refused_before_it_began_sends_no_notice(trial, kind):
+    """It never ended either, and claiming that notice would withhold it when
+    the trial another card starts does end."""
+    refused = trial.model_copy(
+        update={
+            "status": "canceled",
+            "rejection_reason": "prepaid_card",
+            "consumed_at": None,
+            "card_verified_at": None,
+        }
+    )
+    raw = subscription(refused)
+    database = MagicMock(get_subscription_trial=AsyncMock(return_value=refused))
+    with (
+        patch.object(notices, "credit_db", return_value=database),
+        patch.object(notices, "stripe_call", AsyncMock(return_value=raw)),
+        patch.object(notices, "claim_once", AsyncMock()) as claim,
+        patch.object(notices, "queue_notification_async", AsyncMock()) as queue,
+    ):
+        assert await notices.notify_trial(raw, kind)
+    claim.assert_not_awaited()
+    queue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,changes",
     [

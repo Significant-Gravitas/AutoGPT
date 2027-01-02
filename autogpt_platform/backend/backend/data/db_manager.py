@@ -12,7 +12,16 @@ from backend.api.features.experts import kickoff as experts_kickoff
 from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
-from backend.api.features.experts import team_expert_chats
+from backend.api.features.experts import (
+    team_expert_chats,
+    team_expert_routines,
+    team_routine_runs,
+)
+from backend.api.features.graph_executions.review.service import resume_answered_runs
+from backend.api.features.graph_executions.sharing import (
+    share_execution,
+    unshare_execution,
+)
 from backend.api.features.library.db import (
     add_store_agent_to_library,
     bulk_move_agents_to_folder,
@@ -50,6 +59,7 @@ from backend.api.features.library.triggers import (
 )
 from backend.api.features.onboarding_dump import db as onboarding_dump_db
 from backend.api.features.orgs.db import (
+    get_org_computers,
     get_shared_memory_hold_buffer,
     get_shared_memory_org_access,
     get_user_default_team,
@@ -155,6 +165,7 @@ from backend.data.briefing_data import (
     get_briefing_resource_scopes,
     get_top_scored_runs,
 )
+from backend.data.company_profile import get_company_profile
 from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.credit import (
     UsageTransactionMetadata,
@@ -208,6 +219,7 @@ from backend.data.graph import (
     get_node,
     get_owned_graph_scopes,
     get_store_listed_graphs,
+    get_team_expert_graph_settings,
     is_graph_version_owner,
     reads_as_owner,
     validate_graph_execution_permissions,
@@ -230,6 +242,11 @@ from backend.data.human_review import (
     release_review_claim,
     reopen_review,
     update_review_processed_status,
+)
+from backend.data.mobile_live_activity import (
+    delete_gone_live_activities,
+    delete_live_activities,
+    get_live_activities,
 )
 from backend.data.mobile_push_device import (
     delete_mobile_push_device,
@@ -338,6 +355,10 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "upsert_execution_output",
         "spend_credits",
         "spend_org_credits",
+        # A run's public link, turned on and off by Otto's share_run and
+        # unshare_run.
+        "share_execution",
+        "unshare_execution",
         "create_activity_event",
         "append_expert_run_message",
         # Otto's turns: their messages, and the chat's fields saved apart from
@@ -583,6 +604,9 @@ class DatabaseManager(AppService):
     get_graph_execution_meta = _(get_graph_execution_meta)
     get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
+    # Otto's share_run and unshare_run tools, which run without Prisma.
+    share_execution = _(share_execution)
+    unshare_execution = _(unshare_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
     get_latest_node_execution = _(get_latest_node_execution)
@@ -610,6 +634,7 @@ class DatabaseManager(AppService):
     get_copied_graph_ids = _(get_copied_graph_ids)
     get_graph_metadata = _(get_graph_metadata)
     get_graph_settings = _(get_graph_settings)
+    get_team_expert_graph_settings = _(get_team_expert_graph_settings)
     get_owned_graph_scopes = _(get_owned_graph_scopes)
     get_store_listed_graphs = _(get_store_listed_graphs)
     is_graph_version_owner = _(is_graph_version_owner)
@@ -673,6 +698,23 @@ class DatabaseManager(AppService):
     # (backend.api.features.experts.team_expert_chats).
     check_team_expert = _(team_expert_chats.check_team_expert)
     team_expert_autopilot_mode = _(team_expert_chats.team_expert_autopilot_mode)
+    team_expert_with_workflows = _(team_expert_chats.team_expert_with_workflows)
+    versions_given_to_team_expert = _(team_expert_chats.versions_given_to_team_expert)
+    # What it does on its own, set up in a chat
+    # (backend.api.features.experts.team_expert_routines).
+    list_team_routines = _(team_expert_routines.list_team_routines)
+    add_team_routine = _(team_expert_routines.add_team_routine)
+    add_team_routine_switched_on = _(team_expert_routines.add_team_routine_switched_on)
+    change_team_routine = _(team_expert_routines.change_team_routine)
+    switch_team_routine_on = _(team_expert_routines.switch_team_routine_on)
+    switch_team_routine_off = _(team_expert_routines.switch_team_routine_off)
+    # Its runs (backend.api.features.experts.team_routine_runs).
+    claim_due_team_routines = _(team_routine_runs.claim_due_team_routines)
+    team_routine_to_run = _(team_routine_runs.team_routine_to_run)
+    start_team_routine_once = _(team_routine_runs.start_team_routine_once)
+    team_routine_not_started = _(team_routine_runs.team_routine_not_started)
+    give_up_team_routine = _(team_routine_runs.give_up_team_routine)
+    team_routine_result = _(team_routine_runs.team_routine_result)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )
@@ -699,6 +741,7 @@ class DatabaseManager(AppService):
     get_waiting_card_chat = _(get_waiting_card_chat)
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
+    resume_answered_runs = _(resume_answered_runs)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
@@ -850,6 +893,9 @@ class DatabaseManager(AppService):
     get_deliverable_mobile_push_devices = _(get_deliverable_mobile_push_devices)
     delete_mobile_push_device = _(delete_mobile_push_device)
     delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
+    get_live_activities = _(get_live_activities)
+    delete_live_activities = _(delete_live_activities)
+    delete_gone_live_activities = _(delete_gone_live_activities)
     is_expert_muted = _(is_expert_muted)
     is_chat_muted = _(is_chat_muted)
     is_graph_execution_muted = _(is_graph_execution_muted)
@@ -890,6 +936,8 @@ class DatabaseManager(AppService):
     get_shared_memory_org_access = _(get_shared_memory_org_access)
     list_shared_memory_team_access = _(list_shared_memory_team_access)
     get_shared_memory_hold_buffer = _(get_shared_memory_hold_buffer)
+    get_org_computers = _(get_org_computers)
+    get_company_profile = _(get_company_profile)
     resolve_member_tenancy = _(resolve_member_tenancy)
 
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
@@ -1115,6 +1163,7 @@ class DatabaseManager(AppService):
     has_message_from_session = _(chat_db.has_message_from_session)
     get_user_chat_session_groups = _(chat_db.get_user_chat_session_groups)
     set_session_pending_question = _(chat_db.set_session_pending_question)
+    mark_team_routine_read = _(chat_db.mark_team_routine_read)
     clear_session_pending_question = _(chat_db.clear_session_pending_question)
     get_sessions_with_pending_question = _(chat_db.get_sessions_with_pending_question)
     get_user_session_count = _(chat_db.get_user_session_count)
@@ -1129,6 +1178,10 @@ class DatabaseManager(AppService):
     update_chat_session_title = _(chat_db.update_chat_session_title)
     update_chat_session_llm_route = _(chat_db.update_chat_session_llm_route)
     update_chat_session_autopilot_mode = _(chat_db.update_chat_session_autopilot_mode)
+    update_chat_session_local_folders = _(chat_db.update_chat_session_local_folders)
+    update_chat_session_folder_notice_roots = _(
+        chat_db.update_chat_session_folder_notice_roots
+    )
     update_chat_session_interview_stage = _(chat_db.update_chat_session_interview_stage)
     update_chat_session_interview_ending = _(
         chat_db.update_chat_session_interview_ending
@@ -1338,6 +1391,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
+    share_execution = d.share_execution
+    unshare_execution = d.unshare_execution
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     get_started_safe_mode = d.get_started_safe_mode
@@ -1357,6 +1412,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = d.get_copied_graph_ids
     get_graph_metadata = d.get_graph_metadata
     get_graph_settings = d.get_graph_settings
+    get_team_expert_graph_settings = d.get_team_expert_graph_settings
     get_owned_graph_scopes = d.get_owned_graph_scopes
     is_graph_version_owner = d.is_graph_version_owner
     reads_as_owner = d.reads_as_owner
@@ -1397,6 +1453,20 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     team_expert_connection_ids = d.team_expert_connection_ids
     check_team_expert = d.check_team_expert
     team_expert_autopilot_mode = d.team_expert_autopilot_mode
+    team_expert_with_workflows = d.team_expert_with_workflows
+    versions_given_to_team_expert = d.versions_given_to_team_expert
+    list_team_routines = d.list_team_routines
+    add_team_routine = d.add_team_routine
+    add_team_routine_switched_on = d.add_team_routine_switched_on
+    change_team_routine = d.change_team_routine
+    switch_team_routine_on = d.switch_team_routine_on
+    switch_team_routine_off = d.switch_team_routine_off
+    claim_due_team_routines = d.claim_due_team_routines
+    team_routine_to_run = d.team_routine_to_run
+    start_team_routine_once = d.start_team_routine_once
+    team_routine_not_started = d.team_routine_not_started
+    give_up_team_routine = d.give_up_team_routine
+    team_routine_result = d.team_routine_result
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
 
@@ -1406,6 +1476,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     claim_approved_review = d.claim_approved_review
     delete_review_as_read = d.delete_review_as_read
     delete_review_by_node_exec_id = d.delete_review_by_node_exec_id
+    resume_answered_runs = d.resume_answered_runs
     get_or_create_human_review = d.get_or_create_human_review
     get_pending_reviews_for_execution = d.get_pending_reviews_for_execution
     get_pending_reviews_for_chat_session = d.get_pending_reviews_for_chat_session
@@ -1592,6 +1663,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_deliverable_mobile_push_devices = d.get_deliverable_mobile_push_devices
     delete_mobile_push_device = d.delete_mobile_push_device
     delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
+    get_live_activities = d.get_live_activities
+    delete_live_activities = d.delete_live_activities
+    delete_gone_live_activities = d.delete_gone_live_activities
     is_expert_muted = d.is_expert_muted
     is_chat_muted = d.is_chat_muted
     is_graph_execution_muted = d.is_graph_execution_muted
@@ -1626,6 +1700,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_shared_memory_org_access = d.get_shared_memory_org_access
     list_shared_memory_team_access = d.list_shared_memory_team_access
     get_shared_memory_hold_buffer = d.get_shared_memory_hold_buffer
+    get_org_computers = d.get_org_computers
+    get_company_profile = d.get_company_profile
     resolve_member_tenancy = d.resolve_member_tenancy
     find_user_link_owner = d.find_user_link_owner
     resolve_server_link = d.resolve_server_link
@@ -1773,6 +1849,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ CoPilot Chat Sessions ============ #
     get_chat_session_metadata = d.get_chat_session_metadata
+    existing_chat_ids = d.existing_chat_ids
     is_chat_participant = d.is_chat_participant
     list_chat_participants = d.list_chat_participants
     get_background_task = d.get_background_task
@@ -1808,6 +1885,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     has_message_from_session = d.has_message_from_session
     get_user_chat_session_groups = d.get_user_chat_session_groups
     set_session_pending_question = d.set_session_pending_question
+    mark_team_routine_read = d.mark_team_routine_read
     clear_session_pending_question = d.clear_session_pending_question
     get_sessions_with_pending_question = d.get_sessions_with_pending_question
     get_user_session_count = d.get_user_session_count
@@ -1822,6 +1900,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_title = d.update_chat_session_title
     update_chat_session_llm_route = d.update_chat_session_llm_route
     update_chat_session_autopilot_mode = d.update_chat_session_autopilot_mode
+    update_chat_session_local_folders = d.update_chat_session_local_folders
+    update_chat_session_folder_notice_roots = d.update_chat_session_folder_notice_roots
     update_chat_session_interview_stage = d.update_chat_session_interview_stage
     update_chat_session_interview_ending = d.update_chat_session_interview_ending
     update_chat_session_pinned = d.update_chat_session_pinned

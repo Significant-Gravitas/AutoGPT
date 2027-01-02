@@ -3,11 +3,13 @@ import gzip
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from pydantic import BaseModel
 from yarl import URL
 
 from backend.blocks.mcp import tool_pages
@@ -19,6 +21,7 @@ from backend.blocks.mcp.protocol import (
     MCPProtocolEra,
 )
 from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
+from backend.util import request
 from backend.util.request import (
     HTTPClientError,
     Requests,
@@ -50,9 +53,10 @@ async def test_follows_next_cursor():
         }
     )
 
-    tools = await collect_tool_pages(send, SERVER)
+    listed = await collect_tool_pages(send, SERVER)
 
-    assert [t["name"] for t in tools] == ["a", "b", "c", "d"]
+    assert [t["name"] for t in listed.tools] == ["a", "b", "c", "d"]
+    assert not listed.cut_short
     assert calls == [
         ("tools/list", None),
         ("tools/list", {"cursor": "p2"}),
@@ -69,14 +73,42 @@ async def test_empty_cursor_is_a_cursor():
         }
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in listed.tools] == ["a", "b"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_list_of_one_page_is_read_as_any_other_page_is():
+    first = {"name": "a", "description": "first"}
+    send, calls = _sender(
+        {
+            None: {
+                "tools": [
+                    first,
+                    {"name": "a", "description": "later"},
+                    {"description": "it has no name"},
+                    {"name": "b", "inputSchema": "not an object"},
+                    "c",
+                    {"name": ["c"]},
+                    {"name": "d"},
+                ]
+            }
+        }
+    )
+
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [first, {"name": "b"}, {"name": "d"}]
+    assert not listed.cut_short
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_missing_result_ends_the_list():
     send, _ = _sender({None: None})
 
-    assert await collect_tool_pages(send, SERVER) == []
+    assert (await collect_tool_pages(send, SERVER)).tools == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -93,7 +125,10 @@ async def test_a_broken_cursor_keeps_each_tool_read_so_far_once(second_page):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": second_page}
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in listed.tools] == ["a", "b"]
+    assert listed.cut_short
     assert len(calls) == 2
 
 
@@ -107,7 +142,7 @@ async def test_the_first_tool_of_a_name_is_the_one_kept():
         }
     )
 
-    assert await collect_tool_pages(send, SERVER) == [first, {"name": "b"}]
+    assert (await collect_tool_pages(send, SERVER)).tools == [first, {"name": "b"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -126,9 +161,9 @@ async def test_the_tools_after_an_empty_page_are_listed(caplog, pages):
     async def send(method, params=None, *, reply_bytes):
         return replies.pop(0)
 
-    tools = await collect_tool_pages(send, SERVER)
+    listed = await collect_tool_pages(send, SERVER)
 
-    assert [t["name"] for t in tools] == [name for name in pages if name]
+    assert [t["name"] for t in listed.tools] == [name for name in pages if name]
     assert "cut short" not in caplog.text
 
 
@@ -142,7 +177,10 @@ async def test_three_pages_in_a_row_with_no_new_tool_end_the_list():
         sent += 1
         return {"tools": [{"name": "a"}], "nextCursor": f"c{sent}"}
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
     assert sent == 4
 
 
@@ -152,7 +190,10 @@ async def test_an_empty_last_page_is_a_whole_list(caplog):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": {"tools": []}}
     )
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert not listed.cut_short
     assert "cut short" not in caplog.text
 
 
@@ -166,7 +207,10 @@ async def test_a_page_without_tools_keeps_the_ones_before_it(later):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": later}
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a"]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in listed.tools] == ["a"]
+    assert listed.cut_short
     assert len(calls) == 2
 
 
@@ -180,7 +224,10 @@ async def test_only_a_failure_on_the_first_page_is_raised(caplog):
     async def down(method, params=None, *, reply_bytes):
         raise ConnectionError("gone")
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
     assert caplog.messages == [
         f"MCP tool list of {SERVER} cut short: a later page failed (ConnectionError)"
     ]
@@ -198,7 +245,10 @@ async def test_a_refused_later_page_keeps_the_ones_before_it(status):
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         raise HTTPClientError("refused", status)
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -212,7 +262,41 @@ async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
 
     listed = await asyncio.wait_for(collect_tool_pages(send, SERVER), _HANG_SECONDS)
 
-    assert listed == [{"name": "a"}]
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_time_limit_counts_the_first_page(monkeypatch):
+    """A caller times the whole list. The first page is kept, however long it
+    took, and no more are waited for."""
+    monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0.05)
+
+    async def send(method, params=None, *, reply_bytes):
+        if params is None:
+            await asyncio.sleep(0.1)
+            return {"tools": [{"name": "a"}], "nextCursor": "p2"}
+        await asyncio.sleep(0)
+        return {"tools": [{"name": "b"}]}
+
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_slow_list_of_one_page_is_a_whole_list(monkeypatch):
+    monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0)
+
+    async def send(method, params=None, *, reply_bytes):
+        await asyncio.sleep(0.01)
+        return {"tools": [{"name": "a"}]}
+
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert not listed.cut_short
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -236,8 +320,17 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
             "nextCursor": f"c{sent}",
         }
 
-    assert len(await collect_tool_pages(send, SERVER)) == 2 * pages
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert len(listed.tools) == 2 * pages
+    assert listed.cut_short
     assert sent == pages
+
+
+class Busy(BaseModel):
+    """A 429 with a body, which is asked again."""
+
+    body: bytes
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -246,6 +339,8 @@ async def serve(monkeypatch: pytest.MonkeyPatch):
     (the last one again and again), or asks it what *ask* does, and says what it
     was sent. These tests are about sizes, so the time limit is out of the way."""
     monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 600)
+    # No waits between the tries of a request either.
+    monkeypatch.setattr(request, "sleep", AsyncMock())
     servers: list[TestServer] = []
     trusted_here = Requests.__init__
 
@@ -258,17 +353,20 @@ async def serve(monkeypatch: pytest.MonkeyPatch):
         return [tool.name for tool in await client.list_tools()]
 
     async def list_from(
-        pages: list[bytes],
+        pages: list[bytes | Busy],
         era: MCPProtocolEra = MCPProtocolEra.LEGACY,
         ask: Callable[[MCPClient], Awaitable[Any]] = names,
     ) -> tuple[Any, list[int]]:
         nonlocal origin
         sent: list[int] = []
 
-        async def answer(request: web.Request) -> web.Response:
-            sent.append(len(await request.read()))
+        async def answer(asked: web.Request) -> web.Response:
+            sent.append(len(await asked.read()))
+            page = pages[min(len(sent), len(pages)) - 1]
+            busy = isinstance(page, Busy)
             return web.Response(
-                body=gzip.compress(pages[min(len(sent), len(pages)) - 1], 1),
+                status=429 if busy else 200,
+                body=gzip.compress(page.body if busy else page, 1),
                 headers={
                     "Content-Type": "application/json",
                     "Content-Encoding": "gzip",
@@ -322,6 +420,26 @@ async def test_pages_count_together_toward_the_size_limit(serve):
 
     assert names == ["a", "b"]
     assert len(sent) == 3
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_replies_a_page_was_asked_again_after_count_too(serve):
+    most = b"0" * (tool_pages.MAX_PAGED_BYTES * 2 // 3)
+    half = tool_pages.MAX_PAGED_BYTES // len("0, ") // 2
+
+    names, sent = await serve(
+        [_page("a", "p2"), Busy(body=most), _page("b", filler=half)]
+    )
+
+    assert names == ["a"]
+    assert len(sent) == 3
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_asked_again_after_a_short_reply_is_read(serve):
+    names, _ = await serve([_page("a", "p2"), Busy(body=b"wait"), _page("b")])
+
+    assert names == ["a", "b"]
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -1,9 +1,16 @@
 """Tool for storing memories in the Graphiti temporal knowledge graph."""
 
+import asyncio
 import logging
 from typing import Any
 
 from backend.copilot.graphiti.client import derive_org_group_id, derive_team_group_id
+from backend.copilot.graphiti.health import (
+    probe_embedder,
+    probe_llm,
+    user_save_problem,
+    user_setup_problem,
+)
 from backend.copilot.graphiti.ingest import (
     MAX_EPISODE_BODY_BYTES,
     enqueue_episode,
@@ -33,11 +40,16 @@ from backend.copilot.graphiti.tiers import (
 )
 from backend.copilot.model import ChatSession
 from backend.data.tenancy import ResourceAccess
+from backend.util.background import spawn_background_task
 
 from .base import BaseTool
 from .models import ErrorResponse, MemoryStoreResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
+
+# How long a save waits to learn that a memory key is refused. A refusal comes
+# back in well under this; a provider this slow is not what the check is for.
+_KEY_CHECK_WAIT_SECONDS = 2.0
 
 
 class MemoryStoreTool(BaseTool):
@@ -381,6 +393,16 @@ class MemoryStoreTool(BaseTool):
                 session_id=session.session_id,
             )
 
+        # Without a key every queued memory fails later in the background
+        # worker and is lost. Say so now, while the chat can tell the user.
+        problem = user_setup_problem()
+        if problem is not None:
+            return ErrorResponse(message=problem, session_id=session.session_id)
+        # A key that is set but refused would fail the same way later.
+        problem = await _provider_refusal()
+        if problem is not None:
+            return ErrorResponse(message=problem, session_id=session.session_id)
+
         queued = await enqueue_episode(
             memory_scope,
             session.session_id,
@@ -415,3 +437,26 @@ class MemoryStoreTool(BaseTool):
             session_id=session.session_id,
             memory_name=name,
         )
+
+
+async def _provider_refusal() -> str | None:
+    """The chat line when a provider refuses one of the two keys memory needs
+    in a way that would lose the memory, or None.
+
+    Both are asked at once, and a save waits only ``_KEY_CHECK_WAIT_SECONDS``
+    for them. A slower check finishes on its own; its answer is cached for a
+    minute, so the next save has it. A check that fails says nothing about the
+    key, so the save goes ahead.
+    """
+    checks = [
+        spawn_background_task(probe_embedder(), name="memory embedder key check"),
+        spawn_background_task(probe_llm(), name="memory extraction key check"),
+    ]
+    await asyncio.wait(checks, timeout=_KEY_CHECK_WAIT_SECONDS)
+    for check in checks:
+        if not check.done() or check.cancelled() or check.exception() is not None:
+            continue
+        problem = user_save_problem(check.result())
+        if problem is not None:
+            return problem
+    return None

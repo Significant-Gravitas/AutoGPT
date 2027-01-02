@@ -56,6 +56,24 @@ class OrgAccessGrantInfo(BaseModel):
     granted_by_user_id: str
     granted_by_email: str | None
     note: str | None
+    from_setup: bool = Field(
+        default=False,
+        description="A customer's setup gave it, and no admin has turned it on by "
+        "hand since.",
+    )
+
+
+class OwnedOrganizationPlan(BaseModel):
+    org_id: str
+    org_name: str
+    has_plan: bool = Field(description="A canceled or ended one counts too.")
+
+
+class ListedOrgAccessGrant(OrgAccessGrantInfo):
+    owned_organizations: list[OwnedOrganizationPlan] = Field(
+        default=[],
+        description="The team organizations the account owns now, by name.",
+    )
 
 
 class InheritedOrgAccess(BaseModel):
@@ -96,7 +114,7 @@ class OrgAccessStatus(BaseModel):
 
 
 class OrgAccessGrantPage(BaseModel):
-    grants: list[OrgAccessGrantInfo]
+    grants: list[ListedOrgAccessGrant]
     total: int
     page: int
     page_size: int
@@ -189,37 +207,48 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
 
 
 async def list_org_access_grants(
-    search: str | None, page: int, page_size: int
+    search: str | None, page: int, page_size: int, *, without_plan: bool = False
 ) -> OrgAccessGrantPage:
     """Grants, newest first, whose account's email or name holds *search*
-    literally: an ``_`` or ``%`` in it matches only itself.
+    literally: an ``_`` or ``%`` in it matches only itself. *without_plan*, only
+    those of accounts that own no organization with a plan, and that no
+    customer's setup waits for, which brings them one.
 
     Raises:
         ValueError: if *search* holds a NUL character (the API answers 400).
     """
-    term = escape_like((search or "").strip())
-    where: prisma.types.OrgAccessGrantWhereInput = {}
-    if term:
-        where["User"] = {
-            "is": {
-                "OR": [
-                    {"email": {"contains": term, "mode": "insensitive"}},
-                    {"name": {"contains": term, "mode": "insensitive"}},
-                ]
-            }
-        }
-    total = await OrgAccessGrant.prisma().count(where=where)
+    asked = (f"%{escape_like((search or '').strip())}%", without_plan)
+    [counted] = await query_raw_with_schema(_COUNT_LISTED, *asked)
+    listed = await query_raw_with_schema(
+        _LISTED_PAGE, *asked, page_size, (page - 1) * page_size
+    )
     rows = await OrgAccessGrant.prisma().find_many(
-        where=where,
+        where={"userId": {"in": [row["user_id"] for row in listed]}},
         include={"User": True},
-        order=[{"createdAt": "desc"}, {"userId": "asc"}],
-        skip=(page - 1) * page_size,
-        take=page_size,
+        order=_NEWEST_FIRST,
     )
     grants = await _grant_infos([(row, row.User) for row in rows if row.User])
+    owned = await _owned_with_plans([grant.user_id for grant in grants])
     return OrgAccessGrantPage(
-        grants=grants, total=total, page=page, page_size=page_size
+        grants=[
+            ListedOrgAccessGrant(
+                **grant.model_dump(), owned_organizations=owned.get(grant.user_id, [])
+            )
+            for grant in grants
+        ],
+        total=counted["total"],
+        page=page,
+        page_size=page_size,
     )
+
+
+async def _owned_with_plans(
+    user_ids: list[str],
+) -> dict[str, list[OwnedOrganizationPlan]]:
+    owned: dict[str, list[OwnedOrganizationPlan]] = {}
+    for row in await query_raw_with_schema(_OWNED_WITH_PLANS, user_ids):
+        owned.setdefault(row.pop("owner_id"), []).append(OwnedOrganizationPlan(**row))
+    return owned
 
 
 async def grant_org_access(
@@ -239,6 +268,11 @@ async def grant_org_access(
         )
         if existing is None:
             await add_grant(tx, user_id, admin_user_id, clean_note)
+        elif existing.fromSetup:
+            await OrgAccessGrant.prisma(tx).update(
+                where={"userId": user_id}, data={"fromSetup": False}
+            )
+            await _audit(tx, admin_user_id, user_id, "confirm", clean_note)
         # An admin's grant is the account's own: canceling a customer setup must
         # not take it back.
         await OrgCustomerSetup.prisma(tx).update_many(
@@ -248,10 +282,7 @@ async def grant_org_access(
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, True, kept_note
         )
-    # Off the event loop, and a failure doesn't undo the committed grant: the
-    # cached answers then catch up within ACCESS_CACHE_SECONDS.
-    await forget_org_access_best_effort(user_id)
-    await organization_access.forget_members_best_effort(switched)
+    await forget_access_and_members(user_id, switched)
     logger.info(f"Admin {admin_user_id} enabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
@@ -266,13 +297,9 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
-        await remove_grant(tx, user_id, admin_user_id)
+        switched = await switch_off(tx, user_id, admin_user_id)
         await execute_raw_with_schema(_STOP_CUSTOMER_SETUP, user_id, client=tx)
-        switched = await organization_access.set_owned_orgs(
-            tx, user_id, admin_user_id, False, None
-        )
-    await forget_org_access_best_effort(user_id)
-    await organization_access.forget_members_best_effort(switched)
+    await forget_access_and_members(user_id, switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
@@ -285,20 +312,50 @@ async def holds_grant(tx: Prisma, user_id: str) -> bool:
 
 
 async def add_grant(
-    tx: Prisma, user_id: str, admin_user_id: str, note: str | None
+    tx: Prisma,
+    user_id: str,
+    admin_user_id: str,
+    note: str | None,
+    *,
+    from_setup: bool = False,
 ) -> bool:
     """Give *user_id* a grant of its own, leaving the organizations it owns as
-    they are; False when it had one, which keeps its note."""
+    they are; False when it had one, which keeps its note and where it came from."""
     if await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id}):
         return False
     await OrgAccessGrant.prisma(tx).create(
-        data={"userId": user_id, "grantedByUserId": admin_user_id, "note": note}
+        data={
+            "userId": user_id,
+            "grantedByUserId": admin_user_id,
+            "note": note,
+            "fromSetup": from_setup,
+        }
     )
     await _audit(tx, admin_user_id, user_id, "grant", note)
     return True
 
 
-async def remove_grant(tx: Prisma, user_id: str, admin_user_id: str) -> None:
+async def switch_off(
+    tx: Prisma, user_id: str, admin_user_id: str, *, keep_planned: bool = False
+) -> list[str]:
+    """Take *user_id*'s grant back and switch off the team organizations it owns, with
+    *keep_planned* only those that came through the grant and have no plan. The ids of
+    those, for :func:`forget_access_and_members` once *tx* has committed. The caller
+    holds the account's lock (``lock_account_orgs``)."""
+    await _remove_grant(tx, user_id, admin_user_id)
+    return await organization_access.set_owned_orgs(
+        tx, user_id, admin_user_id, False, None, keep_planned=keep_planned
+    )
+
+
+async def forget_access_and_members(user_id: str, organization_ids: list[str]) -> None:
+    """After a committed switch. Off the event loop, and a failure doesn't undo it: the
+    cached answers then catch up within ACCESS_CACHE_SECONDS."""
+    await forget_org_access_best_effort(user_id)
+    await organization_access.forget_members_best_effort(organization_ids)
+
+
+async def _remove_grant(tx: Prisma, user_id: str, admin_user_id: str) -> None:
     """Take *user_id*'s own grant back, if it has one, leaving the
     organizations it owns as they are."""
     if await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id}):
@@ -344,6 +401,7 @@ async def _grant_infos(
             granted_by_user_id=grant.grantedByUserId,
             granted_by_email=admin_emails.get(grant.grantedByUserId),
             note=grant.note,
+            from_setup=grant.fromSetup,
         )
         for grant, user in pairs
     ]
@@ -418,6 +476,54 @@ _HAS_ACCESS_QUERY = (
     ) AS allowed
 """
 )
+
+# The organizations an account's switch reaches
+# (``organization_access.owned_organizations``), and whether each has a plan.
+_OWNED_PLANS = """
+    SELECT owner."userId" AS owner_id, o."id" AS org_id, o."name" AS org_name,
+        plan."planTier" IS NOT NULL AS has_plan
+    FROM {schema_prefix}"OrgMember" owner
+    JOIN {schema_prefix}"Organization" o ON o."id" = owner."orgId"
+    LEFT JOIN {schema_prefix}"OrganizationSubscription" plan
+        ON plan."organizationId" = o."id"
+    WHERE owner."isOwner" = true
+      AND owner."status" = 'ACTIVE'
+      AND o."isPersonal" = false
+      AND o."deletedAt" IS NULL
+"""
+_OWNED_WITH_PLANS = (
+    _OWNED_PLANS
+    + 'AND owner."userId" = ANY($1::text[]) ORDER BY lower(o."name"), o."id"'
+)
+# The grants that a search ($1, a pattern) finds, and with $2 only those without a plan.
+# A setup counts for the account that claimed it, or that signs in with its address,
+# proved or not: staff see it among the setups that wait.
+_LISTED = f"""
+    FROM {{schema_prefix}}"OrgAccessGrant" g
+    JOIN {{schema_prefix}}"User" u ON u."id" = g."userId"
+    WHERE (u."email" ILIKE $1 OR u."name" ILIKE $1)
+      AND (NOT $2::boolean OR (
+        g."userId" NOT IN (
+            SELECT owned.owner_id FROM ({_OWNED_PLANS}) owned WHERE owned.has_plan
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM {{schema_prefix}}"OrgCustomerSetup" setup
+            LEFT JOIN {{schema_prefix}}"UserAuthIdentity" sign_in
+                ON lower(sign_in."email") = setup."email"
+            WHERE COALESCE(setup."claimedByUserId", sign_in."id") = g."userId"
+        )
+      ))
+"""
+_COUNT_LISTED = f"SELECT COUNT(*)::int AS total {_LISTED}"
+_LISTED_PAGE = f"""
+    SELECT g."userId" AS user_id {_LISTED}
+    ORDER BY g."createdAt" DESC, g."userId" LIMIT $3 OFFSET $4
+"""
+_NEWEST_FIRST: list[prisma.types.OrgAccessGrantOrderByInput] = [
+    {"createdAt": "desc"},
+    {"userId": "asc"},
+]
 
 _SETUP_FOR_UNPROVED_ADDRESS = (
     'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '

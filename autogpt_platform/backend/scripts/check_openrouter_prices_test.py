@@ -60,6 +60,18 @@ def test_first_party_skips_flex_and_priority_tiers():
     assert _usd(chosen) == (4.0, 20.0)
 
 
+def test_first_party_skips_the_data_sharing_route():
+    endpoints = [
+        _endpoint("mistral/contributor", 0.084, 0.24),
+        _endpoint("mistral/zdr", 0.21, 0.60),
+    ]
+
+    basis, chosen = _reference("mistralai/mistral-5-flash", endpoints)
+
+    assert basis == "first-party"
+    assert _usd(chosen) == (0.21, 0.6)
+
+
 def test_a_tag_equal_to_the_slug_prefix_is_first_party_for_a_mapped_creator():
     endpoints = [
         _endpoint("deepinfra", 0.10, 0.30),

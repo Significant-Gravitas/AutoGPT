@@ -10,6 +10,7 @@ from backend.data import subscription_trial_eligibility as eligibility
 from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+from backend.data.subscription_trial_rejection import TrialRejectionReason
 
 
 @pytest.fixture
@@ -138,3 +139,47 @@ async def test_paid_subscription_cannot_be_ignored_as_unfinished_checkout(
     subscriptions[0]["status"] = "active"
     with pytest.raises(checkout.TrialUnavailable, match="not eligible"):
         await checkout._resume_checkout(trial)
+
+
+@pytest.fixture
+def refused(trial, session, subscriptions, boundaries):
+    """The trial once the prepaid card on its finished Checkout was refused."""
+    session.status = "complete"
+    subscriptions[0]["status"] = "canceled"
+    stripe.checkout.Session.list_async.return_value = stripe.ListObject.construct_from(
+        {"data": [stripe_dict(session)], "has_more": False}, "test-key"
+    )
+    return trial.model_copy(
+        update={
+            "status": "canceled",
+            "rejection_reason": TrialRejectionReason.PREPAID_CARD,
+        }
+    )
+
+
+@pytest.fixture
+def trials_table():
+    with patch.object(checkout.SubscriptionTrial, "prisma") as table:
+        table.return_value.update_many = AsyncMock()
+        yield table.return_value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"id": "sub_paid", "status": "canceled", "metadata": {}},
+        {"id": "sub_1", "status": "trialing"},
+    ],
+    ids=["had-a-plan", "still-running"],
+)
+async def test_a_refused_card_does_not_excuse_other_history(
+    refused, subscriptions, trials_table, other
+):
+    """Nothing is written either, so the page can still say what happened."""
+    subscriptions[:] = [sub for sub in subscriptions if sub["id"] != other["id"]] + [
+        other
+    ]
+    with pytest.raises(checkout.TrialUnavailable, match="not eligible"):
+        await checkout._resume_checkout(refused)
+    trials_table.update_many.assert_not_awaited()

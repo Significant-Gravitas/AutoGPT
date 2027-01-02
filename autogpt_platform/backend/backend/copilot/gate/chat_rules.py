@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.constants import AUTOPILOT_NAME
+from backend.copilot.gate.review import subject_key
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
 from backend.data.redis_client import get_redis_async
 
@@ -76,15 +77,16 @@ async def set_ask(
     expert_id: str | None,
     *,
     expert_known: bool = True,
-    this_chat_only: bool = False,
+    this_chat_only: bool,
 ) -> None:
     """Only the user's answer on a card replaces an ask, so re-proposing the
     call with a space added to its arguments cannot buy a fresh verdict.
 
     A rejection also revokes every wider rule that would have run the call.
     Without *expert_known* the Expert's is left alone: no *expert_id* means
-    Otto, and the chat may not be with Otto. None would have run it in a chat
-    with an expert a team owns (``this_chat_only``).
+    Otto, and the chat may not be with Otto. In a chat with an expert a team owns
+    (``this_chat_only``) no wider rule would have run it, and the answer doesn't
+    count in the person's other chats.
     """
     await set_rule(session_id, user_id, rule_key, "ask")
     if this_chat_only:
@@ -112,7 +114,7 @@ async def take_back_allow(
     user_id: str,
     expert_id: str | None,
     *,
-    this_chat_only: bool = False,
+    this_chat_only: bool,
 ) -> None:
     """After a rejection that sets no ``ask``: a rule that would have run the call no
     longer runs others in this chat unseen. They go to the supervisor. A wider rule
@@ -173,6 +175,10 @@ async def set_answer_rules(
         if not (rule and key and row is not None):
             continue
         if row.status != ReviewStatus.APPROVED:
+            continue
+        # Of identical calls made at once only one opened the card, and the one held
+        # under its id can be another, about something the card did not name.
+        if subject_key(row) != key:
             continue
         await set_rule(session_id, user_id, key, rule)
         scope = scopes.get(review_id, "chat")

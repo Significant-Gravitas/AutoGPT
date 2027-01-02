@@ -81,24 +81,27 @@ export function heldByFilter(post: PostState): boolean {
 
 export interface PutBack {
   // up: the post is up, whether put back now or already. held: Reddit's
-  // filters hold it, for a moderator to approve. removed: Reddit removed it.
+  // filters hold it, for a moderator to approve. removed: Reddit removed it,
+  // or a moderator did and no sync asked for it back.
   result: "up" | "held" | "removed";
   // The app approved it now.
   restored: boolean;
   post: PostState;
 }
 
-// Puts one of the app's posts back up where the app may: after a moderator's
-// removal, the app's own included, and never one Reddit's filters held
-// (`held`, or held now) or Reddit removed. Devvit's rules forbid an app to get
-// round Reddit's enforcement, including any against the app itself.
-export async function putBack(run: Run, postId: string, held: boolean): Promise<PutBack> {
+// Puts one of the app's posts back up where the app may, and never one
+// Reddit's filters held (`held`, or held now) or Reddit removed. Devvit's rules
+// forbid an app to get round Reddit's enforcement, including any against the
+// app itself. By itself the app undoes only its own removal; a moderator's
+// sync (`bySync`) also undoes another moderator's.
+export async function putBack(run: Run, postId: string, held: boolean, bySync: boolean): Promise<PutBack> {
   const { reddit } = run.deps;
   const post = await reddit.readPost(postId);
   if (!post.removed) return { result: "up", restored: false, post };
   if (held || heldByFilter(post)) return { result: "held", restored: false, post };
   // Reddit calls the app's own removal "author", since the app wrote the post.
-  if (post.removedBy !== "moderator" && post.removedBy !== "author") return { result: "removed", restored: false, post };
+  const mayUndo = post.removedBy === "author" || (bySync && post.removedBy === "moderator");
+  if (!mayUndo) return { result: "removed", restored: false, post };
   await reddit.approve(postId);
   return { result: "up", restored: true, post };
 }
@@ -164,13 +167,15 @@ export async function highlightPost(
   const { reddit } = run.deps;
   let dropped = false;
   try {
-    let current = await reddit.highlightedPostIds();
-    for (const id of earlier) {
-      if (current.includes(id)) await reddit.unhighlight(id);
-      current = current.filter((other) => other !== id);
-    }
+    const current = await reddit.highlightedPostIds();
+    const ours = earlier.filter((id) => current.includes(id));
+    for (const id of ours) await reddit.unhighlight(id);
     dropped = true;
-    if (current.length >= MAX_HIGHLIGHTS) {
+    // A moderator may add one while the app takes its own off, so the count
+    // is read again. Devvit has no add-if-there's-room, so a moment's gap
+    // between the count and the add remains.
+    const live = ours.length ? await reddit.highlightedPostIds() : current;
+    if (live.length >= MAX_HIGHLIGHTS) {
       log("highlights_full", { post: postId });
       await noteOnce(run, "highlights-full", "full", notes.highlightsFull());
       return { highlighted: false, dropped, problems: [] };

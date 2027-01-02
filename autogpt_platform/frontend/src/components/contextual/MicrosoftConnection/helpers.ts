@@ -1,5 +1,13 @@
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { MicrosoftAccessCheck } from "@/app/api/__generated__/models/microsoftAccessCheck";
 import type { MicrosoftCapability } from "@/app/api/__generated__/models/microsoftCapability";
+
+export function allowsAll(
+  credential: CredentialsMetaResponse,
+  scopes: string[],
+): boolean {
+  return scopes.every((scope) => credential.scopes?.includes(scope));
+}
 
 /** Every permission the person can grant themselves right now, so one
  *  consent screen covers all of them. Work IQ keeps its own Allow: until

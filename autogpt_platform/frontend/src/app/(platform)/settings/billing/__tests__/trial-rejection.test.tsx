@@ -23,7 +23,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 beforeEach(() => setTrialUser());
-afterEach(() => setTrialUser(null));
+afterEach(() => {
+  setTrialUser(null);
+  window.history.replaceState(null, "", "/");
+});
 
 it.each([true, false])(
   "explains a used introductory offer on checkout return=%s without a retry dead end",
@@ -111,6 +114,38 @@ it("says a trial ended because its card is prepaid", async () => {
   expect(
     screen.queryByText(/already redeemed|could not be verified/),
   ).toBeNull();
+});
+
+it("offers the trial again when a prepaid card was refused before it began", async () => {
+  window.history.replaceState(null, "", "/settings/billing?trial=success");
+  searchParams = new URLSearchParams(window.location.search);
+  const response = trialResponse({
+    eligible: true,
+    active: false,
+    status: "canceled",
+    rejection_reason: "prepaid_card",
+  });
+  server.use(
+    http.get("*/api/credits/trial", () => HttpResponse.json(response)),
+    http.post("*/api/credits/trial/confirm", () => HttpResponse.json(response)),
+  );
+  render(
+    <>
+      <TrialCheckoutConfirmation />
+      <TrialCard />
+    </>,
+  );
+  await screen.findByText("Trials don’t accept prepaid cards");
+  expect(
+    screen.getByText(/Use a credit or debit card to start it/),
+  ).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Start 7-day trial" }),
+  ).toBeDefined();
+  expect(screen.queryByText(/trial was ended|choose a paid plan/i)).toBeNull();
+  // Going back from the next Checkout must not ask to confirm this one.
+  await waitFor(() => expect(window.location.search).toBe(""));
+  expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
 });
 
 it("still explains a rejection whose reason this page does not know", async () => {

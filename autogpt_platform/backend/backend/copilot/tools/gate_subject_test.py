@@ -11,7 +11,7 @@ import posixpath
 import shlex
 import subprocess
 from contextlib import ExitStack, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -48,7 +48,7 @@ from backend.copilot.gate import (
 )
 from backend.copilot.gate.action_shadow import INPUTS_TIMEOUT_SECONDS
 from backend.copilot.gate.chat_rules import RuleHit
-from backend.copilot.gate.chat_rules_test import _Redis
+from backend.copilot.gate.chat_rules_test import _Redis, _row
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.effects import block_effect, graph_effect
@@ -313,7 +313,7 @@ async def test_an_ask_first_block_runs_once_allowed_at_any_scope(gate, ran, scop
         await chat_rules.set_answer_rules(
             "session-1" if scope == "chat" else "session-0",
             "user-1",
-            {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+            {"r": _row(ReviewStatus.APPROVED, key)},
             {"r": "allow"},
             {"r": key},
             {"r": scope},
@@ -559,6 +559,29 @@ def test_a_nested_run_whose_sub_graph_is_missing_is_unreadable():
 
 
 @pytest.mark.parametrize(
+    "runs, linked, effect",
+    [
+        ({"graph_id": "sub", "graph_version": 1}, None, BlockEffect.READ),
+        # The one that is there is another version than this step runs.
+        ({"graph_id": "sub", "graph_version": 2}, None, None),
+        # Which one it runs shows only then.
+        ({"graph_id": "sub", "graph_version": 1}, "graph_id", None),
+        ({"graph_id": "sub", "graph_version": 1}, "graph_version", None),
+    ],
+)
+def test_a_nested_run_is_read_only_in_the_version_that_it_names(runs, linked, effect):
+    sub = _sub("sub", [_node("read", GetWikipediaSummaryBlock(), {})])
+    nodes = [
+        _node("in", StoreValueBlock(), {}),
+        _node("first", AgentExecutorBlock(), {"graph_id": "sub", "graph_version": 1}),
+        _node("nested", AgentExecutorBlock(), runs),
+    ]
+    links = [_link("in", "output", "nested", linked)] if linked else []
+
+    assert graph_effect(_graph(nodes, links, [sub])).effect is effect
+
+
+@pytest.mark.parametrize(
     "linked, effect", [(False, Effect.READ), (True, Effect.EXTERNAL)]
 )
 def test_a_linked_method_makes_a_web_request_unreadable(linked, effect):
@@ -626,7 +649,7 @@ async def test_a_judge_rule_from_a_run_does_not_cover_its_schedule(gate):
         await chat_rules.set_answer_rules(
             "session-1",
             "user-1",
-            {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+            {"r": _row(ReviewStatus.APPROVED, f"workflow:{graph.id}")},
             {"r": "judge"},
             {"r": f"workflow:{graph.id}"},
         )
@@ -694,6 +717,56 @@ async def test_an_external_workflow_asks_naming_it(gate):
     assert _is_held(result)
     run.assert_not_awaited()
     assert gate.open_review.await_args.args[6].name == "Morning digest"
+
+
+@pytest.mark.parametrize(
+    "saved, says",
+    [
+        (timedelta(days=-1), "this version was saved before this chat began"),
+        (timedelta(minutes=5), "This version was saved during this chat"),
+    ],
+)
+async def test_a_run_says_what_its_steps_send_and_that_it_repeats(saved, says):
+    graph = _graph([_node("send", SendEmailBlock(), {"to_email": "sam@example.com"})])
+    graph.created_at = datetime.now(UTC) + saved
+    with patch(_AGENT_GRAPH, AsyncMock(return_value=(graph, None))):
+        subject = await RunAgentTool().gate_subject(
+            "user-1",
+            _session(),
+            {
+                "library_agent_id": "lib-1",
+                "cron": "0 9 * * 1",
+                "timezone": "Europe/Madrid",
+            },
+        )
+
+    assert subject is not None and subject.told is not None
+    told = "\n".join(subject.told.facts)
+    assert "sam@example.com" in told
+    assert '("0 9 * * 1", "Europe/Madrid")' in told
+    assert says in told
+
+
+async def test_a_run_from_a_preset_says_what_the_preset_gives_it():
+    graph = _graph([_node("send", SendEmailBlock(), {})])
+    preset = SimpleNamespace(name="Monday Mailer", inputs={"list": "Clients"})
+    found = AsyncMock(return_value=(preset, graph))
+    with patch("backend.copilot.tools.run_agent._preset_graph", found):
+        subject = await RunAgentTool().gate_subject(
+            "user-1", _session(), {"preset_id": "p-1"}
+        )
+
+    assert subject is not None and subject.told is not None
+    [fact] = [fact for fact in subject.told.facts if "Monday Mailer" in fact]
+    assert "Clients" in fact
+
+
+async def test_a_workflow_the_lookup_misses_has_nothing_told():
+    with patch(_AGENT_GRAPH, AsyncMock(return_value=(None, None))):
+        subject = await RunAgentTool().gate_subject(
+            "user-1", _session(), {"library_agent_id": "lib-1"}
+        )
+    assert subject is None
 
 
 @pytest.mark.parametrize("gate_on", [True, False])

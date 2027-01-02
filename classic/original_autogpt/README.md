@@ -14,7 +14,7 @@ Demo made by <a href=https://twitter.com/BlakeWerlinger>Blake Werlinger</a>
 
 ## 🚀 Features
 
-- 🔌 Agent Protocol ([docs](https://agentprotocol.ai))
+- 🔌 Works in code editors, through the [Agent Client Protocol](https://agentclientprotocol.com)
 - 💻 Easy to use UI
 - 🌐 Internet access for searches and information gathering
 - 🧠 Powered by a mix of GPT-4 and GPT-3.5 Turbo
@@ -26,8 +26,7 @@ Demo made by <a href=https://twitter.com/BlakeWerlinger>Blake Werlinger</a>
 ## Setting up AutoGPT
 
 ### Prerequisites
-- Python 3.12+
-- [Poetry](https://python-poetry.org/docs/#installation)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 - OpenAI [API Key](https://platform.openai.com/account/api-keys)
 
 ### Installation
@@ -36,8 +35,8 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 cd classic
-poetry install
-cp .env.template .env
+uv sync
+cp original_autogpt/.env.template .env
 # Edit .env with your OPENAI_API_KEY
 ```
 
@@ -70,14 +69,15 @@ FILE_STORAGE_BACKEND=local          # local, s3, or gcs
 Workspace-wide permissions for all agents:
 
 ```yaml
-allow:
-  - read_file({workspace}/**)
-  - write_to_file({workspace}/**)
-  - web_search(*)
-
-deny:
-  - read_file(**.env)
-  - execute_shell(sudo:*)
+permissions:
+  allow:
+    - read_file({workspace}/**)
+    - write_file({workspace}/**)
+    - web_search(**)
+    - finish(*)
+  deny:
+    - read_file(**.env)
+    - execute_shell(sudo:**)
 ```
 
 #### 3. Agent Settings (`.autogpt/agents/{id}/permissions.yaml`)
@@ -96,8 +96,8 @@ Options:
   --help  Show this message and exit.
 
 Commands:
-  run    Sets up and runs an agent, based on the task specified by the...
-  serve  Starts an Agent Protocol compliant AutoGPT server, which creates...
+  acp  Runs AutoGPT inside a code editor or another program that supports...
+  run  Sets up and runs an agent, based on the task specified by the...
 ```
 When run without a sub-command, it will default to `run` for legacy reasons.
 
@@ -147,30 +147,9 @@ Options:
 </details>
 
 
-<details>
-<summary>
-<code>$ ./autogpt.sh serve --help</code>
-</summary>
-
-The `serve` sub-command starts AutoGPT wrapped in an Agent Protocol server:
-
-```shell
-$ ./autogpt.sh serve --help
-Usage: python -m autogpt serve [OPTIONS]
-
-  Starts an Agent Protocol compliant AutoGPT server, which creates a custom
-  agent for every task.
-
-Options:
-  --debug                     Enable Debug Mode
-  --install-plugin-deps       Installs external dependencies for 3rd party
-                              plugins.
-  --help                      Show this message and exit.
-```
-</details>
-
-With `serve`, the application exposes an Agent Protocol compliant API and serves a frontend,
-by default on `http://localhost:8000`.
+With `acp`, AutoGPT works inside code editors and other programs that support the
+[Agent Client Protocol](https://agentclientprotocol.com). They start it themselves. The [user guide][docs/usage] shows how
+to install it for that with one command.
 
 For more comprehensive instructions, see the [user guide][docs/usage].
 
@@ -182,7 +161,6 @@ Agents operate within a **workspace** - a directory containing all agent data:
 {workspace}/
 ├── .autogpt/
 │   ├── autogpt.yaml              # Workspace-level permissions
-│   ├── ap_server.db              # Agent Protocol database (server mode)
 │   └── agents/
 │       └── AutoGPT-{agent_id}/
 │           ├── state.json        # Agent profile, directives, history
@@ -215,7 +193,7 @@ Format: `command_name(glob_pattern)`
 |---------|-------------|
 | `read_file({workspace}/**)` | Read any file in workspace |
 | `execute_shell(python:**)` | Execute Python commands |
-| `web_search(*)` | All web searches |
+| `web_search(**)` | All web searches |
 
 ### Interactive Approval Scopes
 
@@ -223,7 +201,7 @@ When prompted for permission:
 - **Once** - Allow this one time only
 - **Agent** - Always allow for this agent (saves to `permissions.yaml`)
 - **Workspace** - Always allow for all agents (saves to `autogpt.yaml`)
-- **Deny** - Block this command
+- **Deny** - Block this command. If the agent called several at once, the others still run, unless you add a comment
 
 ### Default Security
 

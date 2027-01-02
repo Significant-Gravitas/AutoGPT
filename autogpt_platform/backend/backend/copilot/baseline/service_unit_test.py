@@ -4048,6 +4048,26 @@ async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bo
     assert roster.await_args.kwargs["others_read"] is limited
 
 
+@pytest.mark.asyncio
+async def test_a_team_experts_changed_workflows_reach_the_model_input_only():
+    changed = "<expert_workflows>\nthe current list\n</expert_workflows>\n\n"
+    update = AsyncMock(return_value=changed)
+
+    turn = await _run_baseline_turn(
+        _baseline_session("Hi", "Hello!", "run the new one"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[(f"{_BASELINE}.build_team_workflows_update", dict(new=update))],
+    )
+
+    assert update.await_args is not None
+    assert update.await_args.args[2] == "Hi"
+    current = str(turn.sent[0][-1]["content"])
+    assert current.index("the current list") < current.index("run the new one")
+    assert not any("the current list" in content for content in turn.stored())
+    assert b"the current list" not in turn.uploaded()
+
+
 class TestBaselineFirstTurnWarmContextIsEphemeral:
     """The baseline engine's first turn, driven through the real generator:
     its warm-context block reaches the model input only, marked like the SDK
@@ -4352,6 +4372,47 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
     assert turn.model_input().count(skills_context) == 1
     assert turn.uploaded().count(skills_context.encode()) == 1
     assert turn.uploaded().count(b"<skill_invocation>") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interview", [False, True])
+async def test_an_isolated_shell_is_explained_only_where_there_is_one(interview):
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=interview)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value=None),
+            ),
+        ],
+    )
+    assert ("enable a cloud sandbox" in turn.model_input()) is not interview
+    assert "E2B_API_KEY" not in turn.model_input()
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_sandbox_is_not_called_isolated():
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=False)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value="e2b-key"),
+            ),
+            (
+                f"{_BASELINE}.get_or_create_sandbox",
+                dict(new=AsyncMock(return_value=MagicMock(name="sandbox"))),
+            ),
+        ],
+    )
+    assert "This shell has no network access" not in turn.model_input()
+    assert "enable a cloud sandbox" not in turn.model_input()
 
 
 @pytest.mark.asyncio

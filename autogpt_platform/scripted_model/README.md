@@ -166,7 +166,8 @@ check that the platform recorded exactly what the provider billed.
 
 `GET http://localhost:4010/__scripted__/journal?nonce=<nonce>` (or
 `?script=<name>`) lists a scripted run's chat requests: dialect, model, which
-turn answered it, tool results, expectation checks, usage, cost, and whether
+turn answered it, tool results (the first 2,000 characters of each, and its
+whole length as `chars`), expectation checks, usage, cost, and whether
 the whole reply reached the platform (`completed`). Refused scripted turns are
 there with their reason. Unfiltered reads also include memory side calls and
 unexpected requests; memory calls deliberately have no script or nonce, usage,
@@ -394,11 +395,19 @@ Both list the same tools:
 | `unavailable` | HTTP 503: "The fake MCP server is down for this call." |
 | `hang_up` | nothing: the fake closes the connection |
 
+A key starting `catalog-` lists 275 tools instead, about as many and as
+large as Higgsfield's (667 KB): those four first, then tools named in
+Higgsfield's largest name families, with `list_projects` at position 111,
+where Higgsfield lists it, one tool with a 42 KB input schema
+(`scene_frames`) and one with a 7 KB description (`get_presets`).
+`list_projects` answers two projects; every other tool answers `ran <name>`.
+
 `GET /__mcp__/calls?key=<key>` lists the requests made to the key's
 endpoints, oldest first: the era, whether it came over TLS, the HTTP and
 JSON-RPC methods, a tool call's tool and arguments, the session and
-protocol-version headers, the status and how the fake answered (`result`,
-`tool error`, `no session`, `unavailable`, `hung up`, `session ended`).
+protocol-version headers, the status, how the fake answered (`result`,
+`tool error`, `no session`, `unavailable`, `hung up`, `session ended`) and
+the size of its answer in bytes.
 `frontend/src/playwright/journeys/mcp-client.ts` wraps it. The list lives in
 memory for the stack's lifetime, the oldest dropped past 5,000.
 

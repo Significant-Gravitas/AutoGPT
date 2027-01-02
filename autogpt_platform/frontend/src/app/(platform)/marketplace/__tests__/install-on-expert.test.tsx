@@ -13,6 +13,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MainAgentPage } from "../components/MainAgentPage/MainAgentPage";
 
@@ -106,6 +107,7 @@ describe("Install on Expert from marketplace detail", () => {
           graph_id: null,
           name: "Deterministic Agent",
           description: null,
+          already_there: null,
         };
       }),
     );
@@ -125,51 +127,114 @@ describe("Install on Expert from marketplace detail", () => {
     expect(installBody).toEqual({ store_listing_version_id: "listing-1" });
   });
 
-  test("toasts success when the workflow is already installed", async () => {
-    let installCalled = false;
-    useStoreHandlers();
-    server.use(
-      getListExpertsMockHandler([
-        {
-          ...hiredMaria,
-          workflows: [
-            {
-              id: "wf-1",
-              store_listing_version_id: "listing-1",
-              library_agent_id: null,
-              graph_id: null,
-              name: "Deterministic Agent",
-              description: null,
-            },
-          ],
-        },
-      ]),
-      getInstallExpertWorkflowMockHandler(() => {
-        installCalled = true;
-        return {
-          id: "wf-1",
-          store_listing_version_id: "listing-1",
-          library_agent_id: null,
-          graph_id: null,
-          name: "Deterministic Agent",
-          description: null,
-        };
-      }),
-    );
+  // The page lists the second version; she has the one of the row.
+  test.each([
+    ["the same", "listing-2", "this_version"],
+    ["an older one", "listing-1", "older_version"],
+    ["a newer one", "listing-3", "newer_version"],
+  ] as const)(
+    "says that she has it already: %s",
+    async (_what, held, alreadyThere) => {
+      const asked: unknown[] = [];
+      const workflow = {
+        id: "wf-1",
+        store_listing_version_id: held,
+        library_agent_id: "library-finder",
+        graph_id: "graph-finder",
+        name: "Keyword finder",
+        description: null,
+      };
+      server.use(
+        getGetV2GetSpecificAgentMockHandler({
+          ...agentDetails,
+          versions: ["1", "2"],
+          active_version_id: "listing-2",
+          store_listing_version_id: "listing-2",
+        }),
+        getGetV2ListStoreAgentsMockHandler(
+          getGetV2ListStoreAgentsResponseMock({ agents: [] }),
+        ),
+        getListExpertsMockHandler([
+          {
+            ...hiredMaria,
+            organization_id: "org-acme",
+            team_id: "general",
+            workflows: [workflow],
+          },
+        ]),
+        getInstallExpertWorkflowMockHandler(async ({ request }) => {
+          asked.push(await request.json());
+          return { ...workflow, already_there: alreadyThere };
+        }),
+      );
 
-    renderAgentPage();
+      renderAgentPage();
 
-    await screen.findByTestId("agent-title");
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Install on Expert…" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Install" }),
-    );
+      await screen.findByTestId("agent-title");
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install on Expert…" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install" }),
+      );
 
-    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
-    expect(installCalled).toBe(false);
-  });
+      const title = {
+        this_version: "Already installed on Maria",
+        older_version: "Maria already has an older version of Keyword finder",
+        newer_version: "Maria already has a newer version of Keyword finder",
+      }[alreadyThere];
+      expect(await screen.findByText(title)).toBeDefined();
+      expect(asked).toEqual([{ store_listing_version_id: "listing-2" }]);
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const link = screen.queryByRole("link", { name: "Open workflow" });
+      // Only an older one has something to do on its page.
+      expect(link?.getAttribute("href")).toBe(
+        alreadyThere === "older_version"
+          ? "/library/agents/library-finder?organizationId=org-acme&teamId=general"
+          : undefined,
+      );
+    },
+  );
+
+  // The listing was taken down, or the plan stopped, while the page was open.
+  test.each([
+    [
+      404,
+      "Store listing version listing-1 not found",
+      "Couldn't install on Maria",
+      "This workflow or Maria isn't there any more. Load this page again to see which.",
+    ],
+    [
+      402,
+      "A subscription is required to use this feature.",
+      "Installing a workflow needs an active plan",
+      null,
+    ],
+  ])(
+    "says why it wasn't installed, not to try again: %s",
+    async (status, detail, title, says) => {
+      useStoreHandlers();
+      server.use(
+        getListExpertsMockHandler([hiredMaria]),
+        http.post("*/api/experts/:id/workflows", () =>
+          HttpResponse.json({ detail }, { status }),
+        ),
+      );
+      renderAgentPage();
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install on Expert…" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install" }),
+      );
+
+      expect(await screen.findByText(title)).toBeDefined();
+      if (says) expect(screen.getByText(says)).toBeDefined();
+      expect(screen.queryByText(/try again/i)).toBeNull();
+      expect(screen.queryByText(detail)).toBeNull();
+    },
+  );
 
   test("hides the action when the user has no hired experts", async () => {
     let expertsRequested = false;

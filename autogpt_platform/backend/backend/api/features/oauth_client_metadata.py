@@ -331,9 +331,11 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
                 max_body_bytes=MAX_DOCUMENT_BYTES,
             )
     except UnresolvableHostError as e:
-        # A name that doesn't resolve is the host's failure, like a timeout.
+        # A name that doesn't resolve is the host's failure, like a timeout. It
+        # reads as a refusal does: which names exist on our network isn't for
+        # whoever starts a sign-in.
         raise DocumentUnreachable(
-            "the client's metadata document's host didn't resolve"
+            "the client's metadata document couldn't be fetched"
         ) from e
     except ValueError as e:
         # Refused before or while reading: a private address, or too large.

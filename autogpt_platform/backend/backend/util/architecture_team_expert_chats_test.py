@@ -50,7 +50,8 @@ _NEEDS_NO_LOOK = {
     "copilot/at_reset.py",
     "copilot/sdk/service.py",
     "copilot/transcript.py",
-    # A link to it isn't made.
+    # A link to it isn't made. A run of its routine is read by its team, which
+    # `experts/team_routine_reading.py` checks.
     "copilot/sharing/db.py",
     # Asks for the chats of one expert of the person's own.
     "api/features/experts/kickoff.py",

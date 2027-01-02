@@ -117,7 +117,9 @@ that worked, and it removes reach a spawned agent should never quietly have.
 
 **An isolate additionally loses these** (`ISOLATE_DENIED_TOOLS`,
 `tree.py:96`): `post_to_chat_platform`, `schedule_followup`, `schedule_routine`,
-`run_mcp_tool`, `store_skill`, `memory_store`, `add_understanding`.
+`run_mcp_tool`, `store_skill`, `memory_store`, `add_understanding`. It can still
+switch a routine off with `schedule_routine`, because `list_routines` and
+`pause_schedule`, which it keeps, are enough for that.
 
 The asymmetry is the point. A delegate keeps all seven, because it runs under
 its own identity and its own memory — storing what it learned and posting a

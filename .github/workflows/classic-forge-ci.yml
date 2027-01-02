@@ -5,21 +5,23 @@ on:
     branches: [ master, dev, ci-test* ]
     paths:
       - '.github/workflows/classic-forge-ci.yml'
+      - '.github/actions/classic-setup/**'
       - '.github/actions/start-minio/**'
       - '.github/actions/classic-ci-claude-token/**'
       - 'classic/forge/**'
       - 'classic/pyproject.toml'
-      - 'classic/poetry.lock'
+      - 'classic/uv.lock'
       - '!**/*.md'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
       - '.github/workflows/classic-forge-ci.yml'
+      - '.github/actions/classic-setup/**'
       - '.github/actions/start-minio/**'
       - '.github/actions/classic-ci-claude-token/**'
       - 'classic/forge/**'
       - 'classic/pyproject.toml'
-      - 'classic/poetry.lock'
+      - 'classic/uv.lock'
       - '!**/*.md'
 
 concurrency:
@@ -49,25 +51,11 @@ jobs:
       - name: Start MinIO service
         uses: ./.github/actions/start-minio
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
-      - name: Set up Python dependency cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-${{ hashFiles('classic/poetry.lock') }}
-
-      - name: Install Poetry
-        run: curl -sSL https://install.python-poetry.org | python3 -
-
-      - name: Install Python dependencies
-        run: poetry install
+      - name: Set up uv, Python and the dependencies
+        uses: $/.github/actions/classic-setup
 
       - name: Install Playwright browsers
-        run: poetry run playwright install chromium
+        run: uv run playwright install chromium
 
       # For the live Anthropic tests, which skip without it. The federation rule
       # gives a token only to pull requests from this repository's branches and
@@ -88,7 +76,7 @@ jobs:
 
       - name: Run pytest with coverage
         run: |
-          poetry run pytest -vv \
+          uv run pytest -vv \
             --cov=forge --cov-branch --cov-report term-missing --cov-report xml \
             --durations=10 \
             --junitxml=junit.xml -o junit_family=legacy \

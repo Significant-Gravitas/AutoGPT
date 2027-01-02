@@ -641,7 +641,7 @@ class ExaExportWebsetBlock(Block):
 
             # list_all paginates internally; cost_dollars is not surfaced per-page
             item_iterator = aexa.websets.items.list_all(
-                webset_id=input_data.webset_id, limit=input_data.max_items
+                webset_id=segment(input_data.webset_id), limit=input_data.max_items
             )
 
             async for sdk_item in item_iterator:

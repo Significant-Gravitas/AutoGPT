@@ -10,6 +10,7 @@ import {
 import { useGetSkillLearningDetail } from "@/services/skill-learning/scoped-queries";
 import { getListCopilotSkillsQueryKey } from "@/app/api/__generated__/endpoints/skills/skills";
 import { DecisionRequestAction } from "@/app/api/__generated__/models/decisionRequestAction";
+import type { EditSkillRequest } from "@/app/api/__generated__/models/editSkillRequest";
 import { LearningActionResult } from "@/app/api/__generated__/models/learningActionResult";
 import { OutcomeReportRequestOutcome } from "@/app/api/__generated__/models/outcomeReportRequestOutcome";
 import { SkillPolicyRequest } from "@/app/api/__generated__/models/skillPolicyRequest";
@@ -17,6 +18,7 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { stripFrontmatter } from "@/services/skill-learning/helpers";
 import {
@@ -31,6 +33,17 @@ interface Args {
   state: SkillReviewState;
   update: UpdateSkillReview;
   onChanged: () => void;
+}
+
+/** Whether the draft is still what was sent. The drawer can be closed and opened
+ *  again while it is being saved, and typed in. */
+function isSame(draft: SkillEditDraft, sent: EditSkillRequest) {
+  return (
+    draft.body === sent.body &&
+    draft.description === sent.description &&
+    draft.keepAutoImprove === sent.keep_auto_improve &&
+    JSON.stringify(draft.triggers) === JSON.stringify(sent.triggers)
+  );
 }
 
 const SETTLED_STATUSES = new Set(["applied", "recorded"]);
@@ -127,17 +140,28 @@ export function useSkillLearningSheet({
       onError: fail("Could not restore that version"),
     },
   });
+  // Two of the three decisions send no text, so what stood there is kept to tell it
+  // from what is typed while one is still on its way.
+  const draftsWhenDecided = useRef(new Map<string, string | undefined>());
   const decide = useDecideSkillLearningProposal({
     mutation: {
       onSuccess: (res, variables) => {
         const data = okData(res);
         if (data && report(data, "Decision recorded")) {
-          update((previous) => ({
-            decisions: { ...previous.decisions, [variables.versionId]: "" },
-          }));
+          const { versionId } = variables;
+          // Read now: the update below may run after `onSettled`.
+          const decided = draftsWhenDecided.current.get(versionId);
+          update(({ decisions }) =>
+            decisions[versionId] === decided
+              ? { decisions: { ...decisions, [versionId]: "" } }
+              : {},
+          );
         }
       },
       onError: fail("Could not record the decision"),
+      onSettled: (_res, _error, { versionId }) => {
+        draftsWhenDecided.current.delete(versionId);
+      },
     },
   });
   const outcome = useReportSkillOutcome({
@@ -151,10 +175,14 @@ export function useSkillLearningSheet({
   });
   const edit = useEditLearnedSkill({
     mutation: {
-      onSuccess: (res) => {
+      onSuccess: (res, variables) => {
         const data = okData(res);
         if (data && report(data, "Edit applied")) {
-          update({ editor: null, selectedVersionId: null });
+          update(({ editor }) =>
+            editor && !isSame(editor, variables.data)
+              ? {}
+              : { editor: null, selectedVersionId: null },
+          );
         }
       },
       onError: fail("Edit blocked"),
@@ -238,19 +266,19 @@ export function useSkillLearningSheet({
         data: { version_id: versionId },
         params,
       }),
-    decideProposal: (versionId: string, action: DecisionRequestAction) =>
+    decideProposal: (versionId: string, action: DecisionRequestAction) => {
+      const draft = state.decisions[versionId];
+      draftsWhenDecided.current.set(versionId, draft);
       decide.mutate({
         name: skillName,
         versionId,
         data: {
           action,
-          edited_body:
-            action === "apply_edited"
-              ? (state.decisions[versionId] ?? null)
-              : null,
+          edited_body: action === "apply_edited" ? (draft ?? null) : null,
         },
         params,
-      }),
+      });
+    },
     reportOutcome: (versionId: string, result: OutcomeReportRequestOutcome) =>
       outcome.mutate({
         name: skillName,

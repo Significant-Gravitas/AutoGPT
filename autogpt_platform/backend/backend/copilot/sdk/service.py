@@ -19,7 +19,13 @@ import sys
 import time
 import uuid
 from asyncio import sleep
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Sequence,
+)
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -36,17 +42,29 @@ from claude_agent_sdk import (
     ResultError,
     ResultMessage,
     StreamEvent,
+    SystemMessage,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
-from claude_agent_sdk.types import SystemPromptPreset
+from claude_agent_sdk.types import RateLimitEvent, SystemPromptPreset
 from pydantic import BaseModel
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
-from backend.copilot.local_executor import build_local_pc_env_context
+from backend.api.features.local_executor.organization import (
+    OrganizationRefusedError,
+    require_computers,
+    screens_refused_to_otto,
+)
+from backend.copilot.local_executor import (
+    build_folder_update_notice,
+    build_local_pc_env_context,
+    folders_to_name,
+    named_unreachable,
+)
+from backend.copilot.sdk.computer_use_asking import how_it_asks
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
@@ -127,6 +145,7 @@ from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    ANOTHER_PERSONS_COMPUTER,
     AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
@@ -158,7 +177,9 @@ from ..model import (
     LocalExecutionTargetMetadata,
     clear_pending_question,
     get_chat_session,
+    get_chat_session_metadata,
     maybe_append_user_message,
+    record_folder_notice_roots,
     upsert_chat_session,
 )
 from ..onboarding_interview import (
@@ -228,12 +249,14 @@ from ..builder_context import (
     build_builder_context_turn_prefix,
     build_builder_system_prompt_suffix,
 )
-from ..expert_context import build_expert_identity_suffix
+from ..company_context import company_context_now
+from ..expert_context import build_expert_identity_suffix, build_team_workflows_update
 from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     first_message_expert_context,
     inject_user_context,
     strip_user_context_tags,
@@ -247,7 +270,7 @@ from ..thinking_stripper import ThinkingStripper
 from ..token_tracking import persist_and_record_usage
 from ..tools import (
     ToolGroup,
-    expert_tool_disabled_groups,
+    session_expert_groups_disabled,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
@@ -260,6 +283,7 @@ from ..tools.e2b_sandbox import (
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
+from ..local_folders import LocalFolder, folder_target, local_folders
 from ..tools.local_pc_machine import (
     MachineRootGrantRefusedError,
     MachineSessionBinding,
@@ -294,6 +318,7 @@ from ..transcript import (
 from ..transcript_builder import TranscriptBuilder, TranscriptSnapshot
 from .cli_version import require_verbatim_prompts_cli
 from .compaction import (
+    CompactionResult,
     CompactionStats,
     CompactionTracker,
     filter_compaction_messages,
@@ -316,6 +341,7 @@ from .security_hooks import create_security_hooks
 from .tool_adapter import (
     cap_late_tool_result,
     MCP_TOOL_PREFIX,
+    McpHandler,
     create_copilot_mcp_server,
     get_copilot_tool_names,
     get_sdk_disallowed_tools,
@@ -452,6 +478,25 @@ async def _measure_sdk_compaction(
     return True, compacted, stats
 
 
+def _emit_compaction_events(
+    events: Sequence[StreamBaseResponse], state: "_RetryState"
+) -> list[StreamBaseResponse]:
+    """Close any open adapter blocks before yielding compaction events."""
+    if not events:
+        return []
+    out: list[StreamBaseResponse] = []
+    # Compaction events end with StreamFinishStep; open blocks must
+    # close before it (see ``SDKResponseAdapter.end_open_blocks``).
+    state.adapter.end_open_blocks(out)
+    # Compaction events bypass the adapter, so sync step state
+    # when a StreamFinishStep is present — otherwise the adapter
+    # will skip StreamStartStep on the next AssistantMessage.
+    if any(isinstance(ev, StreamFinishStep) for ev in events):
+        state.adapter.step_open = False
+    out.extend(events)
+    return out
+
+
 async def _consume_sdk_until_done(
     client: ClaudeSDKClient,
     ctx: "_StreamContext",
@@ -526,6 +571,10 @@ async def _consume_sdk_until_done(
                 _append_error_marker(
                     ctx.session, loop_state.stream_error_msg, retryable=True
                 )
+                for ev in _emit_compaction_events(
+                    ctx.compaction.abort_sdk_compaction(), state
+                ):
+                    yield ev
                 yield StreamError(
                     errorText=loop_state.stream_error_msg,
                     code=loop_state.stream_error_code,
@@ -811,23 +860,32 @@ async def _consume_sdk_until_done(
 
             _record_result_usage(sdk_msg, state, ctx.log_prefix)
 
-        # Emit compaction end if SDK finished compacting.
-        # Sync TranscriptBuilder with the CLI's active context.
-        measured, compacted, end_stats = await _measure_sdk_compaction(ctx, state)
-        compact_result = await ctx.compaction.emit_end_if_ready(ctx.session, end_stats)
-        if compact_result.events:
-            # Compaction events end with StreamFinishStep; open blocks must
-            # close before it (see ``SDKResponseAdapter.end_open_blocks``).
-            pre_close: list[StreamBaseResponse] = []
-            state.adapter.end_open_blocks(pre_close)
-            # Compaction events bypass the adapter, so sync step state
-            # when a StreamFinishStep is present — otherwise the adapter
-            # will skip StreamStartStep on the next AssistantMessage.
-            if any(isinstance(ev, StreamFinishStep) for ev in compact_result.events):
-                state.adapter.step_open = False
-            for r in pre_close:
-                yield r
-        for ev in compact_result.events:
+        # Settle SDK-internal compaction once the CLI signals completion via
+        # ``compact_boundary``.  Other ``SystemMessage`` events (such as
+        # ``status`` when compaction begins), trailing partial ``StreamEvent``
+        # frames, and ``RateLimitEvent`` retries keep the cycle open.  So does a
+        # ``UserMessage``: the CLI compacts right after a tool result, which can
+        # still be queued when the hook fires.  The model answering without a
+        # boundary means compaction did not succeed, and retires the row
+        # without persisting a summary.
+        measured = False
+        compacted: list[dict] | None = None
+        if isinstance(sdk_msg, SystemMessage):
+            if sdk_msg.subtype == "compact_boundary":
+                measured, compacted, end_stats = await _measure_sdk_compaction(
+                    ctx, state
+                )
+                compact_result = await ctx.compaction.emit_end_if_ready(
+                    ctx.session, end_stats
+                )
+            else:
+                compact_result = CompactionResult()
+        elif isinstance(sdk_msg, (StreamEvent, RateLimitEvent, UserMessage)):
+            compact_result = CompactionResult()
+        else:
+            abort_events = ctx.compaction.abort_sdk_compaction()
+            compact_result = CompactionResult(events=abort_events)
+        for ev in _emit_compaction_events(compact_result.events, state):
             yield ev
         entries_replaced = False
         if compact_result.just_ended:
@@ -1014,7 +1072,7 @@ async def _consume_sdk_until_done(
         if not isinstance(sdk_msg, StreamEvent):
             loop_state.msgs_since_flush += 1
         now = time.monotonic()
-        if not _intermediate_flush_blocked(acc, state.adapter) and (
+        if not _intermediate_flush_blocked(acc, state.adapter, ctx.compaction) and (
             loop_state.msgs_since_flush >= _FLUSH_MESSAGE_THRESHOLD
             or (now - loop_state.last_flush_time) >= _FLUSH_INTERVAL_SECONDS
         ):
@@ -1098,7 +1156,9 @@ _FLUSH_MESSAGE_THRESHOLD = 10
 
 
 def _intermediate_flush_blocked(
-    acc: "_StreamAccumulator", adapter: SDKResponseAdapter
+    acc: "_StreamAccumulator",
+    adapter: SDKResponseAdapter,
+    compaction: CompactionTracker | None = None,
 ) -> bool:
     """Whether the periodic mid-turn session flush must be held off.
 
@@ -1117,6 +1177,9 @@ def _intermediate_flush_blocked(
       row without ``tool_calls``; the later attach could never reach the DB,
       orphaning the ``tool`` result (no call row → the tool card vanishes on
       reload).
+    - ``has_open_compaction`` — a synthetic SDK compaction row is open on the
+      stream but has neither persisted nor retired, so a checkpoint here would
+      make a resuming client miss the opening call's identity.
     - ``has_open_block`` — text/reasoning is still streaming, so the row would
       be locked at a truncated length.
 
@@ -1131,7 +1194,13 @@ def _intermediate_flush_blocked(
     has_unsealed_assistant = (
         acc.has_appended_assistant and not acc.accumulated_tool_calls
     )
-    return has_pending_tools or has_unsealed_assistant or _has_open_block(adapter)
+    has_open_compaction = compaction is not None and compaction.has_open_row
+    return (
+        has_pending_tools
+        or has_unsealed_assistant
+        or has_open_compaction
+        or _has_open_block(adapter)
+    )
 
 
 def _has_open_block(adapter: SDKResponseAdapter) -> bool:
@@ -1535,6 +1604,9 @@ class _RetryState:
     # (``_resend_with_fresh_warm_context``); None once the query sent is not
     # the turn's own (the building-mode continuation).
     warm_context_base: str | None = None
+    # The folders the query tells the model of, recorded once it is delivered;
+    # None when it names none (``_with_folder_update``).
+    folders_named: list[str] | None = None
     # Token budget for history compression on retries (DB-message fallback path).
     # None = model-aware default.  Halved each retry for progressively more
     # aggressive compression (LLM summarize → truncate → middle-out → trim).
@@ -3589,6 +3661,12 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
     return builder.to_jsonl()
 
 
+# What leads each of the user's messages in a query that carries the history as
+# text, and the current one, which ends it (``_build_query_message``).
+_USER_LINE = "User: "
+_NOW_SAYS = "\n\nNow, the user says:\n"
+
+
 def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
     """Format conversation messages into a context prefix for the user message.
 
@@ -3608,7 +3686,7 @@ def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
     for msg in messages:
         if msg.role == "user":
             if msg.content:
-                lines.append(f"User: {msg.content}")
+                lines.append(f"{_USER_LINE}{msg.content}")
         elif msg.role == "assistant":
             if msg.content:
                 lines.append(f"You responded: {msg.content}")
@@ -3771,7 +3849,7 @@ async def _build_query_message(
                     len(gap_context),
                 )
                 return (
-                    f"{gap_context}\n\nNow, the user says:\n{current_message}",
+                    f"{gap_context}{_NOW_SAYS}{current_message}",
                     compaction_stats,
                 )
             logger.warning(
@@ -3817,7 +3895,7 @@ async def _build_query_message(
                     len(gap_context),
                 )
                 return (
-                    f"{gap_context}\n\nNow, the user says:\n{current_message}",
+                    f"{gap_context}{_NOW_SAYS}{current_message}",
                     compaction_stats,
                 )
             logger.warning(
@@ -3883,7 +3961,7 @@ async def _build_query_message(
                 len(history_context),
             )
             return (
-                f"{history_context}\n\nNow, the user says:\n{current_message}",
+                f"{history_context}{_NOW_SAYS}{current_message}",
                 compaction_stats,
             )
         logger.warning(
@@ -4558,6 +4636,7 @@ async def _run_stream_attempt(
                 {"type": "text", "text": cli_text},
             ]
             await send_user_blocks(client, content_blocks, ctx.session_id)
+            await _record_folders_named(ctx.session, ctx.user_id, state.folders_named)
             state.transcript_builder.append_user(
                 content=[
                     *ctx.attachments.image_blocks,
@@ -4566,6 +4645,7 @@ async def _run_stream_attempt(
             )
         else:
             await send_user_text(client, state.query_message, ctx.session_id)
+            await _record_folders_named(ctx.session, ctx.user_id, state.folders_named)
             state.transcript_builder.append_user(content=ctx.current_message)
 
         async for ev in _consume_sdk_until_done(client, ctx, state, acc, loop_state):
@@ -4982,6 +5062,24 @@ async def _maybe_prepend_builder_context(
     return block + query_message if block else query_message
 
 
+async def _maybe_prepend_company_context(
+    session: ChatSession,
+    user_id: str | None,
+    use_resume: bool,
+    query_message: str,
+    history_ends: int,
+) -> str:
+    """Lead the message with what the company says about itself now, when that
+    changed since the chat began, or when the query carries a history rebuilt
+    without the message that has it. A resumed session holds that message, or is
+    handed its blocks back after the CLI compacts."""
+    history, message = query_message[:history_ends], query_message[history_ends:]
+    reads = None if use_resume else [*history.split(f"\n{_USER_LINE}"), message]
+    block = await company_context_now(user_id, session, reads)
+    # Behind the history, whose first message can say something else.
+    return f"{history}{block}{message}"
+
+
 async def _maybe_prepend_interview_state(
     session: ChatSession, user_id: str | None, query_message: str
 ) -> str:
@@ -5007,19 +5105,36 @@ _LOCAL_PC_FOLDER_CHANGED = (
     f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
     "and pick the folder again."
 )
+# What a Local PC chat says when its turn finds no computer to run on.
+_LOCAL_PC_NOT_CONNECTED = (
+    "Your Local PC executor isn't connected. Start it on your computer, then "
+    "try again."
+)
 
 
-async def _setup_local_pc_executor(
+# How long a turn waits for a folder added after the first, to be restored and
+# to connect. They all do so at once, and one that doesn't is left out of the
+# turn.
+_EXTRA_FOLDER_CONNECT_SECONDS = 10.0
+# The same for one an earlier turn couldn't reach, until it connects again.
+_UNREACHABLE_FOLDER_CONNECT_SECONDS = 3.0
+
+
+async def _setup_local_folder_executor(
     session_id: str,
     user_id: str | None,
     chat_config: ChatConfig,
     execution_target: LocalExecutionTargetMetadata,
+    within: float | None = None,
 ) -> LocalPCShim | None:
     """Connect the turn to the Local PC this chat is bound to, or None.
 
     Never falls back to the cloud: a Local PC chat whose machine is not
     connected (or does not match its binding) gets no executor at all, and
     the caller fails the turn.
+
+    *within* seconds, if given, bound the restore and the connection together,
+    and a failure then takes a second at most to undo.
 
     Raises MachineRootGrantRefusedError when the machine is connected and
     refuses the chat's folder grant, which no reconnect fixes.
@@ -5037,49 +5152,50 @@ async def _setup_local_pc_executor(
         restored_on = None
         refused_grant: MachineRootGrantRefusedError | None = None
         try:
-            manager = get_shim_manager()
-            hello = await manager.get_hello_async(session_id)
-            if hello is not None and (
-                hello.machine_id != execution_target.machine_id
-                or hello.allowed_root != execution_target.allowed_root
-            ):
-                mismatched = await manager.get_or_create_shim_for_session(
-                    session_id, timeout=1.0
-                )
-                await mismatched.kill()
-                hello = None
-            if hello is None:
-                presence = await get_machine_presence(
-                    user_id,
-                    chat_config.local_pc_executor_oauth_client_id,
-                    execution_target.machine_id,
-                )
-                binding = MachineSessionBinding(
-                    session_id=session_id,
-                    allowed_root=execution_target.allowed_root,
-                    fingerprint=execution_target.root_fingerprint,
-                    revision=execution_target.revision,
-                    root_grant=execution_target.root_grant,
-                )
-                restored_on = presence
-                restored = await restore_machine_session(presence, binding)
-                if restored != binding:
-                    raise ConnectionError(
-                        "The Local PC executor restored a different binding"
+            async with asyncio.timeout(within):
+                manager = get_shim_manager()
+                hello = await manager.get_hello_async(session_id)
+                if hello is not None and (
+                    hello.machine_id != execution_target.machine_id
+                    or hello.allowed_root != execution_target.allowed_root
+                ):
+                    mismatched = await manager.get_or_create_shim_for_session(
+                        session_id, timeout=1.0
                     )
-            shim = await LocalPCShim.for_session(
-                session_id,
-                manager=manager,
-                connect_timeout=30.0,
-            )
-            if (
-                shim.machine_id != execution_target.machine_id
-                or shim.allowed_root != execution_target.allowed_root
-            ):
-                await shim.kill()
-                raise ConnectionError(
-                    "The Local PC executor data channel does not match the session binding"
+                    await mismatched.kill()
+                    hello = None
+                if hello is None:
+                    presence = await get_machine_presence(
+                        user_id,
+                        chat_config.local_pc_executor_oauth_client_id,
+                        execution_target.machine_id,
+                    )
+                    binding = MachineSessionBinding(
+                        session_id=session_id,
+                        allowed_root=execution_target.allowed_root,
+                        fingerprint=execution_target.root_fingerprint,
+                        revision=execution_target.revision,
+                        root_grant=execution_target.root_grant,
+                    )
+                    restored_on = presence
+                    restored = await restore_machine_session(presence, binding)
+                    if restored != binding:
+                        raise ConnectionError(
+                            "The Local PC executor restored a different binding"
+                        )
+                shim = await LocalPCShim.for_session(
+                    session_id,
+                    manager=manager,
+                    connect_timeout=30.0 if within is None else within,
                 )
+                if (
+                    shim.machine_id != execution_target.machine_id
+                    or shim.allowed_root != execution_target.allowed_root
+                ):
+                    await shim.kill()
+                    raise ConnectionError(
+                        "The Local PC executor data channel does not match the session binding"
+                    )
         except MachineRootGrantRefusedError as refused:
             # The person's folder changed, not a platform fault: no error log.
             refused_grant = refused
@@ -5092,7 +5208,7 @@ async def _setup_local_pc_executor(
             logger.error(
                 "[LocalPC] [%s] Shim connection failed: %s",
                 session_id[:12],
-                shim_err,
+                str(shim_err) or type(shim_err).__name__,
             )
         else:
             logger.info(
@@ -5104,7 +5220,9 @@ async def _setup_local_pc_executor(
             return shim
         if restored_on is not None:
             try:
-                await detach_machine_session(restored_on, session_id)
+                await detach_machine_session(
+                    restored_on, session_id, timeout=5.0 if within is None else 1.0
+                )
             except Exception:
                 logger.warning(
                     "[LocalPC] [%s] Failed to detach the session after a failed setup",
@@ -5120,6 +5238,143 @@ async def _setup_local_pc_executor(
         (user_id or "anonymous")[:12],
     )
     return None
+
+
+async def _setup_local_pc_executor(
+    session_id: str,
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+    extra_folders: Sequence[LocalFolder] = (),
+    last_named: Sequence[str] = (),
+    *,
+    organization_id: str | None,
+) -> LocalPCShim | None:
+    """Connect the turn to the chat's first folder, then to the others.
+
+    Raises OrganizationRefusedError, with nothing asked of the computer, when
+    *organization_id*, the chat's, doesn't allow its members' own computers or
+    that can't be told.
+
+    The first folder is the chat's: without it there is no executor and the
+    turn fails. The others connect together. One that cannot be reached (the
+    computer refuses its grant, or it doesn't connect in time) is left out of
+    this turn, which tells the model so. A missing folder neither takes the
+    chat's others down nor holds the turn up for long: least of all one that
+    *last_named*, what the model was last told of the folders, already has as
+    unreachable.
+    """
+    await require_computers(organization_id, in_chat=True)
+    shim = await _setup_local_folder_executor(
+        session_id, user_id, chat_config, execution_target
+    )
+    if shim is None:
+        return None
+    known_unreachable = named_unreachable(last_named)
+    try:
+        # A task group, so a turn that is stopped waits for all of them to end
+        # before what they connected is released.
+        async with asyncio.TaskGroup() as connecting:
+            for folder in extra_folders:
+                connecting.create_task(
+                    _add_extra_folder(
+                        shim,
+                        folder,
+                        user_id,
+                        chat_config,
+                        execution_target,
+                        within=(
+                            _UNREACHABLE_FOLDER_CONNECT_SECONDS
+                            if folder.allowed_root in known_unreachable
+                            else _EXTRA_FOLDER_CONNECT_SECONDS
+                        ),
+                    )
+                )
+    except BaseException:
+        # The caller has no shim yet, so its own cleanup cannot release the
+        # sessions connected so far: this is the only place that can.
+        cleanup = asyncio.create_task(
+            _release_partial_local_setup(
+                shim,
+                [session_id, *(folder.session_id for folder in extra_folders)],
+                user_id,
+                chat_config,
+                execution_target,
+            )
+        )
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+        raise
+    return shim
+
+
+async def _add_extra_folder(
+    shim: LocalPCShim,
+    folder: LocalFolder,
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+    *,
+    within: float,
+) -> None:
+    """Connect one of a chat's folders after the first and add it to *shim*, or
+    note there that it can't be reached this turn, or that the computer refuses
+    it for good."""
+    try:
+        folder_shim = await _setup_local_folder_executor(
+            folder.session_id,
+            user_id,
+            chat_config,
+            folder_target(execution_target, folder),
+            within=within,
+        )
+    except MachineRootGrantRefusedError:
+        shim.refused_folders.append(folder.allowed_root)
+        return
+    if folder_shim is None:
+        logger.warning(
+            "[LocalPC] Folder session %s is unavailable this turn", folder.session_id
+        )
+        shim.unreachable_folders.append(folder.allowed_root)
+        return
+    shim.add_folder_shim(folder.folder_id, folder_shim)
+
+
+async def _release_partial_local_setup(
+    shim: LocalPCShim,
+    session_ids: Sequence[str],
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+) -> None:
+    """Detach the computer's sessions and stop the shim of a setup that ended
+    before it was handed over."""
+    try:
+        if user_id:
+            presence = await get_machine_presence(
+                user_id,
+                chat_config.local_pc_executor_oauth_client_id,
+                execution_target.machine_id,
+            )
+            for attached_session_id in session_ids:
+                try:
+                    await detach_machine_session(presence, attached_session_id)
+                except Exception:
+                    logger.warning(
+                        "[LocalPC] [%s] Failed to detach a folder after an aborted setup",
+                        attached_session_id[:12],
+                        exc_info=True,
+                    )
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Failed to reach the machine after an aborted setup",
+            session_ids[0][:12],
+            exc_info=True,
+        )
+    finally:
+        await shim.kill()
 
 
 async def _detach_turn_local_executor(
@@ -5143,6 +5398,28 @@ async def _detach_turn_local_executor(
         raise
 
 
+async def _refresh_local_folders(session: ChatSession, user_id: str | None) -> None:
+    """Replace ``session``'s folder grants with the stored ones.
+
+    Folders are added and removed outside a running turn. A turn handed an
+    existing ``session`` (an automatic continuation) would otherwise set up
+    the executor with the list from before. Keeps the rest of the session
+    as it is; on a read failure the list it has is used.
+    """
+    try:
+        stored = await get_chat_session_metadata(session.session_id, user_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not refresh the folder grants",
+            session.session_id[:12],
+            exc_info=True,
+        )
+        return
+    if stored is not None:
+        session.metadata.local_folders = stored.metadata.local_folders
+        session.metadata.folder_notice_roots = stored.metadata.folder_notice_roots
+
+
 async def _detach_turn_local_executor_unshielded(
     shim: LocalPCShim,
     session: ChatSession,
@@ -5159,7 +5436,16 @@ async def _detach_turn_local_executor_unshielded(
             chat_config.local_pc_executor_oauth_client_id,
             target.machine_id,
         )
-        await detach_machine_session(presence, session.session_id)
+        for folder in local_folders(session.session_id, session.metadata):
+            if folder.is_primary or folder.folder_id in shim.folder_shims:
+                try:
+                    await detach_machine_session(presence, folder.session_id)
+                except Exception:
+                    logger.warning(
+                        "[LocalPC] [%s] Failed to detach idle folder session",
+                        folder.session_id[:12],
+                        exc_info=True,
+                    )
     except Exception:
         logger.warning(
             "[LocalPC] [%s] Failed to detach idle session",
@@ -5170,11 +5456,69 @@ async def _detach_turn_local_executor_unshielded(
         await shim.kill()
 
 
-async def _is_local_pc_computer_approved(
+class _ScreenTools(BaseModel):
+    """Which tools for the screen of its computer a turn has. Where the chat's
+    organization keeps Otto off the screen it has them too, so that Otto can say why:
+    each call answers with the organization's reason instead of running."""
+
+    computer_use: bool = False
+    recording: bool = False
+    # The organization keeps Otto off the screen, or could not be asked.
+    refused: bool = False
+
+    @property
+    def may_use_computer(self) -> bool:
+        """Whether computer use is there to be used, not only to say why it isn't."""
+        return self.computer_use and not self.refused
+
+    def held_handlers(
+        self,
+        *,
+        local_pc_computer_tool_names: frozenset[str] | None = None,
+        hidden_tool_names: frozenset[str] = frozenset(),
+    ) -> dict[str, McpHandler]:
+        """What runs a call the user approved after an earlier turn."""
+        return held_call_handlers(
+            use_local_pc_computer=self.computer_use,
+            use_recording=self.recording,
+            local_pc_computer_tool_names=local_pc_computer_tool_names,
+            hidden_tool_names=hidden_tool_names,
+        )
+
+
+async def _screen_tools(
+    sandbox: Any | None, session: ChatSession, user_id: str | None
+) -> _ScreenTools:
+    """Each handler asks everything here again at its own call."""
+    if not isinstance(sandbox, LocalPCShim):
+        return _ScreenTools()
+    refused = await screens_refused_to_otto(session.organization_id) is not None
+    return _ScreenTools(
+        refused=refused,
+        computer_use=await _offers_local_pc_computer(
+            sandbox, session, user_id, refused=refused
+        ),
+        # Behind its own flag, off by default. The shim connects only for users
+        # the LOCAL_PC_EXECUTOR flag lets in.
+        recording="recording" in (sandbox.capabilities or [])
+        and await is_feature_enabled(
+            Flag.WORKFLOW_RECORDING, user_id or "anonymous", default=False
+        ),
+    )
+
+
+async def _offers_local_pc_computer(
     sandbox: Any | None,
-    session_id: str,
+    session: ChatSession,
     user_id: str | None,
+    *,
+    refused: bool = False,
 ) -> bool:
+    """Whether the turn has the computer-use tools. Where a card asks, wherever
+    the computer offers them, from the chat's first turn: each call then asks.
+    Where the pop-up asks, once its answer is yes. *refused* by the organization,
+    wherever the computer offers them too: the pop-up never opens there, and each
+    call says so."""
     if not (
         user_id
         and isinstance(sandbox, LocalPCShim)
@@ -5186,14 +5530,9 @@ async def _is_local_pc_computer_approved(
     scope = guard_scope(guard, sandbox.capability_set)
     if scope is None:
         return False
-    approved = await is_computer_use_approved(
-        session_id,
-        user_id,
-        machine_id=scope.machine_id,
-        driver=scope.driver,
-        tools=scope.tools,
-    )
-    return approved and sandbox.connection_guard_matches(guard)
+    # A refusal allows nothing: it keeps the tools so that each call can say why.
+    offered = refused or (await how_it_asks(user_id, session, scope)).may_use
+    return offered and sandbox.connection_guard_matches(guard)
 
 
 async def _maybe_prepend_skills_update(
@@ -5228,6 +5567,25 @@ async def _maybe_prepend_skills_update(
         logger.exception("[skills] failed to build skills update notice")
         return query_message
     return notice + query_message if notice else query_message
+
+
+async def _maybe_prepend_workflows_update(
+    session: ChatSession,
+    user_id: str | None,
+    is_user_message: bool,
+    query_message: str,
+) -> str:
+    """Prepend the current ``<expert_workflows>`` of a team's expert, if its team
+    changed them since the chat started. Same query-only contract as the
+    skills-update notice."""
+    if not is_user_message:
+        return query_message
+    notice = await build_team_workflows_update(
+        user_id,
+        session.expert_id,
+        next((m.content for m in session.messages if m.role == "user"), None),
+    )
+    return notice + query_message
 
 
 def _discard_pending_refresh(
@@ -5392,6 +5750,66 @@ def _maybe_prepend_seen_capabilities(
     return notice + query_message if notice else query_message
 
 
+def _folders_to_name(shim: LocalPCShim) -> list[str]:
+    return folders_to_name(
+        [
+            folder.allowed_root
+            for folder in shim.folder_shims.values()
+            if folder.allowed_root
+        ],
+        shim.unreachable_folders,
+        shim.refused_folders,
+    )
+
+
+def _with_folder_update(
+    session: ChatSession,
+    is_user_message: bool,
+    sandbox: Any | None,
+    query_message: str,
+    *,
+    named_already: bool = False,
+    force: bool = False,
+) -> tuple[str, list[str] | None]:
+    """The query with the per-turn ``<folder_update>`` notice, if any, and the
+    folders it tells the model of, for ``_record_folders_named`` once it is
+    delivered; None when it names none.
+
+    Only a Local PC turn has folders. The first message's ``<env_context>``
+    names them itself (*named_already*); a follow-up after a folder was added,
+    removed, or lost or found again is told the current list. Query-only:
+    never persisted, re-derived every turn. ``force`` puts that list on a
+    rebuilt query even when the last delivered notice already named it.
+    """
+    if not is_user_message or not isinstance(sandbox, LocalPCShim):
+        return query_message, None
+    current = _folders_to_name(sandbox)
+    if named_already and not force:
+        return query_message, current or None
+    notice = build_folder_update_notice(
+        current, session.metadata.folder_notice_roots, force=force
+    )
+    return notice + query_message, current if notice else None
+
+
+async def _record_folders_named(
+    session: ChatSession, user_id: str | None, folders: list[str] | None
+) -> None:
+    """Record the folders a delivered query told the model of, so the next one
+    says only what changed since."""
+    if folders is None or not user_id:
+        return
+    session.metadata.folder_notice_roots = folders
+    try:
+        await record_folder_notice_roots(session.session_id, user_id, folders)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not record the folders the model was told of",
+            session.session_id[:12],
+            exc_info=True,
+        )
+
+
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
     session_id: str,
     message: str | None = None,
@@ -5444,6 +5862,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
+
+    # Told to the sender only, before anything of the chat changes: its history
+    # and its open question are its creator's too.
+    if session.is_on_someone_elses_computer(user_id):
+        yield StreamError(
+            errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
+        )
+        return
 
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
@@ -5745,20 +6171,39 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         owner_teams_expert_id = session.box_teams_expert_id
         team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
+        turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
+        organization_refusal: OrganizationRefusedError | None = None
 
         async def _setup_e2b():
             """Set up the turn's executor: the bound Local PC for a Local PC
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
-            nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
+            nonlocal e2b_sandbox, e2b_refusal
+            nonlocal local_pc_folder_refused, organization_refusal
             if execution_target.kind == "local":
+                await _refresh_local_folders(turn_session, user_id)
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
-                        session_id, user_id, config, execution_target
+                        session_id,
+                        user_id,
+                        config,
+                        execution_target,
+                        [
+                            folder
+                            for folder in local_folders(
+                                session_id, turn_session.metadata
+                            )
+                            if not folder.is_primary
+                        ],
+                        turn_session.metadata.folder_notice_roots or [],
+                        organization_id=turn_session.organization_id,
                     )
                 except MachineRootGrantRefusedError:
                     local_pc_folder_refused = True
+                    return None
+                except OrganizationRefusedError as refusal:
+                    organization_refusal = refusal
                     return None
                 return e2b_sandbox
             if not (e2b_api_key := config.active_e2b_api_key):
@@ -5898,12 +6343,24 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             setup_failure = StreamError(
                 errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
             )
-        elif execution_target.kind == "local" and e2b_sandbox is None:
+        elif organization_refusal is not None:
+            # Starting the computer would not help either: only an owner or
+            # admin can, or, where it could not be checked, another try.
+            _append_error_marker(
+                session,
+                organization_refusal.message,
+                retryable=organization_refusal.unchecked,
+            )
             setup_failure = StreamError(
-                errorText=(
-                    "Your Local PC executor is not connected. Start it for this "
-                    "chat session and try again."
-                ),
+                errorText=organization_refusal.message, code=organization_refusal.code
+            )
+        elif execution_target.kind == "local" and e2b_sandbox is None:
+            # Saved so a reloaded chat still says why the message has no reply.
+            # Retryable because connecting the computer fixes it; the web's
+            # RETRYABLE_ERROR_CODES lists this code for the live card.
+            _append_error_marker(session, _LOCAL_PC_NOT_CONNECTED, retryable=True)
+            setup_failure = StreamError(
+                errorText=_LOCAL_PC_NOT_CONNECTED,
                 code="local_pc_executor_unavailable",
             )
         if setup_failure is not None:
@@ -6011,18 +6468,22 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        # Compute the computer-use gate once — reused for both the MCP-tool
-        # registration (below) and the CLI beta env var (further down).
-        # Conditions: the computer-use flag + per-session allow + the active
-        # executor is a LocalPCShim that advertised the ``computer_use``
-        # capability in HELLO. If any check fails, the LLM still sees no local_pc_*
-        # tools registered, and the CLI subprocess gets the OpenRouter-safe
-        # default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
-        use_local_pc_computer = await _is_local_pc_computer_approved(
-            e2b_sandbox,
-            session_id,
-            user_id,
-        )
+        # Compute the computer-use and workflow-recording gates once — reused
+        # for both the MCP-tool registration (below) and the CLI beta env var
+        # (further down).
+        # Computer use: its flag + a chat that asks on a card, has the pop-up's
+        # yes or belongs to an organization that keeps Otto off the screen (each
+        # call then says so) + the active executor is a LocalPCShim that
+        # advertised the ``computer_use`` capability in HELLO. If any check
+        # fails, the LLM still sees no local_pc_* tools registered, and the CLI
+        # subprocess gets the OpenRouter-safe default env
+        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
+        # Recording: its flag (default off, per-user rollout) + the shim's
+        # ``recording`` capability.
+        # Handler-level gating fails closed if this is wrong.
+        screen_tools = await _screen_tools(e2b_sandbox, session, user_id)
+        use_local_pc_computer = screen_tools.computer_use
+        use_recording = screen_tools.recording
         local_pc_computer_tool_names: frozenset[str] | None = None
         if use_local_pc_computer and isinstance(e2b_sandbox, LocalPCShim):
             local_pc_computer_tool_names = local_pc_tool_names(
@@ -6032,32 +6493,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
             )
 
-        # Workflow-recording gate — same shape as the computer-use gate, but
-        # behind the WORKFLOW_RECORDING flag (default off, per-user rollout).
-        # Requires the Local PC shim and its `recording` capability (the shim
-        # connects only for users the LOCAL_PC_EXECUTOR flag lets in).
-        # Handler-level gating in recording_tools fails closed if this is wrong.
-        use_recording = bool(
-            isinstance(e2b_sandbox, LocalPCShim)
-            and "recording" in (e2b_sandbox.capabilities or [])
-        )
-        if use_recording:
-            use_recording = await is_feature_enabled(
-                Flag.WORKFLOW_RECORDING,
-                user_id or "anonymous",
-                default=False,
-            )
-
         disabled_tool_groups: list[ToolGroup] = []
         if not graphiti_enabled:
             disabled_tool_groups.append("graphiti")
-        # ``experts_enabled`` was resolved with the system-prompt supplements
-        # above; the role split lives in the shared helper.
-        disabled_tool_groups.extend(
-            expert_tool_disabled_groups(
-                experts_enabled=experts_enabled, expert_id=session.expert_id
-            )
-        )
+        disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
 
         # Hide both permission-denied tools AND group-disabled tools at
         # registration. ``allowed_tools`` filtering alone routes group-
@@ -6144,12 +6583,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             fallback_model = _resolve_fallback_model()
 
         # Opt the CLI subprocess into the Anthropic ``computer-use-2025-11-24``
-        # beta (via ANTHROPIC_BETAS) under the same gate that exposes the
-        # local_pc_* MCP tools. build_sdk_env applies the final
-        # OpenRouter-compatibility guard internally — OpenRouter rejects
-        # Anthropic beta headers, so OpenRouter mode keeps the strip flag
-        # regardless of what we pass here.
-        if use_local_pc_computer:
+        # beta (via ANTHROPIC_BETAS) where the turn may use the local_pc_* MCP
+        # tools, not where they are there only to say that the organization
+        # refuses. build_sdk_env applies the final OpenRouter-compatibility
+        # guard internally — OpenRouter rejects Anthropic beta headers, so
+        # OpenRouter mode keeps the strip flag regardless of what we pass here.
+        if screen_tools.may_use_computer:
             logger.info(
                 "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
                 session_id[:12],
@@ -6161,7 +6600,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
-            enable_computer_use_beta=use_local_pc_computer,
+            enable_computer_use_beta=screen_tools.may_use_computer,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
@@ -6226,6 +6665,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 platform=e2b_sandbox.platform,
                 arch=e2b_sandbox.arch,
                 allowed_root=e2b_sandbox.allowed_root,
+                folders=_folders_to_name(e2b_sandbox),
             )
         elif not use_e2b and sdk_cwd:
             env_ctx_content = f"working_dir: {sdk_cwd}"
@@ -6435,9 +6875,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session,
             unsaved_held.append,
             cap=cap_late_tool_result,
-            mcp_handlers=held_call_handlers(
-                use_local_pc_computer=use_local_pc_computer,
-                use_recording=use_recording,
+            mcp_handlers=screen_tools.held_handlers(
                 local_pc_computer_tool_names=local_pc_computer_tool_names,
                 hidden_tool_names=hidden_tools,
             ),
@@ -6506,6 +6944,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # no turn persists its memory block, and every send carries its own
             # (``_append_warm_context`` below).
             # Only a first turn (no history) started its context reads.
+            env_context_sent = False
             if first_turn_context is not None:
                 # The session block lands in the per-turn user message (after
                 # the last cache breakpoint) so it does NOT bust the
@@ -6536,12 +6975,24 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     user_id=user_id,
                     expert_id=session.expert_id,
                     organization_id=session.organization_id,
+                    company_organization_id=session.company_organization_id,
                     team_id=session.team_id,
                     others_read=own_team_only(session, envelope),
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
                     current_message = prefixed_message
+                    env_context_sent = True
+            elif is_user_message and persisted_invocation is None:
+                current_message = (
+                    await company_context_after_kickoff(
+                        session_id,
+                        session.messages,
+                        user_id=user_id,
+                        company_organization_id=session.company_organization_id,
+                    )
+                    + current_message
+                )
 
             # A ``/skill-name arguments`` send carries the skill's instructions
             # into this turn and every later one. Same row as the injection
@@ -6668,8 +7119,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else ""
         )
 
+        sent_message = budget_status + current_message + matched_skills_notice
         query_message, compaction_stats = await _build_query_message(
-            budget_status + current_message + matched_skills_notice,
+            sent_message,
             session,
             use_resume,
             transcript_msg_count,
@@ -6678,6 +7130,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             prior_messages=restore_context_messages,
             expect_compaction=forecast.expected,
         )
+        history_ends = len(query_message) - len(sent_message)
 
         # Snapshot before the close persists its synthetic assistant+tool pair:
         # ``_seed_transcript`` slices ``session.messages`` and would otherwise
@@ -6712,6 +7165,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if attachments.hint:
             query_message = f"{query_message}\n\n{attachments.hint}"
 
+        query_message = await _maybe_prepend_company_context(
+            session, user_id, use_resume, query_message, history_ends
+        )
+
         # Inject per-turn builder context when the session is bound to a
         # graph via ``metadata.builder_graph_id``.  Runs on EVERY user turn
         # (including resumes) so the LLM always sees the live graph snapshot
@@ -6733,9 +7190,25 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         query_message = await _maybe_prepend_skills_update(
             session, user_id, is_user_message, query_message
         )
+        # What a team's expert may run, when that changed — same query-only
+        # contract.
+        query_message = await _maybe_prepend_workflows_update(
+            session, user_id, is_user_message, query_message
+        )
         # Already-seen capability record — same query-only contract.
         query_message = _maybe_prepend_seen_capabilities(
             session, is_user_message, query_message
+        )
+        # Folder changes since the first message — same query-only contract.
+        # A follow-up without --resume rebuilds its history from the stored
+        # messages, which hold no earlier notice, so it is told the list again.
+        query_message, folders_named = _with_folder_update(
+            session,
+            is_user_message,
+            e2b_sandbox,
+            query_message,
+            named_already=env_context_sent,
+            force=has_history and not use_resume,
         )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
@@ -6814,6 +7287,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             query_message=query_message,
             compaction_stats=compaction_stats,
             warm_context_base=warm_context_base,
+            folders_named=folders_named,
             use_resume=use_resume,
             resume_file=resume_file,
             transcript_msg_count=transcript_msg_count,
@@ -6931,13 +7405,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # falls back to full session.messages[:-1] from DB — the authoritative
                 # source.  transcript+gap is an optimisation for the first attempt only;
                 # on retry the extra overhead of full-DB context is acceptable.
-                # Keep the ``budget_status +`` prefix through any reflow of this
-                # call: dropping it silently un-ships the retry path's budget line.
+                # ``sent_message`` carries the turn's budget line on the retry, too.
                 (
                     state.query_message,
                     state.compaction_stats,
                 ) = await _build_query_message(
-                    budget_status + current_message + matched_skills_notice,
+                    sent_message,
                     session,
                     state.use_resume,
                     state.transcript_msg_count,
@@ -6946,6 +7419,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     target_tokens=state.target_tokens,
                     expect_compaction=True,
                 )
+                history_ends = len(state.query_message) - len(sent_message)
                 if _retry_reduced_context(
                     reduced=ctx,
                     compaction_stats=state.compaction_stats,
@@ -6959,6 +7433,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         yield ev
                 if attachments.hint:
                     state.query_message = f"{state.query_message}\n\n{attachments.hint}"
+                state.query_message = await _maybe_prepend_company_context(
+                    session,
+                    user_id,
+                    state.use_resume,
+                    state.query_message,
+                    history_ends,
+                )
                 # Re-inject per-turn builder context so retries carry the
                 # same live graph snapshot + guide as the initial attempt.
                 state.query_message = await _maybe_prepend_builder_context(
@@ -6970,8 +7451,18 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = await _maybe_prepend_skills_update(
                     session, user_id, is_user_message, state.query_message
                 )
+                state.query_message = await _maybe_prepend_workflows_update(
+                    session, user_id, is_user_message, state.query_message
+                )
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
+                )
+                state.query_message, state.folders_named = _with_folder_update(
+                    session,
+                    is_user_message,
+                    e2b_sandbox,
+                    state.query_message,
+                    force=True,
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)

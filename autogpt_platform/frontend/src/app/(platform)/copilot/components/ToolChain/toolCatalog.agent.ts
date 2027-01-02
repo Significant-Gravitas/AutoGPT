@@ -137,6 +137,16 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Viewing workflow output",
     done: "Viewed workflow output",
   },
+  share_run: {
+    category: "agent",
+    running: "Sharing workflow run",
+    done: "Shared workflow run",
+  },
+  unshare_run: {
+    category: "agent",
+    running: "Stopping sharing workflow run",
+    done: "Stopped sharing workflow run",
+  },
   run_sub_session: {
     category: "agent",
     running: "Delegating subtask:",
@@ -196,8 +206,8 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   },
   confirm_expert_change: {
     category: "team",
-    running: "Adding to the team",
-    done: "Added to the team",
+    running: (labels) => labels.adding,
+    done: (labels) => labels.added,
   },
   update_expert_soul: {
     category: "team",
@@ -216,8 +226,8 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   },
   list_team: {
     category: "team",
-    running: "Checking your team",
-    done: "Checked your team",
+    running: (labels) => labels.checking,
+    done: (labels) => labels.checked,
     empty: "no one yet",
   },
   list_expert_chats: {

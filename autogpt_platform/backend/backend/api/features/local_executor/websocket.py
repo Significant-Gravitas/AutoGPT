@@ -21,6 +21,12 @@ from backend.api.features.local_executor.gating import (
 )
 from backend.api.features.local_executor.models import SessionID
 from backend.copilot.config import ChatConfig
+from backend.copilot.local_folders import (
+    folder_target,
+    local_folders,
+    looks_like_folder_session_id,
+    split_folder_session_id,
+)
 from backend.copilot.model import (
     LocalExecutionTargetMetadata,
     get_chat_session_metadata,
@@ -38,6 +44,8 @@ from backend.copilot.tools.local_pc_relay_protocol import (
 )
 from backend.copilot.tools.local_pc_shim import (
     COMMAND_TIMEOUT_SECONDS,
+    COMMAND_WAIT_CAPABILITY,
+    COMMAND_WAIT_SECONDS,
     MAX_FILE_SIZE_BYTES,
     ShimHello,
     get_shim_manager,
@@ -66,6 +74,7 @@ TOKEN_REFRESH_CAPABILITY = "token_refresh"
 SERVER_SUPPORTED_CAPABILITIES = frozenset(
     {
         TOKEN_REFRESH_CAPABILITY,
+        COMMAND_WAIT_CAPABILITY,
         "shell",
         "files",
         "computer_use",
@@ -333,6 +342,21 @@ async def _authenticate_machine_connection(
     return await _authenticate_connection(websocket, session_id=None)
 
 
+async def _folder_execution_target(
+    session_id: str, user_id: str
+) -> LocalExecutionTargetMetadata | None:
+    """The target of a chat's extra folder, or None unless the chat is this
+    user's, on a Local PC, and has that folder."""
+    chat_id, folder_id = split_folder_session_id(session_id)
+    chat = await get_chat_session_metadata(chat_id, user_id)
+    if chat is None or chat.metadata.execution_target.kind != "local":
+        return None
+    for folder in local_folders(chat_id, chat.metadata):
+        if folder.folder_id == folder_id and not folder.is_primary:
+            return folder_target(chat.metadata.execution_target, folder)
+    return None
+
+
 async def _authenticate_connection(
     websocket: WebSocket,
     *,
@@ -454,14 +478,20 @@ async def _check_chat_binding(
     if session_id is None:
         return None
     session = await get_chat_session_metadata(session_id, user_id)
-    if session is None or session.metadata.execution_target.kind != "local":
-        raise AccessRefused(
-            "session_access_denied",
-            403,
-            4403,
-            "Session is not bound to this Local PC executor",
-        )
-    return session.metadata.execution_target
+    if session is not None and session.metadata.execution_target.kind == "local":
+        return session.metadata.execution_target
+    if session is None and looks_like_folder_session_id(session_id):
+        # A folder added after the first is a session of its own, named after
+        # its chat; it is the chat's own user's only.
+        folder_target_ = await _folder_execution_target(session_id, user_id)
+        if folder_target_ is not None:
+            return folder_target_
+    raise AccessRefused(
+        "session_access_denied",
+        403,
+        4403,
+        "Session is not bound to this Local PC executor",
+    )
 
 
 async def _deny(
@@ -665,12 +695,17 @@ async def _receive_hello(
                             if connection_id is not None
                             else {}
                         ),
-                        # Only to a companion that asked for it: an older
+                        # Each only to a companion that asked for it: an older
                         # one refuses a payload field it does not know.
                         **(
                             {"access_token_expires_at": access_expires_at}
                             if access_expires_at is not None
                             and TOKEN_REFRESH_CAPABILITY in granted_capabilities
+                            else {}
+                        ),
+                        **(
+                            {"command_wait_seconds": COMMAND_WAIT_SECONDS}
+                            if COMMAND_WAIT_CAPABILITY in granted_capabilities
                             else {}
                         ),
                     },

@@ -1,5 +1,6 @@
 import { TEAM_ORG_PLAN_REQUIRED } from "@/components/contextual/PaywallToast/paywall-detail";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/api-error";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
@@ -9,6 +10,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatUsageOrganizationContext } from "../../../../ChatUsageOrganizationContext";
@@ -142,7 +144,17 @@ it("re-enables the option without a second message when the refusal was already 
   });
 
   expect(option.disabled).toBe(false);
-  expect(screen.queryByText(/message/i)).toBeNull();
+  // Toasts show in the order they are raised, so once this one is there, any
+  // the refusal raised is too.
+  act(() => {
+    toast({ title: "A later notice" });
+  });
+  await screen.findByText("A later notice");
+  const notifications = screen.getByRole("region", { name: /^Notifications/ });
+  const shown = within(notifications)
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
+  expect(shown).toEqual(["A later notice"]);
 });
 
 it.each([

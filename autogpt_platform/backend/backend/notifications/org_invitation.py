@@ -3,6 +3,7 @@ to which organization, and the link that lets them join, through the shared
 service-email kit. Sent to an address that may have no account yet."""
 
 import re
+from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel
 
@@ -17,6 +18,8 @@ _text_env = create_body_environment(autoescape=False)
 # A name longer than this is cut short in the email: the subject line and the
 # headline both carry it.
 MAX_SHOWN_NAME = 80
+# As on the invitation's page (`buttonWithName` in the frontend).
+MAX_NAME_ON_A_BUTTON = 24
 
 # Mail clients turn text that looks like a web or email address into a link,
 # in HTML mail as in plain text. The organization's and the inviter's names
@@ -36,12 +39,12 @@ class OrgInvitationEmail(BaseModel):
     join_url: str
     is_admin: bool = False
     is_billing_manager: bool = False
-    expires_in_days: int
+    expires_at: datetime
 
 
 def render_org_invitation_email(invitation: OrgInvitationEmail) -> RenderedEmail:
     org = _plain_name(invitation.org_name)
-    inviter = _inviter_line(invitation.inviter_name, invitation.inviter_email)
+    last_day = _last_day(invitation.expires_at)
     who = _sender(invitation.inviter_name, invitation.inviter_email)
     subject = (
         f"{who} invited you to join {org} on AutoGPT"
@@ -51,13 +54,20 @@ def render_org_invitation_email(invitation: OrgInvitationEmail) -> RenderedEmail
     assets = settings.config.email_asset_base_url.rstrip("/")
     context = {
         "subject": subject,
-        "preheader": f"Accept the invitation to join {org} on AutoGPT.",
-        "intro": _intro(inviter, org, invitation),
+        "preheader": f"Join {org} on AutoGPT. Open until {last_day}.",
+        "headline": (
+            f"{who} invited you to join {org}"
+            if who
+            else f"You're invited to join {org}"
+        ),
+        "action": _action(invitation.org_name),
+        "role": _role(invitation),
         "org": org,
-        "inviter": who or "Someone",
+        "inviter": _inviter_line(invitation.inviter_name, invitation.inviter_email)
+        or f"Someone at {org}",
         "recipient": invitation.recipient,
         "join_url": invitation.join_url,
-        "expiry": _days(invitation.expires_in_days),
+        "last_day": last_day,
         "assets": assets,
         "otto_asset_url": otto_asset_url(assets),
         "urls": build_urls(""),
@@ -71,19 +81,31 @@ def render_org_invitation_email(invitation: OrgInvitationEmail) -> RenderedEmail
     )
 
 
-def _intro(inviter: str, org: str, invitation: OrgInvitationEmail) -> str:
-    sender = inviter or "Someone"
-    return f"{sender} invited you to join {org} on AutoGPT{_as_role(invitation)}."
+def _action(org_name: str) -> str:
+    """The button's words, without a name that is too long for a button."""
+    if len(_shown(org_name)) > MAX_NAME_ON_A_BUTTON:
+        return "Join"
+    return f"Join {_plain_name(org_name)}"
 
 
-def _as_role(invitation: OrgInvitationEmail) -> str:
+def _role(invitation: OrgInvitationEmail) -> str:
     if invitation.is_admin and invitation.is_billing_manager:
-        return " as an admin and billing manager"
+        return "an admin and billing manager"
     if invitation.is_admin:
-        return " as an admin"
+        return "an admin"
     if invitation.is_billing_manager:
-        return " as a billing manager"
-    return ""
+        return "a billing manager"
+    return "a member"
+
+
+def _last_day(expires_at: datetime) -> str:
+    """The last day the invitation is open to its end, such as "Monday, December
+    28". The reader's time zone isn't known, so it is a day that is over by then
+    in every one, UTC-12 being the last: nobody finds the invitation closed on a
+    day the email named. The page names the same day (`formatOpenUntil` in the
+    frontend)."""
+    day = expires_at.astimezone(timezone(timedelta(hours=-12))) - timedelta(days=1)
+    return f"{day:%A}, {day:%B} {day.day}"
 
 
 def _inviter_line(name: str | None, email: str | None) -> str:
@@ -123,7 +145,3 @@ def _shown(text: str) -> str:
     if len(line) <= MAX_SHOWN_NAME:
         return line
     return line[: MAX_SHOWN_NAME - 1].rstrip() + "…"
-
-
-def _days(days: int) -> str:
-    return "1 day" if days == 1 else f"{days} days"

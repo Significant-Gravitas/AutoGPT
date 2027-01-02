@@ -273,32 +273,6 @@ ADDITIONAL_ENV_VARS: dict[str, SettingInfo] = {
         description="S3 endpoint URL (for non-AWS S3)",
         field_type="str",
     ),
-    "AP_SERVER_HOST": SettingInfo(
-        name="ap_server_host",
-        env_var="AP_SERVER_HOST",
-        description="Agent Protocol server host to listen on",
-        field_type="str",
-        default="localhost",
-    ),
-    "AP_SERVER_PORT": SettingInfo(
-        name="ap_server_port",
-        env_var="AP_SERVER_PORT",
-        description="Agent Protocol server port",
-        field_type="int",
-        default=8000,
-    ),
-    "AP_SERVER_DB_URL": SettingInfo(
-        name="ap_server_db_url",
-        env_var="AP_SERVER_DB_URL",
-        description="Agent Protocol database URL",
-        field_type="str",
-    ),
-    "AP_SERVER_CORS_ALLOWED_ORIGINS": SettingInfo(
-        name="ap_server_cors_origins",
-        env_var="AP_SERVER_CORS_ALLOWED_ORIGINS",
-        description="CORS allowed origins (comma-separated)",
-        field_type="str",
-    ),
     "TELEMETRY_OPT_IN": SettingInfo(
         name="telemetry_opt_in",
         env_var="TELEMETRY_OPT_IN",

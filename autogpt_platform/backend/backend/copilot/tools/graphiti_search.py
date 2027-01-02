@@ -8,6 +8,7 @@ from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodicNode
 
 from backend.copilot.graphiti.client import get_graphiti_client
+from backend.copilot.graphiti.health import is_rejected_key, user_failure_message
 from backend.copilot.graphiti.lifecycle import (
     active_shared_search_filter,
     filter_active_shared_edges,
@@ -27,6 +28,7 @@ from backend.copilot.graphiti.tiers import (
     merge_tiered,
     resolve_search_targets,
 )
+from backend.copilot.graphiti.usage import using_usage_scope
 from backend.copilot.model import ChatSession
 from backend.data.tenancy import ResourceAccess
 from backend.util.background import spawn_background_task
@@ -166,6 +168,12 @@ class MemorySearchTool(BaseTool):
                 recent_episodes=[],
             )
 
+        # A shared graph's client is bound to nobody: the reader pays for the
+        # read, a team-only search (no personal scope) included.
+        reader = personal_scope or MemoryScope.build(
+            user_id, session.expert_id, session.organization_id
+        )
+
         # Per-tier failures are non-fatal — a flaky shared graph must not
         # sink a personal search. Only surface "unavailable" when every
         # tier failed.
@@ -174,7 +182,7 @@ class MemorySearchTool(BaseTool):
                 (
                     _search_personal(personal_scope, query, limit, scope)
                     if personal_scope is not None and target.tier == MemoryTier.personal
-                    else _search_shared(target, query, scope)
+                    else _search_shared(target, query, scope, reader)
                 )
                 for target in targets
             ),
@@ -186,9 +194,14 @@ class MemorySearchTool(BaseTool):
         shared_edges: list[tuple[str | None, list[EntityEdge]]] = []
         shared_eps: list[tuple[str | None, list[str]]] = []
         any_ok = False
+        last_error: BaseException | None = None
+        rejected_key: BaseException | None = None
 
         for target, res in zip(targets, results):
             if isinstance(res, BaseException):
+                last_error = res
+                if rejected_key is None and is_rejected_key(res):
+                    rejected_key = res
                 logger.warning(
                     "Memory search tier %s failed for user %s",
                     target.group_id[:20],
@@ -208,7 +221,7 @@ class MemorySearchTool(BaseTool):
 
         if not any_ok:
             return ErrorResponse(
-                message="Memory search is temporarily unavailable.",
+                message=user_failure_message(rejected_key or last_error),
                 session_id=session.session_id,
             )
 
@@ -286,17 +299,18 @@ async def _search_personal(
 
 
 async def _search_shared(
-    target: TierTarget, query: str, scope: str
+    target: TierTarget, query: str, scope: str, reader: MemoryScope
 ) -> tuple[list[EntityEdge], list[EpisodicNode]]:
     """A shared tier's ratified, unretracted facts; shared tiers keep no
     episodes for search."""
     client = await get_graphiti_client(target.group_id)
-    edge_results = await client.search_(
-        query=query,
-        config=_search_config(_MAX_LIMIT),
-        group_ids=[target.group_id],
-        search_filter=active_shared_search_filter(),
-    )
+    with using_usage_scope(reader):
+        edge_results = await client.search_(
+            query=query,
+            config=_search_config(_MAX_LIMIT),
+            group_ids=[target.group_id],
+            search_filter=active_shared_search_filter(),
+        )
     edges = edge_results.edges if edge_results is not None else []
     active_edges = await filter_active_shared_edges(
         target.group_id, edges, driver=client.driver

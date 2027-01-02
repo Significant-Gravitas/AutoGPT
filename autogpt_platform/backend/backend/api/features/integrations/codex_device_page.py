@@ -50,11 +50,15 @@ def render_device_login_page(nonce: str) -> str:
         const state = fragment.get("state");
         const userCode = fragment.get("user_code");
         const rawVerificationUrl = fragment.get("verification_url");
+        // Links pick up trailing slashes from chat apps and copy/paste;
+        // strip them so the login id is the last non-empty segment and the
+        // status/cancel URLs stay under this page.
+        const pagePath = window.location.pathname.replace(/\\/+$/, "");
         let loginID = "";
         try {
-          loginID = decodeURIComponent(window.location.pathname.split("/").pop());
+          loginID = decodeURIComponent(pagePath.split("/").pop());
         } catch (_) {}
-        window.history.replaceState(null, "", window.location.pathname);
+        window.history.replaceState(null, "", pagePath);
 
         const codeElement = document.getElementById("user-code");
         const linkElement = document.getElementById("verification-link");
@@ -69,7 +73,7 @@ def render_device_login_page(nonce: str) -> str:
 
         window.addEventListener("pagehide", function () {
           if (!finished) {
-            navigator.sendBeacon(window.location.pathname + "/cancel");
+            navigator.sendBeacon(pagePath + "/cancel");
           }
         });
 
@@ -105,7 +109,7 @@ def render_device_login_page(nonce: str) -> str:
             return;
           }
           try {
-            const response = await fetch(window.location.pathname + "/status", {
+            const response = await fetch(pagePath + "/status", {
               cache: "no-store",
               credentials: "same-origin",
               headers: { Accept: "application/json" },

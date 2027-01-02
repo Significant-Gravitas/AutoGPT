@@ -22,7 +22,7 @@ export function BannerShell({ title, hint, children }: Props) {
       aria-live="polite"
       className="absolute top-4 left-1/2 z-sticky flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-3xl bg-surface px-4 py-2 shadow-lg select-none sm:flex-nowrap sm:rounded-pill"
     >
-      <div className="px-2">
+      <div className="max-w-[calc(100%-4rem)] px-2 sm:max-w-none">
         <Text variant="body" tone="body">
           {title}
           {hint ? (

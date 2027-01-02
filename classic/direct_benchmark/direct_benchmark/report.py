@@ -47,42 +47,53 @@ class ReportGenerator:
         for result in results:
             total_cost += result.cost
 
-            tests[result.challenge_name] = {
-                "category": [],
-                "difficulty": None,
-                "data_path": "",
-                "description": "",
-                "task": "",
-                "answer": "",
-                "metrics": {
-                    "attempted": True,
-                    "is_regression": False,
-                    "success_percentage": 100.0 if result.success else 0.0,
+            # With --attempts > 1 a challenge appears once per attempt; keep
+            # every attempt instead of letting the last one overwrite the rest.
+            test = tests.setdefault(
+                result.challenge_name,
+                {
+                    "category": [],
+                    "difficulty": None,
+                    "data_path": "",
+                    "description": "",
+                    "task": "",
+                    "answer": "",
+                    "metrics": {
+                        "attempted": True,
+                        "is_regression": False,
+                        "success_percentage": 0.0,
+                    },
+                    "results": [],
                 },
-                "results": [
-                    {
-                        "success": result.success,
-                        "run_time": f"{result.run_time_seconds:.3f} seconds",
-                        "fail_reason": (
-                            result.error_message if not result.success else None
-                        ),
-                        "reached_cutoff": result.timed_out,
-                        "n_steps": result.n_steps,
-                        "cost": result.cost,
-                        "steps": [
-                            {
-                                "step_num": step.step_num,
-                                "tool_name": step.tool_name,
-                                "tool_args": step.tool_args,
-                                "result": step.result,
-                                "is_error": step.is_error,
-                                "cost": step.cumulative_cost,
-                            }
-                            for step in result.steps
-                        ],
-                    }
-                ],
-            }
+            )
+            test["results"].append(
+                {
+                    "attempt": result.attempt,
+                    "success": result.success,
+                    "run_time": f"{result.run_time_seconds:.3f} seconds",
+                    "fail_reason": (
+                        result.error_message if not result.success else None
+                    ),
+                    "reached_cutoff": result.timed_out,
+                    "n_steps": result.n_steps,
+                    "cost": result.cost,
+                    "steps": [
+                        {
+                            "step_num": step.step_num,
+                            "tool_name": step.tool_name,
+                            "tool_args": step.tool_args,
+                            "result": step.result,
+                            "is_error": step.is_error,
+                            "cost": step.cumulative_cost,
+                        }
+                        for step in result.steps
+                    ],
+                }
+            )
+            passed = sum(1 for r in test["results"] if r["success"])
+            test["metrics"]["success_percentage"] = (
+                100.0 * passed / len(test["results"])
+            )
 
         run_time = (end_time - start_time).total_seconds()
 
@@ -142,15 +153,12 @@ class ReportGenerator:
             total_cost = sum(r.cost for r in results)
             total_steps = sum(r.n_steps for r in results)
 
-            comparison["results"][config_name] = {
-                "tests_run": total,
-                "tests_passed": passed,
-                "tests_failed": total - passed,
-                "success_rate": (passed / total * 100) if total > 0 else 0,
-                "total_cost": total_cost,
-                "avg_steps": total_steps / total if total > 0 else 0,
-                "test_results": {
-                    r.challenge_name: {
+            # With several attempts, there are several results for each challenge
+            test_results: dict[str, list[dict]] = {}
+            for r in results:
+                test_results.setdefault(r.challenge_name, []).append(
+                    {
+                        "attempt": r.attempt,
                         "success": r.success,
                         "n_steps": r.n_steps,
                         "cost": r.cost,
@@ -171,8 +179,16 @@ class ReportGenerator:
                             for s in r.steps
                         ],
                     }
-                    for r in results
-                },
+                )
+
+            comparison["results"][config_name] = {
+                "tests_run": total,
+                "tests_passed": passed,
+                "tests_failed": total - passed,
+                "success_rate": (passed / total * 100) if total > 0 else 0,
+                "total_cost": total_cost,
+                "avg_steps": total_steps / total if total > 0 else 0,
+                "test_results": test_results,
             }
             test_names.update(r.challenge_name for r in results)
 

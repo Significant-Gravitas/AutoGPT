@@ -72,8 +72,17 @@ async def test_only_the_launching_chat_is_told_it_will_be_woken(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_include_progress_keeps_the_wake_guidance(monkeypatch):
+@pytest.mark.parametrize("woken", [True, False])
+async def test_include_progress_leaves_the_next_step_to_the_wake_guidance(
+    monkeypatch, woken: bool
+):
+    """The launching chat may end its turn, so it isn't told to call again."""
     sub = _running_sub()
+    recorded = BackgroundChildResult(parent_session_id="launch-chat")
+    monkeypatch.setattr(
+        "backend.copilot.tools.get_sub_session_result.background_task_db",
+        lambda: MagicMock(background_child_result=AsyncMock(return_value=recorded)),
+    )
 
     async def fake_get(_sid):
         return sub
@@ -100,13 +109,17 @@ async def test_include_progress_keeps_the_wake_guidance(monkeypatch):
 
     response = await GetSubSessionResultTool()._execute(
         user_id="alice",
-        session=_session("alice"),
+        session=_session("alice", session_id="launch-chat" if woken else "other-chat"),
         sub_session_id="child-1",
         wait_if_running=0,
         include_progress=True,
     )
 
-    assert "Nothing wakes this chat" in (response.message or "")
+    message = response.message or ""
+    assert ("this chat is woken" in message) == woken
+    assert ("Nothing wakes this chat" in message) == (not woken)
+    assert ("keep polling" in message) == (not woken)
+    assert "Call again" not in message
 
 
 def test_wait_if_running_schema_does_not_advertise_the_alias():

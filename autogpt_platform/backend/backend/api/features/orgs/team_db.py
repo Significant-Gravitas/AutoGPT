@@ -10,9 +10,10 @@ from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 from prisma.enums import OrgMemberStatus, TeamExpertManagers, TeamJoinPolicy
 from prisma.errors import UniqueViolationError
-from prisma.models import Team, TeamMember
+from prisma.models import ExpertRoutine, Team, TeamMember
 from prisma.types import TeamMemberUpdateInput, TeamUpdateInput, TeamWhereInput
 
+from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.auth.api_key import revoke_api_keys
 from backend.data.db import (
     TRANSACTION_TIMEOUT,
@@ -21,7 +22,10 @@ from backend.data.db import (
     query_raw_with_schema,
     transaction,
 )
-from backend.data.expert_access import all_team_experts_where
+from backend.data.expert_access import (
+    ROUTINES_WHEN_ARCHIVED,
+    all_team_experts_where,
+)
 from backend.data.tenancy import (
     lock_live_org_membership_scopes,
     lock_live_org_or_team_permission_scope,
@@ -29,13 +33,18 @@ from backend.data.tenancy import (
     lock_live_org_scope,
     lock_live_team_scope,
 )
-from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    CodedError,
+    ConflictError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_NAME_LENGTH
 
 from . import general_team, team_details, team_use
 from .db import assert_no_owned_resources, lock_org_membership
-from .team_model import TeamMemberResponse, TeamResponse
+from .team_model import TeamMemberResponse, TeamNameTaken, TeamResponse
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +77,16 @@ async def _lock_team_manager(
         raise NotAuthorizedError("Workspace management access was revoked")
 
 
+class TeamNameTakenError(CodedError, ValueError):
+    """Another team of the organization, archived or not, has the name."""
+
+    def __init__(self, name: str) -> None:
+        code: TeamNameTaken = "team_name_taken"
+        super().__init__(
+            f"Another team in this organization is already called {name}.", code
+        )
+
+
 async def create_team(
     org_id: str,
     name: str,
@@ -94,15 +113,18 @@ async def create_team(
             raise NotAuthorizedError("Team creation access was revoked")
         if general_team.is_reserved_name(name):
             raise ValueError(general_team.RESERVED_NAME_REFUSAL)
-        ws = await tx.team.create(
-            data={
-                "name": name,
-                "orgId": org_id,
-                "description": description,
-                "joinPolicy": TeamJoinPolicy(join_policy),
-                "createdByUserId": user_id,
-            }
-        )
+        try:
+            ws = await tx.team.create(
+                data={
+                    "name": name,
+                    "orgId": org_id,
+                    "description": description,
+                    "joinPolicy": TeamJoinPolicy(join_policy),
+                    "createdByUserId": user_id,
+                }
+            )
+        except UniqueViolationError as e:
+            raise TeamNameTakenError(name) from e
         membership = await tx.teammember.create(
             data={
                 "teamId": ws.id,
@@ -260,7 +282,7 @@ async def list_teams(
         if team_details.may_view_workflows(detail_for, ws, mine.get(ws.id))
     }
     return await team_details.add_details(
-        org_id, teams, viewable, include_admins=can_manage_workspaces
+        org_id, teams, viewable, user_id, include_admins=can_manage_workspaces
     )
 
 
@@ -279,8 +301,10 @@ async def get_team_for_viewer(
     org_id: str,
     user_id: str,
     can_manage_workspaces: bool = False,
+    detail_for: RequestContext | None = None,
 ) -> TeamResponse:
-    """Get workspace details with the same visibility rules as list_teams.
+    """Get workspace details with the same visibility rules as list_teams, and with
+    ``detail_for``, the caller's live context, the workflow count by its rules too.
 
     OPEN workspaces and workspaces the caller belongs to are returned in full.
     Org admins (can_manage_workspaces) may view a PRIVATE workspace they are not
@@ -300,11 +324,18 @@ async def get_team_for_viewer(
     if not is_open and membership is None and not can_manage_workspaces:
         raise NotFoundError(f"Workspace {ws_id} not found")
 
-    return _team_response(
+    team = _team_response(
         ws,
         membership,
         count_by_team.get(ws_id, 0),
         redact_description=not is_open and membership is None,
+    )
+    if detail_for is None:
+        return team
+    return await team_details.with_workflow_count(
+        team,
+        user_id,
+        viewable=team_details.may_view_workflows(detail_for, ws, membership),
     )
 
 
@@ -363,9 +394,7 @@ async def update_team(
         except UniqueViolationError as e:
             if new_name is None:
                 raise
-            raise ValueError(
-                f"Another team in this organization is already called {new_name}."
-            ) from e
+            raise TeamNameTakenError(new_name) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if actor_user_id and updated.expertManagers != current.expertManagers:
@@ -483,7 +512,7 @@ async def delete_team(
                 "slug": None,
             },
         )
-        await _archive_experts(tx, effective_org_id, ws_id, actor_user_id)
+        routines = await _archive_experts(tx, effective_org_id, ws_id, actor_user_id)
         await tx.teammember.delete_many(where={"teamId": ws_id})
         await tx.teaminvite.delete_many(where={"teamId": ws_id})
         # A member's key restricted to the workspace also names it as its
@@ -491,14 +520,17 @@ async def delete_team(
         await tx.apikey.delete_many(where={"teamId": ws_id, "teamIdRestriction": None})
         await tx.integrationcredential.delete_many(where={"teamId": ws_id})
         await revoke_api_keys(tx, {"teamIdRestriction": ws_id})
+    for routine in routines:
+        await forget_failures(routine)
 
 
 async def _archive_experts(
     tx: Prisma, org_id: str, ws_id: str, actor_user_id: str | None
-) -> None:
+) -> list[ExpertRoutine]:
     """Archive the experts the team owns, as nobody can reach them to stop them
-    once it is gone, and take every connection they were given. The team's lock
-    keeps a hire from adding one meanwhile."""
+    once it is gone, take every connection they were given, and switch their routines
+    off. The team's lock keeps a hire from adding one meanwhile. Returns the routines
+    as they were."""
     await tx.expertcredential.delete_many(
         where={"Expert": {"is": all_team_experts_where(org_id, ws_id)}}
     )
@@ -506,10 +538,12 @@ async def _archive_experts(
         where={**all_team_experts_where(org_id, ws_id), "isArchived": False}
     )
     if not experts:
-        return
-    await tx.expert.update_many(
-        where={"id": {"in": [expert.id for expert in experts]}},
-        data={"isArchived": True},
+        return []
+    ids = [expert.id for expert in experts]
+    await tx.expert.update_many(where={"id": {"in": ids}}, data={"isArchived": True})
+    routines = await tx.expertroutine.find_many(where={"expertId": {"in": ids}})
+    await tx.expertroutine.update_many(
+        where={"expertId": {"in": ids}}, data=ROUTINES_WHEN_ARCHIVED
     )
     await tx.auditlog.create_many(
         data=[
@@ -525,6 +559,7 @@ async def _archive_experts(
             for expert in experts
         ]
     )
+    return routines
 
 
 async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:

@@ -4,6 +4,8 @@ import { useContext, useRef, useState } from "react";
 import { useMountEffect } from "@/hooks/useMountEffect";
 import { wrapWithHeadInjection } from "@/lib/iframe-sandbox-csp";
 import { PREVIEW_PATH, sendPreview } from "@/lib/share/preview-page";
+import { Text } from "@/components/atoms/Text/Text";
+import { LiveOnly } from "@/providers/known-pictures/known-pictures";
 import { PreviewsOnOwnPageContext } from "./PreviewsOnOwnPage";
 
 const NO_REFERRER_META = `<meta name="referrer" content="no-referrer">`;
@@ -47,12 +49,32 @@ interface Props {
  * a page like `/share/chat/<token>` its scripts could read the token. A blob
  * document's URL, base URL and referrer carry no page path. A shared page loads
  * it from a page of its own instead, which carries none either.
+ *
+ * In a run of a routine it shows as its text: a page can load what it wants.
  */
 export function SandboxedHtmlFrame(props: Props) {
-  return useContext(PreviewsOnOwnPageContext) ? (
-    <OwnPageFrame key={props.html} {...props} />
-  ) : (
-    <BlobFrame key={props.html} {...props} />
+  const isOnOwnPage = useContext(PreviewsOnOwnPageContext);
+  return (
+    <LiveOnly
+      instead={
+        <div className="overflow-auto p-4">
+          <Text
+            variant="body"
+            mono
+            as="pre"
+            className="break-words whitespace-pre-wrap"
+          >
+            {props.html}
+          </Text>
+        </div>
+      }
+    >
+      {isOnOwnPage ? (
+        <OwnPageFrame key={props.html} {...props} />
+      ) : (
+        <BlobFrame key={props.html} {...props} />
+      )}
+    </LiveOnly>
   );
 }
 

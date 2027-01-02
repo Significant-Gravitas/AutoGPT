@@ -105,13 +105,7 @@ class ScheduleIndex:
         # Looked for first: most replays find it there, and an insert the
         # primary key refuses is logged by Postgres as an error.
         for attempt in (1, 2):
-            with self._engine.connect() as conn:
-                indexed = conn.scalar(
-                    select(self._table.c.job_id).where(
-                        self._table.c.job_id == entry.job_id
-                    )
-                )
-            if indexed is not None:
+            if self._is_indexed(entry.job_id):
                 return
             try:
                 with self._engine.begin() as conn:
@@ -119,8 +113,15 @@ class ScheduleIndex:
                 return
             except IntegrityError:
                 # Another create got in between; the next look finds its row.
-                if attempt == 2:
+                if attempt == 2 and not self._is_indexed(entry.job_id):
                     raise
+
+    def _is_indexed(self, job_id: str) -> bool:
+        with self._engine.connect() as conn:
+            found = conn.scalar(
+                select(self._table.c.job_id).where(self._table.c.job_id == job_id)
+            )
+        return found is not None
 
     def upsert_many(self, entries: Sequence[ScheduleIndexEntry]) -> None:
         if not entries:

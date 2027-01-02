@@ -9,6 +9,9 @@ from backend.util.llm.request_too_large import is_request_too_large_text
 AUTOPILOT_NAME = "Otto"
 AUTOPILOT_ROLE = "Head of AI"
 
+# What an approval card in a linked channel starts with, until it is answered.
+CARD_MARK = "⏸️"
+
 # The AutoPilot block, and the tool name its turns carry from dispatch to the
 # executor -- which bills them to the credit balance once the plan's AutoPilot
 # allowance is used up (see ``backend.copilot.credit_billing``).
@@ -229,3 +232,10 @@ def is_transient_assistant_error(category: str, content: str) -> bool:
     if is_request_too_large_text(content):
         return False
     return category in _TRANSIENT_ERROR_CATEGORIES or is_transient_api_error(content)
+
+
+# A chat on someone's computer is for the person who started it.
+ANOTHER_PERSONS_COMPUTER = (
+    "This chat runs on the computer of the person who started it, so only they "
+    "can send messages in it."
+)

@@ -146,3 +146,32 @@ def test_format_understanding_excludes_themed_prompts():
     assert "Automate reports" not in formatted
     assert "Set up alerts" not in formatted
     assert "Track KPIs" not in formatted
+
+
+def test_format_understanding_leaves_the_company_out_when_the_organization_says_it():
+    """An organization that says what it does replaces the person's company
+    name, industry and size, and nothing else they said."""
+    now = datetime.now(tz=timezone.utc)
+    understanding = BusinessUnderstanding(
+        id="test-id",
+        user_id="user-1",
+        created_at=now,
+        updated_at=now,
+        user_name="Cy",
+        job_title="Buyer",
+        business_name="Cy Design",
+        industry="Graphic design",
+        business_size="Just me",
+        user_role="Decision maker",
+        pain_points=["Chasing invoices"],
+        current_software=["Figma"],
+    )
+
+    whole = format_understanding_for_prompt(understanding)
+    without = format_understanding_for_prompt(understanding, include_company=False)
+
+    left_out = ["Company: Cy Design", "Industry: Graphic design", "Size: Just me"]
+    assert [line for line in whole.split("\n") if line not in left_out] == (
+        without.split("\n")
+    )
+    assert all(line in whole for line in left_out)

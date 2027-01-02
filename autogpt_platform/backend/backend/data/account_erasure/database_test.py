@@ -83,6 +83,8 @@ def test_rows_without_a_foreign_key_are_deleted_explicitly():
         "personal_credentials",
         "org_invitations",
         "team_invitations",
+        "sent_org_invitations",
+        "sent_team_invitations",
     ):
         assert orphan in labels
 

@@ -245,8 +245,6 @@ class TestMCPClient:
             {},
             {"name": None},
             {"name": ["b"]},
-            {"name": "b", "inputSchema": None},
-            {"name": "b", "description": {"en": "b"}},
         ],
     )
     async def test_what_is_not_a_tool_on_a_later_page_costs_no_other_tool(self, broken):
@@ -260,6 +258,38 @@ class TestMCPClient:
             tools = await client.list_tools()
 
         assert [t.name for t in tools] == ["a", "c"]
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("era", MCPProtocolEra)
+    @pytest.mark.parametrize("on_a_later_page", [False, True])
+    @pytest.mark.parametrize(
+        "field, value, read",
+        [
+            ("inputSchema", None, ("Bee.", {})),
+            ("inputSchema", "none", ("Bee.", {})),
+            ("description", None, ("", {"type": "object"})),
+            ("description", {"en": "Bee."}, ("", {"type": "object"})),
+        ],
+    )
+    async def test_a_field_that_cannot_be_read_counts_as_not_sent(
+        self, era, on_a_later_page, field, value, read
+    ):
+        client = MCPClient("https://mcp.example.com")
+        client.era = era
+        tool = {"name": "b", "description": "Bee.", "inputSchema": {"type": "object"}}
+        first: dict[str, object] = {"tools": [], "nextCursor": "p2"}
+        pages: list[dict[str, object]] = [
+            {"tools": [tool | {field: value}, {"name": "c"}]}
+        ]
+        if on_a_later_page:
+            pages = [first, *pages]
+
+        with patch.object(client, "_send_request", side_effect=pages):
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["b", "c"]
+        assert (tools[0].description, tools[0].input_schema) == read
+        assert not client.tools_list_partial
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_warning_about_a_server_names_only_its_host(self, caplog):

@@ -425,6 +425,7 @@ describe("Microsoft connection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     await waitFor(() => expect(loginRequests).toHaveLength(1));
+    expect(loginRequests[0].searchParams.get("credential_id")).toBe(work.id);
   });
 
   it("lets an admin approve everything for the organization", async () => {

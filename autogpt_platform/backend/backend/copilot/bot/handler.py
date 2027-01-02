@@ -228,6 +228,7 @@ class MessageHandler:
             platform=ctx.platform,
             event_type="message_received",
             server_id=ctx.server_id,
+            dm_server_id=ctx.dm_server_id,
             channel_type=ctx.channel_type,
             char_count=len(ctx.text),
         )
@@ -352,6 +353,7 @@ class MessageHandler:
             platform=ctx.platform,
             event_type="message_received",
             server_id=ctx.server_id,
+            dm_server_id=ctx.dm_server_id,
             channel_type=ctx.channel_type,
             char_count=0,
         )

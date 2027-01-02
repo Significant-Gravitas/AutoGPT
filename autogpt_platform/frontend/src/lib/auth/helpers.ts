@@ -3,9 +3,11 @@ import { Key, storage } from "@/services/storage/local-storage";
 
 export const PROTECTED_PAGES = [
   "/account-closed",
+  "/artifacts",
   "/auth/authorize",
   "/auth/integrations",
   "/copilot",
+  "/experts",
   "/home",
   "/monitor",
   "/build",

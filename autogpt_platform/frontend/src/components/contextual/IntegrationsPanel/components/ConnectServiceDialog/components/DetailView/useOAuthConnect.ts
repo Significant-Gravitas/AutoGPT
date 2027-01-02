@@ -11,21 +11,26 @@ import {
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
+import { openOAuthPopup, preOpenOAuthPopup } from "@/lib/oauth-popup";
 import {
-  OAUTH_ERROR_POPUP_BLOCKED,
-  openOAuthPopup,
-  preOpenOAuthPopup,
-} from "@/lib/oauth-popup";
+  clearSignInFailure,
+  inOneLine,
+  isAnswerLost,
+  showSignInFailure,
+  signInUnknown,
+  SIGN_IN_OPENED_IN_TAB,
+  toastSignInFailure,
+} from "@/lib/sign-in-failure";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
-import {
-  getOrgContextHeaders,
-  ORG_HEADER_NAME,
-  TEAM_HEADER_NAME,
-} from "@/services/org-team/headers";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { pinnedOrgOf } from "@/services/org-team/headers";
 
-import { getOAuthErrorMessage } from "./helpers";
+import { signInNameOf } from "@/components/contextual/IntegrationsPanel/helpers";
+import { useConnectingFor } from "../../owner/ConnectOwner";
+import { saidNotBegun } from "../../owner/sign-in-not-begun";
 
 interface Args {
   provider: string;
@@ -37,7 +42,12 @@ interface Args {
    *  requested ones, so a re-auth cannot narrow what the user already had. */
   credentialID?: string;
   request?: RequestInit;
+  /** Takes the place of the words here, except where a plan is missing or the
+   *  server's answer got lost: that is always said. */
   onError?: (error: unknown) => void;
+  /** For a page with a place for what went wrong. Null takes it away again.
+   *  Without one it is a message. */
+  sayInPage?: (line: string | null) => void;
 }
 
 /** Narrows or upgrades a single connect, for callers whose ask depends on
@@ -67,10 +77,15 @@ export function useOAuthConnect({
   credentialID,
   request,
   onError,
+  sayInPage,
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const pin = usePinToConnectionsOrg();
+  const readConnectionsAgain = useReadConnectionsAgain();
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -120,21 +135,30 @@ export function useOAuthConnect({
       server.markTouched();
       return;
     }
-    const flowRequest = snapshotRequest(request);
+    const flowRequest = pin(request);
+    const release = hold();
     isPendingRef.current = true;
     setIsPending(true);
+    clearSignInFailure();
+    sayInPage?.(null);
     // Open the sign-in window synchronously, before the first await — iOS
     // Safari discards the tap's user-gesture context at any async break and
     // then blocks every window.open(), including the new-tab fallback, so
     // nothing would open at all.
     const preOpenedWindow = preOpenOAuthPopup();
+    let isHandedOver = false;
     preOpenedWindowRef.current = preOpenedWindow;
     try {
+      let wanted = connectRequest?.scopes ?? scopes;
+      if (isForOthers) {
+        wanted = (await scopesToAsk(provider)) ?? wanted;
+        if (isUnmountedRef.current) return;
+      }
       // Without the scopes the consent screen grants provider defaults, and
       // a credential missing a required scope never satisfies the caller.
       const initiateResponse = await initiateLogin({
         provider,
-        scopes: connectRequest?.scopes ?? scopes,
+        scopes: wanted,
         credentialID: upgradeID,
         // An upgrade signs in on its connection's own server, which the
         // backend reads from the connection; a typed one would only clash.
@@ -180,15 +204,15 @@ export function useOAuthConnect({
       // rejected and the catch below shows the correct allow-popups-and-retry
       // message — showing both would contradict each other.
       if (popupBlocked && !fallbackBlocked) {
-        toast({
-          title: "Popup blocked",
-          description: OAUTH_ERROR_POPUP_BLOCKED,
-        });
+        toast(SIGN_IN_OPENED_IN_TAB);
       }
 
       const { code, state } = await promise;
       abortRef.current = null;
 
+      await readyToMake();
+      if (isUnmountedRef.current) return;
+      isHandedOver = true;
       const exchanged = await postV1ExchangeOauthCodeForTokens(
         provider,
         {
@@ -197,8 +221,11 @@ export function useOAuthConnect({
         },
         flowRequest,
       );
+      isHandedOver = false;
+      clearSignInFailure();
 
-      toast({ title: "Connected via OAuth", variant: "success" });
+      if (!isForOthers)
+        toast({ title: "Connected via OAuth", variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // The provider's in-memory list only reloads off a React Query cache
       // event, which invalidation never emits unless something already
@@ -227,42 +254,31 @@ export function useOAuthConnect({
         });
         return;
       }
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(flowRequest)))
+        return;
+      if (saidNotBegun(error)) return;
+      if (isHandedOver && isAnswerLost(error)) {
+        readConnectionsAgain();
+        const unknown = signInUnknown(signInNameOf(provider));
+        if (sayInPage) sayInPage(inOneLine(unknown));
+        else toast(unknown);
+        return;
+      }
       if (onError) {
         onError(error);
         return;
       }
-      toast({
-        title: "OAuth connection failed",
-        description: getOAuthErrorMessage(error),
-        variant: "destructive",
-      });
+      if (sayInPage)
+        showSignInFailure(error, signInNameOf(provider), sayInPage);
+      else toastSignInFailure(error, signInNameOf(provider));
     } finally {
       isPendingRef.current = false;
       setIsPending(false);
+      release();
     }
   }
 
   return { connect, connectWith, isPending, server };
-}
-
-function snapshotRequest(request?: RequestInit): RequestInit {
-  const headers = new Headers(getOrgContextHeaders());
-  new Headers(request?.headers).forEach((value, key) =>
-    headers.set(key, value),
-  );
-  const organizationID = headers.get(ORG_HEADER_NAME) ?? "";
-  const teamID = headers.get(TEAM_HEADER_NAME) ?? "";
-  headers.delete(ORG_HEADER_NAME);
-  headers.delete(TEAM_HEADER_NAME);
-  return {
-    ...request,
-    headers: {
-      ...Object.fromEntries(headers),
-      [ORG_HEADER_NAME]: organizationID,
-      [TEAM_HEADER_NAME]: teamID,
-    },
-  };
 }
 
 function buildLoginParams(

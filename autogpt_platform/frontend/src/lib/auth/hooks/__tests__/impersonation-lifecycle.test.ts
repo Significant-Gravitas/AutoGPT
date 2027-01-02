@@ -26,7 +26,7 @@ vi.mock("../../helpers", async (importOriginal) => ({
   reloadPage,
 }));
 vi.mock("@/lib/react-query/queryClient", () => ({
-  getQueryClient: () => ({ clear: vi.fn() }),
+  getQueryClient: () => ({ clear: vi.fn(), resetQueries: vi.fn() }),
 }));
 vi.mock("@/services/analytics/reset-identity", () => ({
   resetAnalyticsIdentity: vi.fn(),

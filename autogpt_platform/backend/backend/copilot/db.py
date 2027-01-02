@@ -747,6 +747,46 @@ async def update_chat_session_autopilot_mode(
     return result > 0
 
 
+async def update_chat_session_local_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[dict[str, Any]],
+    last_folder_number: int,
+) -> bool:
+    """Replace only the folders-after-the-first key and the folder-number
+    high-water mark of stored metadata, scoped to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('local_folders', $3::jsonb, "
+        "'last_folder_number', $4::int), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(folders),
+        last_folder_number,
+    )
+    return result > 0
+
+
+async def update_chat_session_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> bool:
+    """Remember the extra-folder roots last named in a folder-update notice."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('folder_notice_roots', $3::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(roots),
+    )
+    return result > 0
+
+
 # The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
 # the end for a value this code does not know, which it then never moves. Built
 # from our own constants, never from input.
@@ -1149,6 +1189,16 @@ def exclude_onboarding_interview_sql(column: str = "metadata") -> str:
 _EXCLUDE_ONBOARDING_INTERVIEW_SQL = exclude_onboarding_interview_sql()
 
 
+# A run of a team expert's routine (``is_routine_run``) is work for the team, under
+# the expert's runs, and takes nobody's message, so it is no chat of whoever is
+# responsible for the routine. It stays fetchable by id.
+def exclude_routine_runs_sql(column: str = "metadata") -> str:
+    return f"({column}->>'team_routine_id' IS NULL)"
+
+
+_EXCLUDE_ROUTINE_RUNS_SQL = exclude_routine_runs_sql()
+
+
 async def get_user_chat_sessions(
     user_id: str,
     limit: int = 50,
@@ -1170,7 +1220,8 @@ async def get_user_chat_sessions(
     Dream-pass sessions (``metadata.kind == "dream"``) are hidden from
     this LIST path — they are pipeline artifacts, not user chats, until
     the UI grows a dedicated surface for them (P6). So is the onboarding
-    interview (``ONBOARDING_INTERVIEW_KIND``), which belongs to sign-up.
+    interview (``ONBOARDING_INTERVIEW_KIND``), which belongs to sign-up, and a
+    run of a team expert's routine, which belongs to the expert's runs.
     Fetch-by-id paths
     (:func:`get_chat_session_metadata`, :func:`get_chat_messages_paginated`)
     intentionally still return them.
@@ -1266,9 +1317,9 @@ async def get_user_session_count(
 ) -> int:
     """Get the total number of chat sessions for a user.
 
-    Applies the same dream-session and onboarding-interview exclusions, org
-    scoping, and expert filter as :func:`get_user_chat_sessions` so
-    pagination totals always match the visible list.
+    Applies the same exclusions, org scoping, and expert filter as
+    :func:`get_user_chat_sessions` so pagination totals always match the
+    visible list.
     """
     where, params = _visible_sessions_where(
         user_id,
@@ -1376,6 +1427,7 @@ def _visible_sessions_where(
         _OWN_OR_JOINED_SQL,
         _EXCLUDE_DREAM_SESSIONS_SQL,
         _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
+        _EXCLUDE_ROUTINE_RUNS_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
     if without_team_experts:
@@ -1518,6 +1570,8 @@ async def user_has_any_session(
     rows = await db.query_raw_with_schema(
         'SELECT 1 FROM {schema_prefix}"ChatSession" WHERE "userId" = $1 AND '
         + _EXCLUDE_DREAM_SESSIONS_SQL
+        + " AND "
+        + _EXCLUDE_ROUTINE_RUNS_SQL
         + kind_filters
         + " AND "
         + EXCLUDE_ARCHIVED_SESSIONS_SQL
@@ -1557,6 +1611,23 @@ async def set_session_pending_question(
         user_id,
         dumps({"text": text, "asked_at": asked_at.isoformat()}),
     )
+
+
+async def mark_team_routine_read(session_id: str) -> None:
+    """Keep that this run of a team expert's routine has read what mustn't go out
+    (`copilot/unwatched_run.py`).
+
+    Raises:
+        NotFoundError: there is no such run.
+    """
+    kept = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "\"metadata\" || jsonb_build_object('team_routine_has_read', true) "
+        'WHERE "id" = $1 AND "metadata"->>\'team_routine_id\' IS NOT NULL',
+        session_id,
+    )
+    if not kept:
+        raise NotFoundError(f"No run of a routine in chat #{session_id}")
 
 
 async def clear_session_pending_question(session_id: str, user_id: str) -> None:
@@ -1600,7 +1671,8 @@ async def get_sessions_with_pending_question(
     """Sessions of *user_id* still waiting on an answer, newest question first.
 
     Leaves out dream sessions and the onboarding interview, as the chat list
-    does: neither is a chat the person returns to.
+    does: neither is a chat the person returns to. Nor a run of a team expert's
+    routine, where nobody can answer.
 
     Excludes *delegated* sub-threads (``delegated_by_session_id``): the caller
     that delegated is still waiting on that answer and owns reporting back, so
@@ -1619,6 +1691,7 @@ async def get_sessions_with_pending_question(
         '"userId" = $1',
         _EXCLUDE_DREAM_SESSIONS_SQL,
         _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
+        _EXCLUDE_ROUTINE_RUNS_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
     if organization_id is not None:
@@ -2570,15 +2643,19 @@ async def append_expert_run_message(
     organization_id: str,
     team_id: str | None,
     metadata: dict[str, Any] | None = None,
+    session_id: str | None = None,
 ) -> str | None:
     """Post an assistant message into the expert's latest thread, creating a
     thread when none exists — run results land in her workspace, not a void.
+
+    With *session_id*, the message goes into that one chat of theirs with the
+    expert, or nowhere when it is gone.
 
     Deduplicates on *message_id* (deterministic per event at the caller), so
     executor retries and double-fires never produce duplicate posts.
     ``metadata`` rides on the row's JSONB bag so the thread can render a
     structured work card; ``None`` keeps legacy posts rendering as plain text.
-    Returns the session id the message landed in, or None when deduped.
+    Returns the session id the message landed in, or None when none was written.
     """
     if not organization_id:
         raise NotAuthorizedError("Expert messages require an organization scope")
@@ -2587,17 +2664,21 @@ async def append_expert_run_message(
     if existing is not None:
         return None
 
+    where: ChatSessionWhereInput = {
+        "userId": user_id,
+        "expertId": expert_id,
+        "organizationId": organization_id,
+        "teamId": team_id,
+    }
+    if session_id is not None:
+        where["id"] = session_id
     session = await PrismaChatSession.prisma().find_first(
-        where={
-            "userId": user_id,
-            "expertId": expert_id,
-            "organizationId": organization_id,
-            "teamId": team_id,
-        },
-        order={"updatedAt": "desc"},
+        where=where, order={"updatedAt": "desc"}
     )
     if session is not None:
         session_id = session.id
+    elif session_id is not None:
+        return None
     else:
         created = await create_chat_session(
             session_id=str(uuid.uuid4()),

@@ -8,9 +8,10 @@ on:
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - .github/workflows/classic-benchmark-ci.yml
+      - .github/actions/classic-setup/**
       - .github/actions/classic-ci-claude-token/**
       - 'classic/pyproject.toml'
-      - 'classic/poetry.lock'
+      - 'classic/uv.lock'
       # Every run makes paid Claude calls, and docs don't change what it measures.
       - '!**/*.md'
   pull_request:
@@ -20,9 +21,10 @@ on:
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - .github/workflows/classic-benchmark-ci.yml
+      - .github/actions/classic-setup/**
       - .github/actions/classic-ci-claude-token/**
       - 'classic/pyproject.toml'
-      - 'classic/poetry.lock'
+      - 'classic/uv.lock'
       - '!**/*.md'
   # For the regression run, the costliest: weekly on master (the default
   # branch) and by hand.
@@ -40,9 +42,6 @@ concurrency:
 defaults:
   run:
     shell: bash
-
-env:
-  min-python-version: '3.12'
 
 jobs:
   benchmark-tests:
@@ -74,23 +73,8 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Set up Python ${{ env.min-python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ env.min-python-version }}
-
-      - name: Set up Python dependency cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-${{ hashFiles('classic/poetry.lock') }}
-
-      - name: Install Poetry
-        run: |
-          curl -sSL https://install.python-poetry.org | python3 -
-
-      - name: Install dependencies
-        run: poetry install
+      - name: Set up uv, Python and the dependencies
+        uses: $/.github/actions/classic-setup
 
       # Just before the Claude calls: the token expires an hour after this.
       - name: Get a Claude API token
@@ -100,7 +84,7 @@ jobs:
       - name: Run basic benchmark tests
         run: |
           echo "Testing ReadFile challenge with one_shot strategy..."
-          poetry run direct-benchmark run \
+          uv run direct-benchmark run \
             --fresh \
             --strategies one_shot \
             --models claude \
@@ -108,7 +92,7 @@ jobs:
             --json
 
           echo "Testing WriteFile challenge..."
-          poetry run direct-benchmark run \
+          uv run direct-benchmark run \
             --fresh \
             --strategies one_shot \
             --models claude \
@@ -123,7 +107,7 @@ jobs:
       - name: Test category filtering
         run: |
           echo "Testing coding category..."
-          poetry run direct-benchmark run \
+          uv run direct-benchmark run \
             --fresh \
             --strategies one_shot \
             --models claude \
@@ -139,7 +123,7 @@ jobs:
       - name: Test multiple strategies
         run: |
           echo "Testing multiple strategies..."
-          poetry run direct-benchmark run \
+          uv run direct-benchmark run \
             --fresh \
             --strategies one_shot,plan_execute \
             --models claude \
@@ -177,23 +161,8 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Set up Python ${{ env.min-python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ env.min-python-version }}
-
-      - name: Set up Python dependency cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-${{ hashFiles('classic/poetry.lock') }}
-
-      - name: Install Poetry
-        run: |
-          curl -sSL https://install.python-poetry.org | python3 -
-
-      - name: Install dependencies
-        run: poetry install
+      - name: Set up uv, Python and the dependencies
+        uses: $/.github/actions/classic-setup
 
       - name: Get a Claude API token
         id: claude
@@ -202,7 +171,7 @@ jobs:
       - name: Run regression tests
         run: |
           echo "Running regression tests (previously beaten challenges)..."
-          poetry run direct-benchmark run \
+          uv run direct-benchmark run \
             --fresh \
             --strategies one_shot \
             --models claude \

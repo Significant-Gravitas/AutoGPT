@@ -85,3 +85,18 @@ def test_domain_extraction_and_subdomain_matching():
     # Unknown domains never match either catalog.
     assert match_supported_domain("unknown-startup.example") is None
     assert match_unsupported_domain("unknown-startup.example") is None
+
+
+def test_quickbooks_and_zendesk_mail_matches_their_native_providers():
+    # Zendesk sends ticket mail from each account's own subdomain.
+    zendesk = match_supported_domain("acme.zendesk.com")
+    assert zendesk is not None and zendesk.native_provider == "zendesk"
+    assert zendesk.dedicated_query
+
+    quickbooks = match_supported_domain("notification.intuit.com")
+    assert quickbooks is not None and quickbooks.native_provider == "quickbooks"
+    assert match_supported_domain("quickbooks.com") is quickbooks
+
+    # A supported tool's domain never counts as unsupported roadmap demand.
+    assert match_unsupported_domain("acme.zendesk.com") is None
+    assert match_unsupported_domain("notification.intuit.com") is None

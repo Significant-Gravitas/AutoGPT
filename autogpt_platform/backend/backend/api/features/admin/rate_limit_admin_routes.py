@@ -77,6 +77,7 @@ async def _resolve_user_id(
 
     Returns (user_id, email). Accepts either user_id or email; at least one
     must be provided.  When both are provided, ``email`` takes precedence.
+    Raises 404 when no such user exists.
     """
     if email:
         user = await get_user_by_email(email)
@@ -92,13 +93,15 @@ async def _resolve_user_id(
             detail="Either user_id or email query parameter is required.",
         )
 
-    # We have a user_id; try to look up their email for display purposes.
-    # This is non-critical -- a failure should not block the response.
+    # The email is for display: a lookup that fails should not block the
+    # response, but one that finds no user means there is nobody to show.
     try:
         resolved_email = await get_user_email_by_id(user_id)
     except Exception:
         logger.warning("Failed to resolve email for user %s", user_id, exc_info=True)
-        resolved_email = None
+        return user_id, None
+    if resolved_email is None:
+        raise HTTPException(status_code=404, detail=f"User {user_id} not found")
     return user_id, resolved_email
 
 
@@ -167,6 +170,7 @@ async def reset_user_rate_limit(
         org_id,
         reset_weekly,
     )
+    _, resolved_email = await _resolve_user_id(user_id, None)
 
     try:
         await reset_user_usage(user_id, reset_weekly=reset_weekly, org_id=org_id)
@@ -174,7 +178,6 @@ async def reset_user_rate_limit(
         logger.exception("Failed to reset user usage")
         raise HTTPException(status_code=500, detail="Failed to reset usage") from e
 
-    _, resolved_email = await _resolve_user_id(user_id, None)
     return await _read_rate_limit(user_id, resolved_email, org_id)
 
 

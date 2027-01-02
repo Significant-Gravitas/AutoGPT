@@ -7,7 +7,7 @@ import pytest
 def run_game_with_inputs(inputs):
     # Start the game process
     process = subprocess.Popen(
-        ["python", "tic_tac_toe.py"],
+        [sys.executable, "tic_tac_toe.py"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

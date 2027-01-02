@@ -23,11 +23,14 @@ from forge.models.json_schema import JSONSchema
 logger = logging.getLogger(__name__)
 
 
+ImageProvider = Literal["dalle", "huggingface", "sdwebui"]
+
+
 class ImageGeneratorConfiguration(BaseModel):
-    image_provider: Literal["dalle", "huggingface", "sdwebui"] = "dalle"
+    image_provider: ImageProvider = "dalle"
     dalle_model: str = "gpt-image-2.6-flare"
     """The OpenAI model to use when `image_provider` is `dalle`"""
-    huggingface_image_model: str = "CompVis/stable-diffusion-v1-4"
+    huggingface_image_model: str = "stabilityai/stable-diffusion-3-medium-diffusers"
     huggingface_api_token: Optional[SecretStr] = UserConfigurable(
         None, from_env="HUGGINGFACE_API_TOKEN", exclude=True
     )
@@ -58,12 +61,21 @@ class ImageGeneratorComponent(
         self.workspace = workspace
 
     def get_commands(self) -> Iterator[Command]:
-        if (
-            self.openai_credentials
-            or self.config.huggingface_api_token
-            or self.config.sd_webui_auth
-        ):
+        if self._get_provider():
             yield self.generate_image
+
+    def _get_provider(self) -> Optional[ImageProvider]:
+        """Get the configured provider, or another one if that lacks credentials."""
+        usable: dict[ImageProvider, bool] = {
+            # Usually runs on the user's own computer, where it may not need any
+            "sdwebui": bool(self.config.sd_webui_auth)
+            or self.config.image_provider == "sdwebui",
+            "dalle": bool(self.openai_credentials),
+            "huggingface": bool(self.config.huggingface_api_token),
+        }
+        if usable[self.config.image_provider]:
+            return self.config.image_provider
+        return next((provider for provider in usable if usable[provider]), None)
 
     @command(
         parameters={
@@ -92,24 +104,22 @@ class ImageGeneratorComponent(
         """
         filename = self.workspace.root / f"{str(uuid.uuid4())}.jpg"
 
-        if self.openai_credentials and (
-            self.config.image_provider == "dalle"
-            or not (self.config.huggingface_api_token or self.config.sd_webui_url)
-        ):
-            return self.generate_image_with_dalle(prompt, filename, size)
+        provider = self._get_provider()
+        if provider and provider != self.config.image_provider:
+            logger.warning(
+                f"There are no credentials for '{self.config.image_provider}'. "
+                f"Creating the image with '{provider}' instead."
+            )
 
-        elif self.config.huggingface_api_token and (
-            self.config.image_provider == "huggingface"
-            or not (self.openai_credentials or self.config.sd_webui_url)
-        ):
-            return self.generate_image_with_hf(prompt, filename)
-
-        elif self.config.sd_webui_url and (
-            self.config.image_provider == "sdwebui" or self.config.sd_webui_auth
-        ):
-            return self.generate_image_with_sd_webui(prompt, filename, size)
-
-        return "Error: No image generation provider available"
+        match provider:
+            case "dalle":
+                return self.generate_image_with_dalle(prompt, filename, size)
+            case "huggingface":
+                return self.generate_image_with_hf(prompt, filename)
+            case "sdwebui":
+                return self.generate_image_with_sd_webui(prompt, filename, size)
+            case None:
+                return "Error: No image generation provider available"
 
     def generate_image_with_hf(self, prompt: str, output_file: Path) -> str:
         """Generate an image with HuggingFace's API.
@@ -121,7 +131,10 @@ class ImageGeneratorComponent(
         Returns:
             str: The filename of the image
         """
-        API_URL = f"https://api-inference.huggingface.co/models/{self.config.huggingface_image_model}"  # noqa: E501
+        API_URL = (
+            "https://router.huggingface.co/hf-inference/models/"
+            f"{self.config.huggingface_image_model}"
+        )
         if self.config.huggingface_api_token is None:
             raise ValueError(
                 "You need to set your Hugging Face API token in the config file."
@@ -158,9 +171,10 @@ class ImageGeneratorComponent(
                     if "estimated_time" in error:
                         delay = error["estimated_time"]
                         logger.debug(response.text)
-                        logger.info("Retrying in", delay)
+                        logger.info(f"Retrying in {delay} seconds")
                         time.sleep(delay)
                     else:
+                        logger.error(f"Hugging Face can't create it: {response.text}")
                         break
                 except Exception as e:
                     logger.error(e)

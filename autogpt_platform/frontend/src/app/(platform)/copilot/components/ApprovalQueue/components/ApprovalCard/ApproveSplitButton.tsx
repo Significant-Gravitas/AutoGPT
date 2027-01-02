@@ -15,6 +15,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import {
+  type ExpertsLabels,
+  useExpertsLabels,
+} from "@/services/experts/experts-label";
 import type { ChatRule, RuleScope } from "../../helpers";
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -37,6 +41,7 @@ export function ApproveSplitButton({
   disabled,
   onApprove,
 }: Props) {
+  const labels = useExpertsLabels();
   const [scope, setScope] = useState<RuleScope>("expert");
   const who = expertName ?? AUTOPILOT_NAME;
   const main = (
@@ -73,7 +78,13 @@ export function ApproveSplitButton({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-80">
           {rules.map((rule) => {
-            const [title, detail] = ruleCopy(rule, scope, subjectName, who);
+            const [title, detail] = ruleCopy(
+              rule,
+              scope,
+              subjectName,
+              who,
+              labels,
+            );
             return (
               <DropdownMenuItem
                 key={rule}
@@ -105,7 +116,7 @@ export function ApproveSplitButton({
                 onSelect={(event) => event.preventDefault()}
                 className="text-body text-foreground-strong"
               >
-                {scopeLabel(option, who)}
+                {scopeLabel(option, who, labels)}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -117,10 +128,10 @@ export function ApproveSplitButton({
 
 const SCOPES: RuleScope[] = ["chat", "expert", "team"];
 
-function scopeLabel(scope: RuleScope, who: string) {
+function scopeLabel(scope: RuleScope, who: string, labels: ExpertsLabels) {
   if (scope === "chat") return "This chat";
   if (scope === "expert") return `${who}, every chat`;
-  return "Every Expert on my team";
+  return labels.everyExpert;
 }
 
 // The supervisor is always Otto, whichever Expert's chat the card is in.
@@ -129,19 +140,20 @@ function ruleCopy(
   scope: RuleScope,
   subject: string,
   who: string,
+  labels: ExpertsLabels,
 ): [string, string] {
   if (rule === "allow") {
     const detail = {
       chat: `${who} won't ask again for this in this chat`,
       expert: `${who} won't ask again for this in any chat`,
-      team: "No Expert on your team will ask again for this",
+      team: labels.noneAsks,
     }[scope];
     return [`Approve ${subject} from now on`, detail];
   }
   const runs = {
     chat: "each time it runs in this chat",
     expert: `each time ${who} runs it, in any chat`,
-    team: "each time any Expert on your team runs it",
+    team: labels.eachRun,
   }[scope];
   return [
     `Let ${AUTOPILOT_NAME} judge ${subject} from now on`,

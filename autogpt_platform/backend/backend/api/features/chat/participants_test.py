@@ -17,9 +17,14 @@ from backend.api.features.chat import participants as participants_routes
 from backend.api.features.chat import routes as chat_routes
 from backend.api.features.orgs.db import create_org
 from backend.copilot import db as chat_db
-from backend.copilot.model import ChatMessage, append_and_save_message
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSessionMetadata,
+    append_and_save_message,
+)
 from backend.data.db import prisma
 from backend.util.exceptions import NotFoundError
+from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio
 
@@ -163,6 +168,27 @@ async def test_only_members_of_the_chats_organization_can_be_added(chat: Chat):
     listed = await _call("GET", people, chat.alice)
     assert listed.json()["is_multiplayer"] is False
     assert _people(listed) == []
+
+
+async def test_nobody_joins_a_chat_with_a_teams_expert_that_is_gone(chat: Chat):
+    """The chat keeps its mark when it names no expert any more."""
+    await prisma.chatsession.update(
+        where={"id": chat.session_id},
+        data={"metadata": SafeJson(ChatSessionMetadata(team_expert=True).model_dump())},
+    )
+
+    refused = await _call(
+        "POST",
+        f"/sessions/{chat.session_id}/participants",
+        chat.alice,
+        {"user_ids": [chat.bob]},
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert "Chats with an expert" in refused.json()["detail"]
+    assert not await prisma.chatsessionparticipant.count(
+        where={"sessionId": chat.session_id}
+    )
 
 
 async def test_anyone_in_the_chat_adds_people_but_only_its_creator_removes_them(

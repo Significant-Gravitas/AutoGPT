@@ -384,7 +384,12 @@ def test_a_delete_whose_streak_cleanup_fails_still_reports_the_delete(
 def _scheduled_chats_in_scope(
     mocker: pytest_mock.MockFixture, test_user_id: str, *routine_ids: str
 ) -> Mock:
-    """The scheduler's copilot jobs this workspace sees: one per routine."""
+    """The scheduler's copilot jobs this workspace sees: one per routine, and no routine
+    of a team's expert, which has none."""
+    mocker.patch(
+        "backend.api.features.schedules.routes.scheduled_chats.team_routine_scopes",
+        AsyncMock(return_value={}),
+    )
     return _patch_scheduler(
         mocker,
         get_execution_schedules=AsyncMock(
@@ -921,19 +926,24 @@ def test_an_edited_schedule_answers_without_the_notice(
     assert response.json()["skipped_runs"]["problem"] == "key_removed"
 
 
-def test_the_published_schema_leaves_out_only_the_notice(
+def test_the_published_schema_leaves_out_only_the_notice_and_gateway_steps(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """The document drops every schema no route reaches, and for this app
-    that is the notice alone. A model that starts being dropped is one the
-    generated client would lose: it fails here until a route carries it or
-    this list names it."""
+    that is the notice and what the MCP catalog tells Otto about a gateway. A
+    model that starts being dropped is one the generated client would lose: it
+    fails here until a route carries it or this list names it."""
     drop = mocker.spy(openapi_utils, "_drop_unreachable_schemas")
     real_app.openapi_schema = None
 
     real_app.openapi()
 
-    assert drop.spy_return == ["RunsSkipped"]
+    assert drop.spy_return == [
+        "MCPGateway",
+        "MCPGatewayStep",
+        "MCPGatewaySteps",
+        "RunsSkipped",
+    ]
 
 
 def test_the_published_schema_carries_the_view_and_not_the_notice() -> None:

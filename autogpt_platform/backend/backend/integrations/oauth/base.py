@@ -10,12 +10,33 @@ from backend.integrations.providers import ProviderName
 logger = logging.getLogger(__name__)
 
 
+# What the person signing in reads, in the app. Why it went wrong is in the log.
+SIGN_IN_NO_LONGER_VALID = (
+    "This sign-in is no longer valid, so nothing changed. Please try again."
+)
+SIGN_IN_NOT_FINISHED = (
+    "We couldn't finish the sign-in, so nothing changed. Please try again."
+)
+
+
+class SignInAdvice(ValueError):
+    """Why `BaseOAuthHandler.exchange_code_for_tokens` gives no connection, when the
+    person signing in can put it right themselves: the message is shown to them as it
+    is, so it is a fixed sentence of ours, never a service's answer. Any other error's
+    message stays in the log."""
+
+
 class BaseOAuthHandler(ABC):
     PROVIDER_NAME: ClassVar[ProviderName | str]
     DEFAULT_SCOPES: ClassVar[list[str]] = []
     # True when a refresh makes the old refresh token worthless; such refreshes
     # always run under the credential lock, even for lock-free callers.
     ROTATES_REFRESH_TOKEN: ClassVar[bool] = False
+    # True when `revoke_tokens` ends the one access token it is given and nothing
+    # else. Elsewhere it can end every token the person's grant has, one from a newer
+    # sign-in included. A provider the swap proxy serves needs it, and its old token has
+    # to stop working at a refresh too (``swap_proxy/README.md``).
+    REVOKES_ONE_TOKEN: ClassVar[bool] = False
 
     @abstractmethod
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str): ...

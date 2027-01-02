@@ -15,6 +15,7 @@ from prisma.enums import ReviewStatus
 
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import chat_rules
+from backend.copilot.gate.chat_rules_test import _row
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.review import payload_headline, review_payload
@@ -338,7 +339,7 @@ async def _answer_with_rule(
     """What the approve endpoint does for the card the gate just opened."""
     session = session or _session()
     subject = gate.open_review.await_args.args[6]
-    row = SimpleNamespace(status=ReviewStatus.APPROVED, payload={})
+    row = _row(ReviewStatus.APPROVED, subject.key)
     chat = SimpleNamespace(expert_id=session.expert_id, metadata=session.metadata)
     with patch(
         f"{_GATE}.chat_rules.get_chat_session_metadata", AsyncMock(return_value=chat)

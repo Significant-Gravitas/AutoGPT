@@ -1,8 +1,7 @@
 import json
 import os
-import socket
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 import autogpt.app.utils
 import pytest
@@ -11,10 +10,10 @@ from autogpt.app.utils import (
     get_bulletin_from_web,
     get_current_git_branch,
     get_latest_bulletin,
-    is_port_free,
     set_env_config_value,
+    vcs_state_diverges_from_master,
 )
-from git import InvalidGitRepositoryError
+from git import InvalidGitRepositoryError, Repo
 from tests.utils import skip_in_ci
 
 from forge.json.parsing import extract_dict_from_json
@@ -172,6 +171,19 @@ def test_get_current_git_branch_failure(mock_repo):
     assert branch_name == ""
 
 
+def test_a_clone_without_the_master_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Telemetry asks for this, so an error here would keep AutoGPT from starting."""
+    repo = Repo.init(tmp_path)
+    repo.create_remote("origin", "https://github.com/Significant-Gravitas/AutoGPT.git")
+    repo.index.commit("Start")
+    monkeypatch.chdir(tmp_path)
+    assert vcs_state_diverges_from_master()
+    repo.git.update_ref("refs/remotes/origin/master", "HEAD")
+    assert not vcs_state_diverges_from_master()
+
+
 def test_extract_json_from_response(valid_json_response: dict):
     emulated_response_from_openai = json.dumps(valid_json_response)
     assert extract_dict_from_json(emulated_response_from_openai) == valid_json_response
@@ -305,64 +317,3 @@ def test_set_env_config_value_adds_new_key(mock_env_file: Path, mock_environ: di
     ]
     assert content == expected_content_lines
     assert mock_environ["NEW_KEY"] == "NEW_VALUE"
-
-
-@pytest.mark.parametrize("listener_reuses_address", [False, True])
-def test_is_port_free_false_while_a_listener_holds_the_port(
-    listener_reuses_address: bool,
-):
-    with socket.socket() as listener:
-        if listener_reuses_address:  # as hypercorn's own listener does
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        port = listener.getsockname()[1]
-
-        assert not is_port_free(port)
-        assert not is_port_free(port, "localhost")
-
-
-def test_is_port_free_true_when_only_time_wait_connections_remain():
-    # After a server restart, connections it closed linger in TIME_WAIT on its
-    # port; hypercorn binds with SO_REUSEADDR, so the port counts as free.
-    with socket.socket() as listener:
-        # The previous server was hypercorn too; Linux only allows the reuse if
-        # the old socket also set SO_REUSEADDR
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        port = listener.getsockname()[1]
-        client = socket.create_connection(("127.0.0.1", port))
-        server_side, _ = listener.accept()
-        server_side.close()  # the server closes first, so its end enters TIME_WAIT
-        client.close()
-
-    assert is_port_free(port)
-
-
-def test_is_port_free_drops_ipv6_brackets_like_hypercorn():
-    # hypercorn accepts AP_SERVER_HOST=[::1] and binds ::1, so the probe must too
-    with patch("autogpt.app.utils.socket.socket") as socket_class:
-        assert is_port_free(8000, "[::1]")
-
-    socket_class.assert_called_once_with(socket.AF_INET6, socket.SOCK_STREAM)
-    probe = socket_class.return_value.__enter__.return_value
-    probe.bind.assert_called_once_with(("::1", 8000))
-
-
-@pytest.mark.parametrize(
-    "platform, reuses_address", [("linux", True), ("win32", False)]
-)
-def test_is_port_free_sets_so_reuseaddr_except_on_windows(
-    platform: str, reuses_address: bool
-):
-    # On Windows, SO_REUSEADDR would let the probe bind over a live listener
-    with (
-        patch("autogpt.app.utils.sys.platform", platform),
-        patch("autogpt.app.utils.socket.socket") as socket_class,
-    ):
-        assert is_port_free(8000)
-
-    probe = socket_class.return_value.__enter__.return_value
-    reuse = call(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    assert (reuse in probe.setsockopt.call_args_list) == reuses_address

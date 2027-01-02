@@ -24,6 +24,7 @@ async def test_copilot_receives_structured_only_result(payload):
         session.session_id,
         "test-user",
         session,
+        "https://workiq.svc.cloud.microsoft/mcp",
     )
     assert isinstance(result, MCPToolOutputResponse)
     assert result.result == payload

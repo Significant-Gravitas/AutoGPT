@@ -691,7 +691,7 @@ def test_execute_graph_honors_key_team_restriction(
     assert captured["team_id"] == "team-from-key"
 
 
-def test_execute_graph_org_home_key_rejects_team_only_graph(
+def test_execute_graph_org_home_key_asks_for_no_team_grant(
     monkeypatch: pytest.MonkeyPatch, test_user_id: str
 ):
     async def fake_require_auth() -> APIAuthorizationInfo:
@@ -712,6 +712,7 @@ def test_execute_graph_org_home_key_rejects_team_only_graph(
         "backend.api.features.library.db.get_library_agent_by_graph_id",
         exact_lookup,
     )
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock(return_value=None))
     monkeypatch.setattr(routes_mod, "resolve_graph_grant", resolve_grant)
     monkeypatch.setattr(routes_mod, "add_graph_execution", add_execution)
 
@@ -752,6 +753,7 @@ def test_execute_graph_team_key_accepts_exact_team_grant(
         "backend.api.features.library.db.get_library_agent_by_graph_id",
         AsyncMock(return_value=None),
     )
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock(return_value=None))
     grant = MagicMock(principalId="team-from-key")
     resolve_grant = AsyncMock(return_value=grant)
     add_execution = AsyncMock(return_value=MagicMock(id="exec-1"))

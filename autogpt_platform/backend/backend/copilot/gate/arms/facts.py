@@ -6,7 +6,9 @@ it is the user's word.
 import re
 
 from backend.blocks._base import BlockEffect
+from backend.copilot.gate.policy import Effect
 
+OUTSIDE = frozenset({Effect.EXTERNAL, Effect.EXTERNAL_JUDGED})
 # The declared block effect in the rubric's words.
 EFFECT_TEXT: dict[BlockEffect, str] = {
     BlockEffect.NONE: "none (pure computation: no network, no disk, no database)",

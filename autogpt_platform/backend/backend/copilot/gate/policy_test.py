@@ -28,16 +28,24 @@ from backend.copilot.tools import TOOL_REGISTRY
 # by version, so a new table is a new policy: raise POLICY_VERSION and add it.
 # Version 2 kept the table: it finds the script in commands version 1 asked about.
 # So did version 3, which reads more of the files a command runs, and version 4, where a
-# rejection in the shell holds that command and not every later one.
+# rejection in the shell holds that command and not every later one, version 5, where
+# AI/ML API's searches count as reads, and version 6, where the tuned judge decides the
+# outward calls that Auto asks about for the people it serves.
 _TABLE_OF_POLICY_VERSION = {
     1: "4aebe009aea2",
     2: "4aebe009aea2",
     3: "4aebe009aea2",
     4: "4aebe009aea2",
+    5: "4aebe009aea2",
+    6: "4aebe009aea2",
 }
 # The words each compared a command by with those the user rejected (``repeat``). They were
 # measured, so others are a new policy as well.
-_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b"}
+_WORDS_OF_POLICY_VERSION = {
+    4: "e8d5b3da883b",
+    5: "e8d5b3da883b",
+    6: "e8d5b3da883b",
+}
 
 
 def test_every_registry_tool_has_an_effect():

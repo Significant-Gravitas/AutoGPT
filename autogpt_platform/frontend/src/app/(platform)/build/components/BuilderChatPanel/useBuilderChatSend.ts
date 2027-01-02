@@ -1,10 +1,21 @@
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
+import {
+  hasAttachments,
+  type OutgoingMessage,
+} from "@/app/(platform)/copilot/helpers/sendWithAttachments";
+import {
+  buildStoredAttachmentParts,
+  type WorkspaceAttachment,
+} from "@/app/(platform)/copilot/helpers/workspaceAttachments";
+import type { SendInput } from "@/app/(platform)/copilot/stream/turnRuntime";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
+import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { useSettleGate } from "@/app/(platform)/copilot/useSettleGate";
 import * as Sentry from "@sentry/nextjs";
 import type { ChatStatus } from "ai";
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { isQueueRefusal } from "./helpers";
+import { useAttachmentSend, type KeptIn } from "./useAttachmentSend";
 import {
   chatShownUnder,
   noteFailedSetAside,
@@ -25,7 +36,7 @@ interface Args {
   isFinishProbing: boolean;
   messages: ChipArgs["messages"];
   setMessages: NonNullable<ChipArgs["setMessages"]>;
-  sendMessage: (message: { text: string }) => unknown;
+  sendMessage: (message: SendInput) => unknown;
   /** Where a held follow-up's copy waits (see `useHeldFollowUps`). Omitted,
    *  it is the session; null keeps copies under their own session, and no
    *  chat takes them back when it opens. */
@@ -87,12 +98,35 @@ export function useBuilderChatSend({
     setMessages,
   });
   const held = useHeldFollowUps(sessionId, heldKey);
+  const { pendingSend, sendFiles } = useAttachmentSend({
+    sessionId,
+    tenantScope,
+    waitForTurn,
+    dispatch: dispatchIfFree,
+    isShown,
+    setAside: keepForItsChat,
+    leftReason: setAsideReason ?? "You left the chat before it went out.",
+  });
 
-  async function onSend(message: string, _files?: File[]) {
+  async function onSend(
+    message: string,
+    files: File[] = [],
+    workspaceFiles: WorkspaceAttachment[] = [],
+  ) {
     const text = message.trim();
-    if (!text || !sessionId) return;
+    if (!sessionId) return;
+    const outgoing: OutgoingMessage = {
+      text,
+      files,
+      parts: buildStoredAttachmentParts(workspaceFiles),
+    };
+    if (hasAttachments(outgoing)) {
+      await sendFiles(sessionId, outgoing);
+      return;
+    }
+    if (!text) return;
     if (!isInFlightRef.current) {
-      dispatch(text);
+      dispatch({ text });
       return;
     }
     try {
@@ -120,6 +154,27 @@ export function useBuilderChatSend({
   function hasMovedOnUnderSameKey(forSessionId: string) {
     const shown = heldKey === null ? undefined : chatShownUnder(heldKey);
     return shown !== undefined && shown !== forSessionId;
+  }
+
+  async function waitForTurn(forSessionId: string) {
+    while (sessionIdRef.current === forSessionId) {
+      if (!(await waitUntilSettled())) return false;
+      // Another follow-up can have started a turn in this same settle.
+      if (!isInFlightRef.current) return sessionIdRef.current === forSessionId;
+    }
+    return false;
+  }
+
+  /** Under its `heldKey` until a chat there opens, or in the composer of the
+   *  one that has opened since. */
+  function keepForItsChat(forSessionId: string, text: string): KeptIn {
+    if (heldKey === null) return "nowhere";
+    if (chatShownUnder(heldKey)) {
+      useCopilotUIStore.getState().restoreDraft(text);
+      return "composer";
+    }
+    held.setAside(held.hold(forSessionId, text));
+    return heldKey === forSessionId ? "its-chat" : "next-chat";
   }
 
   /**
@@ -160,7 +215,7 @@ export function useBuilderChatSend({
       if (!isSettled) return;
       if (!isInFlightRef.current) {
         held.release(followUp);
-        dispatch(followUp.text);
+        dispatch({ text: followUp.text });
         return;
       }
       // Another held follow-up started a turn in this same settle.
@@ -179,7 +234,7 @@ export function useBuilderChatSend({
       held.release(followUp);
     } catch (error) {
       Sentry.captureException(error);
-      if (isOwnChatShown(followUp)) {
+      if (isShown(followUp.sessionId)) {
         held.release(followUp);
         returnFailedFollowUp(followUp.text, error);
       } else {
@@ -190,18 +245,25 @@ export function useBuilderChatSend({
     return true;
   }
 
-  function isOwnChatShown(followUp: HeldFollowUp) {
-    return isMountedRef.current && sessionIdRef.current === followUp.sessionId;
+  function isShown(forSessionId: string) {
+    return isMountedRef.current && sessionIdRef.current === forSessionId;
   }
 
-  function dispatch(text: string) {
+  function dispatchIfFree(forSessionId: string, input: SendInput) {
+    if (!isShown(forSessionId) || isInFlightRef.current) return false;
+    dispatch(input);
+    return true;
+  }
+
+  function dispatch(input: SendInput) {
     isInFlightRef.current = true;
     markUnsettled();
-    sendMessage({ text });
+    sendMessage(input);
   }
 
   return {
     onSend,
+    pendingSend,
     queuedMessages:
       held.texts.length > 0
         ? [...chips.queuedMessages, ...held.texts]

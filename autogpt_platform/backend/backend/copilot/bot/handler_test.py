@@ -222,6 +222,29 @@ class TestEmptyMessage:
         assert target == "dm-1" and "huge.zip" in note
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content",
+        [
+            {"text": "hello"},
+            {"text": "", "skipped_attachments": (("huge.zip", "is too large"),)},
+        ],
+        ids=["text", "only a file that couldn't be read"],
+    )
+    async def test_a_dms_workspace_reaches_analytics_apart_from_server_id(
+        self, content
+    ):
+        api = _api()
+        handler = MessageHandler(api)
+        ctx = _ctx(channel_type="dm", server_id=None, channel_id="dm-1", **content)
+        with patch.object(handler, "_enqueue_and_process", new=AsyncMock()):
+            await handler.handle(ctx.with_changes(dm_server_id="T1"), _adapter())
+
+        [call] = api.track_event.call_args_list
+        assert call.kwargs["event_type"] == "message_received"
+        assert call.kwargs["server_id"] is None
+        assert call.kwargs["dm_server_id"] == "T1"
+
+    @pytest.mark.asyncio
     async def test_skipped_only_channel_mention_replies_in_place(self):
         # The note replaces the misleading "didn't say anything" nudge and is
         # sent as an in-channel reply: opening a thread (real and visible on

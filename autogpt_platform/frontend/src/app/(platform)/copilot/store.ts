@@ -1,5 +1,6 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
+import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import {
   clearContentCache,
   forgetArtifactContent,
@@ -114,7 +115,8 @@ export type CopilotLlmModel = "standard" | "advanced";
 export type CopilotLlmAuthSelection =
   | { authProvider: "platform"; credentialId: null }
   | { authProvider: "codex"; credentialId: string }
-  | { authProvider: "microsoft_365_copilot"; credentialId: string };
+  | { authProvider: "microsoft_365_copilot"; credentialId: string }
+  | { authProvider: "xai"; credentialId: string };
 
 /** Context panel tab, each docked on the right: the chat's files, the
  *  artifacts library, or the chat's expert's integrations. */
@@ -126,6 +128,17 @@ export interface ContextPanelExpert {
   name: string;
 }
 
+/** A folder picked after the first one. Each is picked in a browse of its
+ *  own, since the folder picker starts a new browse every time it opens. */
+export interface ExtraFolder {
+  browseID: string;
+  directoryRef: string;
+  displayPath: string;
+}
+
+/** The most folders one chat can use, the first included. */
+export const MAX_CHAT_FOLDERS = 4;
+
 export type NewChatExecutionTarget =
   | { kind: "cloud" }
   | {
@@ -136,6 +149,7 @@ export type NewChatExecutionTarget =
       browseID: string | null;
       directoryRef: string | null;
       displayPath: string | null;
+      extraFolders?: ExtraFolder[];
     };
 
 const isClient = typeof window !== "undefined";
@@ -221,6 +235,11 @@ function persistCompletedSessions(ids: Set<string>) {
   }
 }
 
+export interface RefusedMessage {
+  text: string;
+  attachments: WorkspaceAttachment[];
+}
+
 interface CopilotUIState {
   /** Prompt extracted from URL hash (e.g. /copilot#prompt=...) for input prefill. */
   initialPrompt: string | null;
@@ -231,6 +250,12 @@ interface CopilotUIState {
   recoveredDraft: string | null;
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
+
+  /** Messages the server refused, by chat, oldest first, until that chat's box
+   *  takes them back one by one (`useRefusedMessage`). */
+  refusedMessages: Record<string, RefusedMessage[]>;
+  giveBackRefused: (sessionId: string, message: RefusedMessage) => void;
+  takeRefused: (sessionId: string) => void;
 
   /**
    * Bumped every time the composer actually sends a message. Chain action
@@ -343,6 +368,16 @@ interface CopilotUIState {
   isDryRun: boolean;
   setIsDryRun: (enabled: boolean) => void;
 
+  /** The chat begun last in this tab. Here, as the chat's host is mounted anew
+   *  once its chat has an id. */
+  chatBegunHere: string | null;
+  setChatBegunHere: (sessionId: string) => void;
+
+  /** The open chat, once it is known to be no run of a routine. What stands
+   *  beside the chat's host asks (`useMayBeRoutineRun`). */
+  chatThatIsNoRun: string | null;
+  setChatThatIsNoRun: (sessionId: string | null) => void;
+
   newChatExecutionTarget: NewChatExecutionTarget;
   setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
   resetNewChatExecutionTarget: () => void;
@@ -394,9 +429,34 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
     })),
   clearRecoveredDraft: () => set({ recoveredDraft: null }),
 
+  refusedMessages: {},
+  giveBackRefused: (sessionId, message) =>
+    set(({ refusedMessages }) => ({
+      refusedMessages: {
+        ...refusedMessages,
+        [sessionId]: [...(refusedMessages[sessionId] ?? []), message],
+      },
+    })),
+  takeRefused: (sessionId) =>
+    set(({ refusedMessages }) => {
+      const { [sessionId]: waiting = [], ...others } = refusedMessages;
+      const rest = waiting.slice(1);
+      return {
+        refusedMessages: rest.length
+          ? { ...others, [sessionId]: rest }
+          : others,
+      };
+    }),
+
   sentMessageCount: 0,
   notifyMessageSent: () =>
     set((state) => ({ sentMessageCount: state.sentMessageCount + 1 })),
+
+  chatBegunHere: null,
+  setChatBegunHere: (sessionId) => set({ chatBegunHere: sessionId }),
+
+  chatThatIsNoRun: null,
+  setChatThatIsNoRun: (sessionId) => set({ chatThatIsNoRun: sessionId }),
 
   adoptedExpertThreads: new Set<string>(),
   markExpertThreadAdopted: (expertId) =>

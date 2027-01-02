@@ -110,6 +110,58 @@ class TestExpertMemoryScope:
         )
 
 
+@pytest.fixture(autouse=True)
+def _memory_is_set_up():
+    """The keys memory needs are present unless a test says otherwise."""
+    with (
+        patch(
+            "backend.copilot.graphiti.health.embedder_setup_problem", return_value=None
+        ),
+        patch("backend.copilot.graphiti.health.llm_setup_problem", return_value=None),
+    ):
+        yield
+
+
+class TestForgetSearchWithoutAKey:
+    @pytest.mark.asyncio
+    async def test_a_missing_key_is_named_not_called_unavailable(self) -> None:
+        session = ChatSession.new("user-abc", dry_run=False)
+        with (
+            patch(
+                "backend.copilot.graphiti.health.embedder_setup_problem",
+                return_value="Memory is not set up: no key.",
+            ),
+            patch(
+                f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("401"))
+            ),
+        ):
+            response = await MemoryForgetSearchTool()._execute(
+                "user-abc", session, query="atlas"
+            )
+
+        assert response.message == (
+            "Memory isn't set up. Ask whoever runs this instance to finish setup."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_missing_extraction_key_is_not_blamed(self) -> None:
+        session = ChatSession.new("user-abc", dry_run=False)
+        with (
+            patch(
+                "backend.copilot.graphiti.health.llm_setup_problem",
+                return_value="Memory is not set up: no key.",
+            ),
+            patch(
+                f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("down"))
+            ),
+        ):
+            response = await MemoryForgetSearchTool()._execute(
+                "user-abc", session, query="atlas"
+            )
+
+        assert response.message == "Memory is temporarily unavailable."
+
+
 class TestForgetSearchCandidates:
     @pytest.mark.parametrize("status", [None, "active", "tentative"])
     @pytest.mark.asyncio

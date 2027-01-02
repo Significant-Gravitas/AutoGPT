@@ -1514,7 +1514,7 @@ class TestPostHogToolSpans:
     async def test_a_tool_the_session_disabled_failed_with_that_code(self, capture):
         tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
 
-        with patch("backend.copilot.tools.base.gate_denied", return_value=True):
+        with patch("backend.copilot.tools.base.call_denied", return_value=True):
             result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         assert result.success is False

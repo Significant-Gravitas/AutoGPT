@@ -212,6 +212,25 @@ function classSet(className: string) {
     .sort();
 }
 
+// What a variant gained on purpose since: classes the frozen OldButton lacks.
+// They are added to it before comparing, so anything else that moves still
+// fails. Loading draws the primary look, which none of this touches.
+const ADDED_SINCE: Record<string, string> = {
+  // An icon button that is off is grey, as a secondary one is.
+  icon: "disabled:border-separator disabled:bg-surface-muted disabled:text-foreground-disabled",
+};
+
+function withAdditions(props: Record<string, unknown>) {
+  const added = ADDED_SINCE[String(props.variant)];
+  if (!added || props.loading) return props;
+  return { ...props, className: cn(added, props.className as string) };
+}
+
+// The classes of the first element drawn.
+function classesOf(markup: string) {
+  return classSet(/class="([^"]*)"/.exec(markup)?.[1] ?? "");
+}
+
 function lightTriplet(role: string) {
   const css = readFileSync(
     path.resolve(__dirname, "../../src/app/tokens/theme.css"),
@@ -229,7 +248,7 @@ function compare(old: OldButtonStyle, extra: Record<string, unknown>) {
   expect(
     html(<Button {...(newProps as React.ComponentProps<typeof Button>)} />),
     label,
-  ).toBe(html(<OldButton {...(oldProps as OldButtonProps)} />));
+  ).toBe(html(<OldButton {...(withAdditions(oldProps) as OldButtonProps)} />));
 }
 
 function isCompact(style: OldButtonStyle) {
@@ -243,6 +262,35 @@ describe("SAME_COLOUR_RENAMES", () => {
       const role = (name: string) => name.replace(/^[a-z]+-/, "");
       expect(lightTriplet(role(to))).toBeDefined();
       expect(lightTriplet(role(to))).toBe(lightTriplet(role(from)));
+    },
+  );
+});
+
+describe("ADDED_SINCE", () => {
+  it.each(Object.entries(ADDED_SINCE))(
+    "%s only gained how it looks while it is off",
+    (variant, added) => {
+      expect(added.split(" ").every((name) => /^disabled:/.test(name))).toBe(
+        true,
+      );
+      const before = classesOf(
+        html(
+          <OldButton {...({ variant, children: "Label" } as OldButtonProps)} />,
+        ),
+      );
+      const now = classesOf(
+        html(
+          <Button
+            {...({ variant, children: "Label" } as React.ComponentProps<
+              typeof Button
+            >)}
+          />,
+        ),
+      );
+      expect(now.filter((name) => !before.includes(name))).toEqual(
+        added.split(" ").sort(),
+      );
+      expect(before.filter((name) => !now.includes(name))).toEqual([]);
     },
   );
 });

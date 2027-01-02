@@ -8,8 +8,7 @@
 
 ### Linux / macOS
 
-- Python 3.12 or later
-- Poetry ([instructions](https://python-poetry.org/docs/#installation))
+- uv ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 
 ### Windows (WSL)
 
@@ -24,8 +23,7 @@ We recommend setting up AutoGPT with WSL. Some things don't work exactly the sam
 Windows and we currently can't provide specialized instructions for all those cases.
 {% endhint %}
 
-- Python 3.12 or later ([instructions](https://www.tutorialspoint.com/article/how-to-install-python-in-windows))
-- Poetry ([instructions](https://python-poetry.org/docs/#installation))
+- uv ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 - [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
 
 
@@ -75,12 +73,12 @@ See the [Configuration](configuration/options.md) reference for a list of availa
     {% endhint %}
 
 6. Save and close the `.env` file.
-7. _Run `poetry install` in the `classic` folder to install all required dependencies._
+7. _Run `uv sync` in the `classic` folder to install all required dependencies._
 8. _Optional: configure the JSON file (e.g. `config.json`) with your desired settings._
     The application will use default settings if you don't provide a JSON configuration file.
     Learn how to [set up the JSON configuration file](../forge/component-agent-introduction/components.md#json-configuration)
 
-You should now be able to explore the CLI (`poetry run autogpt --help`) and run the application.
+You should now be able to explore the CLI (`uv run autogpt --help`) and run the application.
 
 See the [user guide](usage.md) for further instructions.
 
@@ -159,8 +157,9 @@ Keep an eye on your API costs on [the Usage page](https://platform.openai.com/ac
     ```ini
     ANTHROPIC_API_KEY=sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
     ```
-6. Set `SMART_LLM` and `FAST_LLM` to the Claude models you want to use.
-   If you leave one of them unset, it uses its OpenAI default, which needs `OPENAI_API_KEY`.
+6. If this is your only API key, AutoGPT uses Claude Sonnet 5.6 and Claude Haiku 5.5.
+   To use other models, or if you have also set `OPENAI_API_KEY`, set `SMART_LLM` and
+   `FAST_LLM` to the Claude models you want to use.
    See Anthropic's [models overview](https://platform.claude.com/docs/en/models/overview) for info on the available models.
    Example:
     ```ini
@@ -188,14 +187,14 @@ Let us know your experience!
     ```ini
     GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
     ```
-5. Set `SMART_LLM` and `FAST_LLM` to the Groq models you want to use.
-   If you leave one of them unset, it uses its OpenAI default, which needs `OPENAI_API_KEY`.
-   See Groq's [models overview](https://console.groq.com/docs/models) for info on the available models.
-   Example:
+5. If this is your only API key, AutoGPT uses the two models below. If you have also set
+   a key for another provider, set `SMART_LLM` and `FAST_LLM` to the Groq models you want
+   to use:
     ```ini
-    SMART_LLM=mixtral-8x7b-32768
-    FAST_LLM=mixtral-8x7b-32768
+    SMART_LLM=openai/gpt-oss-120b
+    FAST_LLM=openai/gpt-oss-20b
     ```
+   AutoGPT supports these two of [Groq's models](https://console.groq.com/docs/models).
 
 
 ### Llamafile

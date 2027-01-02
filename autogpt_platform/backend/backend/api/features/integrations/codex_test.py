@@ -1,4 +1,5 @@
 import logging
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -34,6 +35,7 @@ from backend.integrations.oauth.refresh_failure import (
     CredentialsNeedReconnectError,
     ReconnectRequired,
 )
+from backend.util.request import BlockedHostError
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -292,6 +294,8 @@ def test_codex_callback_persists_one_safe_credential():
         "service_icon": "codex",
         "mcp_catalog_entry": None,
         "microsoft_identity": None,
+        # It is saved before this answer, which doesn't know.
+        "made_new": False,
     }
     raw_response = response.text
     assert "access-secret" not in raw_response
@@ -567,6 +571,33 @@ def test_device_login_page_has_no_store_and_restrictive_browser_headers():
     assert "nonce=" in response.text
 
 
+@pytest.mark.parametrize(
+    "slashes, login_id",
+    [("", "login-1"), ("/", "login-1"), ("//", "login-1"), ("/", "login%2Fid")],
+)
+def test_device_login_page_tolerates_trailing_slash_in_url(slashes, login_id):
+    """A trailing slash after the login id must not empty the id read from the
+    last path segment, nor break the status/cancel URLs. The page's own pattern
+    is applied to the path here: nothing in this suite runs its script."""
+    page = render_device_login_page("test-nonce")
+    statement = re.search(
+        r'const pagePath = window\.location\.pathname\.replace\(/(.+)/, ""\);', page
+    )
+    assert statement
+    canonical = f"/api/proxy/api/integrations/codex/device-login/{login_id}"
+
+    assert re.sub(statement[1], "", canonical + slashes) == canonical
+    # Everything else the script does with the address starts from that path.
+    assert page.count("window.location.pathname") == 1
+    for use in (
+        'pagePath.split("/").pop()',
+        'replaceState(null, "", pagePath)',
+        'pagePath + "/status"',
+        'pagePath + "/cancel"',
+    ):
+        assert use in page
+
+
 def test_build_device_login_url_uses_same_origin_proxy():
     url = build_device_login_url(
         "https://platform.example",
@@ -817,7 +848,7 @@ def _manager_with_stored_row(
     [
         CodexAuthError("ChatGPT refused to refresh the credential (HTTP 401)"),
         _reconnect_error(),
-        ValueError("Access to blocked or private IP address"),
+        BlockedHostError(),
         OSError("network unreachable"),
     ],
 )
@@ -1078,9 +1109,9 @@ def test_codex_status_routes_hide_url_guard_refresh_failure(mocker, route):
         manager,
         "refresh_if_needed",
         AsyncMock(
-            side_effect=ValueError(
-                "Access to blocked or private IP address 198.18.0.1 "
-                "for hostname auth.openai.com is not allowed."
+            side_effect=BlockedHostError(
+                "auth.openai.com could not be found, or is on a private network, "
+                "which is not allowed."
             )
         ),
     )

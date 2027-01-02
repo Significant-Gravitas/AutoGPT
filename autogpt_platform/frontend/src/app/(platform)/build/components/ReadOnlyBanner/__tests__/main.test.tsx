@@ -3,10 +3,7 @@ import {
   getPostV2ForkLibraryAgentMockHandler,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import {
-  CreateSurface,
-  setLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -75,7 +72,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
     );
     expect(
-      screen.queryByRole("combobox", { name: "Duplicate into team" }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
   });
 
@@ -117,7 +114,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
       activeTeamID: TEAM.id,
       teams: [personalTeam, TEAM],
     });
-    setLastUsedTeam("org-1", CreateSurface.BuilderDuplicate, TEAM.id);
+    setLastUsedTeam("org-1", TEAM.id);
     let sentTeamHeader: string | null = null;
     const forkSpy = vi.fn();
     server.use(
@@ -137,7 +134,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
     );
     expect(
-      screen.queryByRole("combobox", { name: "Duplicate into team" }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
     fireEvent.click(duplicateBtn);
 

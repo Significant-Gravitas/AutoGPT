@@ -1466,7 +1466,7 @@ class _FakeAiohttpResponse:
         return None
 
 
-async def _await_via_requests(call, responses: list[object]):
+async def _via_requests(call, responses: list[object]):
     """Run `call` through the real `Requests` stack (only aiohttp.ClientSession
     stubbed); return its result and the (method, url, json) of each request."""
     import contextlib
@@ -1491,17 +1491,12 @@ async def _await_via_requests(call, responses: list[object]):
     return result, sent
 
 
-def _via_requests(call, responses: list[object]):
-    """`_await_via_requests` for a test that isn't async."""
-    return asyncio.run(_await_via_requests(call, responses))
-
-
-def _graphql_via_requests(responses: list[object], **kwargs):
+async def _graphql_via_requests(responses: list[object], **kwargs):
     """list_discussions via `_via_requests`; returns the result and (url, json)."""
     input_data = GithubListDiscussionsBlock.Input.model_validate(
         {"credentials": TEST_CREDENTIALS_INPUT, "repo_url": REPO_URL, **kwargs}
     )
-    result, sent = _via_requests(
+    result, sent = await _via_requests(
         lambda: GithubListDiscussionsBlock.list_discussions(
             TEST_CREDENTIALS, input_data
         ),
@@ -1530,13 +1525,13 @@ _URL_THE_PARSERS_DISAGREE_ON = (
 _COMMENT_PATH = "/repos/owner/repo/issues/comments/1"
 
 
-def _sent_by(api, url: str) -> list[str]:
+async def _sent_by(api, url: str) -> list[str]:
     """The URLs `api` hands aiohttp for a GET of *url*; empty when it refuses."""
 
     async def call():
         await api.get(url)
 
-    _, sent = _via_requests(call, [{}])
+    _, sent = await _via_requests(call, [{}])
     return [sent_url for _, sent_url, _ in sent]
 
 
@@ -1553,7 +1548,7 @@ def _sent_by(api, url: str) -> list[str]:
         (_URL_THE_PARSERS_DISAGREE_ON, None),
     ],
 )
-def test_a_client_that_keeps_urls_reaches_only_the_api_over_https(url, sends):
+async def test_a_client_that_keeps_urls_reaches_only_the_api_over_https(url, sends):
     """`sends` is the URL aiohttp is handed, or None when the client refuses.
 
     The refusal has to be read from what is connected to rather than from the
@@ -1563,9 +1558,9 @@ def test_a_client_that_keeps_urls_reaches_only_the_api_over_https(url, sends):
 
     if sends is None:
         with pytest.raises(ValueError, match="Refusing a GitHub API request"):
-            _sent_by(api, url)
+            await _sent_by(api, url)
     else:
-        assert _sent_by(api, url) == [sends]
+        assert (await _sent_by(api, url)) == [sends]
 
 
 @pytest.mark.parametrize(
@@ -1586,11 +1581,11 @@ def test_a_client_that_keeps_urls_reaches_only_the_api_over_https(url, sends):
         ),
     ],
 )
-def test_a_client_that_rewrites_urls_reaches_the_api_host_whatever_it_is_given(
+async def test_a_client_that_rewrites_urls_reaches_the_api_host_whatever_it_is_given(
     url, sends
 ):
     api = get_api(TEST_CREDENTIALS, convert_urls=True)
-    assert _sent_by(api, url) == [sends]
+    assert (await _sent_by(api, url)) == [sends]
     assert parse_url(sends).hostname == "api.github.com"
 
 
@@ -1628,9 +1623,7 @@ async def test_update_comment_patches_the_comment_on_the_api_host(comment_url, p
             TEST_CREDENTIALS, comment_url, "body"
         )
 
-    result, sent = await _await_via_requests(
-        call, [{"id": 7, "html_url": "https://gh/c"}]
-    )
+    result, sent = await _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
     assert result == (7, "https://gh/c")
     assert [(method, url) for method, url, _ in sent] == [("PATCH", patches)]
 
@@ -1660,7 +1653,7 @@ async def test_update_comment_sends_nothing_for_a_url_that_is_not_a_comment(
                 TEST_CREDENTIALS, comment_url, "body"
             )
 
-    _, sent = await _await_via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    _, sent = await _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
     assert sent == []
 
 
@@ -1683,7 +1676,7 @@ async def test_update_comment_by_id_rejects_an_id_that_is_not_a_number(comment_i
             ):
                 pass
 
-    _, sent = await _await_via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    _, sent = await _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
     assert sent == []
 
 
@@ -1706,14 +1699,14 @@ class TestListDiscussionsRequests:
         assert _api._convert_to_api_url(plain) == GRAPHQL_URL
         assert _api._convert_to_api_url(urlparse(plain)) == urlparse(GRAPHQL_URL)
 
-    def test_posts_to_the_graphql_endpoint(self):
-        result, sent = _graphql_via_requests(
+    async def test_posts_to_the_graphql_endpoint(self):
+        result, sent = await _graphql_via_requests(
             [_discussions_page([_discussion("a")])], num_discussions=1
         )
         assert [url for url, _ in sent] == [GRAPHQL_URL]
         assert [d["title"] for d in result] == ["a"]
 
-    def test_category_lookup_posts_to_the_graphql_endpoint(self):
+    async def test_category_lookup_posts_to_the_graphql_endpoint(self):
         categories = {
             "data": {
                 "repository": {
@@ -1721,14 +1714,14 @@ class TestListDiscussionsRequests:
                 }
             }
         }
-        _, sent = _graphql_via_requests(
+        _, sent = await _graphql_via_requests(
             [categories, _discussions_page([])], category="Q&A"
         )
         assert [url for url, _ in sent] == [GRAPHQL_URL, GRAPHQL_URL]
 
     @pytest.mark.parametrize("suffix", ["/", ".git"])
-    def test_repo_url_is_normalised(self, suffix):
-        _, sent = _graphql_via_requests(
+    async def test_repo_url_is_normalised(self, suffix):
+        _, sent = await _graphql_via_requests(
             [_discussions_page([])], repo_url=REPO_URL + suffix
         )
         body = sent[0][1]
@@ -1736,26 +1729,26 @@ class TestListDiscussionsRequests:
         variables = body["variables"]
         assert (variables["owner"], variables["repo"]) == ("owner", "repo")
 
-    def test_non_repo_url_is_rejected(self):
+    async def test_non_repo_url_is_rejected(self):
         with pytest.raises(ValueError, match="Invalid repository"):
-            _graphql_via_requests([], repo_url=f"{REPO_URL}/discussions")
+            await _graphql_via_requests([], repo_url=f"{REPO_URL}/discussions")
 
-    def test_not_found_raises_a_clear_error(self):
+    async def test_not_found_raises_a_clear_error(self):
         with pytest.raises(ValueError, match="Could not resolve"):
-            _graphql_via_requests([_NOT_FOUND])
+            await _graphql_via_requests([_NOT_FOUND])
 
-    def test_not_found_on_category_lookup_raises_a_clear_error(self):
+    async def test_not_found_on_category_lookup_raises_a_clear_error(self):
         with pytest.raises(ValueError, match="Could not resolve"):
-            _graphql_via_requests([_NOT_FOUND], category="Q&A")
+            await _graphql_via_requests([_NOT_FOUND], category="Q&A")
 
 
 class TestCreateRepositoryRequest:
-    def test_posts_to_user_repos(self):
+    async def test_posts_to_user_repos(self):
         created = {
             "html_url": "https://github.com/octocat/new-repo",
             "clone_url": "https://github.com/octocat/new-repo.git",
         }
-        result, sent = _via_requests(
+        result, sent = await _via_requests(
             lambda: repo.GithubCreateRepositoryBlock.create_repository(
                 TEST_CREDENTIALS, "new-repo", "", True, False, ""
             ),
@@ -1801,20 +1794,73 @@ _LABELS = "https://api.github.com/repos/owner/repo/issues/7/labels"
     ],
 )
 @pytest.mark.parametrize(
-    "block, method, suffix",
+    "block, method, suffix, body",
     [
-        (issues.GithubRemoveLabelBlock.remove_label, "DELETE", "/bug"),
-        (issues.GithubAddLabelBlock.add_label, "POST", ""),
+        (issues.GithubRemoveLabelBlock.remove_label, "DELETE", "/bug", None),
+        (issues.GithubAddLabelBlock.add_label, "POST", "", {"labels": ["bug"]}),
     ],
 )
-def test_label_requests_reach_the_issue_labels_endpoint(
-    issue_url, block, method, suffix
+async def test_label_requests_reach_the_issue_labels_endpoint(
+    issue_url, block, method, suffix, body
 ):
     async def call():
         await block(TEST_CREDENTIALS, issue_url, "bug")
 
-    _, sent = _via_requests(call, [{}])
-    assert [(m, url) for m, url, _ in sent] == [(method, _LABELS + suffix)]
+    _, sent = await _via_requests(call, [{}])
+    assert sent == [(method, _LABELS + suffix, body)]
+
+
+@pytest.mark.parametrize(
+    "issue_url, repo",
+    [
+        ("https://github.com/owner/repo/issues/7", "owner/repo"),
+        ("https://github.com/owner/repo/pull/7", "owner/repo"),
+        ("https://github.com/owner/repo/pull/7/files", "owner/repo"),
+        ("https://github.com/owner/repo/issues/7#issuecomment-99", "owner/repo"),
+        ("https://github.com/owner/pull-requests/issues/7", "owner/pull-requests"),
+        ("https://github.com/owner/pull-requests/pull/7", "owner/pull-requests"),
+        ("https://github.com/pull/123/issues/7", "pull/123"),
+        ("https://api.github.com/repos/owner/pulls/pulls/7", "owner/pulls"),
+    ],
+)
+async def test_comments_go_to_the_repository_in_the_url(issue_url, repo):
+    async def call():
+        await issues.GithubCommentBlock.post_comment(TEST_CREDENTIALS, issue_url, "Hi")
+
+    reply = {"id": 1, "html_url": "https://github.com/owner/repo/issues/7"}
+    _, sent = await _via_requests(call, [reply])
+    comments = f"https://api.github.com/repos/{repo}/issues/7/comments"
+    assert sent == [("POST", comments, {"body": "Hi"})]
+
+
+@pytest.mark.parametrize(
+    "commit_url, repo, ref",
+    [
+        ("https://github.com/owner/repo/commits/main", "owner/repo", "main"),
+        (
+            "https://api.github.com/repos/owner/repo/commits/7fd1a60",
+            "owner/repo",
+            "7fd1a60",
+        ),
+        (
+            "https://github.com/owner/pull-tool/commits/7fd1a60",
+            "owner/pull-tool",
+            "7fd1a60",
+        ),
+    ],
+)
+async def test_comments_can_go_to_a_commit(commit_url, repo, ref):
+    async def call():
+        await issues.GithubCommentBlock.post_comment(TEST_CREDENTIALS, commit_url, "Hi")
+
+    _, sent = await _via_requests(call, [{"id": 1, "html_url": commit_url}])
+    comments = f"https://api.github.com/repos/{repo}/commits/{ref}/comments"
+    assert sent == [("POST", comments, {"body": "Hi"})]
+
+
+def test_labels_still_refuse_a_commit():
+    with pytest.raises(ValueError, match="issue or pull request URL"):
+        issues._issue_endpoint("https://github.com/owner/repo/commits/main", "labels")
 
 
 @pytest.mark.parametrize(
@@ -1826,18 +1872,18 @@ def test_label_requests_reach_the_issue_labels_endpoint(
         ("50% done", "50%25%20done"),
     ],
 )
-def test_remove_label_encodes_the_label_name(label, encoded):
+async def test_remove_label_encodes_the_label_name(label, encoded):
     async def call():
         await issues.GithubRemoveLabelBlock.remove_label(
             TEST_CREDENTIALS, "https://github.com/owner/repo/issues/7", label
         )
 
-    _, sent = _via_requests(call, [{}])
+    _, sent = await _via_requests(call, [{}])
     assert [url for _, url, _ in sent] == [f"{_LABELS}/{encoded}"]
 
 
 def test_label_url_keeps_an_owner_named_pull():
-    url = issues._issue_labels_url("https://github.com/pull/123/issues/7")
+    url = issues._issue_endpoint("https://github.com/pull/123/issues/7", "labels")
     assert url == "https://github.com/pull/123/issues/7/labels"
 
 
@@ -1860,25 +1906,27 @@ def test_label_url_keeps_an_owner_named_pull():
 )
 def test_label_url_rejects_other_urls(issue_url):
     with pytest.raises(ValueError, match="issue or pull request URL"):
-        issues._issue_labels_url(issue_url)
+        issues._issue_endpoint(issue_url, "labels")
 
 
 def test_the_label_url_error_leaves_out_a_token_in_the_url():
     with pytest.raises(ValueError) as refused:
-        issues._issue_labels_url("https://me:ghp_secret@github.com/owner/repo?t=ghp_2")
+        issues._issue_endpoint(
+            "https://me:ghp_secret@github.com/owner/repo?t=ghp_2", "labels"
+        )
     assert "github.com/owner/repo" in str(refused.value)
     assert "ghp_" not in str(refused.value)
 
 
 @pytest.mark.parametrize("label", ["", ".", ".."])
-def test_remove_label_rejects_dot_segments(label):
+async def test_remove_label_rejects_dot_segments(label):
     async def call():
         with pytest.raises(ValueError, match="label"):
             await issues.GithubRemoveLabelBlock.remove_label(
                 TEST_CREDENTIALS, "https://github.com/owner/repo/issues/7", label
             )
 
-    _, sent = _via_requests(call, [{}])
+    _, sent = await _via_requests(call, [{}])
     assert sent == []
 
 
@@ -1891,5 +1939,5 @@ def test_remove_label_rejects_dot_segments(label):
     ],
 )
 def test_label_url_drops_params_and_accepts_a_missing_scheme(issue_url):
-    url = issues._issue_labels_url(issue_url)
+    url = issues._issue_endpoint(issue_url, "labels")
     assert url == "https://github.com/owner/repo/issues/7/labels"

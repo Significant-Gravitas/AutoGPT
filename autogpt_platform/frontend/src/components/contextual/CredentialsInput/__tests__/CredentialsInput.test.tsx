@@ -12,7 +12,10 @@ import type {
   CredentialsMetaInput,
   CredentialsMetaResponse,
 } from "@/lib/autogpt-server-api";
+import { http, HttpResponse } from "msw";
 import React from "react";
+import { server } from "@/mocks/mock-server";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { CredentialsInput } from "../CredentialsInput";
 
 // The default variant mounts ConnectCredentialDialog, which reads the pure
@@ -29,16 +32,10 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   preOpenOAuthPopup: vi.fn(() => null),
-  OAUTH_ERROR_WINDOW_CLOSED: "Sign-in window was closed",
-  OAUTH_ERROR_FLOW_CANCELED: "OAuth flow was canceled",
-  OAUTH_ERROR_FLOW_TIMED_OUT: "OAuth flow timed out",
-  OAUTH_ERROR_POPUP_BLOCKED:
-    "Popup blocked — the sign-in window opened in a new tab instead. If you don't see it, allow popups for this site and retry.",
-  OAUTH_ERROR_POPUP_BLOCKED_NO_TAB:
-    "Popup blocked. Allow popups for this site and retry.",
 }));
 vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2InitiateOauthLoginForAnMcpServer: vi.fn(),
@@ -346,7 +343,7 @@ describe("CredentialsInput – OAuth flow", () => {
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Popup blocked" }),
+        expect.objectContaining({ title: "The sign-in opened in a new tab" }),
       ),
     );
     // The waiting modal must direct the user to the fallback tab instead of
@@ -556,6 +553,132 @@ describe("CredentialsInput – device auth", () => {
     });
     expect(mockOpenOAuthPopup).not.toHaveBeenCalled();
     expect(mockPreOpenOAuthPopup).not.toHaveBeenCalled();
+  });
+
+  it("switches a builder node to the Microsoft account just chosen", async () => {
+    const chosen = {
+      id: "second",
+      provider: "microsoft",
+      type: "oauth2",
+      title: "Second account",
+      scopes: ["userinfo:read"],
+    };
+    server.use(
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "microsoft",
+            supported_auth_types: ["oauth2", "device_code"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/:provider/credentials", () =>
+        HttpResponse.json([chosen]),
+      ),
+      http.post("*/api/integrations/microsoft/check", () =>
+        HttpResponse.json({
+          verified: true,
+          account_type: "personal",
+          message: "Connected.",
+          admin_consent_url: null,
+          capabilities: [],
+        }),
+      ),
+    );
+    const schema = {
+      ...deviceSchema,
+      credentials_provider: ["microsoft"],
+    } as unknown as BlockIOCredentialsSubSchema;
+    const first = { ...chosen, id: "first", title: "First account" };
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "microsoft",
+        providerName: "Microsoft",
+        schema,
+        savedCredentials: [first],
+        allProviderCredentials: [first],
+        supportsOAuth2: false,
+        supportsDeviceCode: true,
+      } as any),
+    );
+    const onSelect = vi.fn();
+    const upsert = vi.fn();
+    render(
+      <CredentialsActionsContext.Provider value={{ reload: vi.fn(), upsert }}>
+        <CredentialsInput
+          schema={schema}
+          selectedCredentials={first as unknown as CredentialsMetaInput}
+          onSelectCredentials={onSelect}
+          variant="node"
+        />
+      </CredentialsActionsContext.Provider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect another account" }),
+    );
+    const done = await screen.findByRole("button", { name: "Done" });
+    await waitFor(() => expect(done.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(done);
+
+    expect(onSelect).toHaveBeenCalledWith({
+      id: "second",
+      provider: "microsoft",
+      type: "oauth2",
+      title: "Second account",
+    });
+    // Or the list, not yet reloaded, would report the new account as removed.
+    expect(upsert).toHaveBeenCalledWith(
+      "microsoft",
+      expect.objectContaining({ id: "second" }),
+    );
+  });
+
+  it("opens Microsoft's own sign-in view from a builder node", async () => {
+    server.use(
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "microsoft",
+            supported_auth_types: ["oauth2", "device_code"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/:provider/credentials", () =>
+        HttpResponse.json([]),
+      ),
+    );
+    const schema = {
+      ...deviceSchema,
+      credentials_provider: ["microsoft"],
+    } as unknown as BlockIOCredentialsSubSchema;
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "microsoft",
+        providerName: "Microsoft",
+        schema,
+        supportsOAuth2: false,
+        supportsDeviceCode: true,
+      } as any),
+    );
+    render(
+      <CredentialsInput
+        schema={schema}
+        selectedCredentials={undefined}
+        onSelectCredentials={vi.fn()}
+        variant="node"
+      />,
+    );
+
+    expect(
+      document.querySelector('img[src="/integrations/microsoft.webp"]'),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByText("Add account"));
+
+    expect(
+      await screen.findByRole("button", { name: "Sign in with Microsoft" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/device authorization/i)).toBeNull();
   });
 });
 function StatefulCredentialsInput({
@@ -1284,6 +1407,61 @@ describe("CredentialsInput – a removed connection", () => {
     resolveDelete({ deleted: true, revoked: null });
     await waitFor(() => expect(screen.queryByText(/was removed/i)).toBeNull());
   });
+
+  it.each([
+    { result: { deleted: true, revoked: false }, told: true },
+    {
+      result: { deleted: false, need_confirmation: true, message: "In use" },
+      told: false,
+    },
+  ])(
+    "says how to end Facebook's access only once it is deleted: $told",
+    async ({ result, told }) => {
+      const connection = {
+        ...codexCredential,
+        provider: "facebook",
+        title: "Maple Florist",
+      };
+      const deleteCredentials = vi.fn().mockResolvedValue(result);
+      mockUseCredentials.mockReturnValue(
+        makeCredentialsReturn({
+          provider: "facebook",
+          providerName: "Facebook",
+          savedCredentials: [connection],
+          allProviderCredentials: [connection],
+          deleteCredentials,
+        }),
+      );
+      render(
+        <StatefulCredentialsInput
+          initial={{ ...connection, type: "oauth2" }}
+        />,
+      );
+
+      const menuTrigger = screen
+        .getAllByRole("button")
+        .find((button) => button.getAttribute("aria-haspopup") === "menu");
+      if (!menuTrigger) throw new Error("expected the credential actions menu");
+      fireEvent.pointerDown(menuTrigger, { button: 0 });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+      if (told) {
+        await waitFor(() =>
+          expect(mockToast).toHaveBeenCalledWith({
+            title: "Disconnected",
+            description: expect.stringContaining(
+              "remove it in Meta Business settings",
+            ),
+            duration: Infinity,
+          }),
+        );
+      } else {
+        expect(await screen.findByText("In use")).toBeDefined();
+        expect(mockToast).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("stays quiet while the provider list is still loading", async () => {
     mockUseCredentials.mockReturnValue(null);

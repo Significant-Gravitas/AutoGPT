@@ -276,7 +276,7 @@ class GetCurrentDateBlock(Block):
     def __init__(self):
         super().__init__(
             id="b29c1b50-5d0e-4d9f-8f9d-1b0e6fcbf0b1",
-            description="This block outputs the current date with an optional offset.",
+            description="This block outputs the current date, as it is now, with an optional offset.",
             categories={BlockCategory.TEXT},
             input_schema=GetCurrentDateBlock.Input,
             output_schema=GetCurrentDateBlock.Output,

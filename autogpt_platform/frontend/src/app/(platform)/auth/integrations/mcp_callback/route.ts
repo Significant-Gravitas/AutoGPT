@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { callbackFailureOf } from "@/lib/oauth-callback";
 import { isNativeState, redirectToNativeApp } from "../native-return";
 
 /**
@@ -11,6 +12,12 @@ function safeJsonStringify(value: unknown): string {
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026");
 }
+
+const SAID_HERE = {
+  canceled: "The sign-in was canceled.",
+  refused: "The server refused the sign-in.",
+  failed: "The sign-in didn't work.",
+};
 
 // MCP-specific OAuth callback route.
 //
@@ -39,9 +46,7 @@ export async function GET(request: Request) {
         // Echo back `state` when present so the opener's state-keyed listener
         // routes the failure to its flow instead of waiting for the timeout.
         ...(state ? { state } : {}),
-        message: error
-          ? `${error}${errorDescription ? `: ${errorDescription}` : ""}`
-          : `Missing parameters: ${searchParams.toString()}`,
+        reason: callbackFailureOf(error),
       };
 
   return new NextResponse(
@@ -57,7 +62,7 @@ export async function GET(request: Request) {
     <script>
       (function() {
         var msg = ${safeJsonStringify(message)};
-        var payload = { message_type: "mcp_oauth_result", success: msg.success, code: msg.code, state: msg.state, iss: msg.iss, message: msg.message };
+        var payload = { message_type: "mcp_oauth_result", success: msg.success, code: msg.code, state: msg.state, iss: msg.iss, reason: msg.reason };
         var sent = false;
 
         // Method 1: BroadcastChannel (reliable across tabs/popups, no opener needed)
@@ -98,7 +103,7 @@ export async function GET(request: Request) {
           statusEl.textContent = "Sign-in successful! You can close this tab and return to the builder.";
           statusEl.style.color = "#059669";
         } else {
-          statusEl.textContent = "Sign-in failed: " + (msg.message || "Unknown error");
+          statusEl.textContent = ${safeJsonStringify(SAID_HERE)}[msg.reason] + " You can close this window.";
           statusEl.style.color = "#dc2626";
         }
       })();

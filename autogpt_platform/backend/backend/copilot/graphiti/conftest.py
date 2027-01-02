@@ -420,3 +420,17 @@ def memory_storage_boundary(request, monkeypatch):
         access = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
         for module in (scope_resolution, ingest, context):
             monkeypatch.setattr(module, "credit_db", lambda: access)
+
+
+@pytest.fixture(autouse=True)
+def memory_is_set_up(monkeypatch):
+    """The keys memory needs are present and accepted, so a test that stores a
+    memory reaches the queue. CI has no memory keys, and `store_memory` now
+    refuses up front without them. A test of that refusal patches these names
+    itself, as `tools/graphiti_store_setup_test` does."""
+    from backend.copilot.tools import graphiti_store
+
+    ok = MagicMock(status="ok", message=None)
+    monkeypatch.setattr(graphiti_store, "user_setup_problem", lambda: None)
+    monkeypatch.setattr(graphiti_store, "probe_embedder", AsyncMock(return_value=ok))
+    monkeypatch.setattr(graphiti_store, "probe_llm", AsyncMock(return_value=ok))

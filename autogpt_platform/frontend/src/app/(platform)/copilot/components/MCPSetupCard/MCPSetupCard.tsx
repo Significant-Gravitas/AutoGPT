@@ -25,9 +25,15 @@ import {
   type MCPAuthScheme,
 } from "@/lib/mcp-auth";
 import { getErrorMessage } from "@/lib/mcp-errors";
+import {
+  clearSignInFailure,
+  showHandedOverFailure,
+  showSignInFailure,
+} from "@/lib/sign-in-failure";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { grantToExpert } from "@/services/experts/grant-to-expert";
 import { useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useRef, useState } from "react";
@@ -106,6 +112,7 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
   const { onSend } = useCopilotChatActions();
   const queryClient = useQueryClient();
   const allProviders = useContext(CredentialsProvidersContext);
+  const readConnectionsAgain = useReadConnectionsAgain();
   const chainActions = useContext(ChainActionsContext);
   const actionId = useId();
   const manualTokenInputId = `${actionId}-manual-auth-token`;
@@ -359,12 +366,18 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
 
   async function connectOAuth(signal: AbortSignal) {
     const exchange = allProviders?.mcp?.mcpOAuthCallback;
+    let isSignedIn = false;
+    let isHandedOver = false;
+    clearSignInFailure();
     try {
       const credential = await connectMCPOAuth({
         serverURL: serverUrl,
         signal,
         request: credentialsScope.request,
         exchange,
+        beforeExchange: async () => {
+          isHandedOver = true;
+        },
       });
       signal.throwIfAborted();
       if ("reason" in credential) {
@@ -374,21 +387,21 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
         setError(credential.reason);
         return;
       }
+      isSignedIn = true;
+      clearSignInFailure();
       setForceDisconnected(false);
       await finish(credential.id);
     } catch (error: unknown) {
       if (signal.aborted) return;
       setConnected(false);
       setForceDisconnected(true);
-      const message = getErrorMessage(
-        error,
-        "Failed to complete sign-in. Please try again.",
-      );
-      setError(
-        message === "OAuth flow timed out"
-          ? "OAuth sign-in timed out. Please try again."
-          : message,
-      );
+      if (isSignedIn) {
+        setError(getErrorMessage(error));
+        return;
+      }
+      if (!isHandedOver) showSignInFailure(error, service, setError);
+      else if (showHandedOverFailure(error, service, setError))
+        readConnectionsAgain();
     }
   }
 

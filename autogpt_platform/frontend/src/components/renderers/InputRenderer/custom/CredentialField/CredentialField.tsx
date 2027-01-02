@@ -177,6 +177,7 @@ export const CredentialsField = (props: FieldProps) => {
         siblingInputs={hardcodedValues}
         showTitle={false}
         readOnly={formContext?.readOnly}
+        connectOffReason={formContext?.workOffReason}
         isOptional={!isRequired}
         className="w-full"
         variant="node"

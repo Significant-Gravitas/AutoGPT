@@ -72,6 +72,9 @@ EAGER_CORE: frozenset[str] = frozenset(
         # ``run_capability``, so a deferred end signal could never be called;
         # every other chat has it hidden (``interview_disabled_tools``).
         "end_interview",
+        # Only a run of a team expert's routine has it (``TOOL_GROUPS``), which is told
+        # of it by name.
+        "read_last_result",
         # Both open a chat card, and a deferred tool renders as a generic
         # tool row instead of its card.
         "request_work_check",
@@ -85,15 +88,20 @@ RETIRED_TOOLS: frozenset[str] = frozenset(
     {"find_block", "run_block", "run_mcp_tool", "get_mcp_guide"}
 )
 
+# No entry either: only one kind of chat has it and is told of it by name, so in every
+# other chat it would only push out what a search is for.
+UNSEARCHED_TOOLS: frozenset[str] = frozenset({"read_last_result"})
+
 
 def tool_entries(
     tools: "Mapping[str, BaseTool]", groups: Mapping[str, str]
 ) -> list[CapabilityEntry]:
-    """One entry per available tool, skipping the retired discovery tools."""
+    """One entry per available tool, skipping the retired discovery tools and those
+    no search should find."""
     return [
         _tool_entry(name, tool, groups.get(name))
         for name, tool in tools.items()
-        if name not in RETIRED_TOOLS and tool.is_available
+        if name not in RETIRED_TOOLS | UNSEARCHED_TOOLS and tool.is_available
     ]
 
 
@@ -118,4 +126,5 @@ def _tool_entry(name: str, tool: "BaseTool", group: str | None) -> CapabilityEnt
         argument_names=list(properties),
         schema_ref=f"tool:{name}",
         eager=name in EAGER_CORE,
+        answers_to=tool.answers_to(None),
     )

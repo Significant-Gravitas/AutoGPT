@@ -417,6 +417,15 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Oldest mobile app version (MAJOR.MINOR.PATCH) still allowed "
         "in; an older app asks to be updated. Empty means no minimum.",
     )
+    apns_topic: str = Field(
+        default="co.agpt.autogpt.app",
+        description="Bundle ID of the iPhone app that Live Activity pushes go to",
+    )
+    apns_use_sandbox: bool = Field(
+        default=False,
+        description="Send Live Activity pushes to APNs' sandbox, which only "
+        "development builds of the iPhone app listen to",
+    )
     refund_credit_tolerance_threshold: int = Field(
         default=500,
         description="Maximum number of credits above the balance to be auto-approved.",
@@ -542,6 +551,17 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=60 * 60,
         ge=5 * 60,
         description="Interval in seconds between account erasure sweeps.",
+    )
+    copilot_session_file_sweep: Literal["off", "dry_run", "on"] = Field(
+        default="off",
+        description=(
+            "The daily job that deletes Otto session files (workspaces/cli-"
+            "sessions/ in the private bucket) whose chat no longer exists: off, "
+            "dry_run (log counts only) or on. Only where no other database's "
+            "chats are stored in that bucket: their files would look like a "
+            "deleted chat's. Never runs in a pr-<n> preview "
+            "(docs/engineering/account-deletion.md)."
+        ),
     )
     account_erasure_stall_check_interval_secs: int = Field(
         default=60 * 60,
@@ -2121,6 +2141,15 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
         description="Access token for Expo's push service; blank sends no "
         "mobile push",
     )
+    apns_auth_key: str = Field(
+        default="",
+        description="Contents of the APNs auth key (.p8) that signs Live "
+        "Activity pushes; blank sends none",
+    )
+    apns_key_id: str = Field(default="", description="Key ID of the APNs auth key")
+    apns_team_id: str = Field(
+        default="", description="Apple developer team ID that owns the APNs key"
+    )
 
     # OAuth server credentials for integrations
     github_client_id: str = Field(default="", description="GitHub OAuth client ID")
@@ -2338,6 +2367,24 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     )
     hubspot_mcp_client_secret: str = Field(
         default="", description="Client secret of the HubSpot MCP auth app"
+    )
+    asana_mcp_client_id: str = Field(
+        default="",
+        description="Client ID of the Asana MCP app used to sign in to Asana's "
+        "MCP server (mcp.asana.com). Asana does not support dynamic client "
+        "registration, so MCP sign-in to Asana is unavailable until this is set.",
+    )
+    asana_mcp_client_secret: str = Field(
+        default="", description="Client secret of the Asana MCP app"
+    )
+    xero_client_id: str = Field(
+        default="",
+        description="Client ID of the Xero app the Xero blocks sign in with, "
+        "which also signs in to Xero's MCP server (api.xero.com). Xero does "
+        "not support dynamic client registration.",
+    )
+    xero_client_secret: str = Field(
+        default="", description="Client secret of the Xero app"
     )
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")

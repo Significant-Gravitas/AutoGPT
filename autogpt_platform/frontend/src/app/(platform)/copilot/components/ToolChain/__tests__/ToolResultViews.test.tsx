@@ -1,3 +1,4 @@
+import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChainRow } from "../helpers";
@@ -88,6 +89,21 @@ describe("SearchResults", () => {
 
     fireEvent.error(favicon as HTMLImageElement);
 
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("asks no other site for its favicon where only known pictures show", () => {
+    const { container } = render(
+      <KnownPicturesOnly>
+        <SearchResults
+          items={[
+            { title: "Wiki page", url: "https://en.wikipedia.org/wiki/X" },
+          ]}
+        />
+      </KnownPicturesOnly>,
+    );
+
+    expect(screen.getByText("Wiki page")).toBeDefined();
     expect(container.querySelector("img")).toBeNull();
   });
 });

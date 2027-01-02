@@ -1126,6 +1126,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     mock_graph_exec.nodes_input_masks = {}
     mock_graph_exec.organization_id = "org-row"
     mock_graph_exec.trigger_source = None
+    mock_graph_exec.trigger_ref = None
     mock_graph_exec.expert_id = None
     mock_graph_exec.team_id = "team-row"
     mock_graph_exec.parent_execution_id = None
@@ -1146,6 +1147,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     )
     mock_prisma.is_connected.return_value = True
     mock_edb.get_graph_execution = mocker.AsyncMock(return_value=mock_graph_exec)
+    mock_edb.get_graph_execution_meta = mocker.AsyncMock(return_value=mock_graph_exec)
     mock_edb.get_started_safe_mode = mocker.AsyncMock(return_value=None)
     mock_edb.update_graph_execution_stats = mocker.AsyncMock(
         return_value=mock_graph_exec
@@ -2729,6 +2731,7 @@ async def test_add_graph_execution_bypass_paywall_skips_check(
     mocker.patch("backend.executor.utils.workspace_db")
     mocker.patch("backend.executor.utils.onboarding_db")
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
+    mock_edb.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
     # Force an early sentinel error AFTER the gate so we can verify the
     # gate was passed without simulating the whole requeue pipeline.
     mock_edb.get_graph_execution = mocker.AsyncMock(
@@ -4351,6 +4354,7 @@ async def test_resume_of_a_subgraph_keeps_the_safe_mode_of_the_run_that_nested_i
             team_id="team",
             trigger_source=ExecutionTrigger.MANUAL.value,
             trigger_ref=None,
+            expert_id=None,
         )
     )
 
@@ -4409,7 +4413,6 @@ async def test_resume_of_a_top_level_run_keeps_its_own_safe_mode(
     _, execution_store, _, captured = _mock_add_graph_execution_requeue_path(
         mocker, expert_id=None, organization_id="org", team_id="team"
     )
-    execution_store.get_graph_execution_meta = mocker.AsyncMock()
 
     await add_graph_execution(
         graph_id="g",
@@ -4420,7 +4423,10 @@ async def test_resume_of_a_top_level_run_keeps_its_own_safe_mode(
 
     context = captured["execution_context"]
     assert context.human_in_the_loop_safe_mode is False
-    execution_store.get_graph_execution_meta.assert_not_awaited()
+    # Only itself is read, for its expert.
+    execution_store.get_graph_execution_meta.assert_awaited_once_with(
+        user_id="u", execution_id="existing-execution"
+    )
 
 
 @pytest.mark.asyncio
@@ -4649,7 +4655,7 @@ async def test_admin_requeue_of_a_run_picked_up_meanwhile_publishes_nothing(
         mocker, expert_id=None, organization_id="org-1", team_id="team-1"
     )
     execution_store.get_graph_execution_meta = mocker.AsyncMock(
-        return_value=mocker.MagicMock(status=ExecutionStatus.RUNNING)
+        return_value=mocker.MagicMock(status=ExecutionStatus.RUNNING, expert_id=None)
     )
     recorded = mocker.patch("backend.executor.utils.record_graph_execution")
 

@@ -31,6 +31,9 @@ MAX_FILE_NAME_LENGTH = 255
 MAX_FILE_PATH_LENGTH = 1_024
 MAX_MIME_TYPE_LENGTH = 255
 
+# What a refusal of text with a NUL says, after naming the field.
+UNSAVEABLE_CHARACTER = "contains an invisible character that can't be saved"
+
 # How many entries a stored list field may carry.
 MAX_LIST_ENTRIES = 100
 

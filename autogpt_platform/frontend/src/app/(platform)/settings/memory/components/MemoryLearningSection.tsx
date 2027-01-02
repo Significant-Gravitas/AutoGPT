@@ -23,6 +23,9 @@ export function MemoryLearningSection({ learning, experts }: Props) {
         experts={experts}
         isDeciding={learning.isDeciding}
         onDecide={learning.decideProposal}
+        onOpen={(proposal) =>
+          learning.openRecordFor({ ...proposal, version_id: proposal.id })
+        }
       />
       <LearningHistoryCard
         items={learning.items}

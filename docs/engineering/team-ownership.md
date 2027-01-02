@@ -52,6 +52,9 @@ and admins on any team, and on an open team anyone whose org role covers
 workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
+They do read who is in any team, a private one too, since they add and remove its
+members; everybody else reads that of an open team or one they are in
+(`GET /api/orgs/{org_id}/workspaces/{ws_id}/members`).
 Two things follow their own rule: removing a connection (below), and
 sharing (`backend/api/features/orgs/grant_access.py`). A person may share
 their own workflow, and a team's admins may share the team's. The org's
@@ -67,7 +70,8 @@ a share decides, and if not, why: they must join the workflow's team (which
 it names), or the team was deleted. A library entry in another team (a
 marketplace add) never changes which team that is.
 Personal organizations have no such view. A billing manager is a member like
-any other here: the role adds billing and takes nothing away. Archived teams
+any other here: the role adds billing and the list of who is invited, and takes
+nothing away. Archived teams
 and deleted orgs grant nothing. Someone outside the org or team gets "not
 found", as their reads do.
 
@@ -93,7 +97,11 @@ found", as their reads do.
   It is never the runner's own.
 - **Library.** A team's workflow has one library entry where it lives, owned
   like the workflow. It sits in no folder, because folders are a person's.
-  The API reports each entry's `owner_type`.
+  The API reports each entry's `owner_type`. The list, its search and the
+  counts show what the reader can open: their own entries and those their team or
+  organization keeps, never a colleague's own (`usable_entries_where` beside
+  `may_use_entry`). Work still owned by its maker is so listed only to them, until
+  they give it to the team.
 - **Shared with another team.** A share opens the workflow to that team as a
   shared copy, in the version it was shared at or, if it follows the latest,
   the active one. "Can view" only opens it. "Can run" also runs it, in the
@@ -102,7 +110,10 @@ found", as their reads do.
   Neither lets them change it. The builder offers no Duplicate, whose route
   answers "not found", but they can export the workflow and import it as
   their own copy, without its owner's connections or secret inputs. Whether
-  a share should offer Duplicate is still open.
+  a share should offer Duplicate is still open. The list of what one's teams
+  received (`orgs/received_grants.py`) says who shared each, whether it starts by
+  itself, and the team that owns it, unless that is a private team the reader may
+  not see.
 - **Builder chat.** Each member keeps their own chat with Otto in the builder.
   A person's entry points at their chat (`settings.builder_chat_session_id`);
   the team's entry points at no one's, so a member's newest builder chat for
@@ -125,9 +136,9 @@ written one row at a time (`backend/data/shared_credentials.py`,
 `shared_credential_access.py`), never by replacing a person's list.
 
 - **Who may do what.** Team members use the team's connections; the team's
-  admins add, give and remove them. The org's owner and admins may also
-  remove a team's connection, in the team or not, but from outside the team
-  they may not use it: no run reads it for them. Such a removal is
+  admins, and the org's owner and admins who are in the team, add, give and
+  remove them. The org's owner and admins may also remove a team's connection
+  from outside the team, but not use it: no run reads it for them. Such a removal is
   audit-logged as `SHARED_CREDENTIAL_REMOVED` with `removedFromOutsideTheTeam`
   set. Every member uses the org's own; its owner and admins manage them
   (`OrgAction.MANAGE_ORG_CREDENTIALS`).
@@ -183,15 +194,18 @@ An expert's team says nothing about its owner: a person's hire in a company
 sits in the General team and is still theirs alone. `ownerType` decides.
 
 - **Who may do what.** Everyone who may see the team reads its experts, prompts
-  included. The spending limits and who hired it are left out for someone who
-  only looks at the team, except the org's owner and admins. One team
+  included. The spending limits, who hired it and whether one of its routines needs
+  someone responsible are left out for someone who only looks at the team, except
+  the org's owner and admins. One team
   setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
-  pauses, resumes and archives them: the team's admins (the default) or every
-  member. The team's settings are changed by its admins and by the org's owner
-  and admins. The org's owner and admins may also pause and archive a team's
-  expert without being in the team, and nothing else there; the audit row
-  then has `fromOutsideTheTeam`. Changing the setting is audit-logged as
-  `TEAM_EXPERT_MANAGERS_CHANGED`.
+  pauses, resumes and archives them, runs their routines and gives them
+  connections and workflows: the team's admins (the default) or every member.
+  The org's owner and admins who are in the team always do, whatever their role
+  there and the setting. The team's settings are changed by its admins and by the
+  org's owner and admins. Without being in the team, the org's owner and admins
+  may pause and archive its experts and switch their routines off, and nothing
+  else there; the audit row then has `fromOutsideTheTeam`. Changing the setting
+  is audit-logged as `TEAM_EXPERT_MANAGERS_CHANGED`.
 - **Plan.** The organization's plan decides, not the person's. Hiring, raising,
   adding a workflow and resuming need one. Reading, changing, pausing, archiving
   and removing don't.
@@ -209,12 +223,24 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   `owner_access_where`.
 - **Hiring.** A team hires each roster template once, by a partial unique index
   (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
-  team. The caps are a person's numbers, counted per team: 20 active, 100
-  raised.
-- **Workflows.** Those of a team's expert are library entries the team owns. An
-  entry made or brought back for a marketplace workflow is hidden from the
-  library, because members can't open or run it yet. Only who manages the team's
-  experts may hide, archive or favorite an entry one of them has.
+  team. The caps are counted per team, and are a team's own numbers: 50 active,
+  500 raised.
+- **Its Soul.** Several people may change it, so its name and texts have a version
+  (`soul_version`). A save that sends the version it was written on is refused with
+  409 (`soul_changed`) once somebody saved others.
+- **Workflows.** Those of a team's expert are library entries the team owns, in
+  the library of every member. Members open and run them; an entry a team owns
+  lets its members read the workflow it names, and nobody else. Only who manages
+  the team's experts may hide, archive or favorite an entry one of them has, or
+  change its version or settings. Whoever may edit the team's own workflow still
+  saves and activates its versions, and its experts run the active one.
+- **One workflow, once.** An expert, a team's or a person's, has a workflow in one
+  version. Installing it again in any version, from the library or the
+  Marketplace, adds nothing, and the answer says so (`already_there`,
+  `experts/workflow_once.py`). The way to a newer version is the library entry's
+  update, which moves every expert that has the entry. The entry a team keeps for a
+  Marketplace workflow takes only a version the Marketplace has. Schedules and
+  triggers keep the version they were made with.
 - **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
   time, by whoever manages the team's experts, who may give it a connection its
   team or its organization owns (`team_expert_grants.py`). Giving needs a plan.
@@ -267,10 +293,13 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   - The page shows it, and a link to its screen, good for a day, opens, only while
     the person may go on with the chat. Closing one that is open already when they leave comes with SECRT-4360.
   - The swap proxy and the box's set-up learn the expert from the chat
-    (`chat_actor`).
+    (`chat_actor`). A key the expert no longer has isn't put into a request, once the
+    proxy has let go of the answer it holds (up to 15 seconds), and is still removed
+    from what the computer gets back.
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
     told what the person told Otto about themselves, or which experts and chat
-    platforms are theirs.
+    platforms are theirs. It is told what its organization says about itself, as
+    every chat there is (`organizations-rollout.md`).
   - A block is handed the person's id, so it could use what is kept under that
     with no connection. A team's expert runs only a block that says it does
     nothing with it: by its `person_use`, or in `blocks/_person_unaware.py` for
@@ -312,12 +341,47 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     **Enforcing approvals for people who use organizations therefore opens these
     chats to them.** An older worker has none of these checks, so first the
     database manager, the copilot and graph executors and the credential swap
-    service all run this release. **Also first SECRT-4345** where the swap proxy is
-    on: a key the expert no longer has is still removed from answers. With either
+    service all run this release. With either
     switched off, no new chat, no new message and no waiting turn starts; a turn
-    that runs finishes, without what an approval could have been asked for.
-- **What it can't do yet.** Remember, learn a skill, run a routine or run a
-  workflow. Those work on a person's memory, skills and schedules.
+    that is running may finish, without what an approval could have been asked for,
+    but its shell loses the team's connections, within a minute or two.
+- **Runs.** In a chat with it, a member has it run the workflows its team gave
+  it, now and never on a schedule, from a trigger or as a preset.
+  - The run is the member's: private to them, in the expert's organization and
+    team, with the expert's name on it. The company pays.
+  - The expert is at work in every step, the workflows inside it included
+    (`executor/utils.py`). One that would lose its name is refused, because it
+    would be the member's own run, with all that is theirs. A run that is
+    resumed asks again whether the member may work with the expert.
+  - It opens the files of the chat it was started from and no others
+    (`ExecutionContext.files_session_id`), and its result is posted there.
+  - Its limits count the work of all members together. The weekly one pauses it
+    for everybody. Past the approval threshold its work is refused rather than
+    held, also for a workflow inside one that runs already, because the member may
+    not be the one to approve; whoever manages the
+    team's experts approves for all (`team_expert_spending.py`), resets a limit
+    or resumes it, each with an audit row.
+  - It runs with the settings of the entry the expert has, never another of the
+    team's, and the workflows inside it with the same. When that entry gives way to
+    another of the team's that moves onto its version, the one that stays takes over
+    those settings (`settings_experts_run_with`). A member's answer to a step
+    that waits is refused while the expert is paused, or these chats are switched
+    off for the member, so it can be given again later. If that happens just as the
+    answer is saved, the run waits, and the regular check for answered runs
+    (`resume_answered_runs`) picks it up once it may go on, within seven days of the
+    answer. After that it stays paused: the member starts the workflow again, and
+    only the v2 API can stop the old run, as the library page offers no Stop for a
+    run that waits for an answer (SECRT-4399).
+  - Archiving the expert, or the member leaving the team, doesn't end a waiting run
+    at once: it ends, with the reason, when the member answers, or when the regular
+    check finds it, within seven days of its last answer.
+  - Its limits are checked when a run starts and aren't held for it, as for a
+    person's own expert, so runs that go at the same time can pass one by what they
+    cost. A run that has started may finish after its answer, also past the daily and
+    5-hour limits and the approval threshold; what it starts inside is refused.
+    Holding the limits for runs that start together is SECRT-4406.
+- **What it can't do yet.** Remember, learn a skill or run a routine. Those work
+  on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
 - **Deleting a team** archives its experts in the same write, each with an audit

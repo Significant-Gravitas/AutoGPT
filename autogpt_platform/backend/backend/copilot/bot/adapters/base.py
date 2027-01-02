@@ -214,6 +214,9 @@ class MessageContext:
     # Expert / model tier for this turn, from a slash command's fields or the
     # message's leading ``expert=`` / ``mode=`` tokens.
     options: TurnOptions = field(default_factory=TurnOptions)
+    # The server a DM came from, where the platform says (Slack does). Only for
+    # usage analytics: `server_id` stays None in a DM, which bills to the user.
+    dm_server_id: Optional[str] = None
 
     def with_changes(self, **changes) -> "MessageContext":
         return replace(self, **changes)

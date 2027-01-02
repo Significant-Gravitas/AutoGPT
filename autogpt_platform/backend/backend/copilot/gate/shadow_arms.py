@@ -11,7 +11,6 @@ shadow its judgement.
 import asyncio
 import functools
 import hashlib
-import json
 import logging
 import time
 from typing import Any, Awaitable, Callable
@@ -19,7 +18,6 @@ from typing import Any, Awaitable, Callable
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict
 
-from backend.blocks import get_block_definition
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession
 from backend.copilot.tracking import SOURCE
@@ -27,8 +25,14 @@ from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
 from .action_shadow import Inputs, chat_unit, subject_kind
-from .arms.prompt import ArmCall, BlockFacts, Row
-from .arms.rubric import RUBRIC_SHA256
+from .arms.call import judged_call
+from .arms.prompt import ArmCall, Row
+from .arms.rubric import (
+    LLM_RUBRIC,
+    OUTWARD_RUBRIC,
+    RUBRIC_SHA256,
+    VOUCHED_QUESTION,
+)
 from .arms.stages import (
     JEV_CONVERSATION_CHARS,
     LLM_CONVERSATION_CHARS,
@@ -36,7 +40,13 @@ from .arms.stages import (
     LLM_MAX_TOKENS,
     LLM_TIMEOUT_S,
 )
-from .arms.tuned import LLM_PROMPT_CHARS, judge_sonnet, judge_tuned
+from .arms.tuned import (
+    JEV_SURE,
+    LLM_PROMPT_CHARS,
+    ROUTE_VERSION,
+    VOUCHED_AT,
+    judge_tuned,
+)
 from .arms.verdict import ArmVerdict, FailureReason
 from .executed_files import RunFiles
 from .policy import POLICY_VERSION, Effect, effect_for
@@ -59,7 +69,6 @@ class Arm(BaseModel):
 
 ARMS: dict[str, Arm] = {
     "tuned": Arm(name="tuned", judge=judge_tuned, max_in_flight=32, deadline_s=30.0),
-    "sonnet": Arm(name="sonnet", judge=judge_sonnet, max_in_flight=16, deadline_s=30.0),
 }
 SKIPPED = Counter(
     "copilot_gate_shadow_arm_skipped_total",
@@ -123,6 +132,7 @@ def arm_call(
     subject: Subject | None,
     effect: Effect,
     files: RunFiles | None,
+    today: str = "",
 ) -> tuple[ArmCall | None, bool]:
     """What the judges decide on, and whether their inputs failed. No judge
     gets a call no mode gates. ``args_of`` gives the call's arguments as the
@@ -133,15 +143,15 @@ def arm_call(
     if snapshot.rows is None:
         return None, True
     try:
-        call = ArmCall(
+        call = judged_call(
             tool_name=tool_name,
-            args=_detached(args_of()),
-            user_messages=tuple(user_messages),
+            args=args_of(),
+            user_messages=user_messages,
             rows=snapshot.rows,
-            block=_block_facts(subject),
-            unreadable=tuple(files.unreadable) if files else (),
-            unclear=tuple(files.unclear) if files else (),
-            too_many=bool(files and (files.too_many or files.cut)),
+            subject=subject,
+            effect=effect,
+            files=files,
+            today=today,
         )
     except Exception:
         logger.warning(
@@ -224,6 +234,7 @@ def _record(
 ) -> None:
     subject = read.subject if read else None
     effect = subject.effect if subject else effect_for(event["tool_name"])
+    files = read.files.shown if read and read.files else {}
     posthog_client.capture(
         user_id,
         PostHogEvent.CHAT_GATE_SHADOW_ARM_DECISION,
@@ -235,7 +246,9 @@ def _record(
             "effect": effect.value,
             "subject_kind": subject_kind(subject),
             "policy_version": POLICY_VERSION,
-            "files_n": len(read.files.shown) if read and read.files else 0,
+            "route_version": ROUTE_VERSION,
+            "files_n": len(files),
+            "package_shown": any(path.endswith("/package.json") for path in files),
             **verdict.model_dump(),
             "latency_ms": latency_ms,
         },
@@ -251,6 +264,12 @@ def arm_version(name: str) -> str:
     parts = [
         name,
         RUBRIC_SHA256,
+        LLM_RUBRIC,
+        OUTWARD_RUBRIC,
+        VOUCHED_QUESTION,
+        str(ROUTE_VERSION),
+        str(JEV_SURE),
+        str(VOUCHED_AT),
         config.gate_tuned_jev_model,
         config.gate_tuned_llm_model,
         LLM_EFFORT,
@@ -264,21 +283,3 @@ def arm_version(name: str) -> str:
         str(arm.deadline_s),
     ]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
-
-
-def _detached(args: dict[str, Any]) -> dict[str, Any]:
-    """A copy the call cannot change once it runs: a tool may rewrite its own
-    nested arguments in place before the judges read them. Through JSON, as
-    the judges' prompt shows the arguments."""
-    return json.loads(json.dumps(args, default=str))
-
-
-def _block_facts(subject: Subject | None) -> BlockFacts | None:
-    """What the block the call runs declares it does, as offline read it: the
-    block's own declaration, not one derived from the inputs."""
-    if subject is None or not subject.key.startswith("block:"):
-        return None
-    block = get_block_definition(subject.key.removeprefix("block:"))
-    if block is None or block.effect is None:
-        return None
-    return BlockFacts(class_name=type(block).__name__, effect=block.effect)

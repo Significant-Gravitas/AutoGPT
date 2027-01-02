@@ -3,14 +3,15 @@ import inspect
 import logging
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from typing import Awaitable, Callable, Sequence, TypeVar, cast
 
+import httpx
 from autogpt_libs.auth import get_user_id
 
 from backend.api.rest_api import AgentServer
 from backend.blocks._base import Block, BlockSchema
-from backend.data import db, redis_client
+from backend.data import api_activity, db, redis_client
 from backend.data.block import initialize_blocks
 from backend.data.db_manager import DatabaseManager
 from backend.data.execution import (
@@ -24,8 +25,38 @@ from backend.data.user import create_default_user
 from backend.executor import ExecutionManager, Scheduler
 from backend.notifications.notifications import NotificationManager
 from backend.util.process import AppProcess
+from backend.util.service_e2e_test_support import START_SECONDS, until
 
 log = logging.getLogger(__name__)
+
+
+_STOP_WRITING_SECONDS = 10.0
+
+
+async def _stop_writing_request_counts() -> None:
+    """End the tasks that write the API's request counts to Redis every few
+    seconds. A write after Redis is disconnected opens a client of its own,
+    and on Python 3.11 the loop's end can leave that one open. The tally only
+    knows the last one started, which a request on another loop replaces."""
+    code = api_activity._Tally._flush_periodically.__code__
+    flushers = {
+        task
+        for task in asyncio.all_tasks()
+        if getattr(task.get_coro(), "cr_code", None) is code
+    }
+    # Python 3.11 can drop a cancel that comes just as a write ends, and the task
+    # goes on. The second one waits, not to cut off what the first one ends.
+    for _ in range(2):
+        if not flushers:
+            return
+        for flusher in flushers:
+            flusher.cancel()
+        _, flushers = await asyncio.wait(flushers, timeout=_STOP_WRITING_SECONDS)
+    if flushers:
+        log.warning(
+            "A task writing API request counts did not stop; it may open a "
+            "Redis client after the disconnect and leave it open"
+        )
 
 
 class SpinTestServer:
@@ -55,7 +86,7 @@ class SpinTestServer:
             await db.connect()
             await initialize_blocks()
             await create_default_user()
-            self._require_running_services()
+            await self._until_services_answer()
         except BaseException as e:
             # A failed __aenter__ gets no __aexit__, and a service left running
             # would hang the session at exit, which joins every child process.
@@ -70,6 +101,7 @@ class SpinTestServer:
         try:
             try:
                 try:
+                    await _stop_writing_request_counts()
                     await redis_client.disconnect_async()
                 finally:
                     await db.disconnect()
@@ -99,6 +131,26 @@ class SpinTestServer:
 
         if died:
             raise _services_died(died)
+
+    async def _until_services_answer(self) -> None:
+        """Return once the services tests call answer their health checks: a
+        call to one still starting fails, or is tried again for a long time.
+        Fail at once when any service's process exits instead."""
+        async with httpx.AsyncClient(timeout=5) as client:
+
+            async def answer() -> bool:
+                self._require_running_services()
+                with suppress(httpx.TransportError):
+                    for service in (self.db_api, self.scheduler):
+                        url = f"http://localhost:{service.get_port()}/health_check"
+                        if (await client.get(url)).status_code != 200:
+                            return False
+                    return True
+                return False
+
+            await until(answer, "the test server's services up", START_SECONDS)
+        # One may have exited while the others were answering.
+        self._require_running_services()
 
     def _require_running_services(self) -> None:
         """Fail on a service process that has already exited. One that dies at

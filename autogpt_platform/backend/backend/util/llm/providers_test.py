@@ -49,7 +49,7 @@ from backend.util.llm.providers import (
     small_call_openai_reasoning,
     small_call_reasoning,
 )
-from backend.util.request import ResponseTooLargeError, parse_url
+from backend.util.request import BlockedHostError, ResponseTooLargeError, parse_url
 from backend.util.settings import Config, Settings
 
 
@@ -2093,7 +2093,7 @@ class TestOllamaTrustedHosts:
             ),
             patch("backend.util.llm.providers.ollama.AsyncClient", new=client_ctor),
         ):
-            with pytest.raises(ValueError, match="blocked or private IP"):
+            with pytest.raises(BlockedHostError):
                 await call_provider(
                     provider="ollama",
                     model="llama3",
