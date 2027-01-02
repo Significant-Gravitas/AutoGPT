@@ -87,8 +87,13 @@ def test_read_sheet_range_sent_to_google(range_: str, sent: str) -> None:
 def _service_with_sheet(title: str) -> MagicMock:
     service = MagicMock()
     spreadsheets = service.spreadsheets.return_value
+    properties = {
+        "sheetId": 7,
+        "title": title,
+        "gridProperties": {"rowCount": 10, "columnCount": 28},
+    }
     spreadsheets.get.return_value.execute.return_value = {
-        "sheets": [{"properties": {"sheetId": 7, "title": title}}]
+        "sheets": [{"properties": properties}]
     }
     spreadsheets.values.return_value.get.return_value.execute.return_value = {
         "values": [["cell"]]
@@ -108,12 +113,107 @@ def test_blocks_that_take_a_sheet_name_quote_it(title: str, quoted: str) -> None
     GoogleSheetsExportCsvBlock()._export_csv(service, "id", title, True)
     assert values.get.call_args.kwargs["range"] == quoted
 
-    GoogleSheetsImportCsvBlock()._import_csv(service, "id", "a,b", title, "B2", True)
-    assert values.clear.call_args.kwargs["range"] == quoted
+    GoogleSheetsImportCsvBlock()._import_csv(service, "id", "a,b", title, "B2", False)
+    values.clear.assert_not_called()
     assert values.update.call_args.kwargs["range"] == f"{quoted}!B2"
+    assert values.update.call_args.kwargs["valueInputOption"] == "RAW"
 
     GoogleSheetsGetNotesBlock()._get_notes(service, "id", title, "A1:B2")
     assert spreadsheets.get.call_args.kwargs["ranges"] == [f"{quoted}!A1:B2"]
+
+
+def test_csv_replacement_clears_and_writes_in_one_batch() -> None:
+    service = _service_with_sheet("Bob's Sheet")
+    spreadsheets = service.spreadsheets.return_value
+    result = GoogleSheetsImportCsvBlock()._import_csv(
+        service, "id", "00123,=2*3", "Bob's Sheet", "AA10", True
+    )
+
+    assert result["rows_imported"] == 1
+    spreadsheets.batchUpdate.assert_called_once()
+    clear, write = spreadsheets.batchUpdate.call_args.kwargs["body"]["requests"]
+    assert clear["updateCells"] == {
+        "range": {"sheetId": 7},
+        "fields": "userEnteredValue",
+    }
+    cells = write["updateCells"]
+    assert cells["start"] == {"sheetId": 7, "rowIndex": 9, "columnIndex": 26}
+    assert cells["fields"] == "userEnteredValue"
+    assert cells["rows"][0]["values"] == [
+        {"userEnteredValue": {"stringValue": "00123"}},
+        {"userEnteredValue": {"stringValue": "=2*3"}},
+    ]
+
+
+def test_csv_replacement_grows_the_target_sheet_in_the_same_batch() -> None:
+    service = _service_with_sheet("First")
+    spreadsheets = service.spreadsheets.return_value
+    target = {
+        "sheetId": 8,
+        "title": "Data",
+        "gridProperties": {"rowCount": 2, "columnCount": 2},
+    }
+    sheets = spreadsheets.get.return_value.execute.return_value["sheets"]
+    sheets.append({"properties": target})
+
+    GoogleSheetsImportCsvBlock()._import_csv(
+        service, "id", "a\nb,c,d", "Data", "B2", True
+    )
+
+    spreadsheets.batchUpdate.assert_called_once()
+    requests = spreadsheets.batchUpdate.call_args.kwargs["body"]["requests"]
+    grow_rows, grow_columns, clear, write = requests
+    assert grow_rows == {
+        "appendDimension": {"sheetId": 8, "dimension": "ROWS", "length": 1}
+    }
+    assert grow_columns == {
+        "appendDimension": {"sheetId": 8, "dimension": "COLUMNS", "length": 2}
+    }
+    assert clear["updateCells"]["range"] == {"sheetId": 8}
+    assert write["updateCells"]["start"]["sheetId"] == 8
+
+
+def test_csv_replacement_rejects_missing_sheet_before_writing() -> None:
+    service = _service_with_sheet("First")
+    with pytest.raises(ValueError, match="Sheet 'Data' not found"):
+        GoogleSheetsImportCsvBlock()._import_csv(service, "id", "x", "Data", "A1", True)
+    service.spreadsheets.return_value.batchUpdate.assert_not_called()
+
+
+@pytest.mark.parametrize("start", ["B2:B2", "$b$2:B2"])
+def test_csv_replacement_accepts_single_cell_ranges(start: str) -> None:
+    service = _service_with_sheet("Data")
+    GoogleSheetsImportCsvBlock()._import_csv(service, "id", "x", "Data", start, True)
+
+    batch = service.spreadsheets.return_value.batchUpdate
+    _, write = batch.call_args.kwargs["body"]["requests"]
+    assert write["updateCells"]["start"] == {
+        "sheetId": 7,
+        "rowIndex": 1,
+        "columnIndex": 1,
+    }
+
+
+def test_oversized_csv_replacement_fails_before_contacting_sheets() -> None:
+    service = _service_with_sheet("Data")
+    csv_data = "a,b\n" * 25_000 + "c"
+    with pytest.raises(ValueError, match="50,000 cells"):
+        GoogleSheetsImportCsvBlock()._import_csv(
+            service, "id", csv_data, "", "A1", True
+        )
+    service.spreadsheets.assert_not_called()
+
+
+def test_failed_csv_replacement_never_clears_separately() -> None:
+    service = _service_with_sheet("Data")
+    spreadsheets = service.spreadsheets.return_value
+    error = RuntimeError("HTTP 429")
+    spreadsheets.values.return_value.update.return_value.execute.side_effect = error
+    spreadsheets.batchUpdate.return_value.execute.side_effect = error
+
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        GoogleSheetsImportCsvBlock()._import_csv(service, "id", "a,b", "", "A1", True)
+    spreadsheets.values.return_value.clear.assert_not_called()
 
 
 @pytest.mark.parametrize(

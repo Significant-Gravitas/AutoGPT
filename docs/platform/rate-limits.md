@@ -188,6 +188,12 @@ With a delimiter set, a **File Read** block sends each row of the file on as an 
 - **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
 - Not configurable.
 
+### Replacing Google Sheets data with a CSV
+
+With **Clear Existing** on, **Google Sheets Import CSV** accepts up to 50,000 cells in the incoming CSV. Each field counts once, including empty fields. A blank line counts as one cell.
+
+If the CSV exceeds the limit, the block reports an error and leaves the sheet unchanged. This limit is fixed and applies only when **Clear Existing** is on.
+
 ### Pull request files and review comments a GitHub block reads
 
 With **Include PR Changes** on, a **Read Pull Request** block reads at most 3,000 changed files of a pull request, which is also the most GitHub lists for one. A **Get PR Review Comments** block reads at most 1,000 review comments, from the whole pull request or from the one review it names.
