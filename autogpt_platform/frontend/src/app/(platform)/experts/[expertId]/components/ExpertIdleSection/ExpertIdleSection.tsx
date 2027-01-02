@@ -16,13 +16,12 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
 import Link from "next/link";
 import { useState } from "react";
 import { RemoveIdleDialog } from "./components/RemoveIdleDialog";
-import { NO_WORKFLOW, workflowOptions } from "./helpers";
+import { NO_WORKFLOW, timezoneOptions, workflowOptions } from "./helpers";
 import {
   MAX_COOLDOWN_MINUTES,
   MAX_IDLE_MINUTES,
   MAX_PROMPT_CHARS,
   MIN_IDLE_MINUTES,
-  timezoneOptions,
   useExpertIdleSection,
   WEEKDAYS,
 } from "./useExpertIdleSection";
@@ -193,9 +192,9 @@ export function ExpertIdleSection({ expert }: Props) {
                 variant="small"
                 tone="secondary"
               >
-                Off: idle runs can read, search and draft, but can&apos;t run
-                workflows, post messages or act through your connections. Nobody
-                watches an idle run.
+                Off: idle runs can read (web pages too), search and draft, but
+                can&apos;t run workflows, post messages or act through your
+                connections. Nobody watches an idle run.
               </Text>
               {needsServices ? (
                 <Text variant="small" tone="danger">

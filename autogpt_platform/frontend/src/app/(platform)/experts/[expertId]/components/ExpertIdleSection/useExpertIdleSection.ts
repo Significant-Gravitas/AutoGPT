@@ -12,6 +12,12 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { FormEvent, useState } from "react";
 import { getErrorMessage } from "@/lib/mcp-errors";
+import {
+  browserTimezone,
+  minutesToTime,
+  parseWhole,
+  timeToMinutes,
+} from "./helpers";
 
 export const MIN_IDLE_MINUTES = 5;
 export const MAX_IDLE_MINUTES = 10080;
@@ -30,51 +36,8 @@ export const WEEKDAYS = [
   { value: 6, label: "Sun" },
 ];
 
-function browserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
-export function timezoneOptions(current: string): string[] {
-  let zones: string[] = [];
-  try {
-    zones = Intl.supportedValuesOf("timeZone");
-  } catch {
-    zones = [];
-  }
-  const all = new Set<string>(["UTC", ...zones]);
-  all.add(current);
-  return Array.from(all).sort();
-}
-
-// "HH:MM" to minutes after midnight, and back. Empty means not set.
-function timeToMinutes(text: string): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (hours > 23 || minutes > 59) return null;
-  return hours * 60 + minutes;
-}
-
-function minutesToTime(minutes: number | null | undefined): string {
-  if (minutes == null) return "";
-  const h = String(Math.floor(minutes / 60)).padStart(2, "0");
-  const m = String(minutes % 60).padStart(2, "0");
-  return `${h}:${m}`;
-}
-
 interface Args {
   expert: Expert;
-}
-
-function parseWhole(text: string): number | null {
-  const trimmed = text.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  return Number(trimmed);
 }
 
 export function useExpertIdleSection({ expert }: Args) {
@@ -98,9 +61,9 @@ export function useExpertIdleSection({ expert }: Args) {
   const [useServices, setUseServices] = useState(false);
   const [shownVersion, setShownVersion] = useState<string | null>(null);
 
-  // Show what is saved, and follow it after every save, pause or removal.
-  // Bookkeeping such as last_skip_reason also bumps updated_at, and must not
-  // wipe a draft the owner has not saved.
+  // Show what is saved, and follow it after every save or removal. Pausing and
+  // bookkeeping such as last_skip_reason change no field of the form, and must
+  // not wipe a draft the owner has not saved.
   const savedVersion = saved
     ? [
         saved.prompt,
@@ -113,7 +76,6 @@ export function useExpertIdleSection({ expert }: Args) {
         saved.active_end_minute,
         saved.active_timezone,
         saved.use_connected_services,
-        saved.paused,
       ].join("|")
     : null;
   // Adjusted while rendering, so the fields never show a stale draft for a frame.

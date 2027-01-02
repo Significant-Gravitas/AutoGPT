@@ -1261,7 +1261,8 @@ model ChatMessage {
   // Null on assistant/tool rows and on rows written before this column, where
   // the session's creator is the author. Indexed where set, by a partial index
   // Prisma can't express ("ChatMessage_authorUserId_partial_idx", migration
-  // 20261218120313_chat_message_author_index).
+  // 20261218120313_chat_message_author_index). Also by chat and sequence where
+  // set ("ChatMessage_sessionId_sequence_authored_idx"), for the idle sweep.
   authorUserId String?
   Author       User?   @relation("ChatMessageAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
 

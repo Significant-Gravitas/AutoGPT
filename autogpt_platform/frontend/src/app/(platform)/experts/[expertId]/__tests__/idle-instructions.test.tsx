@@ -491,6 +491,20 @@ describe("Expert idle instructions", () => {
     );
   });
 
+  test("keeps unsaved edits when the instruction is paused", async () => {
+    stored = makeInstruction();
+    render(<ExpertDetailPage />);
+    const { user } = await openSettings();
+    const prompt = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
+    await user.clear(prompt);
+    await user.type(prompt, "Draft the report.");
+
+    await user.click(await screen.findByRole("button", { name: "Pause" }));
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+
+    expect(prompt.value).toBe("Draft the report.");
+  });
+
   test("will not save over instructions it failed to load, and retries", async () => {
     stored = makeInstruction({ prompt: "Existing prompt" });
     let failing = true;

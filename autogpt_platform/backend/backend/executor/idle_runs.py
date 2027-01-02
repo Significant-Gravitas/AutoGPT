@@ -36,6 +36,7 @@ from backend.api.features.experts.idle_instructions import (
     SKIP_BUDGET,
     SKIP_BUSY,
     SKIP_CONNECTION,
+    SKIP_CUT_OFF,
     SKIP_ORGANIZATION,
     SKIP_PLAN,
     SKIP_REFUSED,
@@ -276,7 +277,7 @@ async def _dispatch_claimed_run(
             exc_info=True,
         )
         await _discard_unpublished_chat(session, due)
-        await release("The run could not start.")
+        await release(SKIP_REFUSED)
         return "failed"
     # The turn is on its way: from here nothing may take the claim back.
     await _remember_session(db, due, session)
@@ -359,7 +360,7 @@ async def _remember_session(db, due: DueIdleInstruction, session) -> None:
 
 async def _release_after_cancel(release, due: DueIdleInstruction) -> None:
     try:
-        await asyncio.shield(release("The sweep ran out of time."))
+        await asyncio.shield(release(SKIP_CUT_OFF))
     except Exception:
         logger.warning(
             f"Idle instruction {due.id[:12]}: could not release the claim after "

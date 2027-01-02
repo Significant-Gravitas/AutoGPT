@@ -347,10 +347,10 @@ async def test_a_cancelled_claim_finishes_before_it_is_released(started):
     started.db.release_idle_claim.side_effect = release
 
     task = asyncio.create_task(idle_runs.start_idle_run(_due(), now=NOW))
-    await started_claim.wait()
+    await asyncio.wait_for(started_claim.wait(), timeout=10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await asyncio.wait_for(task, timeout=10)
 
     assert order == ["claimed", "released"]
     started.schedule.assert_not_awaited()

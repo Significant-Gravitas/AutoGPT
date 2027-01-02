@@ -1,6 +1,6 @@
 """Idle instructions: what an expert does when it has nothing else to do.
 
-An owner gives an expert one prompt, or one of its installed workflows, plus how
+An owner gives an expert a prompt, one of its installed workflows, or both, plus how
 long the expert has to sit quiet before it runs and an optional cooldown. When
 the expert has been quiet that long, the scheduler's idle sweep starts it as a
 single turn in a fresh chat (see ``backend/executor/idle_runs.py``).
@@ -14,6 +14,7 @@ never see, set, pause or trigger another account's idle instructions. A foreign
 expert and a missing one answer the same way.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -57,6 +58,8 @@ _STALE_PAGE = 100
 # pages before it gives the pages' runs a turn and picks up where it stopped.
 _SWEEP_PAGE = 200
 _SWEEP_PAGES_PER_PASS = 5
+# Rows judged at once, each taking a few database round trips.
+_JUDGE_BATCH = 5
 
 SKIP_BUSY = "The expert was busy."
 SKIP_BUDGET = "The expert's spend limit was reached."
@@ -65,6 +68,7 @@ SKIP_USAGE = "Your usage limit was reached."
 SKIP_PLAN = "Your plan doesn't cover new work."
 SKIP_CONNECTION = "Your ChatGPT connection needs reconnecting."
 SKIP_REFUSED = "The run could not be started."
+SKIP_CUT_OFF = "The sweep ran out of time."
 SKIP_ORGANIZATION = "The expert's organization no longer allows it to run."
 SKIP_UNCHECKED = "The expert's organization could not be checked."
 SKIP_NO_WORKFLOW = "The chosen workflow is no longer in your library."
@@ -132,7 +136,8 @@ class IdleInstructionInput(BaseModel):
             self.active_days = []  # every day is the same as no limit
         if (self.active_start_minute is None) != (self.active_end_minute is None):
             raise ValueError("Give both a start and an end time, or neither.")
-        if self.active_start_minute == self.active_end_minute is not None:
+        start, end = self.active_start_minute, self.active_end_minute
+        if start is not None and start == end:
             raise ValueError("The start and end time must differ.")
         limited = bool(self.active_days) or self.active_start_minute is not None
         if limited and not self.active_timezone:
@@ -238,13 +243,10 @@ def in_active_hours(
         if start_minute < end_minute:
             if not start_minute <= minute < end_minute:
                 return False
-        else:
-            if minute >= start_minute:
-                pass
-            elif minute < end_minute:
-                weekday = (weekday - 1) % 7  # still the day the window opened
-            else:
+        elif minute < start_minute:
+            if minute >= end_minute:
                 return False
+            weekday = (weekday - 1) % 7  # still the day the window opened
     return not days or weekday in days
 
 
@@ -725,14 +727,16 @@ async def list_due_idle_instructions(
             take=_SWEEP_PAGE,
             **paging,
         )
-        for row in rows:
+        for start in range(0, len(rows), _JUDGE_BATCH):
             if deadline is not None and monotonic() >= deadline:
                 # Resume after the last row this pass finished judging.
                 return DueIdlePage(due=due, next_after_id=cursor)
-            item = await _due_instruction(row, now)
-            if item is not None:
-                due.append(item)
-            cursor = row.id
+            batch = rows[start : start + _JUDGE_BATCH]
+            judged = await asyncio.gather(
+                *(_due_instruction(row, now) for row in batch)
+            )
+            due.extend(item for item in judged if item is not None)
+            cursor = batch[-1].id
         if len(rows) < _SWEEP_PAGE:
             return DueIdlePage(due=due)
         cursor = rows[-1].id
@@ -740,7 +744,9 @@ async def list_due_idle_instructions(
     return DueIdlePage(due=due, next_after_id=next_after_id)
 
 
-async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
+async def _due_instruction(
+    row: prisma.models.ExpertIdleInstruction, now: datetime
+) -> DueIdleInstruction | None:
     """The due run for one listed row, or None when it should not start."""
     expert = row.Expert
     if expert is None or expert_access(row.userId, expert) is not ExpertAccess.OWNER:

@@ -1,5 +1,6 @@
 """When an expert was last used, read from a real database."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -242,3 +243,33 @@ async def test_a_server_post_into_a_chat_is_not_use(owner_and_expert):
     )
 
     assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=9)
+
+
+async def test_three_failed_runs_in_a_row_pause_the_instruction(owner_and_expert):
+    user_id, expert_id = owner_and_expert
+    row = await idle.set_idle_instruction(
+        user_id, expert_id, idle.IdleInstructionInput(prompt="Check the inbox.")
+    )
+
+    for _ in range(idle.PAUSE_AFTER):
+        await idle.record_idle_run_outcome(row.id, user_id, failed=True)
+
+    after = await idle.get_idle_instruction(user_id, expert_id)
+    assert after is not None
+    assert (after.paused, after.last_skip_reason) == (True, idle.SKIP_FAILING)
+
+
+async def test_a_second_claim_of_the_same_snapshot_loses(owner_and_expert):
+    user_id, expert_id = owner_and_expert
+    row = await idle.set_idle_instruction(
+        user_id, expert_id, idle.IdleInstructionInput(prompt="Check the inbox.")
+    )
+
+    first, second = await asyncio.gather(
+        *(
+            idle.claim_idle_instruction(row.id, None, NOW, row.updated_at)
+            for _ in range(2)
+        )
+    )
+
+    assert sorted([first, second]) == [False, True]

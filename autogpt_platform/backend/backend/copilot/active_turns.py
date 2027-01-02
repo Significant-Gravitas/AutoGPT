@@ -105,6 +105,12 @@ class ExpertAdmitLockTimeout(Exception):
     refuse the message instead of queueing it.
     """
 
+    def __init__(
+        self,
+        message: str = "This expert is starting another turn. Try again in a moment.",
+    ) -> None:
+        super().__init__(message)
+
 
 class ConcurrentTurnLimitError(Exception):
     """User has reached the configured running Otto turn cap.
@@ -240,24 +246,18 @@ async def acquire_turn_slot(
             user_id, expert_id, wait_seconds=wait_seconds
         ) as held:
             if not held and not refuse_if_expert_busy:
-                raise ExpertAdmitLockTimeout(
-                    "This expert is starting another turn. Try again in a moment."
-                )
+                raise ExpertAdmitLockTimeout()
             if held and not await admission_lock_still_held():
                 if refuse_if_expert_busy:
                     raise SessionNotIdle(session_id)
-                raise ExpertAdmitLockTimeout(
-                    "This expert is starting another turn. Try again in a moment."
-                )
+                raise ExpertAdmitLockTimeout()
             if refuse_if_expert_busy:
                 await _refuse_busy_expert(
                     user_id, expert_id, session_id, lock_held=held
                 )
             async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
                 if held and not await admission_lock_still_held():
-                    raise ExpertAdmitLockTimeout(
-                        "This expert is starting another turn. Try again in a moment."
-                    )
+                    raise ExpertAdmitLockTimeout()
                 yield slot
         return
 
