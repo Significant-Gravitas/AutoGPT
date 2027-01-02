@@ -3718,7 +3718,8 @@ class RightsWithoutAShare(BaseModel):
     graph: SkipValidation[AgentGraph | None]
     # Their own, or their team's or organization's and their role there runs it.
     owns_it: bool
-    # This very version, as one that was submitted to the marketplace.
+    # This very version is in a library entry of theirs or of a team of theirs, and was
+    # submitted to the marketplace.
     version_in_library: bool
     # Any version: their own entry, or the one their team or organization keeps.
     any_library_entry: bool
