@@ -387,12 +387,16 @@ def _check_day_one(label: str, rows: object, errors: list[str]) -> None:
         if not _exact(row, set(fields)) or not all(isinstance(row[f], str) for f in fields):
             errors.append(f"{label}: day_one[{i}] must be title, description and timing strings")
             continue
-        if not 1 <= len(row["title"]) <= MAX_DAY_ONE_TITLE_CHARS:
-            errors.append(f"{label}: day_one[{i}] title must be 1-{MAX_DAY_ONE_TITLE_CHARS} chars")
-        if len(row["description"]) > MAX_DAY_ONE_DESCRIPTION_CHARS:
-            errors.append(f"{label}: day_one[{i}] description is over {MAX_DAY_ONE_DESCRIPTION_CHARS} chars")
-        if len(row["timing"]) > MAX_DAY_ONE_TIMING_CHARS:
-            errors.append(f"{label}: day_one[{i}] timing is over {MAX_DAY_ONE_TIMING_CHARS} chars")
+        # ExpertDayOneItem trims each field before it measures, so the gate
+        # measures the same way: padding inside a limit is fine, a blank
+        # title is not, and a literal block's closing newline never counts.
+        title = row["title"].strip()
+        if not 1 <= len(title) <= MAX_DAY_ONE_TITLE_CHARS:
+            errors.append(f"{label}: day_one[{i}] title must be 1-{MAX_DAY_ONE_TITLE_CHARS} chars once trimmed")
+        if len(row["description"].strip()) > MAX_DAY_ONE_DESCRIPTION_CHARS:
+            errors.append(f"{label}: day_one[{i}] description is over {MAX_DAY_ONE_DESCRIPTION_CHARS} chars once trimmed")
+        if len(row["timing"].strip()) > MAX_DAY_ONE_TIMING_CHARS:
+            errors.append(f"{label}: day_one[{i}] timing is over {MAX_DAY_ONE_TIMING_CHARS} chars once trimmed")
 
 
 def _check_preloads(label: str, rows: object, errors: list[str]) -> None:
