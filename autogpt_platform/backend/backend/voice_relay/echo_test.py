@@ -375,6 +375,7 @@ async def test_ottos_words_heard_while_he_plays_are_caught_once_at_his_next_turn
     assert live.notes_after_opening == []
 
     await _next_turn_begins(call)
+    await until(lambda: bool(live.notes_after_opening))
 
     assert call.session.duplex == "half"
     assert call.session.echo_by == "captions"

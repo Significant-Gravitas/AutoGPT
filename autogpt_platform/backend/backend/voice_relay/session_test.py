@@ -1225,6 +1225,7 @@ async def test_a_call_ending_after_a_post_call_job_took_it_keeps_the_jobs_status
     """A sweep took the call as crashed while it still ran; the call's own
     end never moves its record back."""
     call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+    await until(lambda: len(call.session.turns) == 1)
     await locks.write_call_record(
         redis,
         call.session.call_id,

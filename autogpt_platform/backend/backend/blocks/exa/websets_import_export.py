@@ -242,9 +242,9 @@ class ExaCreateImportBlock(Block):
         # Create mock SDK import object
         mock_import = MagicMock()
         mock_import.id = "import-123"
-        mock_import.status = MagicMock(value="pending")
+        mock_import.status = "pending"
         mock_import.title = "Test Import"
-        mock_import.format = MagicMock(value="csv")
+        mock_import.format = "csv"
         mock_import.count = 1
         mock_import.upload_url = None
         mock_import.upload_valid_until = None
