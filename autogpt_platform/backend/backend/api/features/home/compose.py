@@ -45,6 +45,7 @@ def compose_home_dashboard(
     team_expert_needs: list[TeamExpertNeed] | None = None,
     team_experts_asking: list[Expert] | None = None,
     schedules_unavailable: bool = False,
+    organization_id: str | None = None,
 ) -> HomeDashboardResponse:
     hired = [
         expert
@@ -111,6 +112,7 @@ def compose_home_dashboard(
             expert_by_id=expert_by_id,
             agent_by_graph=agent_by_graph,
             session_titles=session_titles or {},
+            organization_id=organization_id,
         ),
         schedules_unavailable=schedules_unavailable,
     )

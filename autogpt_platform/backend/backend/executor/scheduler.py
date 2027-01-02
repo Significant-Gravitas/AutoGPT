@@ -48,6 +48,7 @@ from apscheduler.util import ZoneInfo, obj_to_ref
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import MetaData, create_engine, inspect, or_, select
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.retention import (
@@ -148,10 +149,12 @@ from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
+    BoundedCheckoutPool,
     ResilientSQLAlchemyJobStore,
     UnreadableJobError,
     limited_reads,
     stored_job,
+    stored_jobs,
     write_job_if_unchanged,
 )
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
@@ -3803,8 +3806,13 @@ class Scheduler(AppService):
 
         # Shared between the EXECUTION jobstore and the schedule index so
         # both live in the same pool/database.
+        # Bounded checkout: Home's schedule check, the one read that asks for
+        # it, gives up on a busy pool instead of waiting out its 30 s default.
+        # Every other checkout, the notice's limited reads included, waits as
+        # before.
         execution_engine = create_engine(
             url=db_url,
+            poolclass=BoundedCheckoutPool,
             pool_size=self.db_pool_size(),
             max_overflow=0,
         )
@@ -4870,6 +4878,68 @@ class Scheduler(AppService):
             team_ids=team_ids,
         )
         return info
+
+    @expose
+    def execution_schedules_exist(
+        self, schedules: list[tuple[str, str]], user_id: str
+    ) -> list[bool | None]:
+        """For each ``(schedule_id, graph_id)`` in *schedules*, whether
+        *user_id*'s schedule of that workflow is still stored, paused or not,
+        answered in the same order from one read of the jobstore.
+
+        False when no job is stored under the id, or the job stored there is
+        not *user_id*'s schedule of that workflow: a schedule's graph and
+        owner cannot be changed in place, so that job replaced the one asked
+        about. A job another account now holds under the id answers False
+        just as a vacant id does, so the answer never tells the caller the id
+        is taken. None only when the scheduler can't read the job: the row
+        can't be restored, or its kwargs no longer parse. Only the owner is
+        checked, not the caller's organization or team, so a job the owner
+        made in another workspace still counts as stored. None for every
+        schedule when no jobstore connection comes free in time."""
+        # The read takes no jobstore lock and writes nothing, so it never
+        # parks or resumes a job. Bound it at the database, and its wait for
+        # a pooled connection, as Home's RPC deadline cannot interrupt either.
+        try:
+            with limited_reads(
+                config.schedule_read_timeout_seconds, bound_checkout=True
+            ):
+                jobs = stored_jobs(
+                    self._execution_store(),
+                    list(dict.fromkeys(schedule_id for schedule_id, _ in schedules)),
+                )
+        except PoolTimeoutError:
+            # Every connection is busy: no answer for any of them, so Home
+            # keeps the rows rather than wait for one.
+            logger.warning(
+                "No jobstore connection came free for the schedule check; "
+                "answering as unknown"
+            )
+            return [None] * len(schedules)
+        answers: list[bool | None] = []
+        for schedule_id, graph_id in schedules:
+            if schedule_id not in jobs:
+                answers.append(False)
+                continue
+            job = jobs[schedule_id]
+            if job is None:
+                # The row is still there; a listing parks it and reports the
+                # restore failure, so Home keeps its row and logs no traceback.
+                logger.warning(
+                    f"Schedule {schedule_id} is unreadable; answering as unknown"
+                )
+                answers.append(None)
+                continue
+            info = _job_to_info(job)
+            if info is None:
+                answers.append(None)
+                continue
+            answers.append(
+                isinstance(info, GraphExecutionJobInfo)
+                and info.user_id == user_id
+                and info.graph_id == graph_id
+            )
+        return answers
 
     @expose
     def update_graph_execution_schedule(
@@ -6846,6 +6916,7 @@ class SchedulerClient(AppServiceClient):
     cancel_at_reset_turn = endpoint_to_async(Scheduler.cancel_at_reset_turn)
     delete_schedule = endpoint_to_async(Scheduler.delete_graph_execution_schedule)
     get_execution_schedule = endpoint_to_async(Scheduler.get_execution_schedule)
+    execution_schedules_exist = endpoint_to_async(Scheduler.execution_schedules_exist)
     update_execution_schedule = endpoint_to_async(
         Scheduler.update_graph_execution_schedule
     )

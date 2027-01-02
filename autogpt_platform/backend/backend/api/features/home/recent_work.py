@@ -21,7 +21,7 @@ from backend.data.activity_event import ActivityEvent
 from backend.data.execution import GraphExecutionMeta
 
 from .briefing import live_run_items, to_outcome
-from .helpers import UNKNOWN_AGENT, AgentScopeMap, to_home_expert
+from .helpers import UNKNOWN_AGENT, AgentRef, AgentScopeMap, to_home_expert
 from .models import (
     HomeBriefingOutcome,
     HomeRecentWork,
@@ -30,7 +30,8 @@ from .models import (
     HomeWorkActor,
 )
 
-_WINDOW = timedelta(days=7)
+# How far back Recent work reads activity rows.
+RECENT_WORK_WINDOW = timedelta(days=7)
 _MAX_GROUPS = 6
 _MAX_RUNS_PER_GROUP = 3
 _MAX_ITEMS_PER_GROUP = 4
@@ -67,15 +68,18 @@ def compose_recent_work(
     expert_by_id: dict[str, Expert],
     agent_by_graph: AgentScopeMap,
     session_titles: dict[str, str | None],
+    organization_id: str | None = None,
 ) -> HomeRecentWork:
-    since = now - _WINDOW
+    since = now - RECENT_WORK_WINDOW
     exec_by_id = {execution.id: execution for execution in executions}
     buckets: dict[ActorKey, _Bucket] = {}
 
-    def bucket(key: ActorKey) -> _Bucket:
+    def bucket(key: ActorKey, actor: HomeWorkActor | None = None) -> _Bucket:
         found = buckets.get(key)
         if found is None:
-            found = buckets[key] = _Bucket(_actor(key, expert_by_id, agent_by_graph))
+            found = buckets[key] = _Bucket(
+                actor or _actor(key, expert_by_id, agent_by_graph)
+            )
         return found
 
     run_items = live_run_items(executions, since, now, expert_by_id, agent_by_graph)
@@ -92,7 +96,20 @@ def compose_recent_work(
         and as_utc(event.created_at) >= since
     ]
     for event in displayable:
-        target = bucket(_event_key(event, exec_by_id))
+        key, scheduled = _event_key(event, exec_by_id, organization_id)
+        actor = (
+            _scheduled_workflow_actor(
+                key[1], event.organization_id or organization_id, agent_by_graph
+            )
+            if scheduled
+            else None
+        )
+        target = bucket(key, actor)
+        if actor is not None and target.actor.link != actor.link:
+            # The workflow's runs made this group first. A schedule that can't
+            # be pinned to the same installation leaves the group unlinked
+            # rather than linked to the wrong one.
+            target.actor = target.actor.model_copy(update={"link": None})
         target.items.append(_compose_item(event, session_titles))
         target.touch(event.created_at)
 
@@ -136,20 +153,97 @@ def _run_key(item: BriefingRunItem) -> ActorKey:
 
 
 def _event_key(
-    event: ActivityEvent, exec_by_id: dict[str, GraphExecutionMeta]
-) -> ActorKey:
+    event: ActivityEvent,
+    exec_by_id: dict[str, GraphExecutionMeta],
+    organization_id: str | None,
+) -> tuple[ActorKey, bool]:
+    """The group a row joins, and whether it joins its workflow as a
+    schedule rather than through a run."""
     if event.expert_id:
-        return ("expert", event.expert_id)
+        return ("expert", event.expert_id), False
     if event.graph_exec_id:
         # The executor stamps the run, not the expert, so an expert's
         # scheduled workflow lands with the expert only via its execution.
         execution = exec_by_id.get(event.graph_exec_id)
         if execution and execution.expert_id:
-            return ("expert", execution.expert_id)
+            return ("expert", execution.expert_id), False
         # A run past the fetch limit still keys by its own execution, so two
         # unknown runs never collapse into one unnamed workflow.
-        return ("workflow", execution.graph_id if execution else event.graph_exec_id)
-    return ("autopilot", "")
+        graph_id = execution.graph_id if execution else event.graph_exec_id
+        return ("workflow", graph_id), False
+    if graph_id := scheduled_graph_id(event, organization_id):
+        return ("workflow", graph_id), True
+    return ("autopilot", ""), False
+
+
+def scheduled_graph_id(event: ActivityEvent, organization_id: str | None) -> str | None:
+    """The workflow a ``schedule.created`` row set up, or None for any other row.
+
+    A workflow schedule records its graph as the object and no chat, so one
+    made in the Library or over the API belongs to its workflow. A chat's own
+    follow-up schedule records its session instead and stays Otto's.
+
+    Only a row from the dashboard's organization is credited to its workflow:
+    Home links a workflow to its installation there, which need not be the
+    one another organization's schedule was made for. A row from elsewhere
+    stays Otto's. Activity rows
+    record no team, so a schedule from another team of the same organization
+    is still credited here, but it links to an installation only when the
+    organization has one for that graph (see ``_scheduled_workflow_actor``).
+    """
+    if (
+        event.category != "SCHEDULE"
+        or event.event_type != "schedule.created"
+        or event.session_id
+    ):
+        return None
+    if organization_id is not None and event.organization_id not in (
+        None,
+        organization_id,
+    ):
+        return None
+    return event.object_id or None
+
+
+def _scheduled_workflow_actor(
+    graph_id: str, organization_id: str | None, agent_by_graph: AgentScopeMap
+) -> HomeWorkActor:
+    """The workflow a schedule row is credited to, linked only when the
+    installation it was made for is certain.
+
+    Schedule rows record the organization but no team, so the graph-only
+    entry (whichever team's installation was read last) can't stand for it.
+    One visible installation in that organization is the one; more than one
+    leaves the workflow credited without a link rather than a wrong one.
+    """
+    installations = {
+        ref.library_agent_id: ref
+        for key, ref in agent_by_graph.items()
+        if isinstance(key, tuple)
+        and key[0] == graph_id
+        and (organization_id is None or key[1] == organization_id)
+        and ref.library_agent_id
+    }
+    if len(installations) == 1:
+        (agent,) = installations.values()
+        return _workflow_actor(agent)
+    actor = _workflow_actor(agent_by_graph.get(graph_id, UNKNOWN_AGENT))
+    if len(installations) > 1:
+        return actor.model_copy(update={"link": None})
+    return actor
+
+
+def _workflow_actor(agent: AgentRef) -> HomeWorkActor:
+    return HomeWorkActor(
+        kind="workflow",
+        name=agent.name,
+        image_url=agent.image_url,
+        link=(
+            f"/library/agents/{agent.library_agent_id}"
+            if agent.library_agent_id
+            else None
+        ),
+    )
 
 
 def _actor(
@@ -169,17 +263,7 @@ def _actor(
             link=f"/copilot?expertId={expert.id}",
         )
     if kind == "workflow":
-        agent = agent_by_graph.get(ref, UNKNOWN_AGENT)
-        return HomeWorkActor(
-            kind="workflow",
-            name=agent.name,
-            image_url=agent.image_url,
-            link=(
-                f"/library/agents/{agent.library_agent_id}"
-                if agent.library_agent_id
-                else None
-            ),
-        )
+        return _workflow_actor(agent_by_graph.get(ref, UNKNOWN_AGENT))
     return HomeWorkActor(kind="autopilot", name=AUTOPILOT_NAME, link="/copilot")
 
 

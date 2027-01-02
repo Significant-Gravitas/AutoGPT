@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -6,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
+from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
 
 from backend.api.features.experts import experts_db
@@ -43,6 +45,7 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .compose import compose_home_dashboard
 from .models import HomeDashboardResponse
+from .recent_work import RECENT_WORK_WINDOW, scheduled_graph_id
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -50,6 +53,49 @@ settings = Settings()
 _EXECUTION_LIMIT = 300
 _REVIEW_LIMIT = 100
 _WORK_EVENT_LIMIT = 200
+# Schedules missing from the active list that one Home load checks, all in
+# one scheduler call.
+_MAX_SCHEDULE_LOOKUPS = 20
+# Three process-local, best-effort records of the schedule checks, all keyed
+# by ``(user_id, schedule_id, graph_id)`` and touched from the event loop
+# alone.
+#
+# ``_SCHEDULE_CHECKS`` orders the lookups: when each row was last checked and
+# answered, whatever the answer (stored, paused or not, unreadable, or
+# deleted), as a sequence number. Home reads active schedules only, so a
+# paused schedule is missing from that read on every load, and the activity
+# rows of a deleted one are read again on every load too: without this, the
+# newest twenty such rows would take every lookup on every load, and an older
+# deleted row would never be checked. Rows never checked go first, then the
+# longest-unchecked, so the lookups rotate through every row whatever the
+# answers were, rows already answered deleted included. Losing an entry only
+# costs a row its turn.
+#
+# ``_SCHEDULE_DELETIONS`` is the evidence: the rows a check answered deleted,
+# each with when that lookup was asked. They stay hidden on later loads
+# whether or not the rotation gives them a lookup, and while the schedule read
+# fails, but only rows created by then: a replacement created under the same
+# id afterwards shows. The evidence lasts as long as the activity rows it
+# hides are read, and is dropped when the schedule is back in the active list
+# or a later check answers that it is stored or unreadable; a failed call
+# records nothing. It is still best-effort: an entry evicted at ``maxsize``, a
+# process restart, or a load served by another replica has none, so there a
+# deleted row may reappear until the scheduler answers for it again.
+#
+# ``_SCHEDULE_OBSERVATIONS`` keeps the order of what each row was last seen
+# to be: the sequence number taken before the newest observation that applied
+# to it (a lookup's answer, or the row in the active list). Overlapping Home
+# loads can finish out of order, so a lookup answered after a newer
+# observation is ignored rather than restoring or clearing evidence that
+# observation already settled.
+_SCHEDULE_CHECKS = TTLCache[tuple[str, str, str], int](maxsize=10_000, ttl=60 * 60)
+_SCHEDULE_DELETIONS = TTLCache[tuple[str, str, str], datetime](
+    maxsize=10_000, ttl=RECENT_WORK_WINDOW.total_seconds()
+)
+_SCHEDULE_OBSERVATIONS = TTLCache[tuple[str, str, str], int](
+    maxsize=10_000, ttl=RECENT_WORK_WINDOW.total_seconds()
+)
+_SCHEDULE_CHECK_SEQUENCE = itertools.count()
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
 _LOG_ID_CHARS = 12
@@ -92,6 +138,12 @@ async def build_home_dashboard(
     graph_ids = list(
         {execution.graph_id for execution in data.executions}
         | {review.graph_id for review in data.reviews if review.graph_id}
+        # A schedule's own workflow names its Recent work group.
+        | {
+            graph_id
+            for event in data.work_events
+            if (graph_id := scheduled_graph_id(event, organization_id))
+        }
     )
     work_session_ids = list(
         {event.session_id for event in data.work_events if event.session_id}
@@ -144,6 +196,7 @@ async def build_home_dashboard(
         team_expert_needs=data.team_expert_needs,
         team_experts_asking=team_experts_asking,
         schedules_unavailable=data.schedules_unavailable,
+        organization_id=organization_id,
     )
 
 
@@ -311,6 +364,18 @@ async def _load_home_source_data(
         )
     )
     user_task = asyncio.create_task(user_db.get_user_by_id(user_id))
+
+    async def work_events_still_scheduled() -> list[activity_db.ActivityEvent]:
+        # Starts once its own two reads are in, not after every other card's.
+        events, schedules = await asyncio.gather(work_events_task, schedules_task)
+        return await _without_deleted_schedules(
+            user_id=user_id,
+            organization_id=organization_id,
+            events=events,
+            schedules=schedules,
+        )
+
+    filtered_work_events_task = asyncio.create_task(work_events_still_scheduled())
     # Gather rather than awaiting one by one: a failure in the first task would
     # otherwise leave the rest detached with their exceptions never retrieved.
     started: list[asyncio.Task[Any]] = [
@@ -325,6 +390,7 @@ async def _load_home_source_data(
         paused_chats_task,
         needs_task,
         user_task,
+        filtered_work_events_task,
     ]
     await asyncio.gather(*started)
     user = user_task.result()
@@ -338,7 +404,7 @@ async def _load_home_source_data(
         schedules_unavailable=schedules is None,
         credits_balance=credits_task.result(),
         questions=questions_task.result(),
-        work_events=work_events_task.result(),
+        work_events=filtered_work_events_task.result(),
         paused_chats=paused_chats_task.result(),
         team_expert_needs=needs_task.result(),
         timezone_name=get_user_timezone_or_utc(user.timezone if user else None),
@@ -369,6 +435,160 @@ async def _get_schedules(
             "Home could not load schedules for user %s", user_id[:_LOG_ID_CHARS]
         )
         return None
+
+
+async def _without_deleted_schedules(
+    *,
+    user_id: str,
+    organization_id: str | None,
+    events: list[activity_db.ActivityEvent],
+    schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo] | None,
+) -> list[activity_db.ActivityEvent]:
+    """Drop the ``schedule.created`` rows of workflow schedules that were
+    deleted since. Deleting one writes no row, so the log alone can't tell.
+
+    Only rows this Home's schedule read can see are judged: a schedule made
+    in another workspace is missing from that read without being deleted.
+    Home reads active schedules only, so the rows whose schedule isn't among
+    them are checked by id, paused ones included, in one scheduler call. That
+    read neither scans the jobstore nor restores parked jobs, as a paused
+    listing would. A missing or replaced job drops a row, as does one
+    another account now holds under the id, which Home can't tell from a
+    vacant one; a call that fails or times out, or a job the scheduler can't
+    read, keeps it: a deleted schedule listed a while longer beats a live one
+    hidden. A row answered deleted on an earlier load stays hidden without
+    another lookup (``_SCHEDULE_DELETIONS``), even while the schedule read
+    fails, until its schedule is active again or a later check finds it
+    stored or unreadable. A schedule read that fails starts no lookup.
+    """
+
+    def event_key(event: activity_db.ActivityEvent) -> tuple[str, str] | None:
+        # Another organization's row is Otto's on this Home and missing from
+        # its schedule read without being deleted, so it is never judged here.
+        graph_id = scheduled_graph_id(event, organization_id)
+        if not event.schedule_id or not graph_id:
+            return None
+        # A caller can reuse a deleted job's ID for another workflow. A
+        # schedule's graph, unlike its name or timing, never changes in place.
+        return event.schedule_id, graph_id
+
+    def without_confirmed_deletions() -> list[activity_db.ActivityEvent]:
+        return [
+            event
+            for event in events
+            if (key := event_key(event)) is None
+            or not _confirmed_deleted(user_id, key, event)
+        ]
+
+    if schedules is None:
+        # The active list is unknown, so nothing is checked or recorded, but
+        # what earlier checks confirmed still holds.
+        return without_confirmed_deletions()
+
+    # Taken before anything is awaited: an observation made by a load that
+    # started later carries a larger number and wins over this one.
+    observed = next(_SCHEDULE_CHECK_SEQUENCE)
+    known = _graph_schedule_ids(schedules)
+    keys = list(
+        dict.fromkeys(key for event in events if (key := event_key(event)) is not None)
+    )
+    # A schedule back in the active list was recreated (or never gone):
+    # whatever an earlier check said about it no longer holds.
+    for key in keys:
+        if key in known:
+            entry = (user_id, *key)
+            _SCHEDULE_DELETIONS.pop(entry, None)
+            _SCHEDULE_OBSERVATIONS[entry] = observed
+    # Events arrive newest-first; keep that order so the checks go to the
+    # rows nearest the top of the feed.
+    missing = [key for key in keys if key not in known]
+    if not missing:
+        return events
+    # Rows past the cap stay, unchecked, rather than cost each Home load more;
+    # they go first on a later load (``_SCHEDULE_CHECKS``).
+    checked = _schedules_to_check(user_id, missing)[:_MAX_SCHEDULE_LOOKUPS]
+    asked_at = datetime.now(timezone.utc)
+    found = await _schedules_exist(schedules=checked, user_id=user_id)
+    if found is None or None in found:
+        logger.warning(
+            "Home could not check every schedule for user %s",
+            user_id[:_LOG_ID_CHARS],
+        )
+    if found is not None:
+        for (schedule_id, graph_id), exists in zip(checked, found):
+            entry = (user_id, schedule_id, graph_id)
+            # Every answered row has had its turn, a deleted one included: its
+            # activity row comes back on the next load, and forgetting the
+            # check would put it first again ahead of the rows still waiting.
+            _SCHEDULE_CHECKS[entry] = next(_SCHEDULE_CHECK_SEQUENCE)
+            if _SCHEDULE_OBSERVATIONS.get(entry, -1) > observed:
+                # A load that started later already saw this row.
+                continue
+            _SCHEDULE_OBSERVATIONS[entry] = observed
+            if exists is False:
+                _SCHEDULE_DELETIONS[entry] = asked_at
+            else:
+                _SCHEDULE_DELETIONS.pop(entry, None)
+    return without_confirmed_deletions()
+
+
+def _confirmed_deleted(
+    user_id: str, key: tuple[str, str], event: activity_db.ActivityEvent
+) -> bool:
+    """Whether a check answered *key* deleted after *event* was written. A
+    lookup asked before the row existed can't speak for it: that row is a
+    replacement created under the same id since."""
+    confirmed_at = _SCHEDULE_DELETIONS.get((user_id, *key))
+    return confirmed_at is not None and event.created_at <= confirmed_at
+
+
+def _schedules_to_check(
+    user_id: str, missing: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """*missing*, newest first, reordered so the rows never checked lead,
+    in feed order, and the rows checked before follow, longest-unchecked
+    first. Rows already answered deleted take their turn like the rest: they
+    stay hidden whether or not they are checked, and a check lets one whose
+    id was reused for a paused schedule show again."""
+    unchecked = [key for key in missing if (user_id, *key) not in _SCHEDULE_CHECKS]
+    checked_before = sorted(
+        (key for key in missing if (user_id, *key) in _SCHEDULE_CHECKS),
+        key=lambda key: _SCHEDULE_CHECKS.get((user_id, *key), -1),
+    )
+    return unchecked + checked_before
+
+
+async def _schedules_exist(
+    *, schedules: list[tuple[str, str]], user_id: str
+) -> list[bool | None] | None:
+    """Whether each ``(schedule_id, graph_id)`` is still stored, paused or
+    not, in the order given; an answer is None when the scheduler can't say
+    for that schedule, and the whole result None when the call fails, times
+    out, or doesn't answer for every schedule asked about."""
+    try:
+        found = await asyncio.wait_for(
+            get_scheduler_client().execution_schedules_exist(
+                schedules=schedules, user_id=user_id
+            ),
+            timeout=settings.config.schedule_read_timeout_seconds,
+        )
+    except Exception:
+        return None
+    return found if len(found) == len(schedules) else None
+
+
+def _graph_schedule_ids(
+    schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo],
+) -> set[tuple[str, str]]:
+    # A job is stored under its schedule id; legacy jobs carry none in their
+    # kwargs but also never recorded a ``schedule.created`` row.
+    return {
+        (schedule_id, schedule.graph_id)
+        for schedule in schedules
+        if isinstance(schedule, GraphExecutionJobInfo)
+        for schedule_id in (schedule.id, schedule.schedule_id)
+        if schedule_id
+    }
 
 
 async def _get_paused_chats(

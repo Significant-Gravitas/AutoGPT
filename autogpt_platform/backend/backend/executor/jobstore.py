@@ -1,6 +1,6 @@
 import logging
 import pickle
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -10,6 +10,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.util import datetime_to_utc_timestamp
 from sqlalchemy import Connection, Engine, and_, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import QueuePool
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +31,63 @@ READ_TIMEOUT: ContextVar[float | None] = ContextVar(
 )
 
 
+# Whether the limited reads of this context also bound their wait for a
+# pooled connection (``limited_reads(..., bound_checkout=True)``). Only Home's
+# schedule check sets it: the skipped-runs notice's reads must still finish on
+# a busy pool, as they did before, or a release they owe can be lost.
+_BOUNDED_CHECKOUT: ContextVar[bool] = ContextVar(
+    "jobstore_bounded_checkout", default=False
+)
+# Seconds the connection checkout of a read that bounds it may wait for a free
+# connection; set by ``_read`` around its checkout alone, and honored only by a
+# ``BoundedCheckoutPool``.
+_CHECKOUT_TIMEOUT: ContextVar[float | None] = ContextVar(
+    "jobstore_checkout_timeout", default=None
+)
+
+
+class BoundedCheckoutPool(QueuePool):
+    """A ``QueuePool`` whose checkout for a limited read that bounds it
+    (``limited_reads(..., bound_checkout=True)``) waits at most
+    ``READ_TIMEOUT`` for a free connection, then raises SQLAlchemy's
+    ``TimeoutError``. The database limits of such a read only start once it
+    holds a connection, and the scheduler's small pool would otherwise keep
+    the reader waiting for the pool's own timeout, 30 seconds by default.
+    Every other checkout waits as the pool is configured."""
+
+    @property
+    def _timeout(self) -> float:  # pyright: ignore[reportIncompatibleVariableOverride]
+        limit = _CHECKOUT_TIMEOUT.get()
+        if limit is None:
+            return self._configured_timeout
+        return min(limit, self._configured_timeout)
+
+    @_timeout.setter
+    def _timeout(self, value: float) -> None:
+        self._configured_timeout = value
+
+    def recreate(self) -> QueuePool:
+        # The new pool copies ``_timeout``: give it the configured one.
+        token = _CHECKOUT_TIMEOUT.set(None)
+        try:
+            return super().recreate()
+        finally:
+            _CHECKOUT_TIMEOUT.reset(token)
+
+
 @contextmanager
-def limited_reads(seconds: float) -> Iterator[None]:
-    """Limit the job reads of this context to *seconds* (``READ_TIMEOUT``)."""
+def limited_reads(seconds: float, *, bound_checkout: bool = False) -> Iterator[None]:
+    """Limit the job reads of this context to *seconds* (``READ_TIMEOUT``).
+    With *bound_checkout*, a read's wait for a connection from a
+    ``BoundedCheckoutPool`` is limited to *seconds* too; without it the read
+    waits for one as the pool is configured, so a read that must finish, like
+    the skipped-runs notice's, is not failed by a busy pool."""
     token = READ_TIMEOUT.set(seconds)
+    bounded = _BOUNDED_CHECKOUT.set(bound_checkout)
     try:
         yield
     finally:
+        _BOUNDED_CHECKOUT.reset(bounded)
         READ_TIMEOUT.reset(token)
 
 
@@ -323,6 +374,32 @@ def stored_job(store: SQLAlchemyJobStore, job_id: str) -> tuple[Job, bytes] | No
     return store._reconstitute_job(state), state
 
 
+def stored_jobs(
+    store: SQLAlchemyJobStore, job_ids: Sequence[str]
+) -> dict[str, Job | None]:
+    """The jobs stored under *job_ids*, read in one statement and bounded by
+    ``READ_TIMEOUT`` when this context sets it. An id with no row is left
+    out; a row that can't be restored maps to None. Unlike a listing, an
+    unrestorable row is neither parked nor reported, and a parked one is not
+    resumed: the read writes nothing."""
+    if not job_ids:
+        return {}
+    selectable = select(store.jobs_t.c.id, store.jobs_t.c.job_state).where(
+        store.jobs_t.c.id.in_(list(job_ids))
+    )
+    with _read(store.engine) as connection:
+        rows = connection.execute(selectable).all()
+    jobs: dict[str, Job | None] = {}
+    for row in rows:
+        try:
+            jobs[row.id] = store._reconstitute_job(row.job_state)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
+            jobs[row.id] = None
+    return jobs
+
+
 def write_job_if_unchanged(
     store: SQLAlchemyJobStore, job: Job, read: bytes, timeout: float
 ) -> bool:
@@ -351,9 +428,16 @@ def write_job_if_unchanged(
 def _read(engine: Engine) -> Iterator[Connection]:
     """A read's transaction, its lock waits and statements limited to
     ``READ_TIMEOUT`` when this context sets it: the read then fails instead
-    of holding its thread, and the jobstore lock its caller holds."""
-    with engine.begin() as connection:
-        timeout = READ_TIMEOUT.get()
+    of holding its thread, and the jobstore lock its caller holds. On a
+    ``BoundedCheckoutPool`` the wait for a connection is limited too, when
+    this context asked for it (``bound_checkout``)."""
+    timeout = READ_TIMEOUT.get()
+    token = _CHECKOUT_TIMEOUT.set(timeout if _BOUNDED_CHECKOUT.get() else None)
+    try:
+        connection = engine.connect()
+    finally:
+        _CHECKOUT_TIMEOUT.reset(token)
+    with connection, connection.begin():
         if timeout is not None:
             _limit(connection, timeout, "lock_timeout", "statement_timeout")
         yield connection

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,9 +11,15 @@ from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.data.activity_event import ActivityEvent
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.execution_cost_summary import UserExecutionCostSummary
-from backend.executor.scheduler import CopilotTurnJobInfo
+from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 
-from .service import _get_pending_questions, _get_work_events, build_home_dashboard
+from . import service as home_service
+from .service import (
+    _get_pending_questions,
+    _get_work_events,
+    _without_deleted_schedules,
+    build_home_dashboard,
+)
 
 
 def _execution() -> GraphExecutionMeta:
@@ -45,6 +52,22 @@ def _cost_summary() -> UserExecutionCostSummary:
         top_runs=[],
         daily=[],
     )
+
+
+@pytest.fixture(autouse=True)
+def _forget_schedule_checks():
+    """Each test starts with no schedule checked, answered deleted, or seen on
+    an earlier Home load."""
+    caches = (
+        home_service._SCHEDULE_CHECKS,
+        home_service._SCHEDULE_DELETIONS,
+        home_service._SCHEDULE_OBSERVATIONS,
+    )
+    for cache in caches:
+        cache.clear()
+    yield
+    for cache in caches:
+        cache.clear()
 
 
 @pytest.fixture
@@ -753,3 +776,963 @@ async def test_recent_work_keeps_actions_when_the_file_check_fails(
     )
 
     assert [event.title for event in events] == ["Airtable Create Table"]
+
+
+def _schedule_event(
+    schedule_id: str,
+    *,
+    session_id: str | None = None,
+    organization_id: str | None = None,
+) -> ActivityEvent:
+    return ActivityEvent(
+        id=f"event-{schedule_id}",
+        user_id="user-1",
+        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        category="SCHEDULE",
+        event_type="schedule.created",
+        title=f"Schedule {schedule_id}",
+        schedule_id=schedule_id,
+        session_id=session_id,
+        organization_id=organization_id,
+        # A chat's follow-up schedule runs no workflow.
+        object_id=None if session_id else "graph-scheduled",
+    )
+
+
+def _graph_schedule(schedule_id: str, *, paused: bool = False) -> GraphExecutionJobInfo:
+    return GraphExecutionJobInfo(
+        id=schedule_id,
+        schedule_id=schedule_id,
+        name=f"Schedule {schedule_id}",
+        next_run_time="" if paused else "2026-12-28T09:00:00+00:00",
+        user_id="user-1",
+        graph_id="graph-scheduled",
+        graph_version=1,
+        cron="0 9 * * *",
+        input_data={},
+    )
+
+
+def _scheduler(mocker: MockerFixture, **kwargs) -> MagicMock:
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(**kwargs)
+    scheduler.execution_schedules_exist = AsyncMock(
+        side_effect=_answer(lambda schedule_id: True)
+    )
+    mocker.patch(
+        "backend.api.features.home.service.get_scheduler_client", return_value=scheduler
+    )
+    return scheduler
+
+
+def _answer(exists):
+    """The scheduler's answers, one per schedule asked about, by its id."""
+
+    def answer(*, schedules: list[tuple[str, str]], user_id: str):
+        return [exists(schedule_id) for schedule_id, _ in schedules]
+
+    return answer
+
+
+def _checked(scheduler: MagicMock) -> list[str]:
+    [call] = scheduler.execution_schedules_exist.await_args_list
+    return [schedule_id for schedule_id, _ in call.kwargs["schedules"]]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_drops_deleted_schedules_and_keeps_paused_ones(
+    mocker: MockerFixture,
+):
+    """#17360: deleting a schedule writes no row, so its creation row is
+    checked against the schedules that still exist."""
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: schedule_id != "deleted"
+    )
+    events = [
+        _schedule_event("active"),
+        _schedule_event("paused"),
+        _schedule_event("deleted"),
+        # A chat's own schedule stays Otto's and is left as it was.
+        _schedule_event("chat", session_id="session-1"),
+        _file_event("e1", "notes.md", "file-1"),
+    ]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        events=events,
+        schedules=[_graph_schedule("active")],
+    )
+
+    assert [event.id for event in kept] == [
+        "event-active",
+        "event-paused",
+        "event-chat",
+        "e1",
+    ]
+    # Only the rows missing from the active list are checked, in one call.
+    scheduler.execution_schedules_exist.assert_awaited_once_with(
+        schedules=[("paused", "graph-scheduled"), ("deleted", "graph-scheduled")],
+        user_id="user-1",
+    )
+    scheduler.get_execution_schedules.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_work_looks_up_no_schedule_that_is_active(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=[_schedule_event("active")],
+        schedules=[_graph_schedule("active")],
+    )
+
+    assert [event.id for event in kept] == ["event-active"]
+    scheduler.execution_schedules_exist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_schedules_when_the_scheduler_did_not_answer(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event("unknown")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=None,
+    )
+
+    assert kept == events
+    scheduler.execution_schedules_exist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_schedules_when_the_check_fails(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = RuntimeError(
+        "scheduler unavailable"
+    )
+    events = [_schedule_event("unknown"), _schedule_event("deleted")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    assert kept == events
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_schedules_when_the_check_times_out(
+    mocker: MockerFixture,
+):
+    mocker.patch.object(
+        home_service.settings.config, "schedule_read_timeout_seconds", 0.05
+    )
+    scheduler = _scheduler(mocker)
+    never = asyncio.Event()
+
+    async def slow(**_) -> list[bool]:
+        await never.wait()
+        return [False, False]
+
+    scheduler.execution_schedules_exist.side_effect = slow
+    events = [_schedule_event("slow"), _schedule_event("deleted")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    assert kept == events
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_schedules_when_an_answer_is_missing(
+    mocker: MockerFixture,
+):
+    """Answers are matched to schedules by position, so a short reply can't
+    be trusted for any of them."""
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = None
+    scheduler.execution_schedules_exist.return_value = [False]
+    events = [_schedule_event("first"), _schedule_event("second")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    assert kept == events
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_a_schedule_the_scheduler_cannot_read(
+    mocker: MockerFixture,
+):
+    """A stored job whose data no longer parses is not a deleted one."""
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: None if schedule_id == "unreadable" else False
+    )
+    events = [_schedule_event("unreadable"), _schedule_event("deleted")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    assert [event.id for event in kept] == ["event-unreadable"]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_caps_the_schedule_lookups(mocker: MockerFixture):
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"deleted-{index:02}") for index in range(25)]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    assert len(_checked(scheduler)) == 20
+    # The rows past the cap are kept, unchecked.
+    assert [event.id for event in kept] == [
+        f"event-deleted-{index:02}" for index in range(20, 25)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_reaches_a_deleted_row_behind_the_newest_paused_ones(
+    mocker: MockerFixture,
+):
+    """Paused schedules are missing from Home's active read on every load.
+    Twenty newer paused rows must not take every lookup each time, leaving an
+    older deleted row unchecked for good: the rows checked before go last."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"paused-{index:02}") for index in range(20)]
+    events.append(_schedule_event("deleted"))
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: schedule_id != "deleted"
+    )
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    first = await load()
+    second = await load()
+
+    [first_call, second_call] = scheduler.execution_schedules_exist.await_args_list
+    assert [key for key, _ in first_call.kwargs["schedules"]] == [
+        f"paused-{index:02}" for index in range(20)
+    ]
+    assert "event-deleted" in [event.id for event in first]
+    # The row never checked leads; the paused rows follow, oldest check first.
+    assert [key for key, _ in second_call.kwargs["schedules"]] == ["deleted"] + [
+        f"paused-{index:02}" for index in range(19)
+    ]
+    assert [event.id for event in second] == [
+        f"event-paused-{index:02}" for index in range(20)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_rotates_the_lookups_through_every_missing_row(
+    mocker: MockerFixture,
+):
+    """With more paused rows than lookups, each load checks the rows waiting
+    longest, so every row's turn comes round."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"paused-{index:02}") for index in range(25)]
+
+    for _ in range(3):
+        await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    calls = [
+        [key for key, _ in call.kwargs["schedules"]]
+        for call in scheduler.execution_schedules_exist.await_args_list
+    ]
+    names = [f"paused-{index:02}" for index in range(25)]
+    assert calls == [
+        names[:20],
+        names[20:] + names[:15],
+        names[15:20] + names[20:] + names[:10],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_rotates_past_rows_the_scheduler_cannot_read(
+    mocker: MockerFixture,
+):
+    """An unreadable row is kept, but it has had its turn like a paused one."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"unreadable-{index:02}") for index in range(20)]
+    events.append(_schedule_event("deleted"))
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: False if schedule_id == "deleted" else None
+    )
+
+    for _ in range(2):
+        kept = await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    assert "event-deleted" not in [event.id for event in kept]
+    assert len(kept) == 20
+
+
+@pytest.mark.parametrize("count", [21, 25])
+@pytest.mark.asyncio
+async def test_recent_work_reaches_the_oldest_of_more_deleted_rows_than_lookups(
+    mocker: MockerFixture, count: int
+):
+    """A deleted schedule's activity row is read again on every load. A row
+    answered deleted has had its turn too, so the newest twenty deleted rows
+    can't take every lookup for good: the second load reaches the oldest,
+    and the rows confirmed deleted on the first stay hidden."""
+    scheduler = _scheduler(mocker)
+    names = [f"deleted-{index:02}" for index in range(count)]
+    events = [_schedule_event(name) for name in names]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    first = await load()
+    second = await load()
+
+    [first_call, second_call] = scheduler.execution_schedules_exist.await_args_list
+    assert [key for key, _ in first_call.kwargs["schedules"]] == names[:20]
+    assert [event.id for event in first] == [f"event-{name}" for name in names[20:]]
+    # The rows never checked lead, then the deleted ones, oldest check first.
+    assert [key for key, _ in second_call.kwargs["schedules"]] == (
+        names[20:] + names[: 40 - count]
+    )
+    # The oldest are gone, and so are the rows confirmed deleted on the first
+    # load whose lookup this one spent elsewhere: none reappears.
+    assert second == []
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_confirmed_deleted_rows_hidden_across_loads(
+    mocker: MockerFixture,
+):
+    """#17360: a row answered deleted stays hidden on every later load, even
+    when the lookups rotate past it or the scheduler can't be reached."""
+    scheduler = _scheduler(mocker)
+    names = [f"deleted-{index:02}" for index in range(25)]
+    events = [_schedule_event(name) for name in names]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    first = await load()
+    assert [event.id for event in first] == [f"event-{name}" for name in names[20:]]
+    for _ in range(3):
+        assert await load() == []
+    # The scheduler going away records nothing, and hides no row less.
+    scheduler.execution_schedules_exist.side_effect = RuntimeError("unavailable")
+    assert await load() == []
+    calls = [
+        [key for key, _ in call.kwargs["schedules"]]
+        for call in scheduler.execution_schedules_exist.await_args_list
+    ]
+    # Every row is still checked in turn: the rows not yet confirmed lead.
+    assert calls[1] == names[20:] + names[:15]
+    assert set(names) <= {
+        schedule_id for (_, schedule_id, _) in home_service._SCHEDULE_DELETIONS
+    }
+
+
+@pytest.mark.asyncio
+async def test_recent_work_shows_a_recreated_schedule_again(mocker: MockerFixture):
+    """A schedule answered deleted and then recreated under its id is back in
+    the active list: its row shows again and the deletion is forgotten."""
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    events = [_schedule_event("recreated"), _schedule_event("deleted")]
+
+    first = await _without_deleted_schedules(
+        user_id="user-1", organization_id=None, events=events, schedules=[]
+    )
+    assert first == []
+    assert ("user-1", "recreated", "graph-scheduled") in (
+        home_service._SCHEDULE_DELETIONS
+    )
+
+    second = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[_graph_schedule("recreated")],
+    )
+
+    assert [event.id for event in second] == ["event-recreated"]
+    assert ("user-1", "recreated", "graph-scheduled") not in (
+        home_service._SCHEDULE_DELETIONS
+    )
+    assert ("user-1", "deleted", "graph-scheduled") in (
+        home_service._SCHEDULE_DELETIONS
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_work_shows_a_confirmed_deleted_row_a_later_check_finds(
+    mocker: MockerFixture,
+):
+    """A row answered deleted is checked again when a lookup is spare; an
+    answer that it is stored (recreated paused) or unreadable shows it."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event("paused"), _schedule_event("unreadable")]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    await _without_deleted_schedules(
+        user_id="user-1", organization_id=None, events=events, schedules=[]
+    )
+
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: True if schedule_id == "paused" else None
+    )
+    kept = await _without_deleted_schedules(
+        user_id="user-1", organization_id=None, events=events, schedules=[]
+    )
+
+    assert [event.id for event in kept] == ["event-paused", "event-unreadable"]
+    assert not home_service._SCHEDULE_DELETIONS
+
+
+@pytest.mark.asyncio
+async def test_recent_work_does_not_count_a_failed_check_as_a_turn(
+    mocker: MockerFixture,
+):
+    """A call that got no answer checked nothing, so the same rows go first
+    again on the next load."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"paused-{index:02}") for index in range(25)]
+    scheduler.execution_schedules_exist.side_effect = [
+        RuntimeError("scheduler unavailable"),
+        _answer(lambda _: True)(
+            schedules=[
+                (f"paused-{index:02}", "graph-scheduled") for index in range(20)
+            ],
+            user_id="user-1",
+        ),
+    ]
+
+    for _ in range(2):
+        await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    [first, second] = [
+        [key for key, _ in call.kwargs["schedules"]]
+        for call in scheduler.execution_schedules_exist.await_args_list
+    ]
+    assert first == second == [f"paused-{index:02}" for index in range(20)]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_checks_the_newest_schedules_first(mocker: MockerFixture):
+    """Events arrive newest-first; the capped lookups go to the newest rows,
+    not to the smallest schedule IDs."""
+    scheduler = _scheduler(mocker)
+    # Newest first, with the newest rows carrying the largest IDs.
+    events = [_schedule_event(f"deleted-{index:02}") for index in reversed(range(25))]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    assert _checked(scheduler) == [
+        f"deleted-{index:02}" for index in reversed(range(5, 25))
+    ]
+    assert [event.id for event in kept] == [
+        f"event-deleted-{index:02}" for index in reversed(range(5))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_leaves_schedules_from_other_workspaces(
+    mocker: MockerFixture,
+):
+    """This Home's schedule read can't see another workspace's schedules, so
+    their absence from it says nothing."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event("elsewhere", organization_id="org-2")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        events=events,
+        schedules=[],
+    )
+
+    assert kept == events
+    scheduler.execution_schedules_exist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_home_names_a_scheduled_workflow_from_the_library(
+    mocker: MockerFixture, home_dependencies
+):
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[_schedule_event("sched-1")]),
+    )
+    _scheduler(mocker, return_value=[_graph_schedule("sched-1")])
+    refs = mocker.patch(
+        "backend.api.features.home.service.library_db.get_library_agent_refs_by_graph_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    # The run's workflow and the schedule's, so the schedule's group is named.
+    assert sorted(refs.await_args.args[1]) == ["graph-1", "graph-scheduled"]
+    [group] = [g for g in dashboard.recent_work.groups if g.schedule_count]
+    assert group.actor.kind == "workflow"
+
+
+@pytest.mark.asyncio
+async def test_deletion_only_filters_events_in_the_checked_workspace(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    local = _schedule_event("shared", organization_id="org-1")
+    elsewhere = _schedule_event("shared", organization_id="org-2")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        events=[local, elsewhere],
+        schedules=[],
+    )
+
+    assert kept == [elsewhere]
+    scheduler.execution_schedules_exist.assert_awaited_once_with(
+        schedules=[("shared", "graph-scheduled")], user_id="user-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reused_schedule_id_does_not_retain_the_old_workflow(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    previous = _schedule_event("shared").model_copy(
+        update={"object_id": "deleted-graph"}
+    )
+    current = _schedule_event("shared")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=[current, previous],
+        schedules=[_graph_schedule("shared")],
+    )
+
+    assert kept == [current]
+    scheduler.execution_schedules_exist.assert_awaited_once_with(
+        schedules=[("shared", "deleted-graph")], user_id="user-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_work_matches_the_schedule_id_when_the_job_id_differs(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    job = _graph_schedule("active").model_copy(update={"id": "job-1"})
+    event = _schedule_event("active", organization_id="org-1")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1", organization_id="org-1", events=[event], schedules=[job]
+    )
+
+    assert kept == [event]
+    scheduler.execution_schedules_exist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_personal_home_credits_only_its_own_workspaces_schedules(
+    mocker: MockerFixture, home_dependencies
+):
+    """The activity log is the user's across workspaces, but Home links a
+    workflow to this workspace's installation, so a schedule made in a team
+    workspace stays Otto's instead of pointing at the personal copy."""
+    mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=True),
+    )
+    elsewhere = _schedule_event("team-sched", organization_id="org-team")
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(
+            return_value=[
+                _schedule_event("sched-1", organization_id="org-1"),
+                elsewhere,
+            ]
+        ),
+    )
+    scheduler = _scheduler(mocker, return_value=[_graph_schedule("sched-1")])
+    refs = mocker.patch(
+        "backend.api.features.home.service.library_db.get_library_agent_refs_by_graph_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1", organization_id="org-1")
+
+    scheduler.execution_schedules_exist.assert_not_awaited()
+    groups = {
+        group.actor.kind: [item.id for item in group.items]
+        for group in dashboard.recent_work.groups
+        if group.items
+    }
+    assert groups["workflow"] == ["event-sched-1"]
+    assert groups["autopilot"] == ["event-team-sched"]
+    assert refs.await_args.kwargs["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
+async def test_home_drops_a_deleted_schedule_from_recent_work(
+    mocker: MockerFixture, home_dependencies
+):
+    """#17360 end to end: a schedule deleted since it was made leaves Recent
+    work, while a paused one, missing from the active list too, stays."""
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[_schedule_event("paused"), _schedule_event("deleted")]),
+    )
+    scheduler = _scheduler(mocker, return_value=[])
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: schedule_id != "deleted"
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    items = [item.id for group in dashboard.recent_work.groups for item in group.items]
+    assert "event-paused" in items
+    assert "event-deleted" not in items
+    assert sorted(_checked(scheduler)) == ["deleted", "paused"]
+
+
+@pytest.mark.asyncio
+async def test_home_checks_schedules_without_waiting_on_other_cards(
+    mocker: MockerFixture, home_dependencies
+):
+    """The deleted-schedule check needs only the activity rows and the
+    schedule list, so a slow read for another card doesn't hold it back."""
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[_schedule_event("deleted")]),
+    )
+    checked = asyncio.Event()
+    scheduler = _scheduler(mocker, return_value=[])
+
+    async def exists(*, schedules, user_id):
+        checked.set()
+        return [False for _ in schedules]
+
+    scheduler.execution_schedules_exist.side_effect = exists
+
+    async def slow_user(_user_id):
+        # Answers only once the check has started; were the check waiting on
+        # this read, the deadline would fail the test instead of hanging it.
+        await asyncio.wait_for(checked.wait(), timeout=5)
+        return None
+
+    mocker.patch(
+        "backend.api.features.home.service.user_db.get_user_by_id",
+        AsyncMock(side_effect=slow_user),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    items = [item.id for group in dashboard.recent_work.groups for item in group.items]
+    assert "event-deleted" not in items
+
+
+def _deleted_at(schedule_id: str) -> tuple[str, str, str]:
+    return ("user-1", schedule_id, "graph-scheduled")
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_deletion_evidence_for_the_activity_window(
+    mocker: MockerFixture,
+):
+    """A deleted schedule's creation row is read for as long as Recent work
+    looks back, so the evidence lasts as long: past an hour, a failed lookup
+    still finds the row hidden."""
+    now = [0.0]
+    ttl = home_service._SCHEDULE_DELETIONS.ttl
+    assert ttl == home_service.RECENT_WORK_WINDOW.total_seconds()
+    mocker.patch.object(
+        home_service,
+        "_SCHEDULE_DELETIONS",
+        home_service.TTLCache(maxsize=10_000, ttl=ttl, timer=lambda: now[0]),
+    )
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    events = [_schedule_event("deleted")]
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1", organization_id=None, events=events, schedules=[]
+        )
+
+    assert await load() == []
+    scheduler.execution_schedules_exist.side_effect = RuntimeError("unavailable")
+    # Well past the old hour, and up to the end of the window, it stays hidden.
+    for elapsed in (2 * 60 * 60, ttl - 1):
+        now[0] = elapsed
+        assert await load() == []
+    # Once the window has passed, so has the row the evidence was for; the
+    # evidence is gone, and a failed lookup proves nothing.
+    now[0] = ttl
+    assert _deleted_at("deleted") not in home_service._SCHEDULE_DELETIONS
+    assert await load() == events
+
+
+@pytest.mark.asyncio
+async def test_recent_work_ignores_a_lookup_answered_after_a_newer_one(
+    mocker: MockerFixture,
+):
+    """Overlapping Home loads can finish out of order: an older load's
+    "deleted" answer arriving after a newer load found the schedule stored
+    must not hide the row again."""
+    scheduler = _scheduler(mocker)
+    older_may_answer = asyncio.Event()
+    older_asked = asyncio.Event()
+
+    async def older(**_) -> list[bool]:
+        older_asked.set()
+        await older_may_answer.wait()
+        return [False]
+
+    async def newer(**_) -> list[bool]:
+        return [True]
+
+    answers = iter([older, newer])
+
+    async def in_turn(**kwargs) -> list[bool]:
+        return await next(answers)(**kwargs)
+
+    scheduler.execution_schedules_exist.side_effect = in_turn
+    events = [_schedule_event("paused")]
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1", organization_id=None, events=events, schedules=[]
+        )
+
+    older_load = asyncio.create_task(load())
+    await older_asked.wait()
+    assert await load() == events
+    older_may_answer.set()
+    await older_load
+    assert _deleted_at("paused") not in home_service._SCHEDULE_DELETIONS
+
+    scheduler.execution_schedules_exist.side_effect = RuntimeError("unavailable")
+    assert await load() == events
+
+
+@pytest.mark.asyncio
+async def test_recent_work_ignores_a_lookup_answered_after_the_active_list_saw_it(
+    mocker: MockerFixture,
+):
+    """A newer load that sees the schedule active settles it: an older
+    load's "deleted" answer arriving afterwards records nothing."""
+    scheduler = _scheduler(mocker)
+    older_may_answer = asyncio.Event()
+    older_asked = asyncio.Event()
+
+    async def older(**_) -> list[bool]:
+        older_asked.set()
+        await older_may_answer.wait()
+        return [False]
+
+    scheduler.execution_schedules_exist.side_effect = older
+    events = [_schedule_event("recreated")]
+
+    older_load = asyncio.create_task(
+        _without_deleted_schedules(
+            user_id="user-1", organization_id=None, events=events, schedules=[]
+        )
+    )
+    await older_asked.wait()
+    assert (
+        await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[_graph_schedule("recreated")],
+        )
+        == events
+    )
+    older_may_answer.set()
+    await older_load
+    assert _deleted_at("recreated") not in home_service._SCHEDULE_DELETIONS
+
+    scheduler.execution_schedules_exist.side_effect = RuntimeError("unavailable")
+    assert (
+        await _without_deleted_schedules(
+            user_id="user-1", organization_id=None, events=events, schedules=[]
+        )
+        == events
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_work_applies_deletion_evidence_when_the_schedule_read_fails(
+    mocker: MockerFixture,
+):
+    """A schedule read that fails starts no lookup, but a row confirmed
+    deleted earlier stays hidden; rows without evidence, and another
+    workspace's rows, stay as they were."""
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        events=[_schedule_event("deleted")],
+        schedules=[],
+    )
+    scheduler.execution_schedules_exist.reset_mock()
+    events = [
+        _schedule_event("deleted"),
+        _schedule_event("unknown"),
+        _schedule_event("deleted", organization_id="org-2"),
+        _schedule_event("chat", session_id="session-1"),
+    ]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1", organization_id="org-1", events=events, schedules=None
+    )
+
+    assert kept == events[1:]
+    scheduler.execution_schedules_exist.assert_not_awaited()
+    assert _deleted_at("unknown") not in home_service._SCHEDULE_CHECKS
+
+
+@pytest.mark.asyncio
+async def test_recent_work_rotates_confirmed_deleted_rows_with_the_rest(
+    mocker: MockerFixture,
+):
+    """A row answered deleted takes its turn by check age like any other: it
+    stays hidden whether or not it is checked, and when its id has been
+    reused for a paused schedule, the check shows it again."""
+    scheduler = _scheduler(mocker)
+    names = ["reused"] + [f"paused-{index:02}" for index in range(20)]
+    events = [_schedule_event(name) for name in names]
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: schedule_id != "reused"
+    )
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1", organization_id=None, events=events, schedules=[]
+        )
+
+    first = await load()
+    assert "event-reused" not in [event.id for event in first]
+    # Now stored again, paused, under the same id.
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: True)
+    second = await load()
+
+    [_, second_call] = scheduler.execution_schedules_exist.await_args_list
+    # The row never checked leads, then the oldest check: the deleted row.
+    assert [key for key, _ in second_call.kwargs["schedules"]] == [
+        "paused-19",
+        "reused",
+    ] + [f"paused-{index:02}" for index in range(18)]
+    assert [event.id for event in second] == [f"event-{name}" for name in names]
+    assert not home_service._SCHEDULE_DELETIONS
+
+
+@pytest.mark.asyncio
+async def test_recent_work_shows_a_replacement_created_after_the_deletion(
+    mocker: MockerFixture,
+):
+    """Evidence speaks for the schedule it was confirmed for: a replacement
+    created under the same id afterwards shows, before any check reaches it,
+    while the old creation row stays hidden."""
+    scheduler = _scheduler(mocker)
+    original = _schedule_event("reused")
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    assert (
+        await _without_deleted_schedules(
+            user_id="user-1", organization_id=None, events=[original], schedules=[]
+        )
+        == []
+    )
+    confirmed_at = home_service._SCHEDULE_DELETIONS[_deleted_at("reused")]
+    replacement = original.model_copy(
+        update={
+            "id": "event-replacement",
+            "created_at": confirmed_at + timedelta(seconds=1),
+        }
+    )
+    scheduler.execution_schedules_exist.side_effect = RuntimeError("unavailable")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=[replacement, original],
+        schedules=[],
+    )
+
+    assert [event.id for event in kept] == ["event-replacement"]
+    assert _deleted_at("reused") in home_service._SCHEDULE_DELETIONS
