@@ -9,8 +9,10 @@ back deeper than that, whatever the table holds. A user has at most
 ``MAX_FOLDERS_PER_USER`` live folders.
 """
 
+import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 
 import prisma.models
 import pytest
@@ -22,6 +24,7 @@ from backend.api.features.library.exceptions import (
     FolderValidationError,
 )
 from backend.api.features.orgs.db import create_org
+from backend.data.db import query_raw_with_schema
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -218,6 +221,193 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(
         child.id, user_id, target_parent_id=chain[-1], **await _mine(user_id)
     )
     assert moved.parent_id == chain[-1]
+
+
+# Generous: it only bounds how long a broken lock can hang the test. Passing
+# never depends on it running out.
+_LOCK_WAIT_BOUND_SECONDS = 30
+
+
+async def _a_move_waits_on_the_folder_move_lock(user_id: str) -> bool:
+    rows = await query_raw_with_schema(
+        "SELECT count(*)::int AS waiting FROM pg_locks"
+        " WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1"
+        " AND ((classid::bigint << 32) | objid::bigint)"
+        " = hashtextextended($1, 0)",
+        f"library-folder-move:{user_id}",
+    )
+    return rows[0]["waiting"] > 0
+
+
+async def _until_a_move_waits_on_the_folder_move_lock(user_id: str) -> None:
+    while not await _a_move_waits_on_the_folder_move_lock(user_id):
+        await asyncio.sleep(0.05)
+
+
+def _pause_the_first_cycle_check(
+    monkeypatch: pytest.MonkeyPatch, until: Callable[[], Awaitable[None]]
+) -> asyncio.Event:
+    """Stop the first move right after its cycle check, before it writes,
+    until *until* returns. Returns an event set once that move has checked."""
+    check = db._is_descendant_of
+    first_checked = asyncio.Event()
+
+    async def check_then_pause_the_first(*args, **kwargs) -> bool:
+        result = await check(*args, **kwargs)
+        if not first_checked.is_set():
+            first_checked.set()
+            await until()
+        return result
+
+    monkeypatch.setattr(db, "_is_descendant_of", check_then_pause_the_first)
+    return first_checked
+
+
+async def _folder_parents(*folder_ids: str) -> dict[str, str | None]:
+    return {
+        f.id: f.parentId
+        for f in await prisma.models.LibraryFolder.prisma().find_many(
+            where={"id": {"in": list(folder_ids)}}
+        )
+    }
+
+
+async def _cancel_unfinished(*tasks: asyncio.Task | None) -> None:
+    """Cancel and await every task that hasn't finished, so none outlives the
+    test. A no-op once the test has gathered them all."""
+    owned = [task for task in tasks if task is not None]
+    for task in owned:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*owned, return_exceptions=True)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_opposite_move_waits_on_the_lock_until_the_first_has_written(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    """The first move stops after its cycle check. The opposite move must then
+    be seen waiting on the folder-move lock before the first move may write,
+    and once it gets the lock it sees the first move and is refused."""
+    user_id = await _user()
+    mine = await _mine(user_id)
+    a = await db.create_folder(user_id, "A")
+    b = await db.create_folder(user_id, "B")
+    release_first = asyncio.Event()
+    first_checked = _pause_the_first_cycle_check(monkeypatch, release_first.wait)
+
+    first = asyncio.create_task(
+        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine)
+    )
+    second: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+            await first_checked.wait()
+        second = asyncio.create_task(
+            db.move_folder(b.id, user_id, target_parent_id=a.id, **mine)
+        )
+        try:
+            async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+                await _until_a_move_waits_on_the_folder_move_lock(user_id)
+        except TimeoutError:
+            pytest.fail("the opposite move never waited on the folder-move lock")
+        assert not second.done()
+        release_first.set()
+        outcomes = await asyncio.gather(first, second, return_exceptions=True)
+    finally:
+        release_first.set()
+        await _cancel_unfinished(first, second)
+
+    assert isinstance(outcomes[0], library_model.LibraryFolder), outcomes
+    assert isinstance(outcomes[1], FolderValidationError), outcomes
+    assert await _folder_parents(a.id, b.id) == {a.id: b.id, b.id: None}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    """Forces the bad order: the first move holds its write until the opposite
+    move has run its cycle check too. Without the lock both checks pass and
+    A -> B -> A is stored; with it the opposite move can only wait on the lock,
+    so the first move goes on once that wait is seen."""
+    user_id = await _user()
+    mine = await _mine(user_id)
+    a = await db.create_folder(user_id, "A")
+    b = await db.create_folder(user_id, "B")
+    second_checked = asyncio.Event()
+    check_calls = 0
+
+    async def until_the_other_checks_or_waits_on_the_lock() -> None:
+        async def other_checked() -> None:
+            await second_checked.wait()
+
+        waits = [
+            asyncio.create_task(other_checked()),
+            asyncio.create_task(_until_a_move_waits_on_the_folder_move_lock(user_id)),
+        ]
+        try:
+            done, _ = await asyncio.wait(
+                waits,
+                timeout=_LOCK_WAIT_BOUND_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            await _cancel_unfinished(*waits)
+        if not done:
+            pytest.fail("the opposite move neither checked nor waited on the lock")
+
+    pause = _pause_the_first_cycle_check(
+        monkeypatch, until_the_other_checks_or_waits_on_the_lock
+    )
+    paused_check = db._is_descendant_of
+
+    async def count_checks(*args, **kwargs) -> bool:
+        nonlocal check_calls
+        check_calls += 1
+        call = check_calls
+        result = await paused_check(*args, **kwargs)
+        if call == 2:
+            second_checked.set()
+        return result
+
+    monkeypatch.setattr(db, "_is_descendant_of", count_checks)
+
+    first = asyncio.create_task(
+        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine)
+    )
+    second: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+            await pause.wait()
+        second = asyncio.create_task(
+            db.move_folder(b.id, user_id, target_parent_id=a.id, **mine)
+        )
+        outcomes = await asyncio.gather(first, second, return_exceptions=True)
+    finally:
+        await _cancel_unfinished(first, second)
+
+    moved = [o for o in outcomes if isinstance(o, library_model.LibraryFolder)]
+    refused = [o for o in outcomes if isinstance(o, FolderValidationError)]
+    assert (len(moved), len(refused)) == (1, 1), outcomes
+    assert None in (await _folder_parents(a.id, b.id)).values()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_empty_target_is_refused_and_null_still_moves_to_root(
+    server: SpinTestServer,
+):
+    user_id = await _user()
+    mine = await _mine(user_id)
+    parent = await db.create_folder(user_id, "Parent")
+    child = await db.create_folder(user_id, "Child", parent_id=parent.id)
+
+    with pytest.raises(FolderValidationError):
+        await db.move_folder(child.id, user_id, target_parent_id="", **mine)
+    assert (await db.get_folder(child.id, user_id, **mine)).parent_id == parent.id
+
+    moved = await db.move_folder(child.id, user_id, target_parent_id=None, **mine)
+    assert moved.parent_id is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -3,14 +3,19 @@
 The query is narrowed to it (`folder_reach_where`), and `folder_reach` then
 judges each folder read, so the read doesn't grow with every organization the
 user is in.
+
+A folder move names its new parent or null for the root, never "".
 """
 
 from unittest.mock import AsyncMock
 
 import prisma.types
+import pydantic
 import pytest
 import pytest_mock
 from prisma.enums import APIKeyPermission
+
+from backend.api.external.v2.models import LibraryFolderMoveRequest
 
 from ..pagination import PageRequest
 from ..tenancy import TenantContext
@@ -59,3 +64,12 @@ async def test_a_folder_listing_reads_only_the_credentials_organization(
 
     assert reads["list_folders"].await_args.kwargs["reach"] == reach
     assert reads["get_folder_tree"].await_args.kwargs["reach"] == reach
+
+
+def test_a_move_to_an_empty_parent_is_refused_and_null_is_the_root():
+    """Only null moves a folder to the root: "" names no folder, and written as
+    the parent it would fail the foreign key, a 500 instead of a 422."""
+    with pytest.raises(pydantic.ValidationError, match="target_parent_id"):
+        LibraryFolderMoveRequest(target_parent_id="")
+
+    assert LibraryFolderMoveRequest(target_parent_id=None).target_parent_id is None

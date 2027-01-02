@@ -194,7 +194,7 @@ class FolderMoveRequest(pydantic.BaseModel):
 
     # None = move to root
     target_parent_id: str | None = pydantic.Field(
-        default=None, max_length=MAX_ID_LENGTH
+        default=None, min_length=1, max_length=MAX_ID_LENGTH
     )
 
 
@@ -203,7 +203,9 @@ class BulkMoveAgentsRequest(pydantic.BaseModel):
 
     agent_ids: list[IDText]
     # None = move to root
-    folder_id: str | None = pydantic.Field(default=None, max_length=MAX_ID_LENGTH)
+    folder_id: str | None = pydantic.Field(
+        default=None, min_length=1, max_length=MAX_ID_LENGTH
+    )
 
 
 class FolderListResponse(pydantic.BaseModel):
