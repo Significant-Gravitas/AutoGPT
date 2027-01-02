@@ -12,6 +12,7 @@ from asyncio import sleep
 from collections.abc import Iterable
 from typing import Any, Callable, Optional
 from urllib.parse import ParseResult as URL
+from yarl import URL as YarlURL
 from urllib.parse import quote, urljoin, urlparse
 
 import aiohttp
@@ -510,9 +511,9 @@ def _canonical_url(url: str) -> tuple[URL, str]:
         parsed.scheme,
         (ascii_hostname if parsed.port is None else f"{ascii_hostname}:{parsed.port}"),
         quote(parsed.path, safe="/%:@"),
-        parsed.params,
-        parsed.query,
-        parsed.fragment,
+        quote(parsed.params, safe="!$&'()*+,;=:@/%"),
+        quote(parsed.query, safe="!$&'()*+,;=:@/?%"),
+        quote(parsed.fragment, safe="!$&'()*+,;=:@/?%"),
     )
     return parsed, ascii_hostname
 
@@ -1266,7 +1267,9 @@ class Requests:
             # Perform the request with redirects disabled for manual handling
             async with session.request(
                 method,
-                parsed_url.geturl(),
+                # aiohttp parses the URL with yarl, which decodes %26 in the
+                # path to &. encoded=True keeps the path the caller wrote.
+                YarlURL(parsed_url.geturl(), encoded=True),
                 headers=req_headers,
                 allow_redirects=False,
                 data=request_body.for_send(),
