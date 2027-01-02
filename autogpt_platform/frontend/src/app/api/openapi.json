@@ -36531,6 +36531,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "first_version": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "First Version",
+            "description": "The version the team was given when it was shared, at `created_at`. Null when that isn't known any more."
           }
         },
         "type": "object",

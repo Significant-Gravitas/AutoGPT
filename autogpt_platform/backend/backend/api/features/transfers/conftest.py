@@ -3,6 +3,7 @@ from uuid import uuid4
 import pytest_asyncio
 from prisma.models import (
     AgentGraph,
+    AgentGraphGrant,
     AuditLog,
     LibraryAgent,
     Organization,
@@ -119,6 +120,8 @@ async def transfer_world(server, request):
     await TransferRequest.prisma().delete_many(where={"resourceId": resource_id})
     await StoreListing.prisma().delete_many(where={"agentGraphId": graph_id})
     await LibraryAgent.prisma().delete_many(where={"agentGraphId": graph_id})
+    # A workflow can't be deleted while a share names it.
+    await AgentGraphGrant.prisma().delete_many(where={"agentGraphId": graph_id})
     await AgentGraph.prisma().delete_many(where={"id": graph_id})
     await Team.prisma().delete(where={"id": team.id})
     await Organization.prisma().delete_many(where={"id": {"in": orgs}})

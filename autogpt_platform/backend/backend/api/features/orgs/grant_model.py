@@ -38,9 +38,16 @@ class GrantResponse(BaseModel):
     org_id: str
     created_by_user_id: str
     created_at: datetime
+    first_version: int | None = Field(
+        default=None,
+        description="The version the team was given when it was shared, at "
+        "`created_at`. Null when that isn't known any more.",
+    )
 
     @staticmethod
-    def from_db(grant) -> "GrantResponse":
+    def from_db(
+        grant: AgentGraphGrant, *, first_version: int | None
+    ) -> "GrantResponse":
         return GrantResponse(
             id=grant.id,
             agent_graph_id=grant.agentGraphId,
@@ -55,6 +62,7 @@ class GrantResponse(BaseModel):
             org_id=grant.organizationId,
             created_by_user_id=grant.createdByUserId,
             created_at=grant.createdAt,
+            first_version=first_version,
         )
 
 

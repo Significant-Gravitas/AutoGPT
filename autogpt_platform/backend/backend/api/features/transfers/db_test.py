@@ -9,8 +9,16 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from prisma.enums import GrantPrincipalType
 from prisma.errors import UniqueViolationError
-from prisma.models import AgentGraph, AuditLog, StoreListing, TransferRequest
+from prisma.models import (
+    AgentGraph,
+    AgentGraphGrant,
+    AuditLog,
+    StoreListing,
+    Team,
+    TransferRequest,
+)
 
 from backend.api.features.transfers import db as transfers_db
 from backend.util.exceptions import ConflictError
@@ -131,6 +139,79 @@ async def test_audit_failure_rolls_back_the_move(transfer_world):
     assert await _resource_orgs(world) == {world["org_a"]}
     assert await _status(t1) == "SOURCE_APPROVED"
     assert await AuditLog.prisma().count(where={"entityId": t1}) == 0
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_move_ends_its_shares_and_says_so_in_the_log(
+    transfer_world, fails: bool
+):
+    """One entry for each team, with what it had, or none when nothing moved."""
+    world = transfer_world
+    teams = [
+        await Team.prisma().create(
+            data={"orgId": world["org_a"], "name": name, "slug": str(uuid4())}
+        )
+        for name in ("Design", "Sales")
+    ]
+    shares = {
+        team.id: await AgentGraphGrant.prisma().create(
+            data={
+                "agentGraphId": world["graph_id"],
+                "agentGraphVersion": version,
+                "principalType": GrantPrincipalType.TEAM,
+                "principalId": team.id,
+                "organizationId": world["org_a"],
+                "createdByUserId": world["source_user"],
+            }
+        )
+        for version, team in enumerate(teams, start=1)
+    }
+    t1 = await _approved_transfer(world, world["org_b"])
+
+    if fails:
+        with (
+            patch.object(
+                transfers_db, "_claim_completion", side_effect=RuntimeError("down")
+            ),
+            pytest.raises(RuntimeError, match="down"),
+        ):
+            await transfers_db.execute_transfer(
+                t1, world["source_user"], world["org_a"]
+            )
+    else:
+        await transfers_db.execute_transfer(t1, world["source_user"], world["org_a"])
+
+    left = await AgentGraphGrant.prisma().count(
+        where={"agentGraphId": world["graph_id"]}
+    )
+    entries = await AuditLog.prisma().find_many(
+        where={"entityType": "AgentGraphGrant", "organizationId": world["org_a"]}
+    )
+    assert left == (2 if fails else 0)
+    assert {
+        entry.teamId: (
+            entry.entityId,
+            entry.action,
+            entry.actorUserId,
+            entry.beforeJson["version"],
+            entry.afterJson,
+        )
+        for entry in entries
+    } == (
+        {}
+        if fails
+        else {
+            team_id: (
+                share.id,
+                "GRAPH_SHARE_REMOVED",
+                world["source_user"],
+                share.agentGraphVersion,
+                None,
+            )
+            for team_id, share in shares.items()
+        }
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
