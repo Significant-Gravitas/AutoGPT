@@ -1,8 +1,15 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useGetV1ListCredentialsByProvider } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import {
+  getGetV1ListCredentialsByProviderQueryKey,
+  useGetV1ListCredentialsByProvider,
+} from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
+import {
+  useConnectionsPlace,
+  usePinToConnectionsOrg,
+} from "@/providers/agent-credentials/connections-org";
 import {
   getMicrosoftSetupReason,
   MICROSOFT_PROVIDER,
@@ -32,7 +39,20 @@ export function useMicrosoftConnection({
   addingNew = false,
 }: Args) {
   const queryClient = useQueryClient();
-  const saved = useGetV1ListCredentialsByProvider(MICROSOFT_PROVIDER);
+  const place = useConnectionsPlace();
+  const pin = usePinToConnectionsOrg();
+  const saved = useGetV1ListCredentialsByProvider(
+    MICROSOFT_PROVIDER,
+    place && {
+      request: pin(),
+      query: {
+        queryKey: [
+          ...getGetV1ListCredentialsByProviderQueryKey(MICROSOFT_PROVIDER),
+          place.organizationId,
+        ],
+      },
+    },
+  );
   const credentials = saved.data?.status === 200 ? saved.data.data : [];
   const [selectedID, setSelectedID] = useState(credentialID);
   const [recovery, setRecovery] = useState<MicrosoftSetupReason | null>(null);

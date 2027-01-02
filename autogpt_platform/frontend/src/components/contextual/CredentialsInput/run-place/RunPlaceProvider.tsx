@@ -8,6 +8,7 @@ import type { GraphTriggerInfo } from "@/app/api/__generated__/models/graphTrigg
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import {
+  CredentialsOfOrganization,
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
@@ -39,12 +40,15 @@ interface Props {
 /** Offers the connections of the workflow's team and organization to every
  *  picker inside, next to the person's own. What it stands around stays as it
  *  is when the workflow or the organization is known later. */
-export function RunPlaceProvider({
-  organizationID,
-  teamID,
-  trigger,
-  children,
-}: Props) {
+export function RunPlaceProvider(props: Props) {
+  return (
+    <CredentialsOfOrganization organizationID={props.organizationID}>
+      <WithShared {...props} />
+    </CredentialsOfOrganization>
+  );
+}
+
+function WithShared({ organizationID, teamID, trigger, children }: Props) {
   // The workflow's own, which needn't be the one that is open: a link names it.
   const org = useOrgTeamStore(({ orgs }) =>
     orgs.find(({ id }) => id === organizationID),
@@ -69,6 +73,7 @@ export function RunPlaceProvider({
     orgID,
     teamID ?? "",
     {
+      request: getTenantRequestInit(orgID, null),
       query: { select: okData, enabled: company !== null && !!teamID },
     },
   );

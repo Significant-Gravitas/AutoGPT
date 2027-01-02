@@ -2,6 +2,7 @@
 
 import { useGetV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
@@ -11,6 +12,8 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 export function useTeamRights(orgID: string) {
   const { user } = useAuth();
   const { data: members, isLoading } = useGetV2ListOrganizationMembers(orgID, {
+    // It needn't be the one that is open.
+    request: getTenantRequestInit(orgID, null),
     query: { select: okData, enabled: orgID !== "" },
   });
   const me = members?.find((member) => member.user_id === user?.id);

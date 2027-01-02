@@ -18,11 +18,13 @@ import {
   scopesIncludeDrive,
 } from "./helpers";
 import { okData } from "@/app/api/helpers";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
 
 export async function fetchPickerAccessToken(
   credentialId: string,
+  request?: RequestInit,
 ): Promise<string> {
-  const response = await postV1GetPickerToken("google", credentialId);
+  const response = await postV1GetPickerToken("google", credentialId, request);
   const token = okData(response)?.access_token;
   if (!token) {
     throw new Error(
@@ -101,6 +103,7 @@ export function useGoogleDrivePicker(options: Props) {
   const pickerReadyRef = useRef(false);
   const usedCredentialIdRef = useRef<string | undefined>(undefined);
   const credentials = useCredentials(getCredentialsSchema(requestedScopes));
+  const pin = usePinToConnectionsOrg();
   const queryClient = useQueryClient();
   const isReady = pickerReadyRef.current && !!tokenClientRef.current;
   const { toast } = useToast();
@@ -155,6 +158,7 @@ export function useGoogleDrivePicker(options: Props) {
           const queryOptions = getGetV1GetSpecificCredentialByIdQueryOptions(
             "google",
             credentialId,
+            { request: pin() },
           );
 
           const response = await queryClient.fetchQuery(queryOptions);
@@ -179,7 +183,10 @@ export function useGoogleDrivePicker(options: Props) {
             // strips `access_token` — see TestGetCredentialReturnsMetaOnly in
             // backend/api/features/integrations/router_test.py. Mint a fresh
             // access token via the dedicated picker-token endpoint instead.
-            const accessToken = await fetchPickerAccessToken(credentialId);
+            const accessToken = await fetchPickerAccessToken(
+              credentialId,
+              pin(),
+            );
             accessTokenRef.current = accessToken;
             buildAndShowPicker(accessToken);
             return;

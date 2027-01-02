@@ -14,8 +14,8 @@ import {
 } from "@/lib/sign-in-failure";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
 import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
-import { pinToOpenOrg } from "@/services/org-team/headers";
 import { storeMCPToken } from "./storeMCPToken";
 import { useMCPManualAuth } from "./useMCPManualAuth";
 import { useConnectingFor } from "../../owner/ConnectOwner";
@@ -39,6 +39,7 @@ export function useMCPConnectPanel({
   oauthWriteScopes = [],
 }: Args) {
   const queryClient = useQueryClient();
+  const pin = usePinToConnectionsOrg();
   const readConnectionsAgain = useReadConnectionsAgain();
   const [serverURL, setServerURL] = useState(initialServerURL);
   const initialPhase =
@@ -90,6 +91,7 @@ export function useMCPConnectPanel({
                 ]),
               ],
         signal,
+        request: pin(),
         beforeExchange: async () => {
           await readyToMake();
           isHandedOver = true;
@@ -149,7 +151,7 @@ export function useMCPConnectPanel({
     clearSignInFailure();
     setIsSubmitting(true);
     const release = hold();
-    const request = pinToOpenOrg();
+    const request = pin();
     const signal = startRequest();
     try {
       await readyToMake();

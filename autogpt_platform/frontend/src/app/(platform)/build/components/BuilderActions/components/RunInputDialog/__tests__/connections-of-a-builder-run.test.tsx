@@ -28,6 +28,7 @@ import {
 import { server } from "@/mocks/mock-server";
 import CredentialsProvider from "@/providers/agent-credentials/credentials-provider";
 import { getBuilderHref } from "@/services/org-team/builder";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   cleanup,
   render,
@@ -49,7 +50,8 @@ const MY_STRIPE = {
 interface Args {
   organizationId: string | null;
   teamId: string | null;
-  mine?: unknown[];
+  /** The same in every organization, or by its id. */
+  mine?: unknown[] | Record<string, unknown[]>;
   shared?: unknown[];
   isRequired?: boolean;
   /** The services it can run with, one of them. */
@@ -101,7 +103,13 @@ function openRunDialog({
     http.get("*/api/integrations/providers/system", () =>
       HttpResponse.json([]),
     ),
-    http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
+    http.get("*/api/integrations/credentials", ({ request }) =>
+      HttpResponse.json(
+        Array.isArray(mine)
+          ? mine
+          : (mine[request.headers.get("X-Org-Id") ?? ""] ?? []),
+      ),
+    ),
     http.get("*/api/integrations/shared-credentials", ({ request }) => {
       sharedAskedFor.push(new URL(request.url).searchParams.get("team_id"));
       return HttpResponse.json(shared);
@@ -338,3 +346,25 @@ test.each(["run", "schedule"] as const)(
     expect(screen.queryByRole("button", { name: CHOOSE })).toBeNull();
   },
 );
+
+test("a run of another organization's workflow finds the person's own there", async () => {
+  const [acme] = useOrgTeamStore.getState().orgs;
+  useOrgTeamStore.setState({
+    orgs: [acme, { ...acme, id: "org-birch", name: "Birch", slug: "birch" }],
+    activeOrgID: "org-birch",
+  });
+  const { started } = openRunDialog({
+    ...IN_DESIGN,
+    shared: [],
+    mine: {
+      [ORG_ID]: [MY_STRIPE],
+      "org-birch": [{ ...MY_STRIPE, id: "birch-1", title: "A key in Birch" }],
+    },
+  });
+  await screen.findByRole("button", {
+    name: "Stripe: Yours, Grace's test key",
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await waitFor(() => expect(started).toHaveLength(1));
+  expect(started[0].credentials_inputs?.[FIELD].id).toBe(MY_STRIPE.id);
+});

@@ -18,7 +18,8 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
-import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { pinnedOrgOf } from "@/services/org-team/headers";
 import { getMicrosoftSetupReason } from "@/lib/microsoft-setup";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
 import { OAUTH_ERROR_FLOW_TIMED_OUT } from "@/lib/oauth-popup";
@@ -52,6 +53,7 @@ export function useDeviceAuthConnect({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const pin = usePinToConnectionsOrg();
   const [phase, setPhase] = useState<Phase>("idle");
   // Whoever gives it on says what became of it.
   const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
@@ -212,7 +214,7 @@ export function useDeviceAuthConnect({
     const runId = ++runIdRef.current;
     consecutiveFailuresRef.current = 0;
     // Approving can take minutes.
-    const request = pinToOpenOrg();
+    const request = pin();
     setPhase("awaiting_user");
     clearSignInFailure();
     try {

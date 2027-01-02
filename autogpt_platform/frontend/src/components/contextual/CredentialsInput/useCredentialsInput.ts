@@ -20,8 +20,12 @@ import {
   showSignInFailure,
   SIGN_IN_OPENED_IN_TAB,
 } from "@/lib/sign-in-failure";
+import {
+  useConnectionsPlace,
+  usePinToConnectionsOrg,
+} from "@/providers/agent-credentials/connections-org";
+import { pinnedOrgOf } from "@/services/org-team/headers";
 import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
-import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 import { trackCredentialConnectionFailure } from "@/services/credentials/connection-analytics";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -102,7 +106,8 @@ export function useCredentialsInput({
     string | null
   >(null);
 
-  const api = useBackendAPI();
+  const api = useBackendAPI(useConnectionsPlace());
+  const pin = usePinToConnectionsOrg();
   const readConnectionsAgain = useReadConnectionsAgain();
   const credentials = useCredentials(
     schema,
@@ -321,8 +326,9 @@ export function useCredentialsInput({
   }
 
   async function executeOAuthFlow(credentialID?: string) {
-    // Each request goes to the organization that is open as it is sent.
-    let askedOrgID = pinnedOrgOf(pinToOpenOrg());
+    // Each request goes to the organization that is open as it is sent, or to
+    // the one the connections here are of.
+    let askedOrgID = pinnedOrgOf(pin());
     let isHandedOver = false;
     setOAuthError(null);
     clearSignInFailure();
@@ -360,9 +366,10 @@ export function useCredentialsInput({
       let cancel_url: string | null | undefined;
 
       if (isMCP) {
-        const mcpLoginResponse = await postV2InitiateOauthLoginForAnMcpServer({
-          server_url: discriminatorValue!,
-        });
+        const mcpLoginResponse = await postV2InitiateOauthLoginForAnMcpServer(
+          { server_url: discriminatorValue! },
+          pin(),
+        );
         if (mcpLoginResponse.status !== 200) throw mcpLoginResponse.data;
         ({ login_url, state_token } = mcpLoginResponse.data);
       } else {
@@ -415,7 +422,7 @@ export function useCredentialsInput({
 
       const result = await promise;
       isHandedOver = true;
-      askedOrgID = pinnedOrgOf(pinToOpenOrg());
+      askedOrgID = pinnedOrgOf(pin());
 
       // Exchange code for tokens via the provider (updates credential cache)
       const credentialResult = isMCP
