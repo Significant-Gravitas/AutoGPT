@@ -1004,9 +1004,9 @@ Reads RSS feed entries from a given URL.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-This block fetches and parses RSS or Atom feeds from a URL. Filter entries by time_period to only get recent items. When run_continuously is enabled, the block polls the feed at the specified polling_rate interval.
+This block fetches and parses RSS or Atom feeds from a URL. Filter entries by time_period to only get recent items. When run_continuously is enabled, the block polls the feed at the specified polling_rate interval and stops after max_duration_seconds, one hour by default.
 
-Each entry is output individually, enabling processing of new content as it appears. The block also outputs all entries as a list for batch processing.
+Each entry is output individually, enabling processing of new content as it appears. The block also outputs the entries it found on each poll as a list for batch processing. In a continuous run that list holds only the entries not output earlier in the run, so it is empty when a poll finds nothing new. A run that is not continuous outputs every entry.
 
 If the feed can't be read, because the address is wrong, the site is down or the feed is larger than 100 MB (10 MB if it has errors or unusual markup), the block fails and its `error` output says why. When polling, it first skips up to two failed polls in a row, unless it has never read the feed.
 <!-- END MANUAL -->
@@ -1018,6 +1018,7 @@ If the feed can't be read, because the address is wrong, the site is down or the
 | rss_url | The URL of the RSS feed to read | str | Yes |
 | time_period | The time period to check in minutes relative to the run block runtime, e.g. 60 would check for new entries in the last hour. | int | No |
 | polling_rate | The number of seconds to wait between polling attempts. | int | Yes |
+| max_duration_seconds | Maximum time to poll continuously before this block finishes. | int | No |
 | run_continuously | Whether to run the block continuously or just once. | bool | No |
 
 ### Outputs

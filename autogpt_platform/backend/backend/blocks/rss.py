@@ -1,11 +1,14 @@
+import asyncio
 import logging
 from asyncio import sleep, to_thread
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
 
 import pydantic
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -22,6 +25,8 @@ from backend.util.request import (
     ResponseTooLargeError,
 )
 
+DEFAULT_CONTINUOUS_RUNTIME_SECONDS = 60 * 60
+MAX_CONTINUOUS_RUNTIME_SECONDS = 4 * 60 * 60
 # Room for the largest real feeds seen, around 90 MB: podcasts of 12,000 episodes.
 MAX_FEED_SIZE = 100 * 1024 * 1024
 # A site can be down for a moment, so a continuous read goes on past this many
@@ -39,6 +44,10 @@ class RSSEntry(pydantic.BaseModel):
 
 
 class ReadRSSFeedBlock(Block):
+    execution_timeout_seconds: int | None = (
+        MAX_CONTINUOUS_RUNTIME_SECONDS + DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+    )
+
     class Input(BlockSchemaInput):
         rss_url: str = SchemaField(
             description="The URL of the RSS feed to read",
@@ -52,6 +61,12 @@ class ReadRSSFeedBlock(Block):
         polling_rate: int = SchemaField(
             description="The number of seconds to wait between polling attempts.",
             placeholder="300",
+        )
+        max_duration_seconds: int = SchemaField(
+            description="Maximum time to poll continuously before this block finishes.",
+            default=DEFAULT_CONTINUOUS_RUNTIME_SECONDS,
+            ge=1,
+            le=MAX_CONTINUOUS_RUNTIME_SECONDS,
         )
         run_continuously: bool = SchemaField(
             description="Whether to run the block continuously or just once.",
@@ -143,25 +158,53 @@ class ReadRSSFeedBlock(Block):
             raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
-        keep_going = True
-        start_time = datetime.now(timezone.utc) - timedelta(
+        # The window cutoff is fixed at run start: advancing it to the newest
+        # pub_date seen would skip entries from feeds that stamp local time as
+        # UTC and entries that appear late with an older pub_date. A continuous
+        # run skips the entries it already emitted (by id, else link) instead;
+        # the set stays small because the run is bounded by max_duration_seconds.
+        # A one-shot run returns every entry, as it did before polling existed.
+        window_start = datetime.now(timezone.utc) - timedelta(
             minutes=input_data.time_period
         )
+        emitted_keys: set[str] = set()
+        deadline = monotonic() + input_data.max_duration_seconds
         # No skips until the feed has been read once: an address that never worked
         # is wrong, not down.
         skips_left = 0
-        while keep_going:
-            keep_going = input_data.run_continuously
+
+        while True:
+            if input_data.run_continuously:
+                remaining_seconds = deadline - monotonic()
+                if remaining_seconds <= 0:
+                    break
+                timeout = remaining_seconds
+            else:
+                timeout = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
             try:
-                feed = await self.parse_feed(input_data.rss_url, start_time)
+                feed = await asyncio.wait_for(
+                    self.parse_feed(input_data.rss_url, window_start),
+                    timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                if not input_data.run_continuously:
+                    raise TimeoutError(
+                        "Fetching the RSS feed timed out after "
+                        f"{DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS} seconds"
+                    ) from None
+                # A throttled or stuck feed finishes the run normally at the
+                # configured duration instead of failing at the executor cap.
+                break
             except ValueError:
                 if not skips_left:
                     raise
                 skips_left -= 1
-                await sleep(input_data.polling_rate)
+                if not await _wait_for_next_poll(deadline, input_data.polling_rate):
+                    break
                 continue
             skips_left = MAX_SKIPPED_POLLS
+
             all_entries = []
             undated_count = feed.get("undated", 0)
 
@@ -173,22 +216,33 @@ class ReadRSSFeedBlock(Block):
                     undated_count += 1
                     continue
                 pub_date = datetime(*parsed_date[:6], tzinfo=timezone.utc)
+                if pub_date < window_start:
+                    continue
 
-                if pub_date > start_time:
-                    rss_entry = RSSEntry(
-                        title=entry.get("title", ""),
-                        link=entry.get("link", ""),
-                        description=entry.get("summary", ""),
-                        pub_date=pub_date,
-                        author=entry.get("author", ""),
-                        categories=[
-                            tag["term"]
-                            for tag in entry.get("tags", [])
-                            if tag.get("term")
-                        ],
-                    )
-                    all_entries.append(rss_entry)
-                    yield "entry", rss_entry
+                link = entry.get("link", "")
+                entry_key = ""
+                if input_data.run_continuously:
+                    # The entry id is the primary key and the link the fallback,
+                    # so distinct ids sharing a link are both emitted and an entry
+                    # with an id but no link is not repeated on every poll.
+                    entry_key = entry.get("id") or link
+                    if entry_key and entry_key in emitted_keys:
+                        continue
+
+                rss_entry = RSSEntry(
+                    title=entry.get("title", ""),
+                    link=link,
+                    description=entry.get("summary", ""),
+                    pub_date=pub_date,
+                    author=entry.get("author", ""),
+                    categories=[
+                        tag["term"] for tag in entry.get("tags", []) if tag.get("term")
+                    ],
+                )
+                if entry_key:
+                    emitted_keys.add(entry_key)
+                all_entries.append(rss_entry)
+                yield "entry", rss_entry
 
             if undated_count:
                 logging.warning(
@@ -196,8 +250,25 @@ class ReadRSSFeedBlock(Block):
                 )
 
             yield "entries", all_entries
-            if input_data.run_continuously:
-                await sleep(input_data.polling_rate)
+            if not input_data.run_continuously:
+                break
+
+            if not await _wait_for_next_poll(deadline, input_data.polling_rate):
+                break
+
+
+async def _wait_for_next_poll(deadline: float, polling_rate: int) -> bool:
+    """Wait before the next poll, never past the run's deadline.
+
+    Returns False when the run has no time left. The wait after a poll and the
+    wait after a failed poll both go through here, so a polling rate longer
+    than the time left cannot carry the run past max_duration_seconds.
+    """
+    remaining_seconds = deadline - monotonic()
+    if remaining_seconds <= 0:
+        return False
+    await sleep(min(max(polling_rate, 1), remaining_seconds))
+    return True
 
 
 def _unreadable(url: str, e: Exception, why: str) -> ValueError:
