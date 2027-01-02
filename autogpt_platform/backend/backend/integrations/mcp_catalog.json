@@ -444,6 +444,21 @@
     }
   },
   {
+    "name": "mcp_automatio",
+    "display_name": "Automatio",
+    "description": "Search the web, read pages as clean text, take screenshots of pages, and look up public posts, videos and crypto prices.",
+    "mcp_server": {
+      "server_url": "https://automatio.ai/api/v1/mcp",
+      "documentation_url": "https://automatio.ai/mcp",
+      "setup_instructions": "Sign in with your Automatio account, choose what Otto may do, and set a daily credit limit. Each call uses credits from your Automatio account, whether you have a free or a paid plan.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "automatio"
+    }
+  },
+  {
     "name": "mcp_avalara",
     "display_name": "Avalara",
     "description": "Work with every Avalara product your account has through one connection: sales tax, returns, e-invoicing, exemption certificates, cross-border duties, product classification, tax registrations and business licenses.",

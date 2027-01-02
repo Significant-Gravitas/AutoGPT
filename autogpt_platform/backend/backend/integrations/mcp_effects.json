@@ -8289,5 +8289,37 @@
       "update_manual_journal",
       "void_invoice"
     ]
+  },
+  "mcp_automatio": {
+    "source": "https://automatio.ai/mcp",
+    "external": [
+      "apify_actor_details",
+      "apify_run_actor",
+      "apify_search_actors",
+      "crypto_get_market_data",
+      "crypto_get_prices",
+      "image_analyze",
+      "reddit_domain_posts",
+      "reddit_post",
+      "reddit_search",
+      "reddit_subreddit",
+      "reddit_user",
+      "twitter_followers",
+      "twitter_search",
+      "twitter_tweet",
+      "twitter_tweet_comments",
+      "twitter_user",
+      "twitter_user_tweets",
+      "twitter_users",
+      "twitter_verified_followers",
+      "video_analyze",
+      "web_read_url",
+      "web_screenshot",
+      "web_search",
+      "youtube_comments",
+      "youtube_search",
+      "youtube_transcript",
+      "youtube_video_info"
+    ]
   }
 }

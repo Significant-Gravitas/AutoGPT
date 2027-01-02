@@ -35,6 +35,7 @@ WAYS_TO_THE_WEB = frozenset(
         "mcp_apify",
         "mcp_arize",
         "mcp_atlassian_forge",
+        "mcp_automatio",
         "mcp_aws_databases",
         "mcp_context7",
         "mcp_context_dev",
