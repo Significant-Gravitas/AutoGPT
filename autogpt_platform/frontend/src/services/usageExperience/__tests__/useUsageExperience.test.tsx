@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
@@ -15,10 +16,21 @@ import {
 } from "@/tests/integrations/test-utils";
 import { useUsageExperience } from "../useUsageExperience";
 
+const env = vi.hoisted(() => ({ cloud: false }));
+vi.mock("@/services/environment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: { ...actual.environment, isCloud: () => env.cloud },
+  };
+});
+
 const { initialize } = useAuthStore.getState();
 
 afterEach(() => {
   cleanup();
+  env.cloud = false;
   useAuthStore.setState({ user: null, initialize });
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
@@ -66,6 +78,52 @@ function openWith(
   render(<Probe />);
 }
 
+// The status, and whether the setting has failed to load (read straight
+// from the setting, so a test can wait for the failure itself).
+function BillingProbe() {
+  const { billingState, retry } = useUsageExperience();
+  const { isError } = usePlatformPayment();
+  return (
+    <>
+      <output>{isError ? `${billingState}, unread` : billingState}</output>
+      <button onClick={() => void retry()}>Retry</button>
+    </>
+  );
+}
+
+function openBilling(answerPayments: () => Response | Promise<Response>) {
+  useAuthStore.setState({
+    user: { id: "user-1", email: "me@acme.test" } as User,
+    initialize: async () => {},
+  });
+  server.use(
+    http.get("*/api/platform-config", answerPayments),
+    http.get("*/api/chat/usage", () => HttpResponse.json({ tier: "PRO" })),
+    http.get("*/api/credits/subscription", () =>
+      HttpResponse.json({ tier: "PRO" }),
+    ),
+  );
+  render(<BillingProbe />);
+}
+
+// The setting is asked for three times, a second apart, before it fails:
+// skip the two waits instead of sitting through them.
+async function skipSettingRetries(asks: () => number) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  for (const ask of [2, 3]) {
+    // A retry's wait starts only once the last ask has failed, so keep
+    // moving the clock until the next ask goes out.
+    await waitFor(
+      async () => {
+        await vi.advanceTimersByTimeAsync(250);
+        expect(asks()).toBe(ask);
+      },
+      { timeout: 5_000 },
+    );
+  }
+}
+
 async function read() {
   return JSON.parse((await screen.findByRole("status")).textContent ?? "");
 }
@@ -91,6 +149,110 @@ describe("useUsageExperience", () => {
       expect(await read()).toMatchObject({ upgradesTo, isLoading: false });
     },
   );
+
+  it.each([
+    [true, "on"],
+    [false, "off"],
+  ])(
+    "with payments set to %s, says billing is %s",
+    async (paymentEnabled, status) => {
+      openBilling(() => HttpResponse.json({ payment_enabled: paymentEnabled }));
+
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(status),
+      );
+    },
+  );
+
+  it("says billing is unknown, not off, until the setting answers", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    openBilling(async () => {
+      await held;
+      return HttpResponse.json({ payment_enabled: false });
+    });
+
+    try {
+      expect((await screen.findByRole("status")).textContent).toBe("unknown");
+    } finally {
+      release();
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("off"),
+    );
+  });
+
+  it("says billing is unknown, not off, when the setting can't be read", async () => {
+    let asks = 0;
+    openBilling(() => {
+      asks += 1;
+      return HttpResponse.json({}, { status: 503 });
+    });
+
+    await skipSettingRetries(() => asks);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
+    );
+  });
+
+  it("says billing is unknown, not off, while a failed setting is asked for again", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asks = 0;
+    let isDown = true;
+    openBilling(async () => {
+      asks += 1;
+      if (isDown) return HttpResponse.json({}, { status: 503 });
+      await held;
+      return HttpResponse.json({ payment_enabled: false });
+    });
+
+    try {
+      await skipSettingRetries(() => asks);
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
+      );
+
+      isDown = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(asks).toBe(4));
+
+      expect(screen.getByRole("status").textContent).toBe("unknown");
+    } finally {
+      release();
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("off"),
+    );
+  });
+
+  it("on a hosted build, says billing is on before, and without, the setting's answer", async () => {
+    env.cloud = true;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asks = 0;
+    openBilling(async () => {
+      asks += 1;
+      await held;
+      return HttpResponse.json({}, { status: 503 });
+    });
+
+    try {
+      expect((await screen.findByRole("status")).textContent).toBe("on");
+    } finally {
+      release();
+    }
+    await skipSettingRetries(() => asks);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("on, unread"),
+    );
+  });
 
   it("doesn't ask for the person's own trial in a team", async () => {
     const asked = vi.fn();

@@ -3,6 +3,7 @@
 import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/credits/credits";
 import { useCopilotUsage } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
+import { useBillingState } from "@/hooks/useBillingState";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
@@ -60,6 +61,7 @@ export function useUsageExperience(organizationId?: string | null) {
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;
+  const billingState = useBillingState();
   const experience = getUsageExperience(usage.data, trialData, plan.tier, {
     isTeamPlan: isTeamOrg,
     isPlanRequired: isBillingEnabled,
@@ -83,7 +85,11 @@ export function useUsageExperience(organizationId?: string | null) {
     usage: usage.data,
     trial: trialData,
     subscription: subscriptionData,
+    // The deployment's payment setting (ENABLE_PLATFORM_PAYMENT) alone;
+    // billingState also counts a cloud build as on, and says whether the
+    // billing page exists.
     isBillingEnabled,
+    billingState,
     // Why the chat's organization won't say: the person isn't in it any more,
     // or it was deleted. Asking again can't help.
     lostOrganizationMessage: isOrganizationLost

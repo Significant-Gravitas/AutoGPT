@@ -22,6 +22,15 @@ const payments = vi.hoisted(() => ({
   isError: false,
   retry: vi.fn(),
 }));
+const env = vi.hoisted(() => ({ cloud: false }));
+vi.mock("@/services/environment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: { ...actual.environment, isCloud: () => env.cloud },
+  };
+});
 const provider = vi.hoisted(() => ({ use: vi.fn(), continueHere: vi.fn() }));
 vi.mock("../../../ProviderLimitDialog/useProviderLimitDialog", () => ({
   useProviderLimitDialog: provider.use,
@@ -55,6 +64,7 @@ afterEach(() => {
   cleanup();
   setTrialUser(null);
   Object.assign(payments, { enabled: true, isResolved: true, isError: false });
+  env.cloud = false;
   payments.retry.mockClear();
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
@@ -132,6 +142,19 @@ describe("Usage notice", () => {
     expect(screen.queryByText(/active plan|organization's plan/i)).toBeNull();
   });
 
+  it("with billing off, gives a team its own note and not the server line", async () => {
+    payments.enabled = false;
+    openAcme();
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByText(/^Your organization's plan sets this limit/),
+    ).toBeDefined();
+    // The team's note already says who to ask, so the server line would repeat it.
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
+  });
+
   it("with billing off, links nowhere and points at whoever runs the server", async () => {
     payments.enabled = false;
     setup("PRO");
@@ -144,7 +167,7 @@ describe("Usage notice", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^upgrade/i })).toBeNull();
   });
 
   it("says nothing about the server while billing can't be read, and still links nowhere", async () => {
@@ -165,6 +188,22 @@ describe("Usage notice", () => {
     expect(await screen.findByText("You’ve hit today’s limit")).toBeDefined();
     expect(screen.queryByText(/whoever runs this server/)).toBeNull();
     expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
+  });
+
+  it.each([
+    ["before the setting has answered", { isResolved: false }],
+    ["when the setting can't be read", { isError: true }],
+    ["when the setting says payments are off", {}],
+  ])("on a hosted build, keeps the usage link %s", async (_when, setting) => {
+    env.cloud = true;
+    Object.assign(payments, { enabled: false, ...setting });
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByRole("link", { name: "View usage" }),
+    ).toBeDefined();
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
   });
 
   it("keeps the usage link and no server note with billing on", async () => {
@@ -237,7 +276,7 @@ describe("Usage notice", () => {
     expect(
       await screen.findByRole("link", { name: "Contact your account team" }),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^upgrade/i })).toBeNull();
   });
   it("hides the limit notice while allowance remains", async () => {
     setup("PRO", 10, 20);
@@ -254,7 +293,7 @@ describe("Usage notice", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(refresh).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^upgrade/i })).toBeNull();
     rerender(
       <UsageLimitReachedCard
         refresh={{ checking: true, failed: false, refresh }}

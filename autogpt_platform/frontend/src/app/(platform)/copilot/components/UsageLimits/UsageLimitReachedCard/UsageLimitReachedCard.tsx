@@ -50,8 +50,9 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               : copy.eyebrow}
         </Text>
         {/* Without billing (most self-hosted installs) /settings/billing is a
-            404, so there is nothing for this link to open. */}
-        {!state.isError && state.isBillingEnabled && (
+            404, so there is nothing for this link to open. A hosted build
+            always has the page, even before the setting has answered. */}
+        {!state.isError && state.billingState === "on" && (
           <BillingLink
             organizationId={state.organizationId}
             size="inline-xs"

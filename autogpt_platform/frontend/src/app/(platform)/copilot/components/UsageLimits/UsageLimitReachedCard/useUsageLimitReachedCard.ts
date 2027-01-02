@@ -1,4 +1,3 @@
-import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { getResetWait } from "@/services/usageExperience/budget";
 import { useUsageActions } from "@/services/usageExperience/useUsageActions";
 import { useChatUsageOrganization } from "../../../ChatUsageOrganizationContext";
@@ -24,7 +23,6 @@ export function useUsageLimitReachedCard({
 }: UsageNoticeContext = {}) {
   const organizationId = useChatUsageOrganization();
   const state = useUsageActions(organizationId);
-  const payment = usePlatformPayment();
   const platformCap: ProviderFailure | null =
     sessionID && state.experience.blocked && !state.isError
       ? {
@@ -43,16 +41,14 @@ export function useUsageLimitReachedCard({
     onDismiss,
   });
   const isError = state.isError || !!refresh?.failed || !!refresh?.checking;
-  // Only an answer that says so counts as "billing off": while the setting is
-  // still loading, or couldn't be read, billing is neither on nor off.
-  const isBillingOff =
-    payment.isResolved && !payment.isError && !state.isBillingEnabled;
   return {
     ...state,
     organizationId,
     isLoading: state.isLoading && !refresh?.checking && !refresh?.failed,
     isError,
-    isBillingOff,
+    // Only an answer that says so counts as "billing off": while the setting
+    // is still loading, or couldn't be read, billing is neither on nor off.
+    isBillingOff: state.billingState === "off",
     wait: isError ? null : getResetWait(state.budget),
     isRefreshing: !!refresh?.checking,
     retry: refresh?.refresh ?? state.retry,
