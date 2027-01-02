@@ -205,7 +205,7 @@ async def test_running_executions_are_stopped(
 
     await stop_user_work(USER_ID)
 
-    idle = [ExecutionStatus.INCOMPLETE, ExecutionStatus.QUEUED]
+    idle = [ExecutionStatus.INCOMPLETE, ExecutionStatus.QUEUED, ExecutionStatus.REVIEW]
     assert list_runs.await_args_list == [
         call(user_id=USER_ID, statuses=idle),
         call(user_id=USER_ID, statuses=[ExecutionStatus.RUNNING]),

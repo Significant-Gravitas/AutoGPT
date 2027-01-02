@@ -100,16 +100,11 @@ async def _stop_graph_run(
         organization_id=organization_id,
         team_id_restriction=team_id_restriction,
     )
-    active_statuses = {
-        execution_db.ExecutionStatus.INCOMPLETE,
-        execution_db.ExecutionStatus.QUEUED,
-        execution_db.ExecutionStatus.RUNNING,
-    }
     if (
         candidate is None
         or candidate.user_id != user_id
         or candidate.graph_id != graph_id
-        or candidate.status not in active_statuses
+        or candidate.status not in execution_db.UNFINISHED_GRAPH_EXECUTION_STATUSES
     ):
         return []
 
@@ -132,7 +127,7 @@ async def _stop_graph_run(
             execution is None
             or execution.user_id != user_id
             or execution.graph_id != graph_id
-            or execution.status not in active_statuses
+            or execution.status not in execution_db.UNFINISHED_GRAPH_EXECUTION_STATUSES
         ):
             return []
         await execution_utils.stop_graph_execution(

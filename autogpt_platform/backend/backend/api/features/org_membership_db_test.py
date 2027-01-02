@@ -26,6 +26,7 @@ from backend.data.execution import ExecutionStatus
 from backend.data.user import get_or_create_user
 from backend.executor.utils import CancelExecutionEvent
 from backend.util.exceptions import NotFoundError
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 
@@ -149,6 +150,38 @@ async def test_a_removed_members_runs_in_the_org_are_stopped_while_they_are_susp
     assert response.status_code == 204, response.text
     # Seen from outside the removal: its suspension had committed by then.
     assert stopped == [(running, "SUSPENDED")]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_removed_members_run_waiting_for_review_is_ended_once(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    owner, member = await _user(users), await _user(users)
+    org = await _create_org(owner)
+    await orgs_db.add_org_member(org.id, member)
+    paused = await _run(member, org.id, ExecutionStatus.REVIEW)
+    # Each stopped run's status as its stop returns: the removal deletes it after.
+    stops: list[tuple[str, str | None]] = []
+    stop_run = member_runs.stop_graph_execution
+
+    async def stop(**kwargs) -> None:
+        await stop_run(**kwargs)
+        run = await prisma.models.AgentGraphExecution.prisma().find_unique(
+            where={"id": kwargs["graph_exec_id"]}
+        )
+        stops.append((kwargs["graph_exec_id"], run and run.executionStatus))
+
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=AsyncMock()),
+    )
+
+    async with _as_owner(owner, org.id) as client:
+        response = await client.delete(f"/orgs/{org.id}/members/{member}")
+
+    assert response.status_code == 204, response.text
+    assert stops == [(paused, ExecutionStatus.TERMINATED)]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -586,6 +619,7 @@ async def _run(
             "userId": user_id,
             "organizationId": org_id,
             "executionStatus": status,
+            "inputs": SafeJson({}),
             "parentGraphExecutionId": parent,
             "isDeleted": deleted,
         }
