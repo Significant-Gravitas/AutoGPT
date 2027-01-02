@@ -24,9 +24,10 @@ import { useOnboardingPage } from "./useOnboardingPage";
 
 export default function OnboardingPage() {
   const {
-    teamPlanWaiting,
-    teamPlanOrganizationName,
-    teamPlanAbout,
+    teamPlan,
+    isCreatingOrganization,
+    handleCreating,
+    handleInvitationAnswered,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -49,13 +50,16 @@ export default function OnboardingPage() {
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
-  if (teamPlanWaiting)
+  if (teamPlan) {
     return (
       <TeamPlanStart
-        organizationName={teamPlanOrganizationName}
-        about={teamPlanAbout}
+        plan={teamPlan}
+        isCreating={isCreatingOrganization}
+        onCreating={handleCreating}
+        onAnswered={handleInvitationAnswered}
       />
     );
+  }
   if (isLoading && paidConfirmation.error)
     return (
       <ErrorCard

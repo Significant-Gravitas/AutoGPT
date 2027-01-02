@@ -1,5 +1,8 @@
 import { postV1CompleteOnboardingStep } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
 import { useWaitingTeamPlan } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
+import { INVITATION_PARAM } from "@/components/contextual/InvitationSheet/helpers";
+import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
+import { useShownPlan } from "@/components/contextual/StartOrganization/useShownPlan";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import * as Sentry from "@sentry/nextjs";
 import { trackAdsConversion } from "@/services/analytics/google-ads";
@@ -25,9 +28,8 @@ export function useOnboardingPage() {
   const goToStep = useOnboardingWizardStore((s) => s.goToStep);
 
   const {
-    teamPlanWaiting,
-    teamPlanOrganizationName,
-    teamPlanAbout,
+    teamPlan,
+    decideCoverAgain,
     steps,
     preparingStep,
     totalSteps,
@@ -58,6 +60,7 @@ export function useOnboardingPage() {
   const laterTeamPlan = useWaitingTeamPlan({
     enabled: isReady && isPaymentEnabled && currentStep === steps.subscription,
   });
+  const shown = useShownPlan(teamPlan ?? laterTeamPlan);
   const profile = useOnboardingProfile({
     user,
     enabled: progress.isReady && currentStep === preparingStep,
@@ -96,18 +99,26 @@ export function useOnboardingPage() {
     };
   }, [user?.id]);
 
+  // Writing the step takes everything else out of the address, an invitation
+  // that is open too, so it waits for that to close. Only the team plan's page
+  // opens one: elsewhere what the address still names is taken out.
+  const isAnswering = useIsAnsweringInvitation() && shown.plan !== null;
   useEffect(() => {
-    if (!progress.isReady) return;
+    if (!progress.isReady || isAnswering) return;
     if (currentStep !== storedStep) goToStep(currentStep);
     if (searchParams.get("trial") === "cancelled") {
       trackTrialCheckoutAbandoned("onboarding");
     }
     const key = stepKey(steps, currentStep);
-    if (searchParams.get("step") !== key) {
+    if (
+      searchParams.get("step") !== key ||
+      searchParams.has(INVITATION_PARAM)
+    ) {
       router.replace(`/onboarding?step=${key}`, { scroll: false });
     }
   }, [
     progress.isReady,
+    isAnswering,
     currentStep,
     storedStep,
     goToStep,
@@ -126,6 +137,12 @@ export function useOnboardingPage() {
   useEffect(() => {
     if (progress.isReady && trackingKey) trackOnboardingStep(trackingKey);
   }, [progress.isReady, trackingKey]);
+
+  // What it stood still for is settled once they have joined another one.
+  function handleInvitationAnswered() {
+    shown.handleCreating(null);
+    decideCoverAgain();
+  }
 
   async function handlePreparingComplete() {
     if (
@@ -176,13 +193,10 @@ export function useOnboardingPage() {
     progressError: progress.error,
     progressConflict: progress.conflict,
     retryProgress: progress.retry,
-    teamPlanWaiting: teamPlanWaiting || laterTeamPlan !== null,
-    teamPlanOrganizationName: teamPlanWaiting
-      ? teamPlanOrganizationName
-      : (laterTeamPlan?.organizationName ?? null),
-    teamPlanAbout: teamPlanWaiting
-      ? teamPlanAbout
-      : (laterTeamPlan?.about ?? null),
+    teamPlan: shown.plan,
+    isCreatingOrganization: shown.isCreating,
+    handleCreating: shown.handleCreating,
+    handleInvitationAnswered,
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

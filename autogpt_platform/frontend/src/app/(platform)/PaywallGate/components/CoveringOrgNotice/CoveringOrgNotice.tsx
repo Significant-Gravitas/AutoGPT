@@ -8,7 +8,7 @@ export function CoveringOrgNotice() {
   return (
     <div className="flex w-full flex-col items-center gap-3 rounded-xl border border-border-base bg-surface-muted px-4 py-3 text-center md:flex-row md:justify-between md:text-left">
       <Text variant="body" tone="body">
-        {`${coveringOrg.name}'s plan covers your work there. Your personal organization needs a plan of its own.`}
+        {`${coveringOrg.name}'s plan covers your work there. Your personal account needs a plan of its own.`}
       </Text>
       <Button
         variant="secondary"

@@ -4,12 +4,13 @@ import { Text } from "@/components/atoms/Text/Text";
 import { InvitationList } from "@/components/contextual/InvitationSheet/components/InvitationList";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { createLabel } from "../helpers";
+import { createLabel, type CreatingState, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
-import type { WaitingPlan } from "../useWaitingPlan";
+import type { PlanAnswer } from "../useReadPlanAgain";
 import { OrganizationFields } from "./OrganizationFields";
 import { PinnedFoot } from "./PinnedFoot";
 import { PlanFacts } from "./PlanFacts";
+import { PlanNote } from "./PlanNote";
 
 interface Props {
   /** Null on a server without payments, where an organization needs none. */
@@ -17,8 +18,9 @@ interface Props {
   isLoadingPlan: boolean;
   invitations: UserInvitationResponse[];
   onViewInvitation: (invitation: UserInvitationResponse) => void;
-  onBusyChange: (isBusy: boolean) => void;
-  onPlanRefused: (name: string) => Promise<boolean>;
+  onCreating: (state: CreatingState) => void;
+  readPlanAgain: () => Promise<PlanAnswer | undefined>;
+  onWithdrawn: (name: string) => void;
   onCreated: () => void;
   onNotNow: () => void;
 }
@@ -28,23 +30,27 @@ export function NewOrganizationForm({
   isLoadingPlan,
   invitations,
   onViewInvitation,
-  onBusyChange,
-  onPlanRefused,
+  onCreating,
+  readPlanAgain,
+  onWithdrawn,
   onCreated,
   onNotNow,
 }: Props) {
   const organization = useNewOrganization({
-    lockedName: plan?.name ?? null,
-    about: plan?.about ?? null,
-    isForPlan: plan !== null,
-    onPlanRefused,
-    onBusyChange,
+    plan,
+    readPlanAgain,
+    onWithdrawn,
+    onCreating,
     onCreated,
   });
-  const { isCreating, lockedName, name } = organization;
+  const { isCreating, name, notice, planBefore } = organization;
 
   return (
-    <form noValidate onSubmit={organization.handleSubmit}>
+    <form
+      noValidate
+      onChange={organization.handleChange}
+      onSubmit={organization.handleSubmit}
+    >
       <div className="flex flex-col gap-5">
         {invitations.length > 0 ? (
           <div className="flex flex-col gap-4">
@@ -60,7 +66,11 @@ export function NewOrganizationForm({
           </div>
         ) : null}
         {plan ? (
-          <PlanFacts terms={plan.terms} isLoading={isLoadingPlan} />
+          <PlanFacts
+            terms={plan.terms}
+            before={planBefore?.terms}
+            isLoading={isLoadingPlan}
+          />
         ) : null}
         <OrganizationFields
           organization={organization}
@@ -68,6 +78,11 @@ export function NewOrganizationForm({
         />
       </div>
       <PinnedFoot>
+        {notice ? (
+          <div className="pt-3">
+            <PlanNote notice={notice} />
+          </div>
+        ) : null}
         <Dialog.Footer>
           <Button
             type="button"
@@ -78,7 +93,7 @@ export function NewOrganizationForm({
             {plan ? "Not now" : "Cancel"}
           </Button>
           <Button type="submit" loading={isCreating} disabled={isLoadingPlan}>
-            {createLabel(lockedName ?? name)}
+            {createLabel(name)}
           </Button>
         </Dialog.Footer>
       </PinnedFoot>

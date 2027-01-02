@@ -21,15 +21,17 @@ export function useEnterJoinedOrganization() {
   return { enterJoinedOrganization };
 }
 
-/** Reads the person's organizations again, for the account menu's list. */
+/** Reads the person's organizations again, for the account menu's list. Answers
+ * whether they could be read. */
 export async function rereadOrganizations() {
   try {
     const response = await getV2ListUserOrganizations();
-    if (response.status === 200) {
-      const orgs = response.data as OrgResponse[];
-      useOrgTeamStore.getState().setOrgs(orgs.map(normalizeOrg));
-    }
+    if (response.status !== 200) return false;
+    const orgs = response.data as OrgResponse[];
+    useOrgTeamStore.getState().setOrgs(orgs.map(normalizeOrg));
+    return true;
   } catch {
-    // The menu catches up on the next page load; joining already happened.
+    // The menu catches up on the next page load.
+    return false;
   }
 }

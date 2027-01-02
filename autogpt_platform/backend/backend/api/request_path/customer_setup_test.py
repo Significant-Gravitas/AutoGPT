@@ -1035,7 +1035,9 @@ async def test_the_guided_flow_creates_nothing_without_the_plan(
     refused = await shop.create_org(buyer, for_team_plan=True)
 
     assert refused.status_code == 409
-    assert "Reload the page" in refused.json()["detail"]
+    assert refused.json()["detail"].startswith(
+        "Your team plan changed while this page was open."
+    )
     assert refused.json()["code"] == "team_plan_not_ready"
     assert await shop.orgs(buyer) == []
     assert (await shop.create_org(buyer)).status_code == 200
@@ -1085,7 +1087,9 @@ async def test_a_plan_starts_only_on_the_terms_that_were_shown(
     refused = await shop.create_org(buyer, **asked)
 
     assert (refused.status_code, refused.json()["code"]) == (409, "team_plan_changed")
-    assert "Reload the page" in refused.json()["detail"]
+    assert refused.json()["detail"].startswith(
+        "Your team plan changed while this page was open."
+    )
     assert await shop.orgs(buyer) == []
     # Nothing is used up: they see the new ones, and it starts on those.
     asked["team_plan_version"] = await _version_shown(shop, buyer)

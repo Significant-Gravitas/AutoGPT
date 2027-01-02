@@ -6,6 +6,7 @@ import {
   usePostV2AcceptInvitationById,
   usePostV2DeclineInvitationById,
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { dropAnsweredInvitation } from "@/services/org-team/drop-answered-invitation";
@@ -19,7 +20,8 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
 
 interface Args {
-  /** Leaves the page the sheet is on, which then keeps its address. */
+  /** Leaves the page the sheet is on, which then keeps its address, or closes
+   * the sheet by clearing that. */
   onDone?: () => void;
 }
 
@@ -41,6 +43,11 @@ export function useInvitationSheet({ onDone }: Args) {
     invitations.find(({ id }) => id === param) ??
     (isAnyWanted && invitations.length === 1 ? invitations[0] : null);
   const [isLeaving, setIsLeaving] = useState(false);
+  if (isLeaving && param === null) {
+    setIsLeaving(false);
+    setJoined(null);
+    setIsDeclining(false);
+  }
   const isOpen =
     param !== null &&
     (!isLeaving || joined !== null) &&
@@ -101,6 +108,12 @@ export function useInvitationSheet({ onDone }: Args) {
     void setParam(picked.id);
     dropAnsweredInvitation(queryClient, picked.id);
     void rereadOrganizations();
+    // The organization's plan may cover them now. A page that is done with the
+    // sheet through `onDone` asks then: the answer may take it away.
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
+      refetchType: onDone ? "none" : "all",
+    });
   }
 
   async function handleDecline() {

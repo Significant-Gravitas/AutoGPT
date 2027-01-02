@@ -8,13 +8,14 @@ const NONE: UserInvitationResponse[] = [];
 /**
  * The invitations the signed-in person hasn't answered, the one that ends
  * soonest first. The server sends none to an account that hasn't proved its
- * address. One that couldn't be read counts as none.
+ * address. One that couldn't be read counts as none. Nothing is asked while they
+ * aren't wanted.
  */
-export function useWaitingInvitations() {
+export function useWaitingInvitations({ isWanted = true } = {}) {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
   const { data, isLoading } = useGetV2ListPendingInvitationsForCurrentUser({
     query: {
-      enabled: enabled === true,
+      enabled: enabled === true && isWanted,
       // Home's bars wait for this answer, so a failing one gives up soon.
       retry: 1,
       select: (response) => okData(response)?.toSorted(byLastDay),

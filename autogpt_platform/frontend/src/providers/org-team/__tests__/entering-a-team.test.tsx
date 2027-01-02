@@ -1,7 +1,9 @@
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV2ListWorkspacesQueryOptions } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { Providers } from "@/app/providers";
 import { useTeamPlacesNav } from "@/components/layout/AppSidebar/components/TeamPlacesNav/useTeamPlacesNav";
-import { CreateOrgDialog } from "@/components/contextual/CreateOrgDialog/CreateOrgDialog";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { AccountMenuPlaces } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuPlaces";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useLibraryAgents } from "@/hooks/useLibraryAgents/useLibraryAgents";
@@ -18,7 +20,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { type ReactNode, useState } from "react";
@@ -188,7 +189,10 @@ function App() {
         Accept the other invitation
       </button>
       <button onClick={() => setIsCreateOpen(true)}>Create one</button>
-      <CreateOrgDialog open={isCreateOpen} onOpenChange={setIsCreateOpen} />
+      <StartOrganizationDialog
+        open={isCreateOpen}
+        onOpenChange={setIsCreateOpen}
+      />
       <Toaster />
     </>
   );
@@ -294,6 +298,8 @@ beforeEach(() => {
         },
       });
     }),
+    getGetPlatformConfigMockHandler({ payment_enabled: false }),
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler([]),
     http.get("*/api/integrations/providers", () => HttpResponse.json([])),
     http.get("*/api/integrations/providers/system", () =>
       HttpResponse.json([]),
@@ -527,65 +533,20 @@ describe("an open still waiting for the flags", () => {
 });
 
 describe("creating a team", () => {
-  async function createTeam() {
-    fireEvent.click(screen.getByText("Create one"));
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: TEAM.name },
-    });
-    const dialog = within(screen.getByRole("dialog"));
-    fireEvent.click(
-      dialog.getByRole("button", { name: "Create organization" }),
-    );
-  }
-
-  it("confirms the creation at once, before the organization opens", async () => {
-    orgs = [PERSONAL];
-    await openApp();
-    teamsTakeMs = 4_000;
-
-    await createTeam();
-    await until(() =>
-      expect(screen.getByText('Organization "Acme" created')).toBeDefined(),
-    );
-    expect(screen.queryByText("You're working in it now.")).toBeNull();
-
-    act(() => page.goTo("/home"));
-    await until(() =>
-      expect(screen.getByText("You're working in it now.")).toBeDefined(),
-    );
-    expect(screen.getAllByText('Organization "Acme" created')).toHaveLength(1);
-  });
-
-  it("only confirms the creation when the organization closes again", async () => {
-    orgs = [PERSONAL];
-    await openApp();
-    flags = { flags: { SHOW_ORG_SETTINGS: false }, configured: true };
-    flagsTakeMs = 1_000;
-
-    await createTeam();
-    await pass(LATE_MS);
-
-    await until(() =>
-      expect(screen.getByText('Organization "Acme" created')).toBeDefined(),
-    );
-    expect(screen.queryByText("You're working in it now.")).toBeNull();
-    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
-  });
-
-  it("enters it, says so, and lists it in the menu without a reload", async () => {
+  it("enters it, and lists it in the menu without a reload", async () => {
     orgs = [PERSONAL];
     await openApp();
     await pass(LATE_MS);
     flagsTakeMs = FLAGS_TAKE_MS;
 
-    await createTeam();
+    fireEvent.click(screen.getByText("Create one"));
+    await until(() => expect(screen.getByRole("dialog")).toBeDefined());
+    fireEvent.change(screen.getByLabelText(/^Organization name/), {
+      target: { value: TEAM.name },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
     await pass(FLAGS_TAKE_MS);
-
-    await until(() =>
-      expect(screen.getByText('Organization "Acme" created')).toBeDefined(),
-    );
-    expect(screen.getByText("You're working in it now.")).toBeDefined();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await until(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await pass(FLAGS_TAKE_MS);
     await until(() => expect(screen.getByText("Team report")).toBeDefined());

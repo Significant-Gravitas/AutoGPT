@@ -1,32 +1,66 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { cn } from "@/lib/utils";
+import { useOpenInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
+import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
+import type { OrganizationDraft } from "@/components/contextual/StartOrganization/helpers";
+import { useShownPlan } from "@/components/contextual/StartOrganization/useShownPlan";
+import { DeleteAccountFlow } from "@/components/organisms/DeleteAccountFlow/DeleteAccountFlow";
 import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
+import { useDeleteAccountFlowOpener } from "@/components/organisms/DeleteAccountFlow/useDeleteAccountFlowOpener";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
-import { cn } from "@/lib/utils";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { usePaymentRecovery } from "@/services/usageExperience/usePaymentRecovery";
-import { Logout03Icon } from "@hugeicons/core-free-icons";
+import { usePathname } from "next/navigation";
+import { useState } from "react";
 import { SwitchTierDialog } from "../settings/billing/components/SubscriptionTab/YourPlanCard/SwitchTierDialog";
 import { CoveringOrgNotice } from "./components/CoveringOrgNotice/CoveringOrgNotice";
-import { DeleteAccountButton } from "./components/DeleteAccountButton/DeleteAccountButton";
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
+import { PaywallAccountActions } from "./components/PaywallAccountActions";
+import { PaywallInvitations } from "./components/PaywallInvitations";
+import { PaywallTeamPlanTitle } from "./components/PaywallTeamPlanTitle";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
-import { TeamPlanNotice } from "./components/TeamPlanNotice";
 import { usePaywallModal } from "./usePaywallModal";
 import { useWaitingTeamPlan } from "./useWaitingTeamPlan";
 
-function getTitle(paymentFailed: boolean, hasTeamPlan: boolean) {
-  if (paymentFailed) return "Your plan";
-  return hasTeamPlan ? "Your team plan is ready" : "Choose your plan";
+function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
+  if (hasTeamPlan) return "576px";
+  return hasTrialOffer ? "1120px" : "700px";
 }
 
+// An invitation is answered over Home. Joining may end the need for a plan;
+// when the sheet closes without that, the paywall is back.
 export function PaywallModal() {
+  const { isOpen, isLoading } = useOpenInvitation();
+  const pathname = usePathname();
+  // What they typed is still there when the paywall is back.
+  const [draft, setDraft] = useState<OrganizationDraft | null>(null);
+  if (isOpen && pathname === HOME_PATH) return null;
+  return (
+    <Paywall
+      draft={draft}
+      onDraft={setDraft}
+      mayGiveWay={isLoading && pathname === HOME_PATH}
+    />
+  );
+}
+
+interface PaywallProps {
+  draft: OrganizationDraft | null;
+  onDraft: (draft: OrganizationDraft) => void;
+  /** The address names an invitation, and it isn't known yet whether that
+   * waits. Nothing is created or bought that it would interrupt. */
+  mayGiveWay: boolean;
+}
+
+function Paywall({ draft, onDraft, mayGiveWay }: PaywallProps) {
   const {
     isLoading,
     plans,
@@ -43,26 +77,55 @@ export function PaywallModal() {
     confirmPendingTier,
     cancelPendingTier,
     handleLogout,
-    handleClose,
+    handleClose: openBilling,
     trial,
     trialOffer,
     pausedWorkflowSchedules,
   } = usePaywallModal();
-  const canDeleteAccount = useCanDeleteAccount();
   // The gate only opens this modal for accounts without a plan.
   const recovery = usePaymentRecovery("NO_TIER");
+  const { user } = useAuth();
   const waitingTeamPlan = useWaitingTeamPlan();
-  const teamPlan = recovery.paymentFailed ? null : waitingTeamPlan;
+  const {
+    plan: teamPlan,
+    isCreating,
+    handleCreating,
+  } = useShownPlan(recovery.paymentFailed ? null : waitingTeamPlan);
+  const canDeleteAccount = useCanDeleteAccount();
+  const deletion = useDeleteAccountFlowOpener("paywall");
+  // At the foot while a plan waits, above the prices otherwise.
+  const accountActions = (
+    <PaywallAccountActions
+      onLogOut={handleLogout}
+      onDelete={canDeleteAccount ? deletion.openFlow : undefined}
+    />
+  );
+
+  const trialHere = { ...trial, isBlocked: trial.isBlocked || mayGiveWay };
+
+  // Nobody buys a plan of their own while the team plan may be starting.
+  function handleClose() {
+    if (!isCreating) openBilling();
+  }
 
   return (
     <Dialog
       variant="compact"
-      title={getTitle(recovery.paymentFailed, !!teamPlan)}
+      isDismissible={!isCreating}
+      title={
+        teamPlan ? (
+          <PaywallTeamPlanTitle email={user?.email} />
+        ) : recovery.paymentFailed ? (
+          "Your plan"
+        ) : (
+          "Choose your plan"
+        )
+      }
       styling={{
-        maxWidth:
-          trialOffer && !recovery.paymentFailed && !teamPlan
-            ? "1120px"
-            : "700px",
+        maxWidth: getMaxWidth(
+          !!trialOffer && !recovery.paymentFailed,
+          !!teamPlan,
+        ),
       }}
       controlled={{
         isOpen: true,
@@ -72,25 +135,18 @@ export function PaywallModal() {
       }}
     >
       <Dialog.Content>
-        <div className="relative flex w-full flex-col items-center gap-4 px-2 py-2">
-          <div
-            className={cn(
-              "flex w-full justify-start",
-              canDeleteAccount && "flex-wrap gap-1",
-            )}
-          >
-            <Button
-              variant="ghost"
-              tone="quiet"
-              size="small"
-              onClick={handleLogout}
-              leftIcon={<Icon icon={Logout03Icon} size={16} />}
-            >
-              Log out
-            </Button>
-            {canDeleteAccount ? <DeleteAccountButton /> : null}
-          </div>
-          {recovery.paymentFailed ? (
+        <div
+          className={cn(
+            "relative flex w-full flex-col items-center gap-4 px-2",
+            !teamPlan && "py-2",
+          )}
+        >
+          {teamPlan ? null : (
+            <div className="flex w-full flex-wrap justify-start gap-1">
+              {accountActions}
+            </div>
+          )}
+          {recovery.paymentFailed && !teamPlan ? (
             <>
               <PaymentRecoveryCard
                 payment={recovery.payment}
@@ -100,16 +156,29 @@ export function PaywallModal() {
             </>
           ) : teamPlan ? (
             <>
-              <TeamPlanNotice
-                organizationName={teamPlan.organizationName}
-                about={teamPlan.about}
+              {user?.email ? (
+                <span className="sr-only">
+                  Set up by AutoGPT for {user.email}
+                </span>
+              ) : null}
+              <PaywallInvitations
+                hasTeamPlan
+                isDisabled={isCreating || isPending}
               />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
+              <TeamPlanForm
+                plan={teamPlan}
+                draft={draft}
+                onDraft={onDraft}
+                onCreating={handleCreating}
+                isDisabled={mayGiveWay}
+              />
             </>
           ) : (
             <>
               <PaywallHeader />
               <CoveringOrgNotice />
+              <PaywallInvitations hasTeamPlan={false} isDisabled={isPending} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
 
               <div className="relative mt-2 w-full">
@@ -141,11 +210,14 @@ export function PaywallModal() {
                       cycle={selectedCycle}
                       onCycle={setSelectedCycle}
                       onSelect={handleSelectPlan}
-                      pending={isPending}
+                      pending={isPending || mayGiveWay}
                       selectedTier={selectedTier}
                     />
                     {!trial.trial?.eligible && (
-                      <TrialCardContent returnTo="billing" controller={trial} />
+                      <TrialCardContent
+                        returnTo="billing"
+                        controller={trialHere}
+                      />
                     )}
                   </div>
                 ) : (
@@ -158,7 +230,7 @@ export function PaywallModal() {
                     billing={selectedCycle}
                     onBillingChange={setSelectedCycle}
                     onSelectPlan={handleSelectPlan}
-                    isUpdatingTier={isPending}
+                    isUpdatingTier={isPending || mayGiveWay}
                     selectedPlan={selectedTier}
                     trialOffer={trialOffer}
                     onStartTrial={trial.startTrial}
@@ -168,7 +240,7 @@ export function PaywallModal() {
                       !trialOffer && (
                         <TrialCardContent
                           returnTo="billing"
-                          controller={trial}
+                          controller={trialHere}
                         />
                       )
                     }
@@ -178,9 +250,29 @@ export function PaywallModal() {
             </>
           )}
         </div>
-        <Button variant="ghost" className="mt-3 w-full" onClick={handleClose}>
-          Back to billing
+        <Button
+          variant="ghost"
+          className="mt-3 w-full"
+          disabled={isCreating}
+          onClick={handleClose}
+        >
+          {teamPlan ? "See personal plans" : "Back to billing"}
         </Button>
+        {teamPlan ? (
+          <div className="flex w-full flex-wrap justify-center gap-1">
+            {accountActions}
+          </div>
+        ) : null}
+        {/* One for both places, or it would close with what was filled in when
+            the plan comes or goes. Inside the content, so that it is a layer of
+            the paywall and a press in it isn't one outside. */}
+        {canDeleteAccount ? (
+          <DeleteAccountFlow
+            source="paywall"
+            open={deletion.isFlowOpen}
+            onOpenChange={deletion.handleFlowOpenChange}
+          />
+        ) : null}
       </Dialog.Content>
       {pendingTier && pendingTierLabel ? (
         <SwitchTierDialog

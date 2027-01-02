@@ -28,6 +28,7 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
     <Dialog
       title={view ? titleFor(view, invitations.length) : undefined}
       styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      isDismissible={!dialog.isBusy}
       controlled={{
         isOpen: dialog.isOpen,
         set: (next) => {
@@ -38,15 +39,13 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
       <Dialog.Content>
         {isForm ? (
           <NewOrganizationForm
-            // A plan with another name or text is another form; what was typed
-            // for the last one isn't kept.
-            key={JSON.stringify([plan?.name, plan?.about])}
             plan={view === "ready" ? plan : null}
             isLoadingPlan={dialog.isLoadingPlan}
             invitations={invitations}
             onViewInvitation={dialog.handleViewInvitation}
-            onBusyChange={dialog.handleBusyChange}
-            onPlanRefused={dialog.handlePlanRefused}
+            onCreating={dialog.handleCreating}
+            readPlanAgain={dialog.readPlanAgain}
+            onWithdrawn={dialog.handleWithdrawn}
             onCreated={dialog.handleCreated}
             onNotNow={dialog.handleClose}
           />
@@ -55,11 +54,10 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
           <AskForPlan
             key={dialog.typedName}
             company={dialog.typedName}
-            isRefused={dialog.isRefused}
+            isWithdrawn={dialog.isWithdrawn}
             onNotNow={dialog.handleClose}
           />
         ) : null}
-        {view === "changed" ? <PlanChanged /> : null}
         {view === "unknown" ? (
           <PlanUnknown
             isChecking={dialog.isCheckingAgain}
@@ -69,19 +67,6 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
         ) : null}
       </Dialog.Content>
     </Dialog>
-  );
-}
-
-function PlanChanged() {
-  return (
-    <>
-      <Text variant="body" tone="secondary">
-        Nothing was created. Reload to see what AutoGPT changed.
-      </Text>
-      <Dialog.Footer>
-        <Button onClick={() => window.location.reload()}>Reload</Button>
-      </Dialog.Footer>
-    </>
   );
 }
 
@@ -125,8 +110,6 @@ function titleFor(
       return "Create organization";
     case "ask":
       return "No team plan is set up for you yet";
-    case "changed":
-      return "Your team plan changed";
     case "unknown":
       return "We couldn't check your team plan";
   }

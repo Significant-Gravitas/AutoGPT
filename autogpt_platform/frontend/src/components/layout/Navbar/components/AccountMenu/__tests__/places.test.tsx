@@ -178,7 +178,16 @@ function mayCreate(
         team_plan_ready: isPlanReady,
         team_plan_organization_name: null,
         team_plan_about: null,
-        team_plan_terms: null,
+        // As the server does: there whenever a plan is.
+        team_plan_terms: isPlanReady
+          ? {
+              tier: "BUSINESS",
+              seats: 15,
+              ends_at: null,
+              credits: 0,
+              version: "as-shown",
+            }
+          : null,
       }),
     ),
   );
@@ -232,7 +241,11 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   useAuthStore.setState({
-    user: { id: ME, email: "nicholas@acme.com" } as never,
+    user: {
+      id: ME,
+      email: "nicholas@acme.com",
+      user_metadata: { name: "Nicholas" },
+    },
     hasLoadedUser: true,
     isUserLoading: false,
   });
@@ -592,10 +605,10 @@ test.each([
 
 test("an organization created from the menu opens, and its dialog is gone", async () => {
   mayCreate(true, true);
-  let created = 0;
+  const sent: unknown[] = [];
   server.use(
-    http.post("*/api/orgs", () => {
-      created += 1;
+    http.post("*/api/orgs", async ({ request }) => {
+      sent.push(await request.json());
       return HttpResponse.json({
         id: "org-labs",
         name: "Acme Labs",
@@ -625,7 +638,9 @@ test("an organization created from the menu opens, and its dialog is gone", asyn
   await waitFor(() =>
     expect(screen.queryByLabelText("Organization name")).toBeNull(),
   );
-  expect(created).toBe(1);
+  expect(sent).toMatchObject([
+    { for_team_plan: true, team_plan_version: "as-shown" },
+  ]);
 });
 
 test.each([

@@ -6,13 +6,14 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
-import { needsPlan } from "./helpers";
-import { useWaitingPlan, type WaitingPlan } from "./useWaitingPlan";
+import { type CreatingState, needsPlan, type WaitingPlan } from "./helpers";
+import { useReadPlanAgain } from "./useReadPlanAgain";
+import { useWaitingPlan } from "./useWaitingPlan";
 
-type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
-type View = "ready" | "plain" | "ask" | "changed" | "unknown";
+type View = "ready" | "plain" | "ask" | "unknown";
 
 interface Sent {
+  state: CreatingState;
   view: View | null;
   plan: WaitingPlan | null;
 }
@@ -26,13 +27,16 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const router = useRouter();
   const payment = usePlatformPayment();
   const { isUnknown, isFetching, refetch, isOn, ...waiting } = useWaitingPlan();
+  const { readPlanAgain } = useReadPlanAgain("team_plan_ready");
   const { invitations, isLoading: areInvitationsLoading } =
     useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
   // While an organization is being created, its form stays the one that was
-  // sent, whatever is read about the plan meanwhile.
+  // sent, whatever is read about the plan meanwhile, and also while nobody can
+  // tell whether that created it.
   const [sent, setSent] = useState<Sent | null>(null);
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  /** The name of the organization whose plan was withdrawn meanwhile. */
+  const [withdrawnFor, setWithdrawnFor] = useState<string | null>(null);
 
   // AutoGPT may have set a plan up, changed it or taken it back since it was
   // last read, so it is asked again before anything says there is none.
@@ -45,18 +49,18 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     return () => {
       isCurrent = false;
       setIsAsked(false);
-      setRefusal(null);
+      setWithdrawnFor(null);
+      setSent((last) => (last?.state === "sending" ? last : null));
     };
   }, [open, isOn, refetch]);
 
-  const isBusy = sent !== null;
+  const isBusy = sent?.state === "sending";
   const plan = sent ? sent.plan : waiting.plan;
 
   function currentView(): View | null {
     if (!isOn) return null;
     if (sent) return sent.view;
-    if (refusal?.kind === "changed") return "changed";
-    if (refusal?.kind === "no-plan") return "ask";
+    if (withdrawnFor !== null) return "ask";
     if (!payment.isResolved) return null;
     const isPlanNeeded = needsPlan(payment);
     if (plan || !isPlanNeeded) {
@@ -74,18 +78,8 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const [shown, setShown] = useState<View | null>(null);
   if (view !== null && shown !== view) setShown(view);
 
-  /** Answers whether the plan explains it. If the same one still waits, or that
-   * can't be read, the server's own reason is all there is to say. */
-  async function handlePlanRefused(name: string) {
-    const { data, isError } = await refetch();
-    if (isError || !data?.isKnown) return false;
-    if (data.plan && isSamePlan(data.plan, plan)) return false;
-    setRefusal(data.plan ? { kind: "changed" } : { kind: "no-plan", name });
-    return true;
-  }
-
-  function handleBusyChange(isCreating: boolean) {
-    setSent(isCreating ? { plan, view } : null);
+  function handleCreating(state: CreatingState) {
+    setSent(state && { state, plan, view });
   }
 
   // Before the organization opens: what holds the dialog open, such as Home's
@@ -110,18 +104,16 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     plan,
     isLoadingPlan: !isAsked && plan?.terms === null,
     invitations,
-    isRefused: refusal?.kind === "no-plan",
-    typedName: refusal?.kind === "no-plan" ? refusal.name : "",
+    isWithdrawn: withdrawnFor !== null,
+    typedName: withdrawnFor ?? "",
     isCheckingAgain: isFetching,
-    handleBusyChange,
+    isBusy,
+    handleCreating,
     handleCheckAgain: () => void refetch(),
-    handlePlanRefused,
+    readPlanAgain,
+    handleWithdrawn: setWithdrawnFor,
     handleCreated,
     handleClose,
     handleViewInvitation,
   };
-}
-
-function isSamePlan(now: WaitingPlan, before: WaitingPlan | null) {
-  return JSON.stringify(now) === JSON.stringify(before);
 }

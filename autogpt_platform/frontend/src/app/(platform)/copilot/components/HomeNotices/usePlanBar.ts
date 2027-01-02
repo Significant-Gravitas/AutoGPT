@@ -1,10 +1,10 @@
 import { useState } from "react";
 
-import { needsPlan } from "@/components/contextual/StartOrganization/helpers";
 import {
-  useWaitingPlan,
-  type WaitingPlan,
-} from "@/components/contextual/StartOrganization/useWaitingPlan";
+  needsPlan,
+  planKey,
+} from "@/components/contextual/StartOrganization/helpers";
+import { useWaitingPlan } from "@/components/contextual/StartOrganization/useWaitingPlan";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { Key, storage } from "@/services/storage/local-storage";
 
@@ -18,27 +18,17 @@ export function usePlanBar() {
   );
 
   function handleHide() {
-    if (!plan) return;
-    storage.set(Key.TEAM_PLAN_BAR_DISMISSED, markOf(plan));
-    setHidden(markOf(plan));
+    const key = planKey(plan);
+    if (!key) return;
+    storage.set(Key.TEAM_PLAN_BAR_DISMISSED, key);
+    setHidden(key);
   }
 
   return {
     plan,
     isLoading:
       waiting.isLoading || (waiting.plan !== null && !payment.isResolved),
-    isVisible: plan !== null && hidden !== markOf(plan),
+    isVisible: plan !== null && hidden !== planKey(plan),
     handleHide,
   };
-}
-
-// A plan has no id here; one with other terms or another name counts as new.
-function markOf({ name, terms }: WaitingPlan) {
-  return JSON.stringify([
-    name,
-    terms?.tier,
-    terms?.seats,
-    terms?.ends_at,
-    terms?.credits,
-  ]);
 }

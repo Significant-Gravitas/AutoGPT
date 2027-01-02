@@ -2,16 +2,11 @@ import {
   type getV2GetPersonalOrganizationContextResponse,
   useGetV2GetPersonalOrganizationContext,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import type { WaitingPlanTerms } from "@/app/api/__generated__/models/waitingPlanTerms";
 import { okData } from "@/app/api/helpers";
-import { useLastKnown } from "@/app/(platform)/PaywallGate/useLastKnown";
+import { useLastKnown } from "@/hooks/useLastKnown";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 
-export interface WaitingPlan {
-  name: string | null;
-  about: string | null;
-  terms: WaitingPlanTerms | null;
-}
+import { toWaitingPlan } from "./helpers";
 
 /**
  * The team plan AutoGPT set up for the person, which starts with their
@@ -29,7 +24,7 @@ export function useWaitingPlan() {
   const plan = useLastKnown(data?.plan ?? null, isKnown);
   return {
     plan: enabled ? plan : null,
-    isUnknown: plan === null && (isError || data?.isKnown === false),
+    isUnknown: plan === null && (isError || !isKnown),
     isLoading: !ready || isLoading,
     isFetching,
     /** Organizations are on; nobody starts one while they are off. */
@@ -40,12 +35,6 @@ export function useWaitingPlan() {
 
 function readPlan(response: getV2GetPersonalOrganizationContextResponse) {
   const context = okData(response);
-  const plan: WaitingPlan | null = context?.team_plan_ready
-    ? {
-        name: context.team_plan_organization_name ?? null,
-        about: context.team_plan_about ?? null,
-        terms: context.team_plan_terms ?? null,
-      }
-    : null;
+  const plan = context?.team_plan_ready ? toWaitingPlan(context) : null;
   return { plan, isKnown: typeof context?.team_plan_ready === "boolean" };
 }

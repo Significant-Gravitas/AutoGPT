@@ -4,7 +4,8 @@ import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus
 // Renewing a team plan is a sales conversation: sales invoices the company,
 // then AutoGPT staff extend the plan. The same address the plan footer's
 // "Talk to sales" uses.
-export const RENEW_PLAN_URL = "mailto:sales@agpt.co";
+export const SALES_ADDRESS = "sales@agpt.co";
+export const RENEW_PLAN_URL = `mailto:${SALES_ADDRESS}`;
 
 // Plan dates are UTC days, as the admin's Team plans page writes them: a plan
 // counts until its end, so its last day is the UTC day just before.
