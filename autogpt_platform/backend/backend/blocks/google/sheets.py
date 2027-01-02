@@ -6029,20 +6029,32 @@ class GoogleSheetsImportCsvBlock(Block):
         if not match:
             raise ValueError(f"Invalid cell reference: {start_cell}")
 
-        if sheet_name:
-            sheet_id = sheet_id_by_name(service, spreadsheet_id, sheet_name)
-            if sheet_id is None:
-                raise ValueError(f"Sheet '{sheet_name}' not found")
-        else:
-            _, sheet_id = _first_sheet_meta(service, spreadsheet_id)
+        sheet = self._target_sheet_properties(service, spreadsheet_id, sheet_name)
+        sheet_id = sheet["sheetId"]
+        grid = sheet["gridProperties"]
+        row_index = int(match.group(2)) - 1
+        column_index = _column_letter_to_index(match.group(1))
+        extra_rows = row_index + len(rows) - grid["rowCount"]
+        extra_columns = column_index + max(map(len, rows)) - grid["columnCount"]
 
-        # Clear and write atomically so a rejected write cannot leave an empty sheet.
+        # Grow, clear and write atomically so a rejected write leaves the sheet intact.
+        growth = [
+            {
+                "appendDimension": {
+                    "sheetId": sheet_id,
+                    "dimension": dimension,
+                    "length": length,
+                }
+            }
+            for dimension, length in (("ROWS", extra_rows), ("COLUMNS", extra_columns))
+            if length > 0
+        ]
         clear = {"range": {"sheetId": sheet_id}, "fields": "userEnteredValue"}
         write = {
             "start": {
                 "sheetId": sheet_id,
-                "rowIndex": int(match.group(2)) - 1,
-                "columnIndex": _column_letter_to_index(match.group(1)),
+                "rowIndex": row_index,
+                "columnIndex": column_index,
             },
             "fields": "userEnteredValue",
             "rows": [
@@ -6052,8 +6064,27 @@ class GoogleSheetsImportCsvBlock(Block):
         }
         service.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id,
-            body={"requests": [{"updateCells": clear}, {"updateCells": write}]},
+            body={
+                "requests": [*growth, {"updateCells": clear}, {"updateCells": write}]
+            },
         ).execute()
+
+    def _target_sheet_properties(
+        self, service, spreadsheet_id: str, sheet_name: str
+    ) -> dict:
+        metadata = (
+            service.spreadsheets()
+            .get(
+                spreadsheetId=spreadsheet_id,
+                fields="sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",
+            )
+            .execute()
+        )
+        for sheet in metadata["sheets"]:
+            properties = sheet["properties"]
+            if not sheet_name or properties["title"] == sheet_name:
+                return properties
+        raise ValueError(f"Sheet '{sheet_name}' not found")
 
 
 class GoogleSheetsAddNoteBlock(Block):

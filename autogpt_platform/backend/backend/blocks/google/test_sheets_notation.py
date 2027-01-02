@@ -87,8 +87,13 @@ def test_read_sheet_range_sent_to_google(range_: str, sent: str) -> None:
 def _service_with_sheet(title: str) -> MagicMock:
     service = MagicMock()
     spreadsheets = service.spreadsheets.return_value
+    properties = {
+        "sheetId": 7,
+        "title": title,
+        "gridProperties": {"rowCount": 10, "columnCount": 28},
+    }
     spreadsheets.get.return_value.execute.return_value = {
-        "sheets": [{"properties": {"sheetId": 7, "title": title}}]
+        "sheets": [{"properties": properties}]
     }
     spreadsheets.values.return_value.get.return_value.execute.return_value = {
         "values": [["cell"]]
@@ -138,6 +143,41 @@ def test_csv_replacement_clears_and_writes_in_one_batch() -> None:
         {"userEnteredValue": {"stringValue": "00123"}},
         {"userEnteredValue": {"stringValue": "=2*3"}},
     ]
+
+
+def test_csv_replacement_grows_the_target_sheet_in_the_same_batch() -> None:
+    service = _service_with_sheet("First")
+    spreadsheets = service.spreadsheets.return_value
+    target = {
+        "sheetId": 8,
+        "title": "Data",
+        "gridProperties": {"rowCount": 2, "columnCount": 2},
+    }
+    sheets = spreadsheets.get.return_value.execute.return_value["sheets"]
+    sheets.append({"properties": target})
+
+    GoogleSheetsImportCsvBlock()._import_csv(
+        service, "id", "a\nb,c,d", "Data", "B2", True
+    )
+
+    spreadsheets.batchUpdate.assert_called_once()
+    requests = spreadsheets.batchUpdate.call_args.kwargs["body"]["requests"]
+    grow_rows, grow_columns, clear, write = requests
+    assert grow_rows == {
+        "appendDimension": {"sheetId": 8, "dimension": "ROWS", "length": 1}
+    }
+    assert grow_columns == {
+        "appendDimension": {"sheetId": 8, "dimension": "COLUMNS", "length": 2}
+    }
+    assert clear["updateCells"]["range"] == {"sheetId": 8}
+    assert write["updateCells"]["start"]["sheetId"] == 8
+
+
+def test_csv_replacement_rejects_missing_sheet_before_writing() -> None:
+    service = _service_with_sheet("First")
+    with pytest.raises(ValueError, match="Sheet 'Data' not found"):
+        GoogleSheetsImportCsvBlock()._import_csv(service, "id", "x", "Data", "A1", True)
+    service.spreadsheets.return_value.batchUpdate.assert_not_called()
 
 
 @pytest.mark.parametrize("start", ["B2:B2", "$b$2:B2"])
