@@ -47,6 +47,7 @@ from backend.data.dynamic_fields import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import NodeExecutionStats, SchemaField
+from backend.integrations.providers import ProviderName
 from backend.util import json
 from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import InsufficientBalanceError
@@ -583,6 +584,14 @@ class OrchestratorBlock(Block):
             title="Context window auto-compaction",
             description="Automatically compact the context window once it hits the limit",
         )
+
+        @classmethod
+        def takes_key_of(cls, provider: str, data: BlockInput) -> bool:
+            # The Agent SDK's Claude models run through OpenRouter as well.
+            return (
+                data.get("execution_mode") == ExecutionMode.EXTENDED_THINKING
+                and provider == ProviderName.OPEN_ROUTER
+            )
 
         @classmethod
         def get_missing_links(cls, data: BlockInput, links: list["Link"]) -> set[str]:

@@ -521,6 +521,12 @@ class BlockSchema(BaseModel):
         return data
 
     @classmethod
+    def takes_key_of(cls, provider: str, data: BlockInput) -> bool:
+        """Whether a run with *data* takes a key of *provider* although its model is
+        another service's: one that serves that model too. None does, by default."""
+        return False
+
+    @classmethod
     def get_missing_links(cls, data: BlockInput, links: list["Link"]) -> set[str]:
         input_fields_from_nodes = {link.sink_name for link in links}
         return input_fields_from_nodes - set(data)

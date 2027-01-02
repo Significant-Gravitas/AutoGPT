@@ -140,6 +140,7 @@ from .activity_status_generator import (
 from .auto_credentials import acquire_auto_credentials
 from .automod.manager import automod_manager
 from .cluster_lock import ClusterLock
+from .key_for_its_service import for_another_service
 from .nesting import sub_workflow_depth
 from .node_tracing import (
     node_transaction,
@@ -994,6 +995,14 @@ async def _execute_node_authorized(
                 raise ValueError(
                     f"Credentials #{credentials_meta.id} in field '{field_name}' are "
                     "not of a provider and type this block takes."
+                )
+            if not simulate and (
+                refusal := for_another_service(
+                    node, field_info, credentials_meta, input_data, nodes_input_masks
+                )
+            ):
+                raise BlockInputError(
+                    message=refusal, block_name=node_block.name, block_id=node_block.id
                 )
             if retired := retired_system_credential_message(credentials_meta.id):
                 if simulate:
