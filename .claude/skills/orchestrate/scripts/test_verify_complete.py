@@ -79,6 +79,11 @@ class VerifyCompleteTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("2 unresolved review threads", result.stderr)
 
+    def test_open_threads_on_different_pages_are_added_up(self):
+        result = self.verify([False] + [True] * 150 + [False] * 2)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("3 unresolved review threads", result.stderr)
+
     def test_failed_thread_query_is_not_complete(self):
         for page in ("1", "2"):
             with self.subTest(page=page):
