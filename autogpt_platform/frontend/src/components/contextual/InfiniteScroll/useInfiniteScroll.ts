@@ -34,13 +34,17 @@ export const useInfiniteScroll = ({
   }, [hasNextPage, isFetchingNextPage, fetchNextPage, onLoadMore]);
 
   useEffect(() => {
-    if (!hasNextPage || !endOfListRef.current || environment.isServerSide())
+    if (!hasNextPage || !endOfListRef.current || environment.isServerSide()) {
+      setIsInView(false);
       return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
         const [entry] = entries;
-        setIsInView(entry.isIntersecting);
+        if (entry) {
+          setIsInView(entry.isIntersecting);
+        }
       },
       {
         rootMargin: `${scrollThreshold}px`,
@@ -49,27 +53,9 @@ export const useInfiniteScroll = ({
 
     observer.observe(endOfListRef.current);
 
-    // Check if element is initially in view after a short delay to ensure DOM is ready
-    const checkInitialView = () => {
-      if (endOfListRef.current) {
-        const rect = endOfListRef.current.getBoundingClientRect();
-        const isInitiallyInView =
-          rect.top <= window.innerHeight + scrollThreshold &&
-          rect.bottom >= -scrollThreshold;
-
-        if (isInitiallyInView) {
-          setIsInView(true);
-        }
-      }
-    };
-
-    // Check immediately and after a short delay to catch cases where DOM updates
-    checkInitialView();
-    const timeoutId = setTimeout(checkInitialView, 100);
-
     return () => {
-      clearTimeout(timeoutId);
       observer.disconnect();
+      setIsInView(false);
     };
   }, [hasNextPage, scrollThreshold]);
 
