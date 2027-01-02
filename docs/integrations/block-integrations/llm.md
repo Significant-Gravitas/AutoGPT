@@ -531,6 +531,52 @@ Summarizing lengthy research papers or articles to quickly grasp the main points
 
 ---
 
+## Atom Code
+
+### What it is
+Execute tasks using AtomCode in an E2B sandbox. AtomCode reads, edits, runs, and self-verifies, so it can create files, install tools, and perform complex coding tasks autonomously.
+
+### How it works
+<!-- MANUAL: how_it_works -->
+The block starts an [E2B](https://e2b.dev/) sandbox, installs AtomCode with its published install script, runs your setup commands, and then runs `atomcode -p` with your prompt in the working directory. Your model API key reaches the sandbox as `ATOMCODE_API_KEY`; set `base_url` and `model` to choose the provider and model.
+
+When the run ends, the block returns AtomCode's answer and the files it created or changed. The sandbox is deleted unless `dispose_sandbox` is off, in which case its id is returned so that a later run can reconnect to it.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| prompt | The task or instruction for AtomCode to execute. AtomCode can create files, install packages, run commands, and perform complex coding tasks. | str | No |
+| timeout | Sandbox timeout in seconds. | int | No |
+| setup_commands | Optional shell commands to run before AtomCode starts. | List[str] | No |
+| working_directory | Working directory for AtomCode to operate in. | str | No |
+| model | Model id for AtomCode (`--model`). Leave empty to use the provider default. | str | No |
+| base_url | OpenAI-compatible base URL for the provider (`ATOMCODE_BASE_URL`). Leave empty for the provider default. | str | No |
+| resume_session | Session to resume (`--resume`). Leave empty for a new session. AtomCode has no create-with-id flag, so a fresh run's session id is not reported back. | str | No |
+| sandbox_id | Sandbox id to reconnect to. Required when resuming a session in the sandbox the session lives in. | str | No |
+| dispose_sandbox | Whether to dispose of the sandbox after execution. Set to False to keep it for a later continuation. | bool | No |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if execution failed | str |
+| response | The output/response from AtomCode execution | str |
+| files | Files created/modified by AtomCode during this execution. Binary files carry a placeholder in `content`; use `workspace_ref` to access them. | List[SandboxFileOutput] |
+| sandbox_id | Id of the sandbox. None when dispose_sandbox was True. | str |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+**Prototyping**: Describe a small web page or script and get the finished files back.
+
+**Repository chores**: Clone a repository in the setup commands, then ask AtomCode to fix a failing test or update documentation.
+
+**Running on your own model endpoint**: Point `base_url` at an OpenAI-compatible server to run coding tasks on a model you host.
+<!-- END MANUAL -->
+
+---
+
 ## Claude Code
 
 ### What it is

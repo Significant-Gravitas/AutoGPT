@@ -800,6 +800,19 @@ def _claude_code_costs() -> list[BlockCost]:
     ]
 
 
+def _atomcode_costs() -> list[BlockCost]:
+    # AtomCodeBlock: the platform's E2B sandbox, by walltime at the E2B blocks'
+    # rate. The model runs on the user's own AtomCode key, so it is not billed.
+    return [
+        BlockCost(
+            cost_amount=1,
+            cost_type=BlockCostType.SECOND,
+            cost_divisor=10,
+            cost_filter={"e2b_credentials": _cred_filter(e2b_credentials)},
+        )
+    ]
+
+
 def _pinecone_run_costs() -> list[BlockCost]:
     # Pinecone: user brings their own Pinecone API key — they pay the
     # provider directly. 1 cr/run covers platform execution overhead. Upserts
@@ -946,6 +959,7 @@ _BLOCK_COST_BUILDERS: dict[tuple[str, str], Callable[[], list[BlockCost]]] = {
     ),
     ("backend.blocks.search", "GetWeatherInformationBlock"): _weather_costs,
     ("backend.blocks.claude_code", "ClaudeCodeBlock"): _claude_code_costs,
+    ("backend.blocks.atomcode", "AtomCodeBlock"): _atomcode_costs,
     ("backend.blocks.pinecone", "PineconeInitBlock"): _pinecone_run_costs,
     ("backend.blocks.pinecone", "PineconeQueryBlock"): _pinecone_run_costs,
     ("backend.blocks.pinecone", "PineconeInsertBlock"): _pinecone_insert_costs,

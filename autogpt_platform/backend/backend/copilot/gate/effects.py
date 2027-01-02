@@ -164,6 +164,7 @@ _INPUT_DECIDED: dict[
 # are here too because a declaration on them would bypass their input.
 UNREADABLE_BLOCKS = frozenset(
     {
+        "AtomCodeBlock",
         "AutoPilotBlock",
         "BlockInstallationBlock",
         "ClaudeCodeBlock",

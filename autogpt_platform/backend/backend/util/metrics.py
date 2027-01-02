@@ -126,6 +126,7 @@ _SENTRY_SENSITIVE_FIELDS = sorted(
         "anthropic_api_key",
         "api_token",
         "appid",
+        "atomcode_api_key",
         "bearer_token",
         "browserbase_api_key",
         "e2b_api_key",

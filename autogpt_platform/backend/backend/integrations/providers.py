@@ -12,6 +12,7 @@ class ProviderName(str, Enum):
 
     AIML_API = "aiml_api"
     ANTHROPIC = "anthropic"
+    ATOMCODE = "atomcode"
     APOLLO = "apollo"
     CODEX = "codex"
     COMPASS = "compass"
