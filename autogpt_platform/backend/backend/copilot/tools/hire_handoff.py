@@ -29,6 +29,10 @@ import uuid
 from typing import Literal
 
 from backend.api.features.experts.models import Expert
+from backend.copilot.local_child_session import (
+    LocalRuntimeUnavailable,
+    missing_folders_note,
+)
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.session_waiter import TurnNotDispatched
 
@@ -88,6 +92,12 @@ async def hand_off_to_new_hire(
         return _report(
             session, applied, task, "failed", None, reason=e.reason, retry=e.retry
         )
+    except LocalRuntimeUnavailable as e:
+        # The new hire's thread has to open on this chat's computer; it never
+        # opens in the cloud instead.
+        return _report(
+            session, applied, task, "failed", None, reason=str(e), retry=e.retry
+        )
     except Exception:
         logger.warning("Hand-off to a new hire could not open", exc_info=True)
         return _report(
@@ -138,9 +148,11 @@ async def hand_off_to_new_hire(
         status = "unconfirmed"
     else:
         status = "sent" if sent.status in _SENT else "queued"
-    return _report(
+    report = _report(
         session, applied, task, status, sent.sub_session_id, target, task_id=task_id
     )
+    report.message += await missing_folders_note(user_id, session, thread)
+    return report
 
 
 def with_hire_only(

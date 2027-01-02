@@ -4,14 +4,20 @@ import asyncio
 import logging
 import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.copilot import background_execution
+from backend.copilot import background_execution, background_subtasks
 from backend.copilot.background_execution import background_timeout
 from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
+from backend.copilot.local_child_session import (
+    ChildRuntime,
+    LocalRuntimeUnavailable,
+)
+from backend.copilot.model import LocalExecutionTargetMetadata
 from backend.copilot.tools.run_sub_session import RunSubSessionTool
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
 
@@ -181,3 +187,88 @@ async def test_a_pickup_another_worker_claimed_says_so_before_its_cleanup(
 
     assert raised.value is cleanup_error
     assert told == ["claimed elsewhere", "cleanup"]
+
+
+@pytest.fixture
+def launch(monkeypatch: pytest.MonkeyPatch):
+    """Everything a launch needs up to the point the child chat is opened."""
+    mod = background_subtasks
+    envelope = MagicMock()
+    envelope.permits.return_value = True
+    monkeypatch.setattr(mod, "is_feature_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(mod, "get_current_envelope", lambda: envelope)
+    monkeypatch.setattr(mod, "current_tool_call_id", lambda: "call")
+    monkeypatch.setattr(mod, "get_current_turn_id", lambda: "turn")
+    monkeypatch.setattr(mod, "get_current_permissions", lambda: None)
+    monkeypatch.setattr(mod, "count_inflight_turns", AsyncMock(return_value=0))
+    monkeypatch.setattr(mod, "get_inflight_turn_limit", lambda: 10)
+    monkeypatch.setattr(mod, "derive_child_envelope", lambda *a, **kw: "child-env")
+    monkeypatch.setattr(mod, "admit_turn", AsyncMock())
+    release = AsyncMock()
+    monkeypatch.setattr(mod, "release_turn", release)
+    monkeypatch.setattr(
+        mod,
+        "background_task_db",
+        lambda: MagicMock(get_background_task=AsyncMock(return_value=None)),
+    )
+    parent = MagicMock()
+    parent.session_id = "parent"
+    parent.metadata.execution_target = None
+    return SimpleNamespace(parent=parent, release=release)
+
+
+def _runtime_that(monkeypatch: pytest.MonkeyPatch, outcome):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def runtime(user_id, parent):
+        if isinstance(outcome, Exception):
+            raise outcome
+        yield outcome
+
+    monkeypatch.setattr(background_subtasks, "child_runtime", runtime)
+
+
+@pytest.mark.asyncio
+async def test_a_subtask_is_refused_when_its_computer_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, launch
+):
+    _runtime_that(monkeypatch, LocalRuntimeUnavailable("Not connected."))
+    create = AsyncMock()
+    monkeypatch.setattr(background_subtasks, "create_chat_session", create)
+
+    with pytest.raises(TreeRefusal, match="Not connected."):
+        await background_subtasks.start_background_subtask(
+            "alice", launch.parent, "work"
+        )
+
+    # Never opened in the cloud instead, and its place in the tree is given back.
+    create.assert_not_awaited()
+    launch.release.assert_awaited_once_with("child-env")
+
+
+@pytest.mark.asyncio
+async def test_a_subtask_opens_on_the_computer_its_parent_uses(
+    monkeypatch: pytest.MonkeyPatch, launch
+):
+    target = LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="dir-1",
+        allowed_root="/work",
+        root_fingerprint="a" * 64,
+        root_grant="child-grant",
+        revision=1,
+    )
+    _runtime_that(
+        monkeypatch, ChildRuntime(session_id="child-1", execution_target=target)
+    )
+    create = AsyncMock(side_effect=RuntimeError("stop here"))
+    monkeypatch.setattr(background_subtasks, "create_chat_session", create)
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        await background_subtasks.start_background_subtask(
+            "alice", launch.parent, "work"
+        )
+
+    assert create.await_args.kwargs["session_id"] == "child-1"
+    assert create.await_args.kwargs["execution_target"] == target

@@ -319,6 +319,180 @@ async def test_restore_verifies_grant_before_starting_child(
 
 
 @pytest.mark.asyncio
+async def test_attach_from_a_parent_grant_gives_the_child_its_own_grant_for_the_same_folder(
+    tmp_path: Path,
+) -> None:
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    daemon = _control_daemon(tmp_path)
+    parent = daemon._root_grants.issue("parent-1", selected, 3)
+
+    response = await daemon._handle(
+        AttachSessionMessage(
+            id="attach-child",
+            ts=now_ts(),
+            payload=AttachSessionPayload(
+                session_id="child-1",
+                parent_session_id="parent-1",
+                parent_root_grant=parent.root_grant,
+            ),
+        )
+    )
+
+    assert isinstance(response, SessionAttachedMessage)
+    assert response.payload.session_id == "child-1"
+    assert response.payload.allowed_root == str(selected.resolve())
+    assert response.payload.revision == 1
+    assert response.payload.root_grant != parent.root_grant
+    assert daemon._root_grants.verify(response.payload.root_grant, "child-1").allowed_root == (
+        selected.resolve()
+    )
+    assert response.payload.fingerprint == parent.fingerprint
+    # Each grant is good for its own chat only.
+    with pytest.raises(Exception):
+        daemon._root_grants.verify(response.payload.root_grant, "parent-1")
+    with pytest.raises(Exception):
+        daemon._root_grants.verify(parent.root_grant, "child-1")
+    records = [
+        json.loads(line) for line in daemon.audit.path.read_text(encoding="utf-8").splitlines()
+    ]
+    set_root = [r for r in records if r["op"] == "SESSION_ALLOWED_ROOT_SET"]
+    assert set_root[-1]["details"]["parent_session_id"] == "parent-1"
+
+
+@pytest.mark.asyncio
+async def test_attach_from_a_parent_grant_refuses_a_grant_that_is_not_that_chats(
+    tmp_path: Path,
+) -> None:
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    daemon = _control_daemon(tmp_path)
+    parent = daemon._root_grants.issue("parent-1", selected, 1)
+    other_machine = _control_daemon(tmp_path / "other", audit_key=b"b" * 32)
+    foreign = other_machine._root_grants.issue("parent-1", selected, 1)
+
+    def attach(parent_session_id: str, grant: str) -> AttachSessionMessage:
+        return AttachSessionMessage(
+            id="attach-child",
+            ts=now_ts(),
+            payload=AttachSessionPayload(
+                session_id="child-1",
+                parent_session_id=parent_session_id,
+                parent_root_grant=grant,
+            ),
+        )
+
+    for bad in (
+        attach("parent-2", parent.root_grant),  # the grant is for another chat
+        attach("parent-1", parent.root_grant[:-1] + "x"),  # altered
+        attach("parent-1", foreign.root_grant),  # signed by another computer
+    ):
+        refused = await daemon._handle(bad)
+        assert isinstance(refused, ErrorMessage)
+        assert refused.payload.code == ErrorCode.ROOT_GRANT_INVALID
+    assert "child-1" not in daemon._session_bindings
+
+
+@pytest.mark.asyncio
+async def test_attach_from_a_parent_grant_is_refused_once_the_folder_is_gone(
+    tmp_path: Path,
+) -> None:
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    daemon = _control_daemon(tmp_path)
+    parent = daemon._root_grants.issue("parent-1", selected, 1)
+    selected.rmdir()
+
+    refused = await daemon._handle(
+        AttachSessionMessage(
+            id="attach-child",
+            ts=now_ts(),
+            payload=AttachSessionPayload(
+                session_id="child-1",
+                parent_session_id="parent-1",
+                parent_root_grant=parent.root_grant,
+            ),
+        )
+    )
+
+    assert isinstance(refused, ErrorMessage)
+    assert "child-1" not in daemon._session_bindings
+
+
+@pytest.mark.asyncio
+async def test_attach_from_a_parent_grant_refuses_a_grant_older_than_the_current_binding(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    daemon = _control_daemon(tmp_path)
+    first_browse, first_ref = await _browse_to_child(daemon, "first")
+    parent = await daemon._handle(
+        AttachSessionMessage(
+            id="attach-parent",
+            ts=now_ts(),
+            payload=AttachSessionPayload(
+                session_id="parent-1",
+                browse_id=first_browse,
+                directory_ref=first_ref,
+            ),
+        )
+    )
+    assert isinstance(parent, SessionAttachedMessage)
+    second_browse, second_ref = await _browse_to_child(daemon, "second")
+    moved = await daemon._handle(
+        AttachSessionMessage(
+            id="reattach-parent",
+            ts=now_ts(),
+            payload=AttachSessionPayload(
+                session_id="parent-1",
+                browse_id=second_browse,
+                directory_ref=second_ref,
+            ),
+        )
+    )
+    assert isinstance(moved, SessionAttachedMessage)
+    assert moved.payload.revision == 2
+
+    refused = await daemon._handle(
+        AttachSessionMessage(
+            id="attach-child",
+            ts=now_ts(),
+            payload=AttachSessionPayload(
+                session_id="child-1",
+                parent_session_id="parent-1",
+                parent_root_grant=parent.payload.root_grant,
+            ),
+        )
+    )
+
+    assert isinstance(refused, ErrorMessage)
+    assert refused.payload.code == ErrorCode.SESSION_REVISION_MISMATCH
+    assert "child-1" not in daemon._session_bindings
+
+
+def test_attach_names_its_folder_one_way_only() -> None:
+    with pytest.raises(ValueError):
+        AttachSessionPayload(session_id="child-1")
+    with pytest.raises(ValueError):
+        AttachSessionPayload(session_id="child-1", browse_id="b")
+    with pytest.raises(ValueError):
+        AttachSessionPayload(session_id="child-1", parent_session_id="parent-1")
+    with pytest.raises(ValueError):
+        AttachSessionPayload(
+            session_id="child-1",
+            browse_id="b",
+            directory_ref="d",
+            parent_session_id="parent-1",
+            parent_root_grant="g",
+        )
+    with pytest.raises(ValueError):
+        AttachSessionPayload(session_id="same", parent_session_id="same", parent_root_grant="g")
+
+
+@pytest.mark.asyncio
 async def test_session_bound_audits_share_chain_without_context_leak(tmp_path: Path) -> None:
     writer = AuditWriter(tmp_path / "audit.log", b"a" * 32, machine_id="machine-1")
     first = SessionAuditWriter(writer, "session-1")
@@ -354,6 +528,7 @@ async def test_control_hello_and_ack_are_not_session_bound(tmp_path: Path) -> No
     hello = await daemon._build_hello()
     assert hello.payload.allowed_root is None
     assert "directory_browse" in hello.payload.capabilities
+    assert "attach_from_parent" in hello.payload.capabilities
 
     class WebSocket:
         def __init__(self) -> None:

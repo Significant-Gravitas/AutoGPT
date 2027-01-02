@@ -10,6 +10,7 @@ from .local_pc_machine import (
     MachineRootGrantRefusedError,
     MachineSessionBinding,
     activate_machine_session,
+    attach_child_machine_session,
     attach_machine_session,
     get_machine_presence,
     is_machine_presence,
@@ -324,3 +325,27 @@ async def test_the_rpc_deadline_covers_the_redis_calls_before_the_send(stalled: 
 
     assert error.value.code == "MACHINE_REQUEST_TIMEOUT"
     transport.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_attach_child_names_the_parent_grant_instead_of_a_folder() -> None:
+    child = _binding().model_copy(update={"session_id": "child-1"})
+    rpc = AsyncMock(
+        return_value={"type": "SESSION_ATTACHED", "payload": child.model_dump()}
+    )
+    with patch("backend.copilot.tools.local_pc_machine.machine_rpc", rpc):
+        result = await attach_child_machine_session(
+            _presence(),
+            session_id="child-1",
+            parent_session_id="session-1",
+            parent_root_grant="grant-1",
+        )
+
+    assert result == child
+    assert rpc.await_args.args[1] == "ATTACH_SESSION"
+    assert rpc.await_args.args[2] == {
+        "session_id": "child-1",
+        "parent_session_id": "session-1",
+        "parent_root_grant": "grant-1",
+        "expected_connection_id": "connection-1",
+    }

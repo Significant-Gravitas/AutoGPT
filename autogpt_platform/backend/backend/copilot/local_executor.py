@@ -38,6 +38,16 @@ def named_unreachable(folders: Sequence[str]) -> set[str]:
     }
 
 
+def missing_folders_notice(roots: Sequence[str]) -> str:
+    """What the caller of a helper chat is told when that chat lacks some of
+    the caller's folders."""
+    named = ", ".join(_escape_context_value(root) for root in roots)
+    return (
+        f"\n\nThat chat doesn't have these folders of this chat: {named}. If the "
+        "work needs them, start a new one once the computer can open them."
+    )
+
+
 def _folder_line(folder: str) -> str:
     if folder.startswith(_UNREACHABLE):
         root = _escape_context_value(folder.removeprefix(_UNREACHABLE))

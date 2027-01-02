@@ -248,6 +248,32 @@ async def attach_machine_session(
     return _validate_binding_response(message["payload"], session_id)
 
 
+async def attach_child_machine_session(
+    presence: RelayPresence,
+    *,
+    session_id: str,
+    parent_session_id: str,
+    parent_root_grant: str,
+) -> MachineSessionBinding:
+    """Attach a new chat to the folder an existing chat holds a grant for.
+
+    No folder is picked: the computer verifies the parent's grant and signs a
+    new one for ``session_id``. A computer whose app predates this refuses the
+    payload.
+    """
+    message = await machine_rpc(
+        presence,
+        "ATTACH_SESSION",
+        {
+            "session_id": session_id,
+            "parent_session_id": parent_session_id,
+            "parent_root_grant": parent_root_grant,
+            "expected_connection_id": presence.connection_id,
+        },
+    )
+    return _validate_binding_response(message["payload"], session_id)
+
+
 async def activate_machine_session(
     presence: RelayPresence,
     binding: MachineSessionBinding,

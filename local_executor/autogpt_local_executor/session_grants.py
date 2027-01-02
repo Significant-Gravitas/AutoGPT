@@ -48,12 +48,25 @@ class RootGrantSigner:
         self.machine_id = machine_id
         self._now = now
 
-    def issue(self, session_id: str, allowed_root: Path, revision: int) -> RootBinding:
+    def issue(
+        self,
+        session_id: str,
+        allowed_root: Path,
+        revision: int,
+        *,
+        fingerprint: str | None = None,
+    ) -> RootBinding:
         if revision < 1:
             raise ValueError("revision must be positive")
         root = canonical_directory(allowed_root)
         birth = directory_birth(root)
-        fingerprint = _issued_fingerprint(root, birth)
+        issued = _issued_fingerprint(root, birth)
+        if fingerprint is None:
+            fingerprint = issued
+        else:
+            accepted = {issued, _fingerprint(root, device=True)}
+            if fingerprint not in accepted:
+                raise RootGrantError("The selected directory changed after the grant was issued")
         claims = {
             "allowed_root": str(root),
             "birth": birth,

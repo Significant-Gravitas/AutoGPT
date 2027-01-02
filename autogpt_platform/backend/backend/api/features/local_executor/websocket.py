@@ -81,6 +81,7 @@ SERVER_SUPPORTED_CAPABILITIES = frozenset(
         "local_llm",
         "recording",
         "directory_browse",
+        "attach_from_parent",
     }
 )
 
