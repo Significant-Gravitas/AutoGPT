@@ -2871,7 +2871,8 @@ class ExecutionManager(AppProcess):
         _properties: BasicProperties,
         body: bytes,
     ):
-        delivery_tag = method.delivery_tag
+        # Always set on a delivered message; only typed as optional.
+        delivery_tag = cast(int, method.delivery_tag)
 
         @func_retry
         def _ack_message(reject: bool, requeue: bool, delay: bool = False):

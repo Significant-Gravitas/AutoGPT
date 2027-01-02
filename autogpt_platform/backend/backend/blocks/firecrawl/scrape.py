@@ -73,7 +73,7 @@ class FirecrawlScrapeBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
-        from firecrawl import FirecrawlApp
+        from firecrawl import AlexandriaScrapeData, FirecrawlApp
 
         app = FirecrawlApp(api_key=credentials.api_key.get_secret_value())
 
@@ -84,6 +84,9 @@ class FirecrawlScrapeBlock(Block):
             max_age=input_data.max_age,
             wait_for=input_data.wait_for,
         )
+        if isinstance(scrape_result, AlexandriaScrapeData):
+            # Only answered to a scrape sent with Alexandria options.
+            raise TypeError("Firecrawl answered a page scrape with Alexandria data")
         # Firecrawl bills 1 credit (~$0.001) per scraped page; scrape is a
         # single-page operation.
         self.merge_stats(

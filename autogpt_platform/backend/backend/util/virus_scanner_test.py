@@ -109,13 +109,13 @@ class TestVirusScannerService:
     async def test_scan_single_byte_file(self, scanner):
         """A 1-byte file should be scanned normally (regression: chunk_size must not be 0)."""
 
-        async def mock_instream(*_):
+        async def mock_scan_stream(*_):
             await asyncio.sleep(0.001)
             return {"stream": ("OK", None)}
 
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(side_effect=mock_instream)
+        mock_client.scan_stream = AsyncMock(side_effect=mock_scan_stream)
         scanner._client = mock_client
 
         content = b"\x00"
@@ -127,13 +127,13 @@ class TestVirusScannerService:
 
     @pytest.mark.asyncio
     async def test_scan_clean_file(self, scanner):
-        async def mock_instream(*_):
+        async def mock_scan_stream(*_):
             await asyncio.sleep(0.001)  # Small delay to ensure timing > 0
             return {"stream": ("OK", None)}
 
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(side_effect=mock_instream)
+        mock_client.scan_stream = AsyncMock(side_effect=mock_scan_stream)
 
         # Replace the client instance that was created in the constructor
         scanner._client = mock_client
@@ -150,7 +150,7 @@ class TestVirusScannerService:
     async def test_a_client_that_returns_no_result_fails_the_scan(self, scanner):
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(return_value=None)
+        mock_client.scan_stream = AsyncMock(return_value=None)
         scanner._client = mock_client
 
         with pytest.raises(aioclamd.ResponseError, match="no result"):
@@ -163,7 +163,7 @@ class TestVirusScannerService:
     async def test_a_connection_closed_mid_scan_fails_the_scan(self, scanner, closed):
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(side_effect=closed())
+        mock_client.scan_stream = AsyncMock(side_effect=closed())
         scanner._client = mock_client
 
         with pytest.raises(
@@ -173,13 +173,13 @@ class TestVirusScannerService:
 
     @pytest.mark.asyncio
     async def test_scan_infected_file(self, scanner):
-        async def mock_instream(*_):
+        async def mock_scan_stream(*_):
             await asyncio.sleep(0.001)  # Small delay to ensure timing > 0
             return {"stream": ("FOUND", "Win.Test.EICAR_HDB-1")}
 
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(side_effect=mock_instream)
+        mock_client.scan_stream = AsyncMock(side_effect=mock_scan_stream)
 
         # Replace the client instance that was created in the constructor
         scanner._client = mock_client
@@ -209,7 +209,7 @@ class TestVirusScannerService:
     async def test_scan_error_fail_safe(self, scanner):
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(side_effect=Exception("Scanning error"))
+        mock_client.scan_stream = AsyncMock(side_effect=Exception("Scanning error"))
 
         # Replace the client instance that was created in the constructor
         scanner._client = mock_client
@@ -243,13 +243,13 @@ class TestVirusScannerService:
 
     @pytest.mark.asyncio
     async def test_concurrent_scans(self, scanner):
-        async def mock_instream(*_):
+        async def mock_scan_stream(*_):
             await asyncio.sleep(0.001)  # Small delay to ensure timing > 0
             return {"stream": ("OK", None)}
 
         mock_client = Mock()
         mock_client.ping = AsyncMock(return_value=True)
-        mock_client.instream = AsyncMock(side_effect=mock_instream)
+        mock_client.scan_stream = AsyncMock(side_effect=mock_scan_stream)
 
         # Replace the client instance that was created in the constructor
         scanner._client = mock_client

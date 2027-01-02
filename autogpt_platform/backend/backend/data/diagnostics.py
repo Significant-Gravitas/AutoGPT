@@ -6,7 +6,7 @@ Provides functions to query and manage system diagnostics including executions a
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, cast
 from zoneinfo import ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
@@ -584,7 +584,8 @@ def get_rabbitmq_queue_depth() -> int:
             else:
                 raise RuntimeError("RabbitMQ channel not initialized")
 
-            return method_frame.method.message_count
+            # Always set on the broker's reply; only typed as optional.
+            return cast(int, method_frame.method.message_count)
         finally:
             # Always clean up connection, even on error
             try:
@@ -632,7 +633,8 @@ def get_rabbitmq_cancel_queue_depth() -> int:
             else:
                 raise RuntimeError("RabbitMQ channel not initialized")
 
-            return method_frame.method.message_count
+            # Always set on the broker's reply; only typed as optional.
+            return cast(int, method_frame.method.message_count)
         finally:
             # Always clean up connection, even on error
             try:

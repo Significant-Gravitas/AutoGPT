@@ -293,7 +293,8 @@ class QuickBooksClient:
             content_type="application/text",
         )
         rows = _QueryReply.model_validate(data).query_response.rows(entity)
-        return TypeAdapter(list[model]).validate_python(rows)
+        row_list: type[list[EntityModel]] = list[model]
+        return TypeAdapter(row_list).validate_python(rows)
 
     async def read(
         self, model: type[EntityModel], entity: str, entity_id: str

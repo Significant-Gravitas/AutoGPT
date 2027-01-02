@@ -113,8 +113,9 @@ class DeputyAPI:
             body["search"] = search
         if join:
             body["join"] = join
+        rows: type[list[Model]] = list[model]
         return await self._read(
-            TypeAdapter(list[model]), "POST", f"/v1/resource/{resource}/QUERY", body
+            TypeAdapter(rows), "POST", f"/v1/resource/{resource}/QUERY", body
         )
 
     async def write(self, model: type[Model], path: str, body: dict[str, Any]) -> Model:

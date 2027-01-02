@@ -27,7 +27,7 @@ from backend.sdk import (
 
 from ._config import exa
 from ._timeouts import MAX_WEBSETS_WAIT_SECONDS, execution_timeout_for
-from .helpers import merge_exa_cost, sdk_client
+from .helpers import enum_text, merge_exa_cost, sdk_client
 from .websets_api import ExaWebsetsBlockBase, segment
 
 # Import WebsetItemModel for use in enrichment samples
@@ -414,11 +414,7 @@ class ExaWaitForEnrichmentBlock(Block):
                 merge_exa_cost(self, enrichment)
 
                 # Extract status
-                status = (
-                    enrichment.status.value
-                    if hasattr(enrichment.status, "value")
-                    else str(enrichment.status)
-                )
+                status = enum_text(enrichment.status)
 
                 # Check if enrichment is complete
                 if status in ["completed", "failed", "canceled"]:
@@ -463,11 +459,7 @@ class ExaWaitForEnrichmentBlock(Block):
                 id=segment(input_data.enrichment_id),
             )
             merge_exa_cost(self, enrichment)
-            final_status = (
-                enrichment.status.value
-                if hasattr(enrichment.status, "value")
-                else str(enrichment.status)
-            )
+            final_status = enum_text(enrichment.status)
             title = enrichment.title or enrichment.description or ""
 
             yield "enrichment_id", input_data.enrichment_id
