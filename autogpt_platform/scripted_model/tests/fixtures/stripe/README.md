@@ -1,9 +1,9 @@
 # Stripe response schema
 
 `spec3.json.gz` is a gzip copy of Stripe's OpenAPI document for
-`2026-11-18.endive`. The uncompressed SHA-256 is
-`e1fd0c9ed163b6ec53594ac30d60b251d7cef5a0ee911760bc89cdceafbe227b`.
-[Upstream spec at commit 0f6d4df](https://raw.githubusercontent.com/stripe/openapi/0f6d4dfafe157c10df393ce8a27d00b186ab3955/latest/openapi.spec3.json)
+`2026-12-16.endive`. The uncompressed SHA-256 is
+`7f66515eac9a601c2f225668e855618191ee680aee6a711c33dfeed5e5b62777`.
+[Upstream spec at commit 900f92c](https://raw.githubusercontent.com/stripe/openapi/900f92cf551018fb93f1151eb710e43f2442c529/latest/openapi.spec3.json)
 
 When the platform bumps stripe-python, select a commit in `stripe/openapi`
 whose `info.version` matches the SDK's pinned API version. Replace the
