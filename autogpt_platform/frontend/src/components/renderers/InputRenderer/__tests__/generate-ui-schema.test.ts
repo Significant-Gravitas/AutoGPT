@@ -71,4 +71,33 @@ describe("generateUiSchemaForCustomFields — array items", () => {
       "custom/credential_field",
     );
   });
+
+  it("sets fieldReplacesAnyOrOneOf on anyOf JsonTextField items", () => {
+    const ui = generateUiSchemaForCustomFields({
+      type: "object",
+      properties: {
+        payload: {
+          anyOf: [
+            { type: "string" },
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  { type: "object", additionalProperties: true },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    expect((ui.payload as any).items).toEqual({
+      "ui:field": JSON_TEXT_FIELD_ID,
+      "ui:options": {
+        fieldReplacesAnyOrOneOf: true,
+      },
+    });
+  });
 });

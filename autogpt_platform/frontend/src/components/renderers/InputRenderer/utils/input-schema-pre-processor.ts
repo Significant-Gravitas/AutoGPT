@@ -32,7 +32,20 @@ export function preprocessInputSchema(schema: RJSFSchema): RJSFSchema {
             { type: "number" },
             { type: "integer" },
             { type: "boolean" },
-            { type: "array", items: { type: "string" } },
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  { type: "number" },
+                  { type: "integer" },
+                  { type: "boolean" },
+                  { type: "array" },
+                  { type: "object", additionalProperties: true },
+                  { type: "null" },
+                ],
+              },
+            },
             { type: "object", title: "Object", additionalProperties: true },
             { type: "null" },
           ];
