@@ -94,10 +94,13 @@ async def _the_notification_service(
         yield client
 
 
-async def _sent_while(send: Any, raised_again: int | None, user_id: str) -> None:
+async def _sent_while(
+    send: Any, raised_again: int | None, user_id: str, meanwhile: Any = None
+) -> None:
     """Run *send* (a briefing or an alert flush, given its deliver) with its
     delivery paused; meanwhile, the condition is raised again with
-    *raised_again* outputs waiting, unless None. Then the delivery lands.
+    *raised_again* outputs waiting, unless None, and *meanwhile* runs, if any.
+    Then the delivery lands.
 
     ``updatedAt`` is stored to the millisecond, so a raise again in the same
     millisecond as the row's last write would leave its revision as it was.
@@ -116,6 +119,8 @@ async def _sent_while(send: Any, raised_again: int | None, user_id: str) -> None
             await sending.wait()
         if raised_again is not None:
             await _awaiting_review(user_id, raised_again)
+        if meanwhile is not None:
+            await meanwhile()
         finish.set()
         async with asyncio.timeout(10):
             await task
@@ -210,6 +215,80 @@ async def test_an_alert_marks_sent_only_a_condition_still_as_it_was_built(
             "status": AlertConditionStatus.PENDING,
             "count": 2,
         }
+
+
+@pytest.mark.parametrize("email", ["alert", "briefing"])
+async def test_new_words_while_its_email_goes_out_send_no_second_one(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, email: str
+):
+    """What a condition says is changed in place, such as where it links to, while its
+    email is at the provider: it went out all the same, and isn't sent again."""
+    user_id = await _a_briefed_account(accounts)
+    condition = await _awaiting_review(user_id, 1)
+    now = datetime.now(timezone.utc)
+    sent: list[str] = []
+
+    def send(deliver: Any) -> Any:
+        async def counted(event: Any) -> bool:
+            sent.append(email)
+            return await deliver(event)
+
+        if email == "alert":
+            return briefing_runner._flush_user_alerts(user_id, "alerts-1", counted)
+        return briefing_runner._build_and_send_briefing(
+            user_id, now, "briefing-1", counted
+        )
+
+    async with _the_notification_service(monkeypatch) as client:
+        await _sent_while(
+            send,
+            None,
+            user_id,
+            meanwhile=lambda: client.update_alert_data(
+                user_id, "awaiting_review:graph-1", {"cta_path": "/elsewhere"}
+            ),
+        )
+        waiting = (
+            await client.get_pending_alert_conditions(user_id, [NotificationScope()])
+            if email == "alert"
+            else await client.get_briefing_alert_conditions(
+                user_id, [NotificationScope()]
+            )
+        )
+    row = await prisma.alertcondition.find_unique_or_raise(where={"id": condition})
+
+    assert (sent, waiting) == ([email], [])
+    assert row.data == {"cta_path": "/elsewhere"}
+
+
+@pytest.mark.parametrize(
+    "status, says",
+    [
+        (AlertConditionStatus.PENDING, "new"),
+        (AlertConditionStatus.SENT, "new"),
+        (AlertConditionStatus.DEFERRED, "new"),
+        (AlertConditionStatus.RESOLVED, "old"),
+    ],
+)
+async def test_new_words_change_nothing_else_and_only_a_live_condition(
+    accounts: Accounts, status: AlertConditionStatus, says: str
+):
+    user_id = (await accounts.personal()).user_id
+    for key in ("another", "this"):
+        await alerts_db.raise_alert_condition(
+            user_id, AlertCause.SCHEDULE_SKIPPED, key, {"cta_path": "old"}
+        )
+    of_theirs: Any = {"where": {"userId": user_id}, "order": {"causeKey": "asc"}}
+    await prisma.alertcondition.update_many(
+        where={"userId": user_id}, data={"status": status}
+    )
+    before = await prisma.alertcondition.find_many(**of_theirs)
+
+    await alerts_db.update_alert_data(user_id, "this", {"cta_path": "new"})
+
+    another, this = await prisma.alertcondition.find_many(**of_theirs)
+    assert another == before[0]
+    assert this == before[1].model_copy(update={"data": {"cta_path": says}})
 
 
 @pytest.mark.parametrize("email", ["alert", "briefing"])
