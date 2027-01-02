@@ -102,7 +102,7 @@ async def collect_until_cancelled(block, input_data) -> list:
 
 
 @pytest.mark.parametrize("has_entries", [False, True])
-@pytest.mark.parametrize("polling_rate", [1, 60, 300])
+@pytest.mark.parametrize("polling_rate", [0, 60, 300])
 async def test_run_once_does_not_sleep(monkeypatch, has_entries, polling_rate):
     """Run once emits its results and finishes without a polling wait."""
     block = ReadRSSFeedBlock()
@@ -196,6 +196,36 @@ async def test_continuous_mode_stops_at_max_duration(monkeypatch):
     assert outputs == [("entries", [])]
     parse_feed.assert_awaited_once_with(input_data.rss_url, ANY)
     sleep.assert_not_awaited()
+
+
+async def test_failed_poll_wait_stops_at_max_duration(monkeypatch):
+    """A failed poll's wait is capped by the time left, not by the polling rate."""
+    block = ReadRSSFeedBlock()
+    parse_feed = AsyncMock(side_effect=[{"entries": []}, ValueError("feed is down")])
+    sleep = AsyncMock()
+    # Deadline at 3600 s; after the first poll both waits see 200 s left.
+    monotonic_values = [0, 0, 3400, 3400, 3400, 3600]
+
+    def fake_monotonic() -> float:
+        if len(monotonic_values) > 1:
+            return monotonic_values.pop(0)
+        return monotonic_values[0]
+
+    monkeypatch.setattr(block, "parse_feed", parse_feed)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
+    monkeypatch.setattr("backend.blocks.rss.monotonic", fake_monotonic)
+
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url="https://example.com/rss",
+        polling_rate=4000,
+        max_duration_seconds=3600,
+        run_continuously=True,
+    )
+    outputs = [output async for output in block.run(input_data)]
+
+    assert outputs == [("entries", [])]
+    assert parse_feed.await_count == 2
+    assert [call.args[0] for call in sleep.await_args_list] == [200, 200]
 
 
 async def test_continuous_mode_emits_only_new_feed_entries(monkeypatch):
