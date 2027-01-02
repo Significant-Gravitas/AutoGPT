@@ -29,6 +29,7 @@ type StepLike = {
   id?: string;
   text?: string;
   when?: { show?: () => void; hide?: () => void };
+  buttons?: { text?: string; action?: () => void }[];
 };
 
 // The steps keep their edge subscription and mouseup handler on the current
@@ -127,6 +128,58 @@ describe("tutorial requirement and connection status", () => {
     );
     step.when?.hide?.();
   });
+
+  it.each([
+    {
+      calculator: "first",
+      make: createConfigureCalculatorSteps,
+      id: "enter-values",
+      setValues: (hardcodedValues: object) => {
+        nodes.first = { id: "n1", data: { hardcodedValues } };
+      },
+      complete: { a: 0, b: 2, operation: "Add" },
+    },
+    {
+      calculator: "second",
+      make: createSecondCalculatorSteps,
+      id: "configure-second-calculator",
+      setValues: (hardcodedValues: object) => {
+        nodes.second = { id: "n2", data: { hardcodedValues } };
+      },
+      complete: { b: 0, operation: "Add" },
+    },
+  ])(
+    "dims Continue on the $calculator calculator's step and advances only once every field is filled",
+    ({ make, id, setValues, complete }) => {
+      tour.next.mockClear();
+      const step = mount(make(tour) as StepLike[], id);
+      document.body.insertAdjacentHTML(
+        "beforeend",
+        '<button class="shepherd-button-primary">Continue</button>',
+      );
+      const button = document.querySelector<HTMLElement>(
+        ".shepherd-button-primary",
+      );
+      const continueButton = step.buttons?.find((b) => b.text === "Continue");
+      expect(continueButton).toBeDefined();
+
+      setValues({ ...complete, operation: "" });
+      step.when?.show?.();
+      vi.advanceTimersByTime(300);
+      expect(button?.style.opacity).toBe("0.5");
+      expect(button?.style.pointerEvents).toBe("none");
+      continueButton?.action?.();
+      expect(tour.next).not.toHaveBeenCalled();
+
+      setValues(complete);
+      vi.advanceTimersByTime(300);
+      expect(button?.style.opacity).toBe("1");
+      expect(button?.style.pointerEvents).toBe("auto");
+      continueButton?.action?.();
+      expect(tour.next).toHaveBeenCalledTimes(1);
+      step.when?.hide?.();
+    },
+  );
 
   it("shows an existing connection as connected on both connection steps", () => {
     useEdgeStore.setState({
