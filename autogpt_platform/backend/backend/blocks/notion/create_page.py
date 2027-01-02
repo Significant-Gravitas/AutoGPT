@@ -23,7 +23,7 @@ from ._auth import (
     NotionCredentialsField,
     NotionCredentialsInput,
 )
-from ._content import block_batches
+from ._content import block_batches, code_language
 
 _NUMBERED_LIST_ITEM = re.compile(r"^\s*\d+\.\s+(.*)$")
 
@@ -191,7 +191,7 @@ class NotionCreatePageBlock(Block):
             # Code block
             elif line.strip().startswith("```"):
                 code_lines = []
-                language = line[3:].strip() or "plain text"
+                language = code_language(line.lstrip()[3:])
                 i += 1
                 while i < len(lines) and not lines[i].strip().startswith("```"):
                     code_lines.append(lines[i])

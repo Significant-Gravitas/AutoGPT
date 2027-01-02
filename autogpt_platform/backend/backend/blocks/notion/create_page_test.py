@@ -64,6 +64,31 @@ async def test_overflow_blocks_are_appended_in_order(notion_api, sizes):
     assert [_text(block) for batch in batches for block in batch] == lines
 
 
+@pytest.mark.parametrize(
+    "tag, language",
+    [
+        ("js", "javascript"),
+        ("py", "python"),
+        ("sh", "shell"),
+        ("TS", "typescript"),
+        ("visual basic", "visual basic"),
+        ("unknown", "plain text"),
+    ],
+)
+async def test_code_language_in_second_batch(notion_api, tag, language):
+    sent = notion_api(PAGE, {"results": []})
+    await NotionCreatePageBlock.create_page(
+        TEST_CREDENTIALS,
+        "Report",
+        parent_page_id="parent",
+        content="note\n" * 100 + f"```{tag}\nx = 1\n```",
+    )
+
+    [block] = sent[1][2]["children"]
+    assert block["code"]["language"] == language
+    assert _text(block) == "x = 1"
+
+
 async def test_create_and_append_fit_the_payload_limit(notion_api):
     sent = notion_api(PAGE, {"results": []}, {"results": []})
     lines = [f"{i} " + "中" * 999 for i in range(180)]

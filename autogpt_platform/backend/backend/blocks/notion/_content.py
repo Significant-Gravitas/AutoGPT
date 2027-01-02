@@ -6,6 +6,32 @@ MAX_ARRAY_LENGTH = 100
 MAX_TEXT_LENGTH = 2000
 APPEND_OVERHEAD = len(json.dumps({"children": []}))
 
+# https://developers.notion.com/reference/block#code
+_CODE_LANGUAGES = {
+    "plain text",
+    "visual basic",
+    *"""
+    abap arduino bash basic c clojure coffeescript c++ c# css dart diff docker
+    elixir elm erlang flow fortran f# gherkin glsl go graphql groovy haskell html
+    java javascript json julia kotlin latex less lisp livescript lua makefile
+    markdown markup matlab mermaid nix objective-c ocaml pascal perl php
+    powershell prolog protobuf python r reason ruby rust sass scala scheme scss
+    shell sql swift typescript vb.net verilog vhdl webassembly xml yaml java/c/c++/c#
+    """.split(),
+}
+_LANGUAGE_ALIASES = {
+    "js": "javascript",
+    "py": "python",
+    "sh": "shell",
+    "ts": "typescript",
+}
+
+
+def code_language(tag: str) -> str:
+    tag = tag.strip().lower()
+    language = _LANGUAGE_ALIASES.get(tag, tag)
+    return language if language in _CODE_LANGUAGES else "plain text"
+
 
 def block_batches(blocks: list[dict], page: dict | None = None) -> list[list[dict]]:
     """Validate before writing. A page always gets a first batch, even if empty."""
