@@ -5,11 +5,12 @@ import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamEx
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { UsedOfALimit } from "@/app/api/__generated__/models/usedOfALimit";
 import {
-  formatResetTime,
+  describeResetTime,
   msUntilSoonestReset,
+  type SpendWindow,
 } from "@/app/(platform)/experts/helpers";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
-import { CREDITS_PER_USD, creditsToUsdLabel } from "@/lib/credits";
+import { creditsToUsdLabel, formatMoney } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
 import { formatDay } from "@/services/experts/reader-dates";
@@ -39,22 +40,20 @@ export function describeArrival({ expert, userID, members }: ArrivalArgs) {
     : `${verb === "hired" ? "Hired" : "Created"} on ${date}.`;
 }
 
-/** Dollars with two places, as a limit is written. */
-export function formatMoney(credits: number) {
-  return (credits / CREDITS_PER_USD).toLocaleString("en-US", {
-    style: "currency",
-    currency: "USD",
-  });
-}
-
 /** The one rule for when a limit is used up: from its last cent on. */
 export function isLimitReached(used: number | null, limit: number | null) {
   return used !== null && limit !== null && used >= limit;
 }
 
-interface LimitShown {
+export const WEEKLY_BUDGET = "Weekly budget";
+
+export interface LimitShown {
   name: string;
   value: string;
+  /** What to count from zero again. Left out where nothing is counted: for one
+   *  that isn't set, and for a day's or 5 hours' nothing was used of. The week's
+   *  stays at zero too, as a pause it caused can outlast its count. */
+  resets?: SpendWindow;
   /** Left out for one that isn't set, and while what is used isn't known. */
   meter?: { used: number; limit: number; period: string; isReached: boolean };
   /** Under the bar of one that is reached. */
@@ -70,18 +69,21 @@ export function describeLimits(
   const { approval_threshold: threshold } = budgets;
   return [
     describeLimit(budgets.weekly, used?.weekly, askedAt, {
-      name: "Weekly budget",
+      name: WEEKLY_BUDGET,
+      window: "week",
       within: "a week",
       period: "this week",
     }),
     describeLimit(budgets.daily, used?.daily, askedAt, {
       name: "Daily limit",
+      window: "day",
       within: "a day",
       period: "today",
       startsAnewByItself: true,
     }),
     describeLimit(budgets.five_hour, used?.five_hour, askedAt, {
       name: "5-hour limit",
+      window: "fivehour",
       within: "in 5 hours",
       period: "in this 5-hour window",
       startsAnewByItself: true,
@@ -98,26 +100,32 @@ export function describeLimits(
 
 function describeLimit(
   limit: number | null,
-  window: UsedOfALimit | undefined,
+  counted: UsedOfALimit | undefined,
   askedAt: number,
   words: {
     name: string;
+    window: SpendWindow;
     within: string;
     period: string;
     /** Not the week's: reaching it pauses the expert until somebody resumes. */
     startsAnewByItself?: boolean;
   },
 ): LimitShown {
-  const { name, within, period } = words;
+  const { name, window, within, period } = words;
   if (limit === null) return { name, value: "No limit" };
-  if (!window || window.used === null) {
-    return { name, value: `${formatMoney(limit)} ${within}` };
+  if (!counted || counted.used === null) {
+    return {
+      name,
+      value: `${formatMoney(limit)} ${within}`,
+      resets: window,
+    };
   }
-  const { used, from_zero_at } = window;
+  const { used, from_zero_at } = counted;
   const isReached = isLimitReached(used, limit);
   return {
     name,
     value: `${formatMoney(used)} of ${formatMoney(limit)}`,
+    resets: used > 0 || window === "week" ? window : undefined,
     meter: { used, limit, period, isReached },
     note:
       words.startsAnewByItself && isReached
@@ -126,13 +134,11 @@ function describeLimit(
   };
 }
 
-/** On the reader's clock, and never more than a day ahead. Nothing once that has
- *  passed: the page then still shows what was counted before. */
+/** Nothing once that has passed: the page then still shows what was counted
+ *  before. */
 function describeFromZero(at: Date | string, now: Date) {
-  const time = formatResetTime(at, now.getTime());
-  if (!time) return undefined;
-  const isToday = new Date(at).toDateString() === now.toDateString();
-  return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
+  const when = describeResetTime(at, now);
+  return when ? `Counts from zero again ${when}.` : undefined;
 }
 
 /** The next moments that change what the page says of an expert read at

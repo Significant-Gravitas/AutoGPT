@@ -13,6 +13,14 @@ export function creditsToUsdLabel(credits: number): string {
   });
 }
 
+/** Dollars with two places, as a limit is written. */
+export function formatMoney(credits: number) {
+  return (credits / CREDITS_PER_USD).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+  });
+}
+
 export function usdToCredits(dollars: number): number {
   return Math.round(dollars * CREDITS_PER_USD);
 }

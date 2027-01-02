@@ -221,6 +221,15 @@ export function formatResetTime(
   });
 }
 
+/** The same in a sentence: "at 6:00 PM", or "tomorrow at 1:00 AM". For one that is
+ *  never more than a day ahead. */
+export function describeResetTime(at: Date | string, now: Date) {
+  const time = formatResetTime(at, now.getTime());
+  if (!time) return null;
+  const isToday = new Date(at).toDateString() === now.toDateString();
+  return isToday ? `at ${time}` : `tomorrow at ${time}`;
+}
+
 // Read the expert again this long after a window rolls over, so the server's
 // clock has passed the reset too.
 const LIMIT_RESET_REFETCH_DELAY_MS = 1_000;

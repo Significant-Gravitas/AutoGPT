@@ -15,13 +15,23 @@ interface Props {
   team?: BudgetTeam;
   /** Under the weekly limit: what is spent of it, or who shares it. */
   note: string;
+  /** Under the field for the approval, which only a team's expert has. */
+  approvalNote?: string;
   open: boolean;
   onClose: () => void;
 }
 
+// It stands under the box, over whatever follows, so that makes room for it.
 const AMOUNT_ERROR = "Enter a dollar amount like 25 or 12.50";
 
-export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
+export function EditBudgetDialog({
+  expert,
+  team,
+  note,
+  approvalNote,
+  open,
+  onClose,
+}: Props) {
   const {
     value,
     setValue,
@@ -29,9 +39,12 @@ export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
     setDailyValue,
     fiveHourValue,
     setFiveHourValue,
+    approvalValue,
+    setApprovalValue,
     weeklyInvalid,
     dailyInvalid,
     fiveHourInvalid,
+    approvalInvalid,
     fiveHourEndsAt,
     isInvalid,
     isPending,
@@ -62,7 +75,7 @@ export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
               value={value}
               error={weeklyInvalid ? AMOUNT_ERROR : undefined}
               onChange={(event) => setValue(event.target.value)}
-              wrapperClassName="!mb-0"
+              wrapperClassName={weeklyInvalid ? "!mb-4" : "!mb-0"}
             />
             <Text variant="small" tone="muted">
               What {expert.name} may spend each week, in dollars. Leave empty
@@ -82,7 +95,7 @@ export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
               value={dailyValue}
               error={dailyInvalid ? AMOUNT_ERROR : undefined}
               onChange={(event) => setDailyValue(event.target.value)}
-              wrapperClassName="!mb-0"
+              wrapperClassName={dailyInvalid ? "!mb-4" : "!mb-0"}
             />
             <Text variant="small" tone="muted">
               Once it&apos;s used up, new runs are skipped until midnight UTC.
@@ -99,7 +112,7 @@ export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
               value={fiveHourValue}
               error={fiveHourInvalid ? AMOUNT_ERROR : undefined}
               onChange={(event) => setFiveHourValue(event.target.value)}
-              wrapperClassName="!mb-0"
+              wrapperClassName={fiveHourInvalid ? "!mb-4" : "!mb-0"}
             />
             <Text variant="small" tone="muted">
               Once it&apos;s used up, new runs are skipped until the 5-hour
@@ -108,6 +121,24 @@ export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
               Leave empty for no limit.
             </Text>
           </div>
+          {approvalNote ? (
+            <div className="flex flex-col gap-1.5">
+              <Input
+                id="expert-approval-threshold"
+                size="small"
+                label="Approval needed past (optional)"
+                labelVariant="small"
+                placeholder="e.g. 10"
+                value={approvalValue}
+                error={approvalInvalid ? AMOUNT_ERROR : undefined}
+                onChange={(event) => setApprovalValue(event.target.value)}
+                wrapperClassName={approvalInvalid ? "!mb-4" : "!mb-0"}
+              />
+              <Text variant="small" tone="muted">
+                {approvalNote}
+              </Text>
+            </div>
+          ) : null}
           <div className="flex justify-end gap-2">
             <Button
               size="small"

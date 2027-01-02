@@ -5,7 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useUpdateExpertBudget } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
-import { ExpertBudgetUpdate } from "@/app/api/__generated__/models/expertBudgetUpdate";
+import type { TeamExpertBudgetUpdate } from "@/app/api/__generated__/models/teamExpertBudgetUpdate";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -25,7 +25,10 @@ export type BudgetedExpert = Pick<
   | "daily_budget"
   | "five_hour_budget"
   | "five_hour_resets_at"
->;
+> & {
+  /** A team's only. 0 never asks. */
+  approval_threshold?: number;
+};
 
 /** The team that owns the expert. */
 export interface BudgetTeam {
@@ -56,7 +59,12 @@ function parseField(value: string) {
 }
 
 // Which boxes the owner typed in since the dialog opened.
-const NOTHING_EDITED = { weekly: false, daily: false, fiveHour: false };
+const NOTHING_EDITED = {
+  weekly: false,
+  daily: false,
+  fiveHour: false,
+  approval: false,
+};
 
 export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
   const queryClient = useQueryClient();
@@ -68,6 +76,9 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
   );
   const [fiveHourValue, setFiveHourState] = useState(() =>
     toUsdInput(expert.five_hour_budget),
+  );
+  const [approvalValue, setApprovalState] = useState(() =>
+    toUsdInput(expert.approval_threshold),
   );
   // Only the boxes the owner edited are saved. Comparing a draft with the
   // expert can't tell: `expert.weekly_budget` is the budget in effect (a
@@ -87,6 +98,10 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
     setEdited((prev) => ({ ...prev, fiveHour: true }));
     setFiveHourState(next);
   }
+  function setApprovalValue(next: string) {
+    setEdited((prev) => ({ ...prev, approval: true }));
+    setApprovalState(next);
+  }
 
   // Copy the saved caps into the drafts only when the dialog opens. A
   // background refetch (a reset, a run finishing) must not wipe what the
@@ -98,6 +113,7 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
       setValueState(toUsdInput(expert.weekly_budget));
       setDailyState(toUsdInput(expert.daily_budget));
       setFiveHourState(toUsdInput(expert.five_hour_budget));
+      setApprovalState(toUsdInput(expert.approval_threshold));
       setEdited(NOTHING_EDITED);
     }
   }
@@ -105,7 +121,12 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
   const weekly = parseField(value);
   const daily = parseField(dailyValue);
   const fiveHour = parseField(fiveHourValue);
-  const isInvalid = weekly.isInvalid || daily.isInvalid || fiveHour.isInvalid;
+  const approval = parseField(approvalValue);
+  const isInvalid =
+    weekly.isInvalid ||
+    daily.isInvalid ||
+    fiveHour.isInvalid ||
+    approval.isInvalid;
 
   const saving = {
     mutation: {
@@ -145,10 +166,11 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
     if (isInvalid || isPending) return;
     // Send only the caps the owner edited, so saving one never rewrites
     // the others.
-    const data: ExpertBudgetUpdate = {};
+    const data: TeamExpertBudgetUpdate = {};
     if (edited.weekly) data.weekly_budget = weekly.credits;
     if (edited.daily) data.daily_budget = daily.credits;
     if (edited.fiveHour) data.five_hour_budget = fiveHour.credits;
+    if (edited.approval) data.approval_threshold = approval.credits;
     if (Object.keys(data).length === 0) {
       onClose();
       return;
@@ -172,9 +194,12 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
     setDailyValue,
     fiveHourValue,
     setFiveHourValue,
+    approvalValue,
+    setApprovalValue,
     weeklyInvalid: weekly.isInvalid,
     dailyInvalid: daily.isInvalid,
     fiveHourInvalid: fiveHour.isInvalid,
+    approvalInvalid: approval.isInvalid,
     fiveHourEndsAt: formatResetTime(expert.five_hour_resets_at),
     isInvalid,
     isPending,

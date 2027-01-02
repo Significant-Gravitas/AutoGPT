@@ -100,10 +100,12 @@ export function TeamExpertHeader({
       </div>
       {isInTeam && expert.budgets ? (
         <TeamBudgetCard
-          name={expert.name}
+          expert={expert}
           weekly={expert.budgets.weekly}
           used={limitsUsed?.weekly.used ?? null}
           color={cover.color}
+          canManage={permissions.can_manage}
+          onEdit={actions.openBudget}
         />
       ) : null}
     </header>
