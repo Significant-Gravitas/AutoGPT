@@ -72,6 +72,40 @@ async def test_greeting_prompt_carries_the_provider_registry(
 
 
 @pytest.mark.asyncio
+async def test_greeting_prompt_names_the_catalog_s_services_for_someone_who_uses_one(
+    client: MagicMock, mocker: MockerFixture
+):
+    mocker.patch.object(intro, "known_providers", return_value={"notion": "Docs"})
+
+    await intro.generate_intro("I ship with Shiprocket and plan in Notion.")
+
+    content = _sent(client, "user")
+    rule, _, lists = content.partition("\n")
+    assert "only bring up one of those when the user named it" in rule
+    services = next(
+        line for line in lists.splitlines() if line.startswith("Services: ")
+    )
+    names = services.removeprefix("Services: ").split(", ")
+    assert "Shiprocket" in names
+    # Already on the list as a provider of ours.
+    assert "Notion" not in names
+
+
+@pytest.mark.asyncio
+async def test_greeting_prompt_says_nothing_of_services_when_there_are_none(
+    client: MagicMock, mocker: MockerFixture
+):
+    mocker.patch.object(intro, "known_providers", return_value={"notion": "Docs"})
+    mocker.patch.object(intro, "catalog_services", return_value={})
+
+    await intro.generate_intro(TRANSCRIPT)
+
+    block = _sent(client, "user").split(intro._LOCAL_PROMPT[:40], 1)[0]
+    assert block.endswith("- notion: Docs\n\n")
+    assert "services" not in block.lower()
+
+
+@pytest.mark.asyncio
 async def test_greeting_prompt_survives_an_empty_registry(
     client: MagicMock, mocker: MockerFixture
 ):
@@ -537,12 +571,13 @@ async def test_generate_role_tools_prompts_sends_role_and_detected_tools(
 async def test_a_tool_the_user_already_uses_is_not_forbidden_by_the_registry_rule(
     client: MagicMock, mocker: MockerFixture
 ):
-    """A detected tool can connect through a hosted MCP server, which the
-    registry does not list, and the plan is told to build on it."""
+    """A detected tool may go by another name than the lists give it, and the
+    plan is told to build on it."""
     mocker.patch(
         "backend.api.features.onboarding_dump.intro.known_providers",
         return_value={"linear": "Issue tracker"},
     )
+    mocker.patch.object(intro, "catalog_services", return_value={})
 
     await intro.generate_role_tools_prompts(
         user_role="Engineer", pain_points=[], detected_tools=["Sentry", "Linear"]

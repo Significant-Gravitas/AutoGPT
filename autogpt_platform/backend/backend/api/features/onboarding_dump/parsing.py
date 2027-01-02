@@ -3,14 +3,19 @@
 import json
 import re
 
+# A brace that starts an object, rather than one in prose ("the {name} field").
+_OPENS_AN_OBJECT_RE = re.compile(r'\{\s*["}]')
+
 
 def parse_response_json(content: str) -> dict | None:
-    """Parse the model's JSON, tolerating markdown fences and preamble.
+    """Parse the model's JSON, tolerating markdown fences, preamble and a
+    second answer.
 
     Anthropic models have no OpenAI-style JSON mode, so the contract is
     prompt-level ("return ONLY valid JSON") and the parser forgives the
-    two ways that commonly bends: a ```json fence around the object, or
-    stray prose before/after it.
+    three ways that commonly bends: a ```json fence around the object,
+    stray prose before/after it, or an answer the model then corrects by
+    writing the whole object again, where the last one counts.
     """
     text = content.strip()
     if text.startswith("```"):
@@ -25,5 +30,21 @@ def parse_response_json(content: str) -> dict | None:
         try:
             data = json.loads(text[start : end + 1])
         except json.JSONDecodeError:
-            return None
+            return _last_object(text, start)
     return data if isinstance(data, dict) else None
+
+
+def _last_object(text: str, start: int) -> dict | None:
+    """The last of the JSON objects in *text* from the brace at *start* on,
+    or ``None`` when one is cut off or malformed: it may be the correction."""
+    decoder = json.JSONDecoder()
+    answer = None
+    while start != -1:
+        try:
+            answer, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            if _OPENS_AN_OBJECT_RE.match(text, start):
+                return None
+            end = start + 1
+        start = text.find("{", end)
+    return answer

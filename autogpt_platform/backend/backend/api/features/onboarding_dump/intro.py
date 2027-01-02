@@ -26,6 +26,7 @@ from backend.api.features.onboarding_dump.plan_context import (
     prompt_block,
 )
 from backend.api.features.onboarding_dump.providers import (
+    catalog_services,
     known_providers,
     provider_lines,
 )
@@ -292,9 +293,8 @@ async def generate_intro(
     prompt is advisory, so an injected or hallucinated tool name can reach
     the prose. That surface is deliberately left open: the text is shown
     only to the person who recorded it, and the ids that become
-    connectable or recommended tiles are validated against
-    :func:`providers.known_providers` in ``recommend.py`` rather than
-    trusted from prose.
+    connectable or recommended tiles are validated in ``recommend.py``
+    against what :mod:`providers` lists rather than trusted from prose.
     """
     text = transcript.strip()
     if not text:
@@ -505,26 +505,38 @@ def _read_reply(response: ChatCompletion, model: str) -> IntroReply:
 
 
 def _integrations_block() -> str:
-    """The live provider registry, prepended to the instructions.
+    """What this platform can connect, prepended to the instructions.
 
     Without it the model invents the tools it promises to wire up, and the
     user's first suggested automation is one we cannot run. Goes in front
     of the instructions (which end with ``Transcript:``) so the whole
     static half of the message stays a stable prefix.
 
+    The MCP catalog's services go by name alone, and the model may use one
+    only when the user named it: each takes an account they may not have.
+
     The rule also allows the tools the user already uses, named further
-    down: the service passes only tools this platform can connect, some of
-    them through a hosted MCP server this list does not name.
+    down: the service passes only tools this platform can connect, and may
+    call one by another name than these lists do.
     """
-    lines = provider_lines(known_providers())
+    known = known_providers()
+    lines = provider_lines(known)
     if not lines:
         return ""
+    services = ", ".join(catalog_services(known).values())
+    services_rule = (
+        "So are the services after them, but only bring up one of those "
+        "when the user named it. "
+        if services
+        else ""
+    )
     return (
         "These are the integrations this platform can connect to, and so "
         "are the tools this user already uses when they are listed below. "
+        f"{services_rule}"
         "Only promise automations that these can actually carry out, and "
-        "never name a tool that is on neither list:\n"
-        f"{lines}\n\n"
+        "never name a tool that is on none of these lists:\n"
+        f"{lines}\n" + (f"Services: {services}\n" if services else "") + "\n"
     )
 
 

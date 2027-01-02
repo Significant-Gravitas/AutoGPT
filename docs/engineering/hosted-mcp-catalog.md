@@ -5,6 +5,7 @@
 ## Add or update a service
 
 - Keep a stable `mcp_...` ID and link directly to the vendor's setup documentation.
+- Give it the `display_name` its customers use. Onboarding suggests a `hosted` entry that has a sign-in to people who name that service, and Otto may build their first tasks on it.
 - Describe the server's purpose and required plan, admin approval, region, endpoint, and credentials in `description` and `setup_instructions`.
 - Choose the connection setup that matches the vendor's server; see [Choose how users connect](#choose-how-users-connect).
 - Order the supported `auth_methods` by preference; the first method is selected initially. Choices are `oauth`, `bearer`, `basic`, and `none`.
