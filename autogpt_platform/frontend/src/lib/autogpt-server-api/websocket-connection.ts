@@ -1,5 +1,6 @@
 import { getWebSocketToken } from "@/lib/auth/actions";
 import {
+  isDeploymentSkewError,
   isUnrecognizedActionError,
   promptForNewDeployment,
   reloadForNewDeployment,
@@ -162,9 +163,15 @@ export class BackendWebSocket {
         this.finishConnecting();
         return;
       }
-      if (isUnrecognizedActionError(error)) {
+      if (isDeploymentSkewError(error)) {
         // A deploy replaced the server this build talks to, so no retry can
         // get a token until the tab loads the new build.
+        if (!isUnrecognizedActionError(error)) {
+          console.warn(
+            "[BackendAPI] WebSocket token request hit a newer deployment:",
+            error,
+          );
+        }
         this.finishConnecting();
         handOffToNewDeployment();
         return;
