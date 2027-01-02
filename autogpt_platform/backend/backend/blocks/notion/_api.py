@@ -413,7 +413,8 @@ def block_to_markdown(block: dict, indent_level: int = 0) -> str:
         code = parse_rich_text(block["code"].get("rich_text", []))
         language = block["code"].get("language", "")
         markdown_lines.append(f"{indent}```{language}")
-        markdown_lines.append(f"{indent}{code}")
+        for line in code.split("\n"):
+            markdown_lines.append(f"{indent}{line}")
         markdown_lines.append(f"{indent}```")
 
     elif block_type == "quote":
@@ -496,10 +497,18 @@ def block_to_markdown(block: dict, indent_level: int = 0) -> str:
                 markdown_lines.append(f"{indent}</div>")
             markdown_lines.append(f"{indent}</div>")
 
-    # Handle children for blocks that haven't been processed yet
-    elif block.get("children") and block_type not in ["toggle", "column_list"]:
+    # Handle children for blocks that haven't already rendered them (and exclude
+    # standalone reference/placeholder blocks like subpages, databases, and tables)
+    if block.get("children") and block_type not in (
+        "toggle",
+        "column_list",
+        "child_page",
+        "child_database",
+        "table",
+    ):
+        child_indent = indent_level + 1 if markdown_lines else indent_level
         for child in block["children"]:
-            child_markdown = block_to_markdown(child, indent_level)
+            child_markdown = block_to_markdown(child, child_indent)
             if child_markdown:
                 markdown_lines.append(child_markdown)
 
