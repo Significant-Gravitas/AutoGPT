@@ -675,6 +675,19 @@ def _video_narration_costs() -> list[BlockCost]:
     ]
 
 
+def _transcribe_speech_costs() -> list[BlockCost]:
+    # ElevenLabs Scribe, $0.20 per audio hour at 150 cr/$: $0.30 an hour, at least 1 cr.
+    # The length is known only once Scribe answers, so a run holds one hour first.
+    return [
+        BlockCost(
+            cost_amount=150,
+            cost_type=BlockCostType.COST_USD,
+            cost_filter={"credentials": _cred_filter(elevenlabs_credentials)},
+            max_cost=30,
+        )
+    ]
+
+
 def _mem0_costs() -> list[BlockCost]:
     # Mem0: Starter $19/mo for 50K adds + 5K retrievals → $0.0004/add,
     # $0.004/retrieval. Floor at 1 credit covers raw cost with margin.
@@ -917,6 +930,9 @@ _BLOCK_COST_BUILDERS: dict[tuple[str, str], Callable[[], list[BlockCost]]] = {
     ("backend.blocks.jina.fact_checker", "FactCheckerBlock"): _jina_fact_checker_costs,
     ("backend.blocks.orchestrator", "OrchestratorBlock"): _llm_costs,
     ("backend.blocks.video.narration", "VideoNarrationBlock"): _video_narration_costs,
+    ("backend.blocks.elevenlabs.speech_to_text", "TranscribeSpeechBlock"): (
+        _transcribe_speech_costs
+    ),
     ("backend.blocks.mem0", "AddMemoryBlock"): _mem0_costs,
     ("backend.blocks.mem0", "SearchMemoryBlock"): _mem0_costs,
     ("backend.blocks.mem0", "GetAllMemoriesBlock"): _mem0_costs,
