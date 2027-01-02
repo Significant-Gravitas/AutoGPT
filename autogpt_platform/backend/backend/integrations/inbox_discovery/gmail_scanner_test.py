@@ -174,15 +174,14 @@ def test_parse_multipart_batch_response_roundtrip():
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("still_clock")
 async def test_scan_gmail_inbox_two_pass_metadata_only_and_dedup():
-    calls: list[bytes] = []
+    reads: list[bytes] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://www.googleapis.com/batch/gmail/v1"
         assert request.headers["Authorization"] == "Bearer test-token"
         body = request.content
-        calls.append(body)
 
-        if len(calls) == 1:
+        if _is_search(body):
             # Verify Pass 1 never requests bodies and stays within batch limit.
             assert (
                 body.count(b"GET /gmail/v1/users/me/messages?") <= MAX_GMAIL_BATCH_SIZE
@@ -197,6 +196,7 @@ async def test_scan_gmail_inbox_two_pass_metadata_only_and_dedup():
             )
 
         # Pass 2: verify format=metadata only and deduplicated message IDs.
+        reads.append(body)
         assert b"format=metadata" in body
         assert b"format=full" not in body
         assert body.count(b"GET /gmail/v1/users/me/messages/msg-") == 3
@@ -258,9 +258,11 @@ async def test_scan_gmail_inbox_two_pass_metadata_only_and_dedup():
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        headers, stats = await scan_gmail_inbox("test-token", client=client)
+        headers, stats = await scan_gmail_inbox(
+            "test-token", client=client, quota_window_s=0.0
+        )
 
-    assert len(calls) == 2
+    assert len(reads) == 1
     assert len(headers) == 2
     assert headers[0].from_email == "GitHub <notifications@github.com>"
     assert headers[0].has_list_unsubscribe is False
@@ -293,16 +295,16 @@ async def test_scan_gmail_inbox_handles_403_gracefully():
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("still_clock")
 async def test_scan_gmail_inbox_chunks_pass2_at_20_and_retries_429_items():
-    calls: list[bytes] = []
+    reads: list[bytes] = []
     msg_ids = [f"msg-{i:02d}" for i in range(25)]
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = request.content
-        calls.append(body)
-        if len(calls) == 1:
+        if _is_search(body):
             return _search_answer(body, {"wide_discovery": msg_ids})
 
-        if len(calls) == 2:
+        reads.append(body)
+        if len(reads) == 1:
             # First Pass-2 batch must be capped at 20 messages.
             assert body.count(b"GET /gmail/v1/users/me/messages/msg-") == 20
             # Return 429 for m_0 and 200 for m_1..m_19.
@@ -328,7 +330,7 @@ async def test_scan_gmail_inbox_chunks_pass2_at_20_and_retries_429_items():
             )
             return _batch_response(parts)
 
-        if len(calls) == 3:
+        if len(reads) == 2:
             # Second Pass-2 batch has the remaining 5 messages.
             assert body.count(b"GET /gmail/v1/users/me/messages/msg-") == 5
             return _batch_response(
@@ -353,7 +355,7 @@ async def test_scan_gmail_inbox_chunks_pass2_at_20_and_retries_429_items():
                 ]
             )
 
-        # Call 4: retry of the single 429'd message msg-00.
+        # Then the retry of the single 429'd message msg-00.
         assert b"/gmail/v1/users/me/messages/msg-00?" in body
         return _batch_response(
             [
@@ -384,7 +386,7 @@ async def test_scan_gmail_inbox_chunks_pass2_at_20_and_retries_429_items():
             retry_backoff_s=0.0,
         )
 
-    assert len(calls) == 4
+    assert len(reads) == 3
     assert len(headers) == 25
     assert stats.partial is False
     assert stats.messages_inspected == 25
@@ -401,7 +403,9 @@ async def test_a_message_missing_from_a_metadata_answer_leaves_the_scan_partial(
         return _batch_response([("m_0", 200, _metadata("msg-1"))])
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        headers, stats = await scan_gmail_inbox("test-token", client=client)
+        headers, stats = await scan_gmail_inbox(
+            "test-token", client=client, quota_window_s=0.0
+        )
 
     assert len(headers) == 1
     assert stats.partial is True
@@ -427,7 +431,9 @@ async def test_a_search_gmail_did_not_answer_leaves_the_scan_partial(
         return _metadata_answer(body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        headers, stats = await scan_gmail_inbox("test-token", client=client)
+        headers, stats = await scan_gmail_inbox(
+            "test-token", client=client, quota_window_s=0.0
+        )
 
     assert len(headers) == 1
     assert stats.partial is True
@@ -513,7 +519,9 @@ async def test_a_rate_limited_search_keeps_the_messages_the_others_found():
         return _metadata_answer(body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        headers, stats = await scan_gmail_inbox("test-token", client=client)
+        headers, stats = await scan_gmail_inbox(
+            "test-token", client=client, quota_window_s=0.0
+        )
 
     assert len(headers) == 1
     assert stats.partial is True
@@ -551,6 +559,44 @@ async def test_a_failed_batch_after_a_rate_limited_one_leaves_the_scan_partial()
     # The first batch's nineteen and its retried message; the second's five lost.
     assert len(headers) == 20
     assert stats.partial is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("still_clock")
+async def test_the_metadata_cap_reads_every_search_s_first_hit_before_any_second():
+    searches = [q for q in build_gmail_queries() if q.query_id != "wide_discovery"]
+    # Together more than the cap, and with ids that sort against the order the
+    # searches return them in.
+    hits = {
+        search.query_id: [
+            f"{99 - place}-{search.query_id}" for place in range(search.max_results)
+        ]
+        for search in searches
+    }
+    assert sum(len(found) for found in hits.values()) > MAX_METADATA_MESSAGES
+    read: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content
+        if _is_search(body):
+            return _search_answer(body, hits)
+        read.extend(_message_id(path) for _, path in _requests_in(body))
+        return _metadata_answer(body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await scan_gmail_inbox("test-token", client=client, quota_window_s=0.0)
+
+    assert len(read) == MAX_METADATA_MESSAGES
+    first, rest = read[: len(searches)], read[len(searches) :]
+    assert set(first) == {found[0] for found in hits.values()}
+    # Then the tools with a search of their own, before the shared ones.
+    dedicated = {
+        msg_id
+        for search in searches
+        if search.priority == 0
+        for msg_id in hits[search.query_id][1:]
+    }
+    assert set(rest[: len(dedicated)]) == dedicated
 
 
 @pytest.mark.asyncio

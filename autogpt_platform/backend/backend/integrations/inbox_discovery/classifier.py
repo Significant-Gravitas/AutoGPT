@@ -9,7 +9,10 @@ Precision rules (empirically validated against real work inboxes):
 - Drop external relay senders (``"Alice via Linear"``), third-party Stripe
   merchant receipts, a Zendesk help desk's mail to its customers and a
   business's invoices sent through QuickBooks, so tools used by *someone
-  else* are not attributed to the user.
+  else* are not attributed to the user. Any other tool whose vendor mails
+  people outside its own accounts (``mails_outsiders``) counts only for its
+  own bill ("Your Shiprocket invoice") or for account security in a subject
+  that names it.
 - Drop 1:1 replies/forwards unless they come from an automated local-part with
   explicit transactional proof.
 - Subject proof override: billing or security proof in the subject overrides
@@ -22,6 +25,7 @@ Precision rules (empirically validated against real work inboxes):
   transactional sender.
 """
 
+import functools
 import re
 from collections import defaultdict
 from collections.abc import Sequence
@@ -106,14 +110,22 @@ _BILLING_PROOF_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SECURITY_PROOF_RE = re.compile(
-    r"\b("
-    r"verif(?:y|ication)\s+(?:your\s+)?(?:code|email|account|link)|one-?time\s+(?:code|password|passcode)|"
-    r"2fa|two-?factor|multi-?factor|mfa|passkey|security\s+alert|"
+# Security wording that reaches only someone with an account.
+_ACCOUNT_SECURITY = (
+    r"verif(?:y|ication)\s+(?:your\s+)?account|"
+    r"2fa|two-?factor|multi-?factor|mfa|passkey|"
     r"new\s+(?:sign-?in|login|device|ssh\s+key|access\s+token|personal\s+access\s+token|api\s+key)|"
-    r"password\s+(?:reset|changed)|sign-?in\s+(?:code|attempt|link)|"
-    r"magic\s+link|oauth\s+(?:app|application|token)|confirm\s+your\s+email|"
+    r"password\s+(?:reset|changed)|reset\s+(?:your\s+)?password|"
+    r"sign-?in\s+(?:code|attempt|link)|oauth\s+(?:app|application|token)|"
     r"login\s+(?:code|verification|alert)"
+)
+_ACCOUNT_PROOF_RE = re.compile(rf"\b({_ACCOUNT_SECURITY})\b", re.IGNORECASE)
+# The rest can also reach a buyer taking in a parcel or a guest booking a time.
+_SECURITY_PROOF_RE = re.compile(
+    rf"\b({_ACCOUNT_SECURITY}|"
+    r"verif(?:y|ication)\s+(?:your\s+)?(?:code|email|link)|"
+    r"one-?time\s+(?:code|password|passcode)|security\s+alert|"
+    r"magic\s+link|confirm\s+your\s+email"
     r")\b",
     re.IGNORECASE,
 )
@@ -203,6 +215,34 @@ def _normalize_from(header: InboxMessageHeader) -> tuple[str, str]:
     return name.strip(" \"'"), email_addr.lower().strip(" <>\"'")
 
 
+def _spelling(display_name: str) -> str:
+    """A pattern for the name with its words apart or run together."""
+    return r"\s*".join(re.escape(word) for word in display_name.split())
+
+
+@functools.cache
+def _name_pattern(display_name: str) -> re.Pattern[str]:
+    """Finds the tool's name as words of its own: "Recruit CRM" or
+    "RecruitCRM", but not the "Greenhouse" in "MyGreenhouse", the account of
+    someone applying for a job there."""
+    return re.compile(rf"(?<!\w){_spelling(display_name)}(?!\w)", re.IGNORECASE)
+
+
+@functools.cache
+def _own_bill_pattern(display_name: str) -> re.Pattern[str]:
+    """Finds what someone owes the tool itself: "Your Shiprocket invoice" or
+    "Your receipt from Xero", but not "Payment received via Cashfree", which a
+    payer gets, or "Invoice from Acme, sent with Harvest", which Acme's
+    customer gets."""
+    name = _spelling(display_name)
+    return re.compile(
+        rf"\byour\s+{name}\s+"
+        r"(?:invoice|bill|billing|subscription|plan|trial|renewal)\b"
+        rf"|\b(?:invoice|receipt)\s+from\s+{name}(?!\w)",
+        re.IGNORECASE,
+    )
+
+
 def _classify_message(
     header: InboxMessageHeader,
     *,
@@ -286,8 +326,21 @@ def _classify_message(
         ):
             return None, None, None
 
-    has_billing = bool(_BILLING_PROOF_RE.search(subject))
-    has_security = bool(_SECURITY_PROOF_RE.search(subject))
+    if supported is not None and supported.mails_outsiders:
+        # A buyer is told a parcel is on its way and a payer that a payment
+        # went through. Only someone with an account is billed by the tool
+        # itself or signs in to it ("Verify your Xero account", which is only
+        # worded as proof once the name is out of it).
+        name = _name_pattern(supported.display_name)
+        has_billing = bool(_own_bill_pattern(supported.display_name).search(subject))
+        has_security = bool(
+            name.search(subject) and _ACCOUNT_PROOF_RE.search(name.sub("", subject))
+        )
+        if not (has_billing or has_security):
+            return None, None, None
+    else:
+        has_billing = bool(_BILLING_PROOF_RE.search(subject))
+        has_security = bool(_SECURITY_PROOF_RE.search(subject))
     # A Zendesk assignment notice is workspace proof too: it reaches only an
     # agent, and Graph never says whether it carried List-Unsubscribe.
     has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject)) or is_zendesk_assignment

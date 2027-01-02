@@ -458,6 +458,99 @@ def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
     assert [t.slug for t in result.detected_tools] == ["quickbooks"]
 
 
+@pytest.mark.parametrize(
+    "sender, subjects",
+    [
+        # A buyer hears about a parcel, twice, and gets a code for the courier.
+        (
+            "Shiprocket <no-reply@shiprocket.com>",
+            [
+                "Your order from Acme is out for delivery",
+                "Your order from Acme has been delivered",
+                "Shiprocket: your one-time password for delivery is 4821",
+            ],
+        ),
+        # A payer, and someone a payment was made to.
+        (
+            "Cashfree <no-reply@cashfree.com>",
+            [
+                "Payment received by Acme Store",
+                "Payment received via Cashfree for order 123",
+                "Your Cashfree payment to Acme Store",
+            ],
+        ),
+        ("Mercury <hello@mercury.com>", ["Acme sent you a payment"]),
+        # A business's invoice to its customer.
+        (
+            "Acme Ltd <messaging-service@post.xero.com>",
+            [
+                "Invoice INV-0042 from Acme Ltd for Jo",
+                "Your invoice from Acme Ltd, sent with Xero",
+            ],
+        ),
+        # Someone applying for a job, whose account there is MyGreenhouse.
+        (
+            "Greenhouse <no-reply@us.greenhouse.io>",
+            ["Thank you for applying to Acme", "Your MyGreenhouse login code"],
+        ),
+        # The guest at a meeting.
+        (
+            "Cal.com <hello@cal.com>",
+            [
+                "Confirmed: Intro call between Jo and Sam",
+                "New event: Cal.com demo",
+                "Verify your email to book with Cal.com",
+            ],
+        ),
+    ],
+    ids=["buyer", "payer", "payee", "customer", "applicant", "guest"],
+)
+def test_mail_to_people_outside_a_tool_is_not_their_use_of_it(
+    sender: str, subjects: list[str]
+):
+    result = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email=sender, subject=subject, has_list_unsubscribe=False
+            )
+            for subject in subjects
+        ],
+        source="google",
+        user_email="dana@example.com",
+    )
+
+    assert result.detected_tools == []
+
+
+@pytest.mark.parametrize(
+    "sender, subject, slug",
+    [
+        (
+            "no-reply@shiprocket.com",
+            "Your Shiprocket invoice for May",
+            "mcp_shiprocket",
+        ),
+        ("no-reply@cashfree.com", "Reset your Cashfree password", "mcp_cashfree"),
+        ("no-reply@post.xero.com", "Verify your Xero account", "xero"),
+        ("no-reply@msg91.com", "New login to your MSG91 account", "mcp_msg91"),
+        ("billing@xero.com", "Your Xero subscription has been renewed", "xero"),
+        ("billing@xero.com", "Your receipt from Xero", "xero"),
+        ("billing@ramp.com", "Invoice from Ramp #1042", "mcp_ramp"),
+        ("no-reply@recruitcrm.io", "New login to RecruitCRM", "mcp_recruit_crm"),
+    ],
+)
+def test_a_tools_own_bill_or_sign_in_says_someone_uses_it(
+    sender: str, subject: str, slug: str
+):
+    result = classify_inbox_headers(
+        [InboxMessageHeader(from_email=sender, subject=subject)],
+        source="microsoft",
+        user_email="dana@example.com",
+    )
+
+    assert [(t.slug, t.confidence) for t in result.detected_tools] == [(slug, "high")]
+
+
 def test_every_slug_a_classifier_rule_names_is_in_the_supported_catalog():
     # A per-tool rule is keyed on its catalog slug, so renaming the slug
     # would switch the rule off without an error.
