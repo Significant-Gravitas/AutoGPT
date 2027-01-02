@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { AgentsSection } from "@/app/(platform)/marketplace/components/AgentsSection/AgentsSection";
 import { CreatorLinks } from "@/app/(platform)/marketplace/components/CreatorLinks/CreatorLinks";
 import { CreatorPageLoading } from "@/app/(platform)/marketplace/components/CreatorPageLoading";
@@ -148,6 +149,9 @@ export function MainCreatorPage({ params }: Props) {
 
         <div className="my-18" />
 
+        {creatorAgents && creatorAgents.agents.length > 0 ? (
+          <PlanLine className="mb-6" />
+        ) : null}
         {creatorAgents && (
           <AgentsSection
             agents={creatorAgents.agents}

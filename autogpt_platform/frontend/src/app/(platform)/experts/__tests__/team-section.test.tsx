@@ -4,7 +4,6 @@ import {
   getListExpertsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -45,6 +44,10 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import ExpertsPage from "../page";
 
 const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
@@ -90,6 +93,7 @@ function teamExpert(name: string, over: Partial<TeamExpert> = {}): TeamExpert {
     workflows: [],
     budgets: null,
     connected_providers: [],
+    soul_version: "as-read",
     paused_at: null,
     setup_status: "ready",
     setup_failures: [],
@@ -560,6 +564,54 @@ describe("One team's experts on the Experts page", () => {
     ).toEqual(["Resume", "Edit budget", "Fire Maria"]);
   });
 
+  it.each([
+    ["its weekly budget", { why: "weekly_budget" as const }, null],
+    [
+      "a person",
+      { why: "by_hand" as const, paused_by_name: "Nadia" },
+      "Nadia paused it. Once resumed,",
+    ],
+  ])("resumes from the dots after a pause by %s", async (_, pause, asks) => {
+    let resumed = 0;
+    experts.design = [
+      teamExpert("Maria", {
+        paused_at: new Date("2026-12-29T00:00:00Z"),
+        pause,
+      }),
+    ];
+    server.use(
+      http.post(`${EXPERTS_URL}/:expertID/resume`, () => {
+        resumed += 1;
+        experts.design = [teamExpert("Maria")];
+        return HttpResponse.json({ expert: experts.design[0], permissions });
+      }),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    );
+    if (asks) {
+      const dialog = await screen.findByRole("dialog", {
+        name: "Resume Maria?",
+      });
+      expect(dialog.textContent).toContain(asks);
+      expect(resumed).toBe(0);
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Resume" }),
+      );
+    }
+    expect(await screen.findByText("Resumed")).toBeDefined();
+    expect(resumed).toBe(1);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(within(section).queryByText("Paused")).toBeNull();
+    });
+  });
+
   it("changes the limits the team shares", async () => {
     const saved: unknown[] = [];
     experts.design = [
@@ -700,9 +752,12 @@ describe("One team's experts on the Experts page", () => {
           within(dialog).getByRole("button", { name: confirm }),
         );
       }
-      await waitFor(() =>
-        expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-      );
+      // Of a fired one nothing is kept that its page could still show.
+      await waitFor(() => {
+        const left = queryClient.getQueryState(own);
+        if (item === "Fire Maria") expect(left).toBeUndefined();
+        else expect(left?.isInvalidated).toBe(true);
+      });
     },
   );
 
@@ -841,16 +896,7 @@ describe("One team's experts on the Experts page", () => {
       }),
       teamExpert("Jules", { paused_at: new Date("2026-12-29T00:00:00Z") }),
     ];
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        org_id: "org-acme",
-        org_name: "Acme",
-        owner_name: "Nadia Rahman",
-        state: "ended",
-        can_renew: false,
-      }),
-    );
+    servePlan("ended");
     renderPage();
     const section = await findSection("Design");
     await waitFor(() =>
@@ -882,7 +928,7 @@ describe("One team's experts on the Experts page", () => {
       ["Fire Maria", true],
     ]);
     expect(await listActions("Jules")).toEqual([
-      ["Resume", false],
+      ["ResumeRead-only until Acme's plan is renewed", false],
       ["Edit budget", true],
       ["Fire Jules", true],
     ]);
@@ -1047,6 +1093,111 @@ describe("One team's experts on the Experts page", () => {
     expect(await within(section).findByText(line)).toBeDefined();
     expect(within(section).queryByRole("article")).toBeNull();
   });
+
+  it("installs a workflow on the card's expert, for the team's managers", async () => {
+    const added: unknown[] = [];
+    server.use(
+      http.get("*/api/library/agents", ({ request }) =>
+        HttpResponse.json({
+          agents:
+            request.headers.get("X-Team-Id") === "design"
+              ? [
+                  {
+                    id: "library-seo",
+                    graph_id: "g-seo",
+                    name: "SEO report",
+                    description: "",
+                    owner_type: "TEAM",
+                    can_access_graph: true,
+                  },
+                ]
+              : [],
+          pagination: {
+            total_items: 1,
+            total_pages: 1,
+            current_page: 1,
+            page_size: 10,
+          },
+        }),
+      ),
+      http.post(
+        `${EXPERTS_URL}/:expertID/workflows`,
+        async ({ request, params }) => {
+          added.push([params.expertID, await request.json()]);
+          experts.design = [
+            teamExpert("Maria", {
+              workflows: [
+                {
+                  id: "w-seo",
+                  name: "SEO report",
+                  description: null,
+                  store_listing_version_id: null,
+                  library_agent_id: "library-seo",
+                  graph_id: "g-seo",
+                },
+              ],
+            }),
+          ];
+          return HttpResponse.json({
+            expert: experts.design[0],
+            permissions,
+            workflow_id: "w-seo",
+            already_there: null,
+          });
+        },
+      ),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    const card = await within(section).findByRole("article", { name: "Maria" });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Install workflow" }),
+    );
+    const picker = await screen.findByRole("dialog", {
+      name: "Install a workflow on Maria",
+    });
+    await userEvent.click(
+      await within(picker).findByRole("button", { name: "Install SEO report" }),
+    );
+
+    expect(await screen.findByText("Installed on Maria")).toBeDefined();
+    expect(added).toEqual([
+      ["expert-maria", { library_agent_id: "library-seo" }],
+    ]);
+    await waitFor(() => expect(card.textContent).toContain("1Workflows"));
+  });
+
+  it("leaves installing out for whoever doesn't manage the experts", async () => {
+    permissions = MEMBER;
+    renderPage();
+    const section = await findSection("Design");
+    const card = await within(section).findByRole("article", { name: "Maria" });
+    expect(
+      within(card).queryByRole("button", { name: "Install workflow" }),
+    ).toBeNull();
+  });
+
+  it.each(STOPPED)(
+    "installs nothing once the plan is %s, and says why",
+    async (state, reason) => {
+      servePlan(state);
+      renderPage();
+      const section = await findSection("Design");
+      const card = await within(section).findByRole("article", {
+        name: "Maria",
+      });
+      const off = await within(card).findByTestId("read-only-reason");
+      expect(
+        within(off)
+          .getByRole("button", { name: "Install workflow" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await userEvent.hover(off);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        reason,
+      );
+    },
+  );
 
   it("is a row on a phone, and the list of teams a drawer", async () => {
     setScreenWidth(390);

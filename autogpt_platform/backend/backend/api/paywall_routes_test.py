@@ -18,14 +18,17 @@ from fastapi.routing import APIRoute
 
 from backend.api.rest_api import app
 from backend.data.entitlement import (
+    enforce_organization_paywall,
     enforce_payment_paywall,
     enforce_payment_paywall_to_read,
 )
 
-# These check in the handler, because whether the request does paid work
-# depends on its input: a chat's model route (the platform needs a plan, a
-# ChatGPT connection needs Max via enforce_codex_access_http), or a search
-# with a query to embed.
+# These check in the handler, or in a dependency that reads the body, because
+# whether the request does paid work depends on its input: a chat's model route
+# (the platform needs a plan, a ChatGPT connection needs Max via
+# enforce_codex_access_http), a search with a query to embed, a skill's proposed
+# change that is applied, not declined, or a preset's change that does more than
+# switch its trigger off.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
@@ -35,6 +38,8 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+    "PATCH /api/library/presets/{preset_id}",
+    "POST /api/skill-learning/skills/{name}/decisions/{version_id}",
 }
 
 # These act on a chat, expert, scheduled chat or webhook they find by id, and
@@ -162,6 +167,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{run_id}",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
@@ -226,9 +232,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/credits/{transaction_key}/refund",
     # Onboarding: the wizard, the brain dump and the plan shown beside the
     # trial (settled when the step stops waiting), all before anything is
-    # paid for. The plan's hire checks the paywall. POST /api/experts is here from when onboarding hired the
-    # team before the plan picker.
-    "POST /api/experts",
+    # paid for. The plan's hire checks the paywall.
     "GET /api/onboarding",
     "PATCH /api/onboarding",
     "GET /api/onboarding/agents",
@@ -519,6 +523,7 @@ CLOSED_SAMPLES = [
     "POST /api/graphs/g-1/schedules",
     "GET /api/integrations/github/login",
     "POST /api/library/agents/la-1/fork",
+    "PATCH /api/library/presets/p-1",
     "POST /api/library/presets/setup-trigger",
     "POST /api/mcp/discover-tools",
     "POST /api/oauth/apps/a-1/logo/upload",
@@ -526,19 +531,30 @@ CLOSED_SAMPLES = [
     "POST /api/review/action",
     "GET /api/search/global?q=weekly report",
     "POST /api/skill-learning/run",
+    "POST /api/skill-learning/skills/digest/decisions/v-1",
     "POST /api/skills",
     "POST /api/store/skills/submissions",
     "POST /api/store/submissions/media",
     "POST /api/workspace/files/upload",
     "GET /api/workspace/files/f-1/preview",
 ]
+# What one is sent when its handler checks, which reads the body first.
+SAMPLE_BODIES = {
+    "PATCH /api/library/presets/p-1": {"name": "Orders", "is_active": False},
+    "POST /api/skill-learning/skills/digest/decisions/v-1": {"action": "apply"},
+}
 
 
 def test_every_route_checks_the_paywall_or_is_listed_open():
     unlisted, checked_but_listed = [], []
     for key, route in _routes_with_a_user():
-        checked = _depends_on(route.dependant, enforce_payment_paywall) or _depends_on(
-            route.dependant, enforce_payment_paywall_to_read
+        checked = any(
+            _depends_on(route.dependant, check)
+            for check in (
+                enforce_payment_paywall,
+                enforce_payment_paywall_to_read,
+                enforce_organization_paywall,
+            )
         )
         listed = (
             key in OPEN_WHILE_PAYWALLED
@@ -566,6 +582,14 @@ def test_only_what_shows_things_stays_open_in_a_read_only_organization():
         for key, route in _routes_with_a_user()
         if _depends_on(route.dependant, enforce_payment_paywall_to_read)
     } == {"GET /api/workspace/files/{file_id}/preview"}
+
+
+def test_only_hiring_stays_open_to_a_person_without_a_plan_of_their_own():
+    assert {
+        key
+        for key, route in _routes_with_a_user()
+        if _depends_on(route.dependant, enforce_organization_paywall)
+    } == {"POST /api/experts"}
 
 
 def test_the_open_lists_name_only_routes_that_exist():
@@ -597,7 +621,9 @@ def test_an_account_without_a_plan_gets_402_from_a_closed_route(
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     try:
         method, path = call.split(" ", 1)
-        response = fastapi.testclient.TestClient(app).request(method, path)
+        response = fastapi.testclient.TestClient(app).request(
+            method, path, json=SAMPLE_BODIES.get(call)
+        )
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous)

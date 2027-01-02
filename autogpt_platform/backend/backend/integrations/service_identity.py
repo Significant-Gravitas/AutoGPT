@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.data.model import Credentials, OAuth2Credentials
+from backend.data.model import Credentials, OAuth2Credentials, provider_label
 from backend.integrations.mcp_catalog import (
     MCPCatalogEntry,
     get_mcp_catalog_entry_for_url,
@@ -24,6 +24,16 @@ logger = logging.getLogger(__name__)
 UNKNOWN_MCP_SERVICE = "mcp:unknown"
 
 _warned_credential_ids: set[str] = set()
+
+# Where ``str.title()`` gets a provider's name wrong.
+_PROVIDER_NAMES = {
+    "github": "GitHub",
+    "gitlab": "GitLab",
+    "hubspot": "HubSpot",
+    "linkedin": "LinkedIn",
+    "openai": "OpenAI",
+    "youtube": "YouTube",
+}
 
 
 class ServiceIdentity(BaseModel):
@@ -78,6 +88,15 @@ def service_for_credential(credential: Credentials) -> ServiceIdentity:
         _warn_once(credential.id, "has an unparseable server URL")
         return ServiceIdentity(service=UNKNOWN_MCP_SERVICE)
     return ServiceIdentity(service=f"mcp:{host}", name=host)
+
+
+def provider_name(provider: str | None) -> str:
+    """What people call a block provider, for a sentence they read."""
+    if not provider:
+        return "a connected service"
+    if (label := provider_label(provider)) != provider:
+        return label
+    return _PROVIDER_NAMES.get(provider, provider.replace("_", " ").title())
 
 
 def credential_display_name(credential: Credentials) -> str:

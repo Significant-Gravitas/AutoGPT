@@ -47,6 +47,10 @@ def _patch_library_write_barriers(mocker, library_db) -> None:
     mocker.patch.object(
         library_db, "agent_graph_attachment_barrier", allow_graph_attachment
     )
+    # No database here to read what the stored steps have.
+    mocker.patch.object(
+        library_db, "own_connections_left_out", AsyncMock(return_value=[])
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -9,10 +9,12 @@ import { useAvailableIntegrations } from "./useAvailableIntegrations";
 
 interface Props {
   query: string;
+  /** Why nothing can be connected, if so. */
+  offReason: string | null;
   onSelect: (providerId: string) => void;
 }
 
-export function AvailableIntegrations({ query, onSelect }: Props) {
+export function AvailableIntegrations({ query, offReason, onSelect }: Props) {
   const catalog = useAvailableIntegrations(query);
 
   return (
@@ -58,7 +60,11 @@ export function AvailableIntegrations({ query, onSelect }: Props) {
           <ul className="grid gap-3 sm:grid-cols-2">
             {catalog.providers.map((provider) => (
               <li key={provider.id} className="min-w-0">
-                <ProviderRow provider={provider} onSelect={onSelect} />
+                <ProviderRow
+                  provider={provider}
+                  offReason={offReason}
+                  onSelect={onSelect}
+                />
               </li>
             ))}
           </ul>

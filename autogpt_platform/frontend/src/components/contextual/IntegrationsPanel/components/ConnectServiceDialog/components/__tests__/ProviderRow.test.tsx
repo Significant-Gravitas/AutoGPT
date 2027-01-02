@@ -21,6 +21,7 @@ describe("ProviderRow", () => {
   test("does not show Setup required badge for a hosted MCP server", () => {
     render(
       <ProviderRow
+        offReason={null}
         provider={makeProvider({
           id: "mcp_notion",
           serviceId: "notion",
@@ -43,6 +44,7 @@ describe("ProviderRow", () => {
   test("does not show Setup required badge for an MCP server with preset region options", () => {
     render(
       <ProviderRow
+        offReason={null}
         provider={makeProvider({
           mcpServer: {
             server_url: null,
@@ -67,6 +69,7 @@ describe("ProviderRow", () => {
   test("shows Setup required badge for a custom-URL-only MCP server", () => {
     render(
       <ProviderRow
+        offReason={null}
         provider={makeProvider({
           id: "mcp_chargebee",
           serviceId: "chargebee",
@@ -89,6 +92,7 @@ describe("ProviderRow", () => {
   test("shows Setup required badge when custom server_url_options is empty", () => {
     render(
       <ProviderRow
+        offReason={null}
         provider={makeProvider({
           id: "mcp_sourcegraph",
           serviceId: "sourcegraph",
@@ -112,6 +116,7 @@ describe("ProviderRow", () => {
   test("does not show Setup required badge for a native provider", () => {
     render(
       <ProviderRow
+        offReason={null}
         provider={makeProvider({
           id: "github",
           serviceId: "github",

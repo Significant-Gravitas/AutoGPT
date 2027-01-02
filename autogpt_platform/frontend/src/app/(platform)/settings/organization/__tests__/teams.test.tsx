@@ -94,6 +94,7 @@ const OWNER_MEMBER: OrgMemberResponse = {
   is_owner: true,
   is_admin: true,
   is_billing_manager: false,
+  is_you: true,
   joined_at: new Date("2026-01-01T00:00:00Z"),
 };
 
@@ -105,6 +106,7 @@ const BOB_MEMBER: OrgMemberResponse = {
   name: "Bob",
   is_owner: false,
   is_admin: false,
+  is_you: false,
 };
 
 const CARL_MEMBER: OrgMemberResponse = {

@@ -5,8 +5,8 @@ import { hasPlanEnded } from "@/services/org-team/plan-status";
 
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
 import { LOOKS, type PlanContactLook } from "./looks";
-import { firstName } from "./message";
-import { displayName } from "./owner-message";
+import { nameOnRecord, theOwner } from "./message";
+import { askedAs } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
@@ -26,14 +26,11 @@ export function AskOwner({ organizationID, look = "button" }: Props) {
     stopAsking,
   } = useAskOwner(organizationID);
   if (!plan || isNobodyReachable) return null;
+  if (!recipients[0] && !plan.owner_name) return null;
 
-  const name = recipients[0]
-    ? displayName(recipients[0])
-    : firstName(plan.owner_name);
-  // On Billing's buttons alone an address stands in for a name.
-  const isOnBilling = look === "button" || look === "prominent";
-  const owner = !isOnBilling && name.includes("@") ? "the owner" : name;
-  if (!owner) return null;
+  const owner = recipients[0]
+    ? askedAs(recipients[0])
+    : theOwner(nameOnRecord(plan.owner_name));
   const { hasIcon, ...style } = LOOKS[look];
   return (
     <>

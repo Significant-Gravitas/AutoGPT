@@ -90,6 +90,7 @@ from backend.data.execution import GraphExecutionEntry
 from backend.data.expert_spend import add_weekly_spend
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
+from backend.data.user import get_user_by_id
 from backend.executor import team_routines
 from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as
@@ -446,6 +447,11 @@ async def test_none_starts_past_the_experts_limits(
             True,
         ),
         (
+            TurnRefusal(reason="paywalled", kind="no_plan"),
+            "It didn't run: the plan it runs on doesn't allow it now.",
+            True,
+        ),
+        (
             TurnRefusal(reason="'s plan has ended", kind="plan_ended"),
             "It didn't run: the plan it runs on doesn't allow it now.",
             False,
@@ -489,7 +495,11 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
         [(scene.lead.user_id, None)] if tells else []
     )
     if tells:
-        assert "“Digest” didn't run" in str((chats[0].Messages or [])[0].content)
+        said = str((chats[0].Messages or [])[0].content)
+        assert "“Digest” didn't run" in said
+        org = await db.organization.find_unique_or_raise(where={"id": scene.org_id})
+        whose_plan = f"start again once {org.name} has a plan."
+        assert said.endswith(whose_plan) is (refusal.kind == "no_plan")
 
     # A single one is left out for good, as its person is told, unless it was our fault.
     once = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
@@ -585,6 +595,33 @@ async def test_only_the_tools_that_need_nobody_are_there(
     await turns.run(routine.id, tries)
 
 
+async def test_two_connections_of_one_name_are_told_apart_by_their_day(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert_id = await _hired(api, scene, None)
+    first, second, third = [await _connection(scene, "WORK") for _ in range(3)]
+    await _give(expert_id, first, second, third)
+    for connection, day in ((first, 3), (second, 4), (third, 4)):
+        await db.integrationcredential.update(
+            where={"id": connection},
+            data={"createdAt": datetime(2026, 3, day, 1, tzinfo=UTC)},
+        )
+    routine = await _on(api, scene, expert_id=expert_id)
+    # In the evening of the day before for who reads it.
+    reader = scene.lead.user_id
+    await db.user.update(where={"id": reader}, data={"timezone": "America/Los_Angeles"})
+    get_user_by_id.cache_delete(reader)
+
+    said = (await _switch_on(api, scene, routine, [first, second, third])).json()
+
+    early, late = (f"WORK (GitHub, connected on Mar {day}, 2026)" for day in (2, 3))
+    uses = said["notice"].split("It may use ")[1].split(". ")[0]
+    assert sorted(uses.replace("), ", ")|").split("|")) == sorted(
+        [early, f"2 connections called {late}"]
+    )
+    assert not any(id[:8] in said["notice"] for id in (first, second, third))
+
+
 @pytest.mark.parametrize("mode", [None, "unsupervised"])
 async def test_it_reads_with_the_connections_it_was_given_and_changes_nothing(
     api: httpx.AsyncClient,
@@ -599,7 +636,7 @@ async def test_it_reads_with_the_connections_it_was_given_and_changes_nothing(
     await _give(expert_id, given, other)
     routine = await _on(api, scene, expert_id=expert_id)
     with_it = await _switch_on(api, scene, routine, [given])
-    assert "It may use GIVEN (github)." in with_it.json()["notice"]
+    assert "It may use GIVEN (GitHub)." in with_it.json()["notice"]
     assert "let it open" not in with_it.json()["notice"]
     without = await _on(api, scene, expert_id=expert_id)
 
@@ -1018,7 +1055,7 @@ async def test_a_manager_names_its_connections_in_a_chat(
         return await _tool(chat, "schedule_routine", enabled=True, **named)
 
     made = await switches_on(integrations=["GitHub"], **asked)
-    assert "It may use FIRST (github)." in made["message"], made
+    assert "It may use FIRST (GitHub)." in made["message"], made
     [row] = await _rows(expert_id)
     assert row.connectionIds == [first]
     with acting_as(await team_expert_actor(scene.lead.user_id, expert_id)):
@@ -1032,20 +1069,22 @@ async def test_a_manager_names_its_connections_in_a_chat(
     which = await switches_on(routine_id=row.id, integrations=["github"])
     assert which["error"] == "which_connections" and second in which["message"]
     by_id = await switches_on(routine_id=row.id, integrations=[second])
-    assert "It may use TWO (github)." in by_id["message"], by_id
+    assert "It may use TWO (GitHub)." in by_id["message"], by_id
     none = await switches_on(routine_id=row.id, grants_credentials=False)
-    assert "It may use no connected account." in none["message"], none
+    assert "It may use no connection." in none["message"], none
     # A no holds, whatever else the call names.
     still = await switches_on(
         routine_id=row.id, grants_credentials=False, integrations=[second]
     )
-    assert "It may use no connected account." in still["message"], still
+    assert "It may use no connection." in still["message"], still
     # Two called the same are told apart.
     await db.integrationcredential.update_many(
-        where={"id": {"in": [first, second]}}, data={"displayName": "github"}
+        where={"id": {"in": [first, second]}},
+        data={"displayName": "github", "createdAt": datetime(2026, 3, 4, tzinfo=UTC)},
     )
     alike = await switches_on(routine_id=row.id, integrations=[second])
-    assert f"It may use github (github, {second[:8]})." in alike["message"], alike
+    told_apart = "It may use github (GitHub, connected on Mar 4, 2026)."
+    assert told_apart in alike["message"], alike
 
 
 # ---------------------------------------------------------------------- helpers

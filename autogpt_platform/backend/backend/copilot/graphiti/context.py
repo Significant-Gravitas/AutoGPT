@@ -57,6 +57,7 @@ from .recall_stamp import stamp_recalls_in_scope
 from .scope import MemoryScope
 from .scope_resolution import resolve_memory_scope
 from .tiers import MemoryTier, TierTarget, merge_tiered, resolve_warm_targets
+from .usage import using_usage_scope
 
 logger = logging.getLogger(__name__)
 
@@ -270,12 +271,14 @@ async def _fetch_tier(
             "limit": min(graphiti_config.context_max_facts * 2, _SHARED_CANDIDATE_CAP)
         }
     )
-    edge_results = await client.search_(
-        query=message,
-        config=shared_config,
-        group_ids=[target.group_id],
-        search_filter=active_shared_search_filter(),
-    )
+    # A shared graph's client is bound to nobody: the reader pays for the read.
+    with using_usage_scope(scope):
+        edge_results = await client.search_(
+            query=message,
+            config=shared_config,
+            group_ids=[target.group_id],
+            search_filter=active_shared_search_filter(),
+        )
     edges = edge_results.edges if edge_results is not None else []
     active_edges = await filter_active_shared_edges(
         target.group_id,

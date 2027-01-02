@@ -11167,7 +11167,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "402": {
-            "description": "The plan of the organization the expert is in"
+            "description": "The plan of the organization the expert is in. Only removing needs none"
           },
           "404": { "description": "Expert or skill not found" },
           "422": {
@@ -11231,6 +11231,7 @@
       "post": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Install Expert Workflow",
+        "description": "Put a workflow on the expert. One that it has already, in whichever version,\nstays as it is (`already_there`).",
         "operationId": "install_expert_workflow",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -11256,7 +11257,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/ExpertWorkflowRef" }
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledExpertWorkflow"
+                }
               }
             }
           },
@@ -12860,6 +12863,56 @@
                     "$ref": "#/components/schemas/SharedCredentialMeta"
                   },
                   "title": "Response Getv1List Shared Credentials"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/shared-credentials/sign-in-scopes": {
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "List Shared Sign In Scopes",
+        "description": "What a sign-in made for a team, or for the organization, should ask each\nservice for. Only for people who may add connections there.",
+        "operationId": "getV1List shared sign in scopes",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 128 },
+                { "type": "null" }
+              ],
+              "description": "The team the sign-in is for; left out for the organization",
+              "title": "Team Id"
+            },
+            "description": "The team the sign-in is for; left out for the organization"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SignInScopes" },
+                  "title": "Response Getv1List Shared Sign In Scopes"
                 }
               }
             }
@@ -17625,6 +17678,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Nothing was created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamPlanRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -19630,7 +19691,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertSoulUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertProfileUpdate"
+              }
             }
           }
         },
@@ -19649,6 +19712,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "Somebody saved others since `soul_version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertProfileRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -19838,6 +19911,7 @@
       "delete": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Remove a team expert's routine",
+        "description": "For good: one that came with the expert doesn't come back either.",
         "operationId": "remove_team_expert_routine",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -19864,6 +19938,20 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string", "title": "Routine Id" }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 64 },
+                { "type": "null" }
+              ],
+              "description": "The routine's version that was shown. It stays if it has changed since.",
+              "title": "Version"
+            },
+            "description": "The routine's version that was shown. It stays if it has changed since."
           }
         ],
         "responses": {
@@ -19874,6 +19962,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "It has changed since `version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -19945,6 +20043,16 @@
           "403": { "description": "The caller's role refuses it" },
           "404": {
             "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "It has changed since `version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -20087,7 +20195,14 @@
             "description": "No such team or expert, or not one the caller may see"
           },
           "409": {
-            "description": "It has questions to answer first, or has changed"
+            "description": "It has questions to answer first, or has changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineRefusal"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -20254,6 +20369,66 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{run_id}": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Get a run of a team expert's routine",
+        "description": "One run by its id, as the list has it. For the team.",
+        "operationId": "get_team_expert_run",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Run Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRun" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such run of the expert, or the caller can't see it"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages": {
       "get": {
         "tags": ["v2", "orgs", "experts"],
@@ -20398,7 +20573,7 @@
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Add a workflow to a team's expert",
-        "description": "Add a marketplace workflow, or one the team owns.",
+        "description": "Add a marketplace workflow, or one the team owns. One that the expert has\nalready, in whichever version, stays as it is (`already_there`).",
         "operationId": "add_team_expert_workflow",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -20436,7 +20611,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertWorkflowAdded"
+                }
               }
             }
           },
@@ -26307,7 +26484,7 @@
           "offer_id": { "type": "string", "title": "Offer Id" },
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "provider_family": { "type": "string", "title": "Provider Family" },
@@ -29235,7 +29412,7 @@
         "properties": {
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider"
           },
           "llm_credential_id": {
@@ -29294,6 +29471,14 @@
               { "type": "null" }
             ],
             "title": "Prompt"
+          },
+          "version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Version",
+            "description": "The routine's version as this change was written. It is refused with 409 if the routine has changed since."
           }
         },
         "type": "object",
@@ -29592,7 +29777,7 @@
         "properties": {
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "credential_id": {
@@ -30824,6 +31009,11 @@
             "title": "Rollout Wait Count",
             "default": 0
           },
+          "expert_paused_wait_count": {
+            "type": "integer",
+            "title": "Expert Paused Wait Count",
+            "default": 0
+          },
           "user_timezone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "User Timezone"
@@ -31304,6 +31494,14 @@
             "title": "For Team Plan",
             "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
             "default": false
+          },
+          "team_plan_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Team Plan Version",
+            "description": "The `version` of the `team_plan_terms` the caller was shown. When the plan that would start has other terms by now, nothing is created (409)."
           }
         },
         "type": "object",
@@ -31428,7 +31626,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -35550,6 +35748,20 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Integration Providers"
+          },
+          "integration_scopes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": { "type": "string" },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              { "type": "null" }
+            ],
+            "title": "Integration Scopes",
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow and of the workflows it runs. A provider is left out when any connection to it will do. Null when it wasn't read, which says nothing about what is needed: only a team's experts have it."
           }
         },
         "type": "object",
@@ -38171,6 +38383,85 @@
         "title": "InstallWorkflowRequest",
         "description": "One workflow source: a marketplace listing, or the caller's own agent."
       },
+      "InstalledExpertWorkflow": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "store_listing_version_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Store Listing Version Id"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
+          },
+          "graph_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Id"
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Description"
+          },
+          "schedule_cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Schedule Cron"
+          },
+          "schedule_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Schedule Id"
+          },
+          "chain": {
+            "items": { "$ref": "#/components/schemas/ExpertWorkflowChainItem" },
+            "type": "array",
+            "title": "Chain"
+          },
+          "integration_providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Integration Providers"
+          },
+          "integration_scopes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": { "type": "string" },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              { "type": "null" }
+            ],
+            "title": "Integration Scopes",
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow and of the workflows it runs. A provider is left out when any connection to it will do. Null when it wasn't read, which says nothing about what is needed: only a team's experts have it."
+          },
+          "already_there": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["this_version", "older_version", "newer_version"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Already There",
+            "description": "The expert had this workflow already, and nothing was added: this is the one it has, in the version that was asked for, an older or a newer one. Its update in the library moves the expert to another version."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "store_listing_version_id",
+          "library_agent_id",
+          "graph_id",
+          "name",
+          "description",
+          "already_there"
+        ],
+        "title": "InstalledExpertWorkflow"
+      },
       "InstalledSkill": {
         "properties": {
           "name": {
@@ -39031,6 +39322,11 @@
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Can Delete",
             "description": "Whether the reader may delete it; null where it wasn't checked"
+          },
+          "can_update": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Can Update",
+            "description": "Whether the reader may move an entry that a team or the organization keeps to another version and change its settings, for everyone there. Set when it is read by its id, by its workflow's or in a batch; null for a person's own entry, in the library's lists and where it wasn't checked"
           },
           "is_hidden": {
             "type": "boolean",
@@ -42240,6 +42536,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "is_you": {
+            "type": "boolean",
+            "title": "Is You",
+            "description": "Whether this is the person asking, or the one staff act as."
+          },
           "joined_at": {
             "type": "string",
             "format": "date-time",
@@ -42255,6 +42556,7 @@
           "is_owner",
           "is_admin",
           "is_billing_manager",
+          "is_you",
           "joined_at"
         ],
         "title": "OrgMemberResponse"
@@ -44364,7 +44666,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -46816,7 +47118,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["platform", "codex", "microsoft_365_copilot"]
+                "enum": ["platform", "codex", "microsoft_365_copilot", "xai"]
               },
               { "type": "null" }
             ],
@@ -47342,6 +47644,24 @@
         "type": "object",
         "required": ["result"],
         "title": "SignInConnectionResponse"
+      },
+      "SignInScopes": {
+        "properties": {
+          "provider": { "type": "string", "title": "Provider" },
+          "scopes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What to ask the service for, its default scopes included."
+          },
+          "work_there": {
+            "$ref": "#/components/schemas/WorkThere",
+            "description": "`needs_these`: `scopes` is what the workflows that may use the connection need. Otherwise it is everything our steps can use: none of them uses the service (`uses_none`), or what they need couldn't all be read, and may be any of it (`not_all_read`)."
+          }
+        },
+        "type": "object",
+        "required": ["provider", "scopes", "work_there"],
+        "title": "SignInScopes"
       },
       "SkillLearningDetail": {
         "properties": {
@@ -49482,6 +49802,11 @@
             "title": "Voice Preferences"
           },
           "boundaries": { "type": "string", "title": "Boundaries" },
+          "soul_version": {
+            "type": "string",
+            "title": "Soul Version",
+            "description": "Changes with its name, identity, voice and boundaries, and with nothing else. Sent along when saving those, a save that would replace somebody else's is refused."
+          },
           "workflows": {
             "items": { "$ref": "#/components/schemas/ExpertWorkflowRef" },
             "type": "array",
@@ -49561,6 +49886,7 @@
           "identity",
           "voice_preferences",
           "boundaries",
+          "soul_version",
           "workflows",
           "budgets",
           "connected_providers",
@@ -49790,6 +50116,59 @@
         "title": "TeamExpertPermissions",
         "description": "What the caller may do with a team's experts."
       },
+      "TeamExpertProfileRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "soul_changed" },
+              { "type": "null" }
+            ],
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamExpertProfileRefusal",
+        "description": "Why nothing was saved."
+      },
+      "TeamExpertProfileUpdate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "identity": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Identity"
+          },
+          "voice_preferences": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Voice Preferences"
+          },
+          "boundaries": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Boundaries"
+          },
+          "soul_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Soul Version",
+            "description": "The expert's `soul_version` as these texts were written. The save is refused with 409 if somebody saved others since."
+          }
+        },
+        "type": "object",
+        "required": ["name", "identity", "voice_preferences", "boundaries"],
+        "title": "TeamExpertProfileUpdate"
+      },
       "TeamExpertRoutine": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -49867,7 +50246,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, it is refused if any of that has changed."
+            "description": "Stands for what it does, when, with which connections, for whom and whether it is on. Sent along when switching it on, changing or removing it, that is refused if any of it has changed."
           },
           "notice": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -49922,6 +50301,30 @@
         "required": ["routines", "permissions"],
         "title": "TeamExpertRoutineList"
       },
+      "TeamExpertRoutineRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "routine_changed" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when it isn't the `version` that was sent."
+          },
+          "routine": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertRoutine" },
+              { "type": "null" }
+            ],
+            "description": "With that code, the routine as it is now. None if it was removed in the same moment."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamExpertRoutineRefusal",
+        "description": "Why nothing was done to the routine."
+      },
       "TeamExpertRoutineSwitchedOn": {
         "properties": {
           "routine": { "$ref": "#/components/schemas/TeamExpertRoutine" },
@@ -49948,6 +50351,11 @@
             "type": "string",
             "enum": ["running", "succeeded", "failed"],
             "title": "Status"
+          },
+          "started": {
+            "type": "boolean",
+            "title": "Started",
+            "description": "False for one that should have run and never started: it was never a chat, and 'reason' says why. One that started stays so once its chat is deleted."
           },
           "reason": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -49976,6 +50384,11 @@
             "title": "Result",
             "description": "What the expert found, in Markdown: its first 2,000 characters."
           },
+          "result_message_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result Message Id",
+            "description": "Which of the run's messages 'result' begins. Null without one."
+          },
           "session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Session Id",
@@ -49988,11 +50401,13 @@
           "routine_id",
           "title",
           "status",
+          "started",
           "reason",
           "started_at",
           "ended_at",
           "responsible_user_id",
           "result",
+          "result_message_id",
           "session_id"
         ],
         "title": "TeamExpertRun",
@@ -50008,7 +50423,7 @@
           "did_not_run": {
             "type": "integer",
             "title": "Did Not Run",
-            "description": "Those of them that never started, for a reason the list gives."
+            "description": "Those of them whose 'started' is false in the list."
           }
         },
         "type": "object",
@@ -50036,6 +50451,46 @@
         "type": "object",
         "required": ["runs", "has_more", "next_before"],
         "title": "TeamExpertRunList"
+      },
+      "TeamExpertWorkflowAdded": {
+        "properties": {
+          "expert": { "$ref": "#/components/schemas/TeamExpert" },
+          "limits_used": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertLimitsUsed" },
+              { "type": "null" }
+            ],
+            "description": "Null, as its limits are, for someone who only looks at the team."
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          },
+          "waits_for_spend_approval": {
+            "type": "boolean",
+            "title": "Waits For Spend Approval",
+            "description": "It reached the approval threshold: its paid work is refused until someone who manages the team's experts approves more.",
+            "default": false
+          },
+          "workflow_id": {
+            "type": "string",
+            "title": "Workflow Id",
+            "description": "Of the expert's workflows, the one that was added or was there."
+          },
+          "already_there": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["this_version", "older_version", "newer_version"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Already There",
+            "description": "The expert had this workflow already, and nothing was added. It has the version that was asked for, an older or a newer one. Its update in the library moves the expert to another version."
+          }
+        },
+        "type": "object",
+        "required": ["expert", "permissions", "workflow_id", "already_there"],
+        "title": "TeamExpertWorkflowAdded"
       },
       "TeamMemberResponse": {
         "properties": {
@@ -50085,6 +50540,26 @@
         "required": ["detail"],
         "title": "TeamNotLeft",
         "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
+      },
+      "TeamPlanRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["team_plan_changed", "team_plan_not_ready"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null when it isn't about the team plan."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamPlanRefusal",
+        "description": "Why no organization was created."
       },
       "TeamRefusal": {
         "properties": {
@@ -50149,7 +50624,7 @@
           "workflow_count": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Workflow Count",
-            "description": "With detail=full: how many workflows the team has; null for a team whose workflows the caller may not view."
+            "description": "How many workflows the team has: for a single team, and in the list with detail=full; null for a team whose workflows the caller may not view."
           },
           "admins": {
             "anyOf": [
@@ -53481,10 +53956,16 @@
             "type": "integer",
             "title": "Credits",
             "description": "Credits the organization starts with, 100 to a dollar."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Changes with any of these terms, and only with them. Sent back as `team_plan_version` to start the plan as it was shown.",
+            "readOnly": true
           }
         },
         "type": "object",
-        "required": ["tier", "seats", "ends_at", "credits"],
+        "required": ["tier", "seats", "ends_at", "credits", "version"],
         "title": "WaitingPlanTerms",
         "description": "What the team plan set up for someone gives, as they may read it: not\nAutoGPT's own note, nor its payment reference."
       },
@@ -53548,6 +54029,12 @@
         ],
         "title": "WebhookWithoutSecrets",
         "description": "Webhook variant that excludes the signing secret and the provider's webhook\nid from serialization (GHSA-4m2w-qfr5-9f3v).\n\nUsed where a webhook leaves the backend: API responses and the\ndatabase-manager RPC. The defaults let the payload validate back on the\nother side, so a preset survives the trip instead of arriving as a dict."
+      },
+      "WorkThere": {
+        "type": "string",
+        "enum": ["needs_these", "uses_none", "not_all_read"],
+        "title": "WorkThere",
+        "description": "What the work that may use a sign-in needs of a service."
       },
       "WorkflowDiagramBlock": {
         "properties": {

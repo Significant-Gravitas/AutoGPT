@@ -1,6 +1,8 @@
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import {
+  getGetV2GetPersonalOrganizationContextQueryKey,
   getGetV2ListWorkspacesQueryKey,
+  type getV2GetPersonalOrganizationContextResponse,
   type getV2ListWorkspacesResponse,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -13,6 +15,7 @@ import { toMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
 import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
+import { watchForRefusal } from "@/services/org-team/lost-organization";
 import { handleRefusedLookup } from "./helpers";
 
 // A lookup's answer, or that it failed, and whether because the API refused
@@ -28,6 +31,10 @@ async function lookUp<T>(
   init: { headers: Record<string, string> },
   read: (data: unknown) => T,
 ): Promise<Lookup<T>> {
+  const handleRefusedScope = watchForRefusal(
+    init.headers[ORG_HEADER_NAME],
+    init.headers[TEAM_HEADER_NAME],
+  );
   let res: Response;
   try {
     // With the headers every request carries, so an admin acting as someone
@@ -47,11 +54,7 @@ async function lookUp<T>(
   if (!res.ok) {
     return {
       ok: false,
-      refused: await handleRefusedLookup(
-        res,
-        init.headers[ORG_HEADER_NAME],
-        init.headers[TEAM_HEADER_NAME],
-      ),
+      refused: await handleRefusedLookup(res, handleRefusedScope),
     };
   }
   try {
@@ -75,6 +78,8 @@ export interface PersonalWorkspace {
   // The team organization whose plan covers the caller, the one they joined
   // last if several do: where a device with nothing saved opens.
   coveringOrgID: string | null;
+  // The whole answer, for the screens that read more of it.
+  answer: DefaultOrgResponse;
 }
 
 /**
@@ -108,6 +113,7 @@ function toPersonalWorkspace(body: DefaultOrgResponse) {
     org: normalizeOrg(body),
     defaultTeam: toDefaultTeam(body.default_team),
     coveringOrgID: body.covering_org_id ?? null,
+    answer: transformDates(body),
   };
 }
 
@@ -145,6 +151,11 @@ export function fetchTeams(orgID: string) {
   );
 }
 
+// As the generated hooks keep a successful answer.
+function asAnswer<T>(data: T) {
+  return { data, status: 200 as const, headers: new Headers() };
+}
+
 /**
  * Leaves the team list the provider loaded where the screens that show it
  * read it (the sidebar's count of teams), so opening an organization asks for
@@ -163,12 +174,32 @@ export function shareTeamList(
   if (read?.data?.status === 200 && read.dataUpdatedAt > askedAt) {
     return read.data.data;
   }
-  queryClient.setQueryData<getV2ListWorkspacesResponse>(queryKey, {
-    data: teams,
-    status: 200,
-    headers: new Headers(),
-  });
+  queryClient.setQueryData<getV2ListWorkspacesResponse>(
+    queryKey,
+    asAnswer(teams),
+  );
   return teams;
+}
+
+/**
+ * Leaves the answer about the caller's own organization where the screens that
+ * show more of it read it (the plan gate, the account menu), so they don't ask
+ * again. As old as the request, sent at `askedAt`: who needs to know of a company
+ * joined since then asks anew, and a newer answer stays.
+ */
+export function sharePersonalWorkspace(
+  answer: DefaultOrgResponse,
+  askedAt: number,
+) {
+  const queryKey = getGetV2GetPersonalOrganizationContextQueryKey();
+  const queryClient = getQueryClient();
+  const read = queryClient.getQueryState(queryKey);
+  if (read?.data && read.dataUpdatedAt > askedAt) return;
+  queryClient.setQueryData<getV2GetPersonalOrganizationContextResponse>(
+    queryKey,
+    asAnswer(answer),
+    { updatedAt: askedAt },
+  );
 }
 
 /**

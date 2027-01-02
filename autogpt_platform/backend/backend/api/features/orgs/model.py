@@ -1,12 +1,13 @@
 """Pydantic request/response models for organization management."""
 
+import hashlib
 import json
 from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
 
 from prisma.models import OrgCustomerSetup
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from backend.api.features.store import media as store_media
 from backend.copilot.rate_limit import SubscriptionTier
@@ -21,6 +22,13 @@ from backend.util.text_limits import (
 
 from .computers import MembersComputers, members_computers
 from .team_model import TeamResponse
+
+TeamPlanRefusalCode = Literal[
+    # Its terms aren't the ones the person was shown.
+    "team_plan_changed",
+    # It can't start with this organization, or none waits any more.
+    "team_plan_not_ready",
+]
 
 
 class CreateOrgRequest(BaseModel):
@@ -45,6 +53,23 @@ class CreateOrgRequest(BaseModel):
             "Create it only together with the team plan AutoGPT set up for the "
             "caller (`team_plan_waiting`); refused (409) when that can't start."
         ),
+    )
+    team_plan_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The `version` of the `team_plan_terms` the caller was shown. When the "
+            "plan that would start has other terms by now, nothing is created (409)."
+        ),
+    )
+
+
+class TeamPlanRefusal(BaseModel):
+    """Why no organization was created."""
+
+    detail: str
+    code: TeamPlanRefusalCode | None = Field(
+        default=None, description="Absent or null when it isn't about the team plan."
     )
 
 
@@ -214,6 +239,16 @@ class WaitingPlanTerms(BaseModel):
         description="Credits the organization starts with, 100 to a dollar."
     )
 
+    @computed_field(
+        description="Changes with any of these terms, and only with them. Sent back as "
+        "`team_plan_version` to start the plan as it was shown."
+    )
+    @property
+    def version(self) -> str:
+        # Named one by one: what is only shown beside them later is no term.
+        said = self.model_dump_json(include={"tier", "seats", "ends_at", "credits"})
+        return hashlib.sha256(said.encode()).hexdigest()[:16]
+
     @staticmethod
     def of(setup: OrgCustomerSetup) -> "WaitingPlanTerms":
         return WaitingPlanTerms(
@@ -298,10 +333,14 @@ class OrgMemberResponse(BaseModel):
     is_owner: bool
     is_admin: bool
     is_billing_manager: bool
+    is_you: bool = Field(
+        description="Whether this is the person asking, or the one staff act as."
+    )
     joined_at: datetime
 
     @staticmethod
-    def from_db(member) -> "OrgMemberResponse":
+    def from_db(member, viewer_id: str | None) -> "OrgMemberResponse":
+        """*member* as *viewer_id* reads them."""
         return OrgMemberResponse(
             id=member.id,
             user_id=member.userId,
@@ -310,6 +349,7 @@ class OrgMemberResponse(BaseModel):
             is_owner=member.isOwner,
             is_admin=member.isAdmin,
             is_billing_manager=member.isBillingManager,
+            is_you=member.userId == viewer_id,
             joined_at=member.joinedAt,
         )
 

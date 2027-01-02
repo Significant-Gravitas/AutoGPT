@@ -16,14 +16,10 @@ id its output was minted with.
 """
 
 import asyncio
-import os
-import socket
-import sys
 import textwrap
 from collections.abc import AsyncIterator
 from typing import Any
 
-import psutil
 import pytest
 import pytest_asyncio
 from prisma.enums import CreditTransactionType
@@ -46,13 +42,15 @@ from backend.data.execution import (
 )
 from backend.data.org_access import forget_org_access
 from backend.executor import utils as executor_utils
+from backend.executor.executor_pod_test_support import (
+    POD_DEADLINE_SECONDS,
+    SHOWN,
+    run_pod,
+)
 from backend.util.test import SpinTestServer
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# The pod's first call to its own database manager is refused until that
-# service has started; at most 1 s between tries stops waiting soon after.
-POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1", "PYRO_CLIENT_COMM_RETRY": "600"}
 STEP_COST = 7
 # The node's guard checks its access every second
 # (`LiveResourceAccessGuard.check_interval`), so twenty seconds gives a slow
@@ -67,7 +65,6 @@ SWITCHED_OFF_STEP_COST = 120
 SWITCH_OFF_WAIT_SECONDS = WAITING_STEP_SECONDS
 # The lost-answer test's steps, priced at $1.20 each too.
 KEYED_STEP_COST = 120
-POD_DEADLINE = 600
 
 EXECUTOR_POD = textwrap.dedent(
     """
@@ -80,7 +77,7 @@ EXECUTOR_POD = textwrap.dedent(
     from backend.blocks.time_blocks import CountdownTimerBlock
     from backend.data import redis_client
     from backend.data.block_cost_config import BLOCK_COSTS
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import GraphExecutionEntry
     from backend.executor.cluster_lock import ClusterLock
     from backend.executor.manager import execute_graph, init_worker
@@ -121,7 +118,7 @@ EXECUTOR_POD = textwrap.dedent(
         httpx.HTTPTransport.handle_request = losing
         httpx.AsyncHTTPTransport.handle_async_request = losing_async
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
-    with DatabaseManager():
+    with database_service():
         init_worker()
         lock = ClusterLock(
             redis=redis_client.get_redis(),
@@ -292,7 +289,7 @@ async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_aft
 
     pod = asyncio.create_task(_run_on_an_executor_pod(entry, credits=False))
     try:
-        await _step_running(entry.graph_exec_id, CountdownTimerBlock().id)
+        await _step_running(entry.graph_exec_id, CountdownTimerBlock().id, pod)
         # Both sides of the comparison below are the database's clock: the
         # removal's time is read in the statement that removes, and an
         # output's `time` is its column's default (`CURRENT_TIMESTAMP`), the
@@ -307,7 +304,7 @@ async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_aft
             org_id,
             member.user_id,
         )
-        returncode, output = await asyncio.wait_for(pod, POD_DEADLINE)
+        returncode, output = await pod
     finally:
         if not pod.done():
             pod.cancel()
@@ -392,13 +389,13 @@ async def test_an_org_switched_off_mid_run_lets_the_run_finish_and_bills_each_st
         _run_on_an_executor_pod(entry, credits=True, step_cost=SWITCHED_OFF_STEP_COST)
     )
     try:
-        await _step_running(entry.graph_exec_id, CountdownTimerBlock().id)
+        await _step_running(entry.graph_exec_id, CountdownTimerBlock().id, pod)
         await prisma.organizationaccess.delete_many(where={"organizationId": org_id})
         forget_org_access(member.user_id)
         still_waiting = await _step_is_running(
             entry.graph_exec_id, CountdownTimerBlock().id
         )
-        returncode, output = await asyncio.wait_for(pod, POD_DEADLINE)
+        returncode, output = await pod
     finally:
         if not pod.done():
             pod.cancel()
@@ -590,10 +587,16 @@ async def _queue(
     return entry
 
 
-async def _step_running(graph_exec_id: str, block_id: str) -> None:
-    """Return once the run's step of *block_id* is running."""
-    async with asyncio.timeout(POD_DEADLINE):
+async def _step_running(
+    graph_exec_id: str, block_id: str, pod: asyncio.Task[tuple[int, str]]
+) -> None:
+    """Return once the run's step of *block_id* is running on *pod*, which ends by
+    itself in time (`run_pod`)."""
+    async with asyncio.timeout(POD_DEADLINE_SECONDS):
         while not await _step_is_running(graph_exec_id, block_id):
+            if pod.done():
+                code, printed = pod.result()
+                raise AssertionError(f"The pod ended with {code}:\n{printed[-SHOWN:]}")
             await asyncio.sleep(0.2)
 
 
@@ -621,55 +624,14 @@ async def _run_on_an_executor_pod(
     manager, with credits on or off and its steps at *step_cost*. The answer
     to the pod's first call of *lose_the_answer_to*, if named, is lost on its
     way back."""
-    env = {
-        **os.environ,
-        **POD_RPC_RETRY_ENV,
-        "DATABASE_API_PORT": str(_free_port()),
-        "ENABLE_CREDIT": "true" if credits else "false",
-        "E2E_STEP_COST": str(step_cost),
-        **({"E2E_LOSE_ANSWER_TO": lose_the_answer_to} if lose_the_answer_to else {}),
-    }
-    pod = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
+    return await run_pod(
         EXECUTOR_POD,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env=env,
+        entry.model_dump_json(),
+        {
+            "ENABLE_CREDIT": "true" if credits else "false",
+            "E2E_STEP_COST": str(step_cost),
+            **(
+                {"E2E_LOSE_ANSWER_TO": lose_the_answer_to} if lose_the_answer_to else {}
+            ),
+        },
     )
-    try:
-        output, _ = await asyncio.wait_for(
-            pod.communicate(entry.model_dump_json().encode()), POD_DEADLINE
-        )
-    except BaseException:
-        # A run that hangs or is cancelled must not outlive the test, and
-        # neither must the database manager the pod started, a grandchild
-        # through multiprocessing.
-        if pod.returncode is None:
-            _kill_process_tree(pod.pid)
-            await pod.wait()
-        raise
-    assert pod.returncode is not None
-    return pod.returncode, output.decode(errors="replace")
-
-
-def _kill_process_tree(pid: int) -> None:
-    try:
-        root = psutil.Process(pid)
-        # Collected before any kill: a killed parent's children are reparented
-        # and no longer found under it.
-        processes = [root, *root.children(recursive=True)]
-    except psutil.NoSuchProcess:
-        return
-    for process in processes:
-        try:
-            process.kill()
-        except psutil.NoSuchProcess:
-            pass
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]

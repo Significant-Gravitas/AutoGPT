@@ -74,10 +74,25 @@ describe("formatProviderName", () => {
   });
 
   test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
+    expect(formatProviderName("mcp_avalara_avatax")).toBe("Avalara AvaTax");
+    expect(formatProviderName("mcp_bigcommerce")).toBe("BigCommerce");
     expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_7shifts")).toBe("7shifts");
+    expect(formatProviderName("mcp_efax")).toBe("eFax");
+    expect(formatProviderName("mcp_ergo_next")).toBe("ERGO NEXT Insurance");
+    expect(formatProviderName("mcp_highergov")).toBe("HigherGov");
+    expect(formatProviderName("mcp_limble")).toBe("Limble CMMS");
+    expect(formatProviderName("mcp_wordpress")).toBe("WordPress");
+    expect(formatProviderName("wordpress")).toBe("WordPress");
+    expect(formatProviderName("mcp_dsers")).toBe("DSers");
+    expect(formatProviderName("mcp_bsport")).toBe("bsport");
+    expect(formatProviderName("mcp_doorloop")).toBe("DoorLoop");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
+    expect(formatProviderName("mcp_teamviewer")).toBe("TeamViewer");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
+    expect(formatProviderName("mcp_msg91")).toBe("MSG91");
     expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
+    expect(formatProviderName("mcp_salarybox")).toBe("SalaryBox");
     expect(formatProviderName("mcp_stack")).toBe("STACK IQ");
     expect(formatProviderName("mcp_tiktok_ads")).toBe("TikTok for Business");
     expect(formatProviderName("mcp_wisk")).toBe("WISK");

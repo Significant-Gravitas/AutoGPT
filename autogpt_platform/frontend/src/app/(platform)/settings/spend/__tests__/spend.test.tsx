@@ -17,6 +17,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   closeOrgBilling,
@@ -24,7 +25,6 @@ import {
   NADIA,
   NICHOLAS,
   openOrgBilling,
-  planOf,
   PRIYA,
   SAM,
   teamOf,
@@ -286,9 +286,7 @@ describe("Spend, on an installation without Billing", () => {
       ],
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
-    expect(
-      screen.getByText("Couldn't load where the credits went."),
-    ).toBeDefined();
+    expect(screen.getByText("Couldn't load what was spent.")).toBeDefined();
     const title = screen.getByRole("heading", { name: "Spend" });
     expect(title.parentElement?.children).toHaveLength(1);
 

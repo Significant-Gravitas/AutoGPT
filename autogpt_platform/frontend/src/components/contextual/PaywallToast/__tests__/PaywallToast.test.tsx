@@ -49,6 +49,7 @@ const ORG_NEEDS_A_PLAN =
 function workIn(org: typeof PERSONAL_ORG) {
   useOrgTeamStore.setState({
     activeOrgID: org.id,
+    personalOrgID: PERSONAL_ORG.id,
     orgs: [PERSONAL_ORG, TEAM_ORG],
     isLoaded: true,
   });
@@ -68,7 +69,12 @@ describe("the plan-required message", () => {
   });
 
   afterEach(() => {
-    useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      personalOrgID: null,
+      orgs: [],
+      isLoaded: false,
+    });
   });
 
   describe("in a personal organization", () => {
@@ -144,6 +150,54 @@ describe("the plan-required message", () => {
       render(<PlanRequiredDescription detail={ORG_NEEDS_A_PLAN} />);
 
       expect(screen.getByText(ORG_NEEDS_A_PLAN)).toBeDefined();
+    });
+  });
+
+  describe("of an organization that isn't the open one", () => {
+    it.each([
+      [
+        ORG_NEEDS_A_PLAN,
+        "Acme Inc needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+      ],
+      [
+        undefined,
+        "Acme Inc needs a team plan. An organization owner can contact AutoGPT to set one up.",
+      ],
+    ])("names the team organization (%#)", (detail, text) => {
+      workIn(PERSONAL_ORG);
+      render(
+        <PlanRequiredDescription
+          detail={detail}
+          organizationId={TEAM_ORG.id}
+        />,
+      );
+      expect(screen.getByText(text)).toBeDefined();
+    });
+
+    it("doesn't call it the person's own while it isn't known", () => {
+      workIn(PERSONAL_ORG);
+      useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
+      render(<PlanRequiredDescription organizationId={TEAM_ORG.id} />);
+      expect(screen.getByText("Choose one to continue.")).toBeDefined();
+    });
+
+    it("doesn't call somebody else's the person's own", () => {
+      const theirs = { ...PERSONAL_ORG, id: "org-sam", name: "Sam's Org" };
+      workIn(TEAM_ORG);
+      useOrgTeamStore.setState({ orgs: [PERSONAL_ORG, TEAM_ORG, theirs] });
+      render(<PlanRequiredDescription organizationId={theirs.id} />);
+      expect(screen.getByText("Choose one to continue.")).toBeDefined();
+    });
+
+    it.each([
+      ["by its id", PERSONAL_ORG.id],
+      ["as the one without a name", null],
+    ])("says that it is the person's own, asked for %s", (_how, id) => {
+      workIn(TEAM_ORG);
+      render(<PlanRequiredDescription organizationId={id} />);
+      expect(
+        screen.getByText("Choose one for your personal account to continue."),
+      ).toBeDefined();
     });
   });
 

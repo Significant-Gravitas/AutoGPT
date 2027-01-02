@@ -14,6 +14,7 @@ import { getBuilderHref } from "@/services/org-team/builder";
 import {
   ACME,
   PERSONAL,
+  planOf,
   planStatus,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
@@ -204,16 +205,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The plan's status, held back until `letGo`. */
+/** The plan itself, held back until `letGo`. */
 function heldPlan(state: "ended" | "none") {
   const told = heldBack();
   let isAsked = false;
   return {
     isAsked: () => isAsked,
-    answer: http.get("/api/proxy/api/orgs/:orgID/plan-status", async () => {
+    answer: http.get("/api/proxy/api/orgs/:orgID/plan", async () => {
       isAsked = true;
       await told;
-      return HttpResponse.json(planStatus({ state }));
+      return HttpResponse.json(planOf(planStatus({ state })));
     }),
   };
 }
@@ -329,6 +330,33 @@ test("a workflow shared to view offers neither a run nor a copy", async () => {
   expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
 });
+
+test.each([
+  ["to run, over its toolbar", "EXECUTE"],
+  ["to view, which has no toolbar", "VIEW"],
+] as const)(
+  "once the plan has ended, one line says so on a workflow shared %s",
+  async (_what, capability) => {
+    openFromTheCard([{ ...GRANT, capability }], {
+      plan: planStatus({ state: "ended" }),
+    });
+
+    const notice = await screen.findByTestId(
+      "builder-plan-notice",
+      undefined,
+      LOAD_WAIT,
+    );
+    await waitFor(() =>
+      expect(notice.textContent).toMatch(/^Acme's plan ended on Jan 15\./),
+    );
+    expect(screen.getAllByTestId("builder-plan-notice")).toHaveLength(1);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Chat with builder",
+      }).disabled,
+    ).toBe(true);
+  },
+);
 
 test("a share of another version doesn't offer to run this one", async () => {
   openFromTheCard([{ ...GRANT, agent_graph_version: 2 }]);

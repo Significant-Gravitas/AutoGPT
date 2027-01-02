@@ -1,5 +1,8 @@
 "use client";
 
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { useNextRun } from "@/app/(platform)/components/PlanLine/useNextRun";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 import NextLink from "next/link";
@@ -88,6 +91,10 @@ export function SitrepItem({ item }: Props) {
   const config = PRIORITY_CONFIG[item.priority];
   const { showImage, handleImageError } = useImageFallback(item.agentImageUrl);
   const router = useRouter();
+  const { offReason: chatOffReason } = useChatWork(item.organizationId);
+  const { paused } = useNextRun(item.organizationId);
+  // A scheduled one's message names its next run.
+  const message = (item.priority === "scheduled" && paused) || item.message;
 
   function handleAskAutoPilot() {
     stashCopilotPrompt({
@@ -139,7 +146,7 @@ export function SitrepItem({ item }: Props) {
             <RunningForMessage startedAt={item.runningSince} />
           ) : (
             <OverflowText
-              value={item.message}
+              value={message}
               variant="small"
               leading="tight"
               tone="muted"
@@ -171,14 +178,17 @@ export function SitrepItem({ item }: Props) {
             teamID={item.teamId}
           />
         )}
-        <button
-          type="button"
-          onClick={handleAskAutoPilot}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
-        >
-          <Icon icon={Chatting01Icon} size={14} className="shrink-0" />
-          Ask Otto
-        </button>
+        <ReadOnlyReasonTooltip reason={chatOffReason}>
+          <button
+            type="button"
+            onClick={handleAskAutoPilot}
+            disabled={chatOffReason !== null}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis disabled:pointer-events-none disabled:opacity-50"
+          >
+            <Icon icon={Chatting01Icon} size={14} className="shrink-0" />
+            Ask Otto
+          </button>
+        </ReadOnlyReasonTooltip>
       </div>
     </div>
   );

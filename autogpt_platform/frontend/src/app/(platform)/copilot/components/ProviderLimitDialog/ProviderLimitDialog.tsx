@@ -36,6 +36,8 @@ export function ProviderLimitDialog({ failure, sessionId, onDismiss }: Props) {
     failedToLoadOffers,
     retryOffers,
   } = useProviderLimitDialog({ failure, sessionId, onDismiss });
+  // Credits bought from xAI don't come back with time, as a plan's limit does.
+  const spentCredits = failure?.authProvider === "xai";
 
   return (
     <Dialog
@@ -82,7 +84,7 @@ export function ProviderLimitDialog({ failure, sessionId, onDismiss }: Props) {
             </Text>
             <Dialog.Footer>
               <Button variant="secondary" onClick={onDismiss}>
-                Wait for it to reset
+                {spentCredits ? "Not now" : "Wait for it to reset"}
               </Button>
               <Button
                 variant="primary"
@@ -99,7 +101,11 @@ export function ProviderLimitDialog({ failure, sessionId, onDismiss }: Props) {
                 cannot do anything. */}
             <Text tone="muted" variant="small" className="mt-3">
               There is no other connection set up to continue on. You can add
-              one in Settings, or wait for this one to reset.
+              one in Settings, or{" "}
+              {spentCredits
+                ? "add credits with xAI"
+                : "wait for this one to reset"}
+              .
             </Text>
             <Dialog.Footer>
               <Button variant="primary" onClick={onDismiss}>

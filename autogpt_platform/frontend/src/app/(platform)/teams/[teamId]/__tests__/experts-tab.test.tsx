@@ -71,8 +71,12 @@ describe("A team's Experts tab", () => {
       await screen.findByRole("region", { name: "Design's experts" }),
     );
     expect(await rows()).toEqual([
-      expect.stringMatching(/MariaSEO Content ManagerChat not ready yet$/),
-      expect.stringMatching(/QuinnBookkeeper· PausedChat not ready yet$/),
+      expect.stringMatching(
+        /MariaSEO Content ManagerNo connections yetChat not ready yet$/,
+      ),
+      expect.stringMatching(
+        /QuinnBookkeeper· PausedNo connections yetChat not ready yet$/,
+      ),
     ]);
     expect(
       section.getByRole("heading", { name: "Design's experts" }),
@@ -80,7 +84,7 @@ describe("A team's Experts tab", () => {
     expect(section.getByText("2")).toBeDefined();
     expect(
       section.getByText(
-        "Everyone in Design sees these. They work with Design's connections.",
+        /^Everyone in Design sees these\. They work with Design's connections\./,
       ),
     ).toBeDefined();
     expect(section.queryByText(/manages/)).toBeNull();
@@ -93,15 +97,13 @@ describe("A team's Experts tab", () => {
 
   it("leads from an expert to its own page", async () => {
     openTab();
-    const page = await screen.findByRole("link", {
-      name: /^Maria.*SEO Content Manager/,
-    });
+    const page = await screen.findByRole("link", { name: "Maria" });
     expect(page.getAttribute("href")).toBe(
       `/teams/${MARIA.team_id}/experts/${MARIA.id}`,
     );
     expect(
-      screen.getByRole("link", { name: /^Quinn.*Bookkeeper.*Paused/ }),
-    ).toBeDefined();
+      screen.getByRole("link", { name: "Quinn" }).getAttribute("href"),
+    ).toBe(`/teams/${QUINN.team_id}/experts/${QUINN.id}`);
     expect(getTeamExpertsHref(MARIA.team_id)).toBe(
       `/teams/${MARIA.team_id}?tab=experts`,
     );
@@ -161,12 +163,23 @@ describe("A team's Experts tab", () => {
 
   it("hires nobody while the plan has ended", async () => {
     servePlanStopped();
-    openTab({ experts: [] });
+    openTab({ experts: [], team: { ...DESIGN, is_team_admin: true } });
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Hire expert" }),
       ).toHaveProperty("disabled", true),
     );
+    // Connecting is off too, with its own sentence and no link.
+    expect(
+      await screen.findByRole("button", { name: "Connect for Design" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      screen.getByText(/so nothing new can be connected until it's renewed\./),
+    ).toBeDefined();
+    // One line, by the button that is off.
+    expect(
+      await screen.findByText(/^Acme's plan ended on .+\. It's read-only/),
+    ).toBeDefined();
   });
 
   it("says that General can't have one", async () => {
@@ -190,7 +203,7 @@ describe("A team's Experts tab", () => {
     ).toBeDefined();
     expect(
       await screen.findByText(
-        "Everyone in the team sees these. They work with the team's connections.",
+        /^Everyone in the team sees these\. They work with the team's connections\./,
       ),
     ).toBeDefined();
     expect(

@@ -4,6 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import {
   getBoundStepInputs,
   getSavedNodeCredentials,
@@ -37,6 +38,7 @@ export function useSavedNodeCredentials(
       agent?.graph_id ?? "",
       { version: agent?.graph_version },
       {
+        request: getTenantRequestInit(agent?.organization_id, agent?.team_id),
         query: {
           enabled: enabled && !!agent,
           retry: retryUnlessClientError,

@@ -5,15 +5,19 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
+import { ConnectionList } from "@/components/contextual/SharedConnections/ConnectionList";
+import { ConnectButton } from "@/components/contextual/SharedConnections/ConnectButton";
+import {
+  whatOneIsFor,
+  whoConnects,
+} from "@/components/contextual/SharedConnections/helpers";
+import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
 import { RemoveConnectionDialog } from "@/components/contextual/SharedConnections/RemoveConnectionDialog";
 
 import { teamInSentence } from "../../../../helpers";
-import { CONNECTIONS_ID, connectionsHeading, whoConnects } from "../helpers";
+import { CONNECTIONS_ID, connectionsHeading } from "../helpers";
 import { useConnectionsColumn } from "../useConnectionsColumn";
 import { ColumnHeading } from "./ColumnHeading";
-import { ConnectButton } from "./ConnectButton";
-import { ConnectionList } from "./ConnectionList";
-import { NothingConnected } from "./NothingConnected";
 import { RowsSkeleton } from "./RowsSkeleton";
 
 interface Props {
@@ -22,10 +26,12 @@ interface Props {
   team: TeamResponse;
   experts: TeamExpert[];
   areExpertsKnown: boolean;
+  // Whether the person chooses what the experts use.
+  canChoose: boolean;
 }
 
 export function ConnectionsColumn(props: Props) {
-  const { orgID, orgName, team } = props;
+  const { orgID, orgName, team, experts, canChoose } = props;
   const column = useConnectionsColumn(props);
   const { ofTeam, ofOrg, canConnect, canConnectOrg, removal } = column;
   const heading = connectionsHeading(team.name);
@@ -77,8 +83,8 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={team.name}
               sentence={
-                canConnect
-                  ? `A connection made for ${inSentence} can be used by everyone in it.`
+                canConnect || column.stopped
+                  ? whatOneIsFor(inSentence, canChoose)
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
             >
@@ -102,7 +108,7 @@ export function ConnectionsColumn(props: Props) {
               ) : null}
               <ConnectionList
                 connections={ofTeam}
-                teamName={inSentence}
+                ownerName={inSentence}
                 detailOf={(connection) =>
                   column.detailOf(connection, "no expert uses it")
                 }
@@ -132,7 +138,7 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={orgName}
               sentence={
-                canConnectOrg
+                canConnectOrg || column.stopped
                   ? `A connection made for ${orgName} can be used by everyone in it.`
                   : `${orgName}'s owner and admins can connect one.`
               }
@@ -157,7 +163,7 @@ export function ConnectionsColumn(props: Props) {
               ) : null}
               <ConnectionList
                 connections={ofOrg}
-                teamName={orgName}
+                ownerName={orgName}
                 detailOf={(connection) =>
                   column.detailOf(
                     connection,
@@ -174,6 +180,11 @@ export function ConnectionsColumn(props: Props) {
             </>
           )}
         </section>
+      ) : null}
+      {canChoose && experts.length > 0 && ofTeam.length + ofOrg.length > 0 ? (
+        <Text variant="small" tone="muted">
+          An expert uses only the ones chosen for it. Open an expert to choose.
+        </Text>
       ) : null}
       {ofTeam.length > 0 && !canConnect ? (
         <Text variant="small" tone="muted">

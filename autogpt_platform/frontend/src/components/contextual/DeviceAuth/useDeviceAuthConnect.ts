@@ -13,11 +13,18 @@ import {
   useConnectingFor,
   useHoldWhile,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
+import { saidNotBegun } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/sign-in-not-begun";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { pinnedOrgOf } from "@/services/org-team/headers";
 import { getMicrosoftSetupReason } from "@/lib/microsoft-setup";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
+import { OAUTH_ERROR_FLOW_TIMED_OUT } from "@/lib/oauth-popup";
+import { clearSignInFailure, toastSignInFailure } from "@/lib/sign-in-failure";
+import { signInNameOf } from "@/components/contextual/IntegrationsPanel/helpers";
 
 interface Args {
   provider: string;
@@ -46,9 +53,10 @@ export function useDeviceAuthConnect({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  const pin = usePinToConnectionsOrg();
   const [phase, setPhase] = useState<Phase>("idle");
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold } = useConnectingFor();
+  const { isForOthers, scopesToAsk, hold, readyToMake } = useConnectingFor();
   useHoldWhile(phase === "awaiting_user" || phase === "polling");
   const [userCode, setUserCode] = useState("");
   const [verificationUrl, setVerificationUrl] = useState("");
@@ -83,13 +91,14 @@ export function useDeviceAuthConnect({
   }, []);
 
   const poll = useCallback(
-    async (token: string, runId: number) => {
+    async (token: string, runId: number, request: RequestInit) => {
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
 
       try {
         const response = await postV1PollDeviceCodeOauthFlowForCompletion(
           provider,
           { state_token: token },
+          request,
         );
 
         if (isUnmountedRef.current || runId !== runIdRef.current) return;
@@ -102,6 +111,7 @@ export function useDeviceAuthConnect({
 
         if (status === "approved") {
           const release = hold();
+          clearSignInFailure();
           setPhase("done");
           stopPolling();
           if (!isForOthers)
@@ -141,23 +151,18 @@ export function useDeviceAuthConnect({
             );
             return;
           }
-          toast({
-            title:
-              status === "denied"
-                ? "Authorization denied"
-                : "Authorization expired",
-            description:
-              status === "denied"
-                ? "The authorization request was denied."
-                : "The authorization request expired. Please try again.",
-            variant: "destructive",
-          });
+          toastSignInFailure(
+            status === "denied"
+              ? new OAuthCallbackError("canceled", null)
+              : new Error(OAUTH_ERROR_FLOW_TIMED_OUT),
+            signInNameOf(provider),
+          );
           return;
         }
 
         // pending or slow_down — schedule next poll
         pollingRef.current = setTimeout(
-          () => poll(token, runId),
+          () => poll(token, runId, request),
           intervalRef.current * 1000,
         );
       } catch (error) {
@@ -175,7 +180,7 @@ export function useDeviceAuthConnect({
         consecutiveFailuresRef.current += 1;
         if (consecutiveFailuresRef.current < MAX_CONSECUTIVE_POLL_FAILURES) {
           pollingRef.current = setTimeout(
-            () => poll(token, runId),
+            () => poll(token, runId, request),
             intervalRef.current * 1000,
           );
           return;
@@ -187,12 +192,7 @@ export function useDeviceAuthConnect({
           onError(error);
           return;
         }
-        toast({
-          title: "Device auth polling failed",
-          description:
-            error instanceof Error ? error.message : "Unexpected error",
-          variant: "destructive",
-        });
+        toastSignInFailure(error, signInNameOf(provider));
       }
     },
     [
@@ -213,12 +213,24 @@ export function useDeviceAuthConnect({
     stopPolling();
     const runId = ++runIdRef.current;
     consecutiveFailuresRef.current = 0;
+    // Approving can take minutes.
+    const request = pin();
     setPhase("awaiting_user");
+    clearSignInFailure();
     try {
-      const response = await postV1InitiateDeviceCodeOauthFlow(provider, {
-        ...(scopes?.length ? { scopes: scopes.join(",") } : {}),
-        ...(credentialID ? { credential_id: credentialID } : {}),
-      });
+      let wanted = scopes;
+      if (isForOthers) {
+        wanted = (await scopesToAsk(provider)) ?? wanted;
+        if (isUnmountedRef.current || runId !== runIdRef.current) return;
+      }
+      const response = await postV1InitiateDeviceCodeOauthFlow(
+        provider,
+        {
+          ...(wanted?.length ? { scopes: wanted.join(",") } : {}),
+          ...(credentialID ? { credential_id: credentialID } : {}),
+        },
+        request,
+      );
 
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
 
@@ -234,27 +246,28 @@ export function useDeviceAuthConnect({
       // provider would either spin the loop or stall it forever.
       intervalRef.current = Math.min(Math.max(data.interval || 5, 1), 60);
 
+      // The poll that finds it approved makes the connection.
+      await readyToMake();
+      if (isUnmountedRef.current || runId !== runIdRef.current) return;
+
       // Start polling. Use the clamped value, not the raw one — an upstream
       // `interval: 0` would otherwise spin the first poll immediately.
       setPhase("polling");
       pollingRef.current = setTimeout(
-        () => poll(data.state_token, runId),
+        () => poll(data.state_token, runId, request),
         intervalRef.current * 1000,
       );
     } catch (error) {
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
       setPhase("error");
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(request)))
+        return;
+      if (saidNotBegun(error)) return;
       if (onError) {
         onError(error);
         return;
       }
-      toast({
-        title: "Device auth initiation failed",
-        description:
-          error instanceof Error ? error.message : "Unexpected error",
-        variant: "destructive",
-      });
+      toastSignInFailure(error, signInNameOf(provider));
     }
   }
 

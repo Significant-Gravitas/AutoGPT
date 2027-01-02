@@ -7,11 +7,8 @@ import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
 import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
 import { describeNewOne } from "../SetupFixes/newOne";
-import {
-  describeGivenAtOnce,
-  describeMaybeAtOnce,
-  describeSoFar,
-} from "./helpers";
+import { describeAtOnce } from "./atOnce";
+import { describeSoFar } from "./helpers";
 import type { useFixAddress } from "./useFixAddress";
 
 interface Props {
@@ -28,7 +25,12 @@ export function MoveForm({ fix, onShowSetup }: Props) {
   const soFar = describeSoFar(fix.unanswered);
   const isSettled = check.isSettled && !fix.isThereAlready;
   const atOnce = isSettled
-    ? describeGivenAtOnce(setup, check.account, fix.hasPlace)
+    ? describeAtOnce({
+        setup,
+        email: check.checked ?? "",
+        buyer: askedAbout ? "asked" : check.account,
+        hasPlace: fix.hasPlace,
+      })
     : null;
 
   return (
@@ -54,26 +56,23 @@ export function MoveForm({ fix, onShowSetup }: Props) {
             : null}
         </Text>
       ) : null}
+      {askedAbout ? (
+        <AccountCard
+          email={check.checked ?? ""}
+          facts={getServerFacts(askedAbout)}
+        />
+      ) : null}
       {atOnce ? (
         <Text variant="body" className="break-words">
           {atOnce}
         </Text>
       ) : null}
       {askedAbout ? (
-        <div className="flex flex-col gap-3">
-          <AccountCard
-            email={check.checked ?? ""}
-            facts={getServerFacts(askedAbout)}
-          />
-          <Text variant="body" className="break-words">
-            {describeMaybeAtOnce(setup, fix.hasPlace)}
-          </Text>
-          <AccountQuestion
-            disabled={isSending}
-            nothingYet={soFar}
-            onConfirm={() => fix.confirm(askedAbout.id)}
-          />
-        </div>
+        <AccountQuestion
+          disabled={isSending}
+          nothingYet={soFar}
+          onConfirm={() => fix.confirm(askedAbout.id)}
+        />
       ) : null}
       {choice ? (
         <div className="flex flex-col gap-2">

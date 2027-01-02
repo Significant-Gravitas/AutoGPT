@@ -47,6 +47,7 @@ from prisma.types import (
     AgentNodeLinkCreateInput,
     LibraryAgentOrderByInput,
     LibraryAgentWhereInput,
+    StoreListingVersionWhereInput,
 )
 from pydantic import (
     BaseModel,
@@ -89,6 +90,7 @@ from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     BlockDisabledError,
+    ConflictError,
     GraphInUseError,
     GraphNotAccessibleError,
     GraphNotInLibraryError,
@@ -257,7 +259,7 @@ class Node(BaseDbModel):
                 ):
                     stripped_node.input_default.pop(field_name, None)
 
-            for field_name in _auto_credentials_field_names(self):
+            for field_name in auto_credentials_field_names(self):
                 if field_name in stripped_node.input_default:
                     stripped_node.input_default[field_name] = None
 
@@ -308,7 +310,7 @@ class NodeModel(Node):
         return stripped_node
 
 
-def _auto_credentials_field_names(node: Node) -> list[str]:
+def auto_credentials_field_names(node: Node) -> list[str]:
     """Inputs of the node's block that hold a picked file: the auto-credentials
     picker fields its schema declares, plus any input typed as a file carrying
     `_credentials_id`. The second covers the default of an agent's Google Drive
@@ -756,12 +758,20 @@ def _slot_requires_credentials(
             field.requires_credentials(option)
             for option in field.discriminator_mapping or {}
         )
-    value = node.input_default.get(discriminator)
-    if value is None and field.discriminator_type_mapping:
-        value = _mappable_discriminator_default(schema, field)
-    if value is None:
-        value = schema.get_field_schema(discriminator).get("default")
+    value = selected_discriminator_value(node, field)
     return value is not None and field.requires_credentials(value)
+
+
+def selected_discriminator_value(node: Node, field: CredentialsFieldInfo) -> Any:
+    """What the step's own inputs select for *field*: the value it is saved with, or
+    the block's default, which a run fills in. None without a discriminator, or if it
+    has neither."""
+    if not (discriminator := field.discriminator):
+        return None
+    value = node.input_default.get(discriminator)
+    if value is None:
+        value = node.block.input_schema.get_field_schema(discriminator).get("default")
+    return value
 
 
 def _credential_bindings(
@@ -1196,7 +1206,7 @@ class GraphModel(Graph, GraphMeta):
             (node, field_name, value["_credentials_id"])
             for graph in (self, *self.sub_graphs)
             for node in graph.nodes
-            for field_name in _auto_credentials_field_names(node)
+            for field_name in auto_credentials_field_names(node)
             if isinstance(value := node.input_default.get(field_name), dict)
             and "_credentials_id" in value
         ]
@@ -2309,18 +2319,6 @@ async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]
     return graphs
 
 
-async def get_graph_at_version(
-    graph_id: str, version: int, *, client: Prisma | None
-) -> GraphModel | None:
-    """The graph at exactly *version*, with no access check: `get_graph` with
-    `skip_access_check=True`, on *client*. Not exposed over RPC."""
-    graph = await AgentGraph.prisma(client).find_first(
-        where={"id": graph_id, "version": version},
-        include=AGENT_GRAPH_INCLUDE,
-    )
-    return GraphModel.from_db(graph) if graph else None
-
-
 async def get_graph_as_admin(
     graph_id: str,
     version: int | None = None,
@@ -2851,11 +2849,12 @@ def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, i
         ref
         for node in graph.Nodes or []
         if node.agentBlockId == agent_block_id
-        and (ref := _sub_graph_ref(dict(node.constantInput)))
+        and (ref := sub_graph_ref(dict(node.constantInput)))
     ]
 
 
-def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+def sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+    """The graph version an Agent Executor node with this input runs, if any."""
     try:
         graph_id, graph_version = _SUB_GRAPH_REF.validate_python(
             (node_input.get("graph_id"), node_input.get("graph_version"))
@@ -3338,6 +3337,9 @@ async def delete_shared_graph_permanently(
     """
     try:
         async with transaction() as tx:
+            await lock_library_entries(
+                tx, {"agentGraphId": graph_id, "organizationId": organization_id}
+            )
             await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
             await assert_shared_graph_deletable(graph_id, organization_id, tx=tx)
             where: AgentGraphWhereInput = {
@@ -3357,7 +3359,6 @@ async def delete_shared_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "organizationId": organization_id,
             }
-            await lock_library_entries(tx, version_filter)
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
                 where={"AgentPreset": {"is": version_filter}}
             )
@@ -3393,6 +3394,9 @@ async def delete_graph_permanently(
     """
     try:
         async with transaction() as tx:
+            await lock_library_entries(
+                tx, {"agentGraphId": graph_id, "userId": user_id}
+            )
             # A new reference takes a key-share lock on the graph row for its
             # foreign key check, so with the rows locked the check below sees
             # every reference that will exist. Without it, another user's run
@@ -3417,7 +3421,6 @@ async def delete_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "userId": user_id,
             }
-            await lock_library_entries(tx, version_filter)
             # A preset's saved inputs only lose their link (ON DELETE SET
             # NULL), so they go explicitly, as in update_preset.
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
@@ -3453,7 +3456,9 @@ async def lock_library_entries(
 ) -> list[LibraryAgent]:
     """The library entries *where* finds, held until *tx* ends and read once nobody
     else is changing them. Whatever writes or deletes several entries takes them here
-    first: always in one order, so that no two of them wait for each other."""
+    first: always in one order, so that no two of them wait for each other. And before
+    it takes the workflow's own rows: adding or changing an entry locks the entry, then
+    the workflow it names (the triggers on `LibraryAgent` and `ExpertWorkflow`)."""
     ids = [entry.id for entry in await LibraryAgent.prisma(tx).find_many(where=where)]
     if not ids:
         return []
@@ -3868,12 +3873,34 @@ async def is_graph_published_in_marketplace(graph_id: str, graph_version: int) -
         where={
             "agentGraphId": graph_id,
             "agentGraphVersion": graph_version,
-            "submissionStatus": SubmissionStatus.APPROVED,
-            "isDeleted": False,
-            "StoreListing": {"is": {"isDeleted": False}},
+            **_PUBLISHED,
         }
     )
     return marketplace_listing is not None
+
+
+async def published_in_marketplace(
+    refs: Iterable[tuple[str, int]],
+) -> set[tuple[str, int]]:
+    """Those of the graph versions *refs* that `is_graph_published_in_marketplace`
+    is true of."""
+    named: list[StoreListingVersionWhereInput] = [
+        {"agentGraphId": graph_id, "agentGraphVersion": version}
+        for graph_id, version in refs
+    ]
+    if not named:
+        return set()
+    listed = await StoreListingVersion.prisma().find_many(
+        where={"OR": named, **_PUBLISHED}
+    )
+    return {(row.agentGraphId, row.agentGraphVersion) for row in listed}
+
+
+_PUBLISHED: StoreListingVersionWhereInput = {
+    "submissionStatus": SubmissionStatus.APPROVED,
+    "isDeleted": False,
+    "StoreListing": {"is": {"isDeleted": False}},
+}
 
 
 async def create_graph(
@@ -4471,8 +4498,31 @@ async def give_graph_to_team(
         NotFoundError: it isn't the user's graph in this organization.
         NotAuthorizedError: the organization is personal, or the user's role
             where the graph lives doesn't let them create workflows.
+        ConflictError: a save at the same moment made it run another graph of
+            theirs. Nothing moved, and asking again does it.
     """
     async with transaction() as tx:
+        going: list[str] = []
+        own = await AgentGraph.prisma(tx).find_first(
+            where={
+                "id": graph_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+            }
+        )
+        if own:
+            going = await _own_graphs_it_runs(
+                graph_id, user_id, organization_id, own.teamId, tx
+            )
+            await lock_library_entries(
+                tx,
+                {
+                    "agentGraphId": {"in": going},
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": own.teamId,
+                },
+            )
         await query_raw_with_schema(_LOCK_GRAPHS_QUERY, [graph_id], client=tx)
         versions = await AgentGraph.prisma(tx).find_many(where={"id": graph_id})
         if versions and all(ownership.is_shared(v.ownerType) for v in versions):
@@ -4500,6 +4550,13 @@ async def give_graph_to_team(
         graph_ids = await _own_graphs_it_runs(
             graph_id, user_id, organization_id, team_id, tx
         )
+        # The entries of one that only this look finds aren't held, and taking them
+        # now would be the wrong way round (`lock_library_entries`).
+        if set(graph_ids) - set(going):
+            raise ConflictError(
+                "This workflow changed at the same moment, so it wasn't given to the "
+                f"{'team' if team_id else 'organization'}. Try again."
+            )
         await query_raw_with_schema(_LOCK_GRAPHS_QUERY, graph_ids, client=tx)
         await execute_raw_with_schema(
             _GIVE_GRAPHS_TO_TEAM, graph_ids, user_id, owner_type.value, client=tx

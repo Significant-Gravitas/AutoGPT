@@ -1,6 +1,6 @@
 import re
 from enum import Enum
-from typing import Mapping
+from typing import Literal, Mapping
 
 
 class BlockError(Exception):
@@ -144,10 +144,6 @@ class RoutineNotFoundError(NotFoundError):
 class RoutineChangingError(Exception):
     """A change to the routine kept finding it rewritten underneath; trying
     again finishes it."""
-
-
-class RoutineChangedError(ValueError):
-    """The routine isn't any more what the caller agreed to."""
 
 
 class RoutineTimePassedError(ValueError):
@@ -603,6 +599,22 @@ class CodedError(Exception):
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""
+
+
+class RoutineChangedError(CodedError, ConflictError):
+    """The routine isn't any more what the caller agreed to, or wrote their change on.
+    Nothing was done."""
+
+    # The one that `TeamExpertRoutineRefusal`, its answer, knows.
+    code: Literal["routine_changed"]
+
+    def __init__(
+        self,
+        message: str = "Somebody has changed this routine meanwhile. Look at it again "
+        "first.",
+        code: Literal["routine_changed"] = "routine_changed",
+    ) -> None:
+        super().__init__(message, code)
 
 
 class PrivateConflictError(ConflictError):

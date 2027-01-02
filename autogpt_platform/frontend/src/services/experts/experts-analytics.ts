@@ -37,6 +37,8 @@ interface FunnelEventProperties {
   [ExpertsFunnelEvent.HOME_ATTENTION_ACTIONED]: {
     kind: string;
     action: "approve" | "decline" | HomeTeamExpertAction["action"];
+    /** The same buttons stand on the page of a team's expert. */
+    surface: "home" | "expert_page";
   };
   [ExpertsFunnelEvent.HOME_TEAM_MEMBER_CLICKED]: { expert_id: string };
   [ExpertsFunnelEvent.HOME_SUGGESTION_CLICKED]: {

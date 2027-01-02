@@ -22,7 +22,7 @@ from prisma import errors as prisma_errors
 from prisma.enums import APIKeyStatus
 from pydantic import ValidationError
 
-from backend.api.features.orgs import general_team, member_removal
+from backend.api.features.orgs import general_team, member_removal, team_details
 from backend.api.features.orgs.invitation_routes import create_invitation
 from backend.api.features.orgs.model import CreateInvitationRequest
 from backend.data.tenancy import ORG_ROLE_REFUSAL
@@ -3174,7 +3174,7 @@ class TestOrgDbListMembers:
         )
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m])
 
-        result = await list_org_members(ORG_ID)
+        result = await list_org_members(ORG_ID, None)
 
         assert len(result) == 1
         assert result[0].user_id == "u1"
@@ -3190,7 +3190,7 @@ class TestOrgDbListMembers:
         m.User = None
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m])
 
-        result = await list_org_members(ORG_ID)
+        result = await list_org_members(ORG_ID, None)
 
         assert result[0].email == ""
         assert result[0].name is None
@@ -4884,6 +4884,7 @@ class TestTeamManagementByTeamId:
         )
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        mocker.patch.object(team_details, "_workflow_counts", return_value={})
         # Routes team_db's transactions through the mocked client and stubs the
         # owned-resource checks a removal runs.
         _configure_team_removal_mocks(mocker, self.prisma)
@@ -5888,6 +5889,7 @@ class TestTeamListVisibility:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        mocker.patch.object(team_details, "_workflow_counts", return_value={})
         self.current_ctx = _mgmt_ctx()
 
         @asynccontextmanager

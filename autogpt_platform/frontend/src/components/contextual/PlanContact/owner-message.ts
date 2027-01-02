@@ -5,8 +5,15 @@ import {
   hasNoPlan,
   hasPlanEnded,
 } from "@/services/org-team/plan-status";
+import { renewerRole, whoCanRenew } from "@/services/org-team/who-can-renew";
 
-import { BLANK_LINE, firstName, signOff, type Message } from "./message";
+import {
+  BLANK_LINE,
+  firstName,
+  nameOnRecord,
+  signOff,
+  type Message,
+} from "./message";
 
 const WHERE = "The button is in Settings, under Billing.";
 
@@ -17,25 +24,59 @@ interface Args {
   sender: OrgMemberResponse | null;
 }
 
-// The owner first, then the billing managers; without a plan, the owner alone.
+// Without a plan, the owner alone.
 export function whoToAsk(plan: OrgPlanResponse, members: OrgMemberResponse[]) {
   const reachable = members.filter((member) => member.email);
-  const owner = reachable.filter((member) => member.is_owner);
-  if (hasNoPlan(plan)) return owner;
-  return [
-    ...owner,
-    ...reachable.filter(
-      (member) => member.is_billing_manager && !member.is_owner,
-    ),
-  ];
+  return hasNoPlan(plan)
+    ? reachable.filter((member) => member.is_owner)
+    : whoCanRenew(reachable);
 }
 
 export function displayName(member: OrgMemberResponse) {
   return firstName(member.name) || member.email;
 }
 
-export function recipientLabel(member: OrgMemberResponse) {
-  return `${displayName(member)}, ${member.is_owner ? "owner" : "billing manager"}`;
+// "Ask {whom}", on every button and link, and in a sentence beside one.
+export function askedAs(member: OrgMemberResponse) {
+  return nameOnRecord(member.name) ?? `the ${roleOf(member)}`;
+}
+
+/**
+ * What each of `people`, everybody who can be chosen, is called: the first name
+ * on a pill, the whole name in the menu and on a pill whose first name another
+ * has too, and the address beside it where even that is the same.
+ */
+export function recipientLabels(people: OrgMemberResponse[]) {
+  function isShared(
+    member: OrgMemberResponse,
+    label: (member: OrgMemberResponse) => string,
+  ) {
+    return people.filter((each) => label(each) === label(member)).length > 1;
+  }
+
+  function inMenu(member: OrgMemberResponse) {
+    return isShared(member, wholeLabel)
+      ? `${member.name?.trim()} (${member.email}), ${roleOf(member)}`
+      : wholeLabel(member);
+  }
+
+  function onPill(member: OrgMemberResponse) {
+    return isShared(member, shortLabel) ? inMenu(member) : shortLabel(member);
+  }
+
+  return { onPill, inMenu };
+}
+
+function shortLabel(member: OrgMemberResponse) {
+  return `${displayName(member)}, ${roleOf(member)}`;
+}
+
+function wholeLabel(member: OrgMemberResponse) {
+  return `${member.name?.trim() || member.email}, ${roleOf(member)}`;
+}
+
+function roleOf(member: OrgMemberResponse) {
+  return renewerRole(member).inASentence;
 }
 
 export function askTitle(
@@ -44,8 +85,8 @@ export function askTitle(
   recipient: OrgMemberResponse,
 ) {
   return hasPlanEnded(plan)
-    ? `Ask ${displayName(recipient)} to renew`
-    : `Ask ${displayName(recipient)} about ${orgName}'s plan`;
+    ? `Ask ${askedAs(recipient)} to renew`
+    : `Ask ${askedAs(recipient)} about ${orgName}'s plan`;
 }
 
 export function writeToOwner({
@@ -54,7 +95,7 @@ export function writeToOwner({
   recipient,
   sender,
 }: Args): Message {
-  const name = firstName(recipient.name);
+  const name = nameOnRecord(recipient.name);
   const { subject, ask } = askAbout(plan, orgName);
   return {
     to: recipient.email,
@@ -62,7 +103,7 @@ export function writeToOwner({
     paragraphs: [
       name ? `Hi ${name},` : "Hi,",
       ask,
-      signOff(firstName(sender?.name)),
+      signOff(nameOnRecord(sender?.name)),
     ],
   };
 }

@@ -123,10 +123,11 @@ function saySpan(from: number, word: "and" | "to", to: number, minute = 0) {
   return `${sayHour(from, isOverHalf, minute)} ${word} ${sayHour(to, true, minute)}`;
 }
 
-function describeDays(field: string | undefined) {
-  if (field === "*") return "Every day";
+/** The days of the week that a field names, Sunday as 0, or null for what isn't a
+ *  list of them. */
+export function listDays(field: string | undefined) {
   if (!field || !/^[0-7](-[0-7])?(,[0-7](-[0-7])?)*$/.test(field)) return null;
-  const days = new Set(
+  return new Set(
     field.split(",").flatMap((part) => {
       const [from, to = from] = part.split("-").map(Number);
       // "6-1" goes over the end of the week.
@@ -134,6 +135,12 @@ function describeDays(field: string | undefined) {
       return Array.from({ length }, (_, i) => (from + i) % 7);
     }),
   );
+}
+
+function describeDays(field: string | undefined) {
+  if (field === "*") return "Every day";
+  const days = listDays(field);
+  if (!days) return null;
   if (days.size === 7) return "Every day";
   if (days.size === 5 && !days.has(0) && !days.has(6)) return "Weekdays";
   if (days.size === 2 && days.has(0) && days.has(6)) return "Weekends";

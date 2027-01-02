@@ -145,6 +145,25 @@ def _get_document_end_index(service, document_id: str) -> int:
     return 1
 
 
+def _replace_with_markdown(
+    service, document_id: str, markdown: str, start_index: int, end_index: int
+) -> int:
+    requests = to_requests(markdown, start_index=start_index)
+    if not requests:
+        raise ValueError("Markdown produced no content")
+
+    # Keep the output count limited to Markdown requests, excluding the deletion.
+    requests_count = len(requests)
+    if start_index < end_index:
+        delete_range = {"startIndex": start_index, "endIndex": end_index}
+        requests.insert(0, {"deleteContentRange": {"range": delete_range}})
+
+    service.documents().batchUpdate(
+        documentId=document_id, body={"requests": requests}
+    ).execute()
+    return requests_count
+
+
 def _extract_text_from_content(content: list[dict]) -> str:
     """Extract plain text from document content structure."""
     text_parts = []
@@ -1890,29 +1909,9 @@ class GoogleDocsReplaceAllWithMarkdownBlock(Block):
         document_id: str,
         markdown: str,
     ) -> dict:
-        # Delete all existing content
         doc_end = _get_document_end_index(service, document_id)
-        if doc_end > 1:
-            delete_requests = [
-                {
-                    "deleteContentRange": {
-                        "range": {"startIndex": 1, "endIndex": doc_end}
-                    }
-                }
-            ]
-            service.documents().batchUpdate(
-                documentId=document_id, body={"requests": delete_requests}
-            ).execute()
-
-        # Insert markdown at beginning
-        requests = to_requests(markdown, start_index=1)
-
-        if requests:
-            service.documents().batchUpdate(
-                documentId=document_id, body={"requests": requests}
-            ).execute()
-
-        return {"success": True, "requests_count": len(requests)}
+        count = _replace_with_markdown(service, document_id, markdown, 1, doc_end)
+        return {"success": True, "requests_count": count}
 
 
 class GoogleDocsInsertMarkdownAtBlock(Block):
@@ -2108,29 +2107,12 @@ class GoogleDocsReplaceRangeWithMarkdownBlock(Block):
         start_index: int,
         end_index: int,
     ) -> dict:
-        # Delete the range first
-        delete_requests = [
-            {
-                "deleteContentRange": {
-                    "range": {"startIndex": start_index, "endIndex": end_index}
-                }
-            }
-        ]
-        service.documents().batchUpdate(
-            documentId=document_id, body={"requests": delete_requests}
-        ).execute()
-
-        # Insert markdown at the start of the deleted range
-        requests = to_requests(markdown, start_index=start_index)
-
-        if requests:
-            service.documents().batchUpdate(
-                documentId=document_id, body={"requests": requests}
-            ).execute()
-
+        count = _replace_with_markdown(
+            service, document_id, markdown, start_index, end_index
+        )
         return {
             "success": True,
-            "requests_count": len(requests),
+            "requests_count": count,
             "characters_deleted": end_index - start_index,
         }
 
@@ -2229,17 +2211,24 @@ class GoogleDocsReplaceContentWithMarkdownBlock(Block):
     def _find_text_positions(
         self, service, document_id: str, find_text: str, match_case: bool
     ) -> list[tuple[int, int]]:
-        """Find all positions of the search text using actual document indices.
-
-        Iterates through document content and uses the real startIndex/endIndex
-        from text runs, rather than trying to map plain text offsets to indices.
-        """
+        """Find matches within text runs in Google Docs UTF-16 indices."""
         doc = service.documents().get(documentId=document_id).execute()
         body = doc.get("body", {})
         content = body.get("content", [])
 
         positions = []
         search_text = find_text if match_case else find_text.lower()
+
+        def build_index_map(text: str, index: int) -> dict[int, int]:
+            # Lowercasing can expand a character (İ → i + combining dot).
+            # Map only whole character boundaries to UTF-16 document indices.
+            indices = {0: index}
+            offset = 0
+            for char in text:
+                offset += 1 if match_case else len(char.lower())
+                index += 2 if ord(char) > 0xFFFF else 1
+                indices[offset] = index
+            return indices
 
         def search_in_content(elements: list[dict]) -> None:
             """Recursively search through content elements."""
@@ -2255,16 +2244,18 @@ class GoogleDocsReplaceContentWithMarkdownBlock(Block):
                             text_to_search = (
                                 text_content if match_case else text_content.lower()
                             )
-                            offset = 0
-                            while True:
-                                pos = text_to_search.find(search_text, offset)
-                                if pos == -1:
-                                    break
-                                # Calculate actual document indices
-                                doc_start = start_index + pos
-                                doc_end = doc_start + len(find_text)
-                                positions.append((doc_start, doc_end))
-                                offset = pos + 1
+                            pos = text_to_search.find(search_text)
+                            if pos == -1:
+                                continue
+
+                            indices = build_index_map(text_content, start_index)
+                            while pos != -1:
+                                end = pos + len(search_text)
+                                if pos in indices and end in indices:
+                                    positions.append((indices[pos], indices[end]))
+                                    pos = text_to_search.find(search_text, end)
+                                else:
+                                    pos = text_to_search.find(search_text, pos + 1)
 
                 elif "table" in element:
                     # Search within table cells

@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Literal
 
 import aiofiles
+import aiohttp
+from aiohttp.client import DEFAULT_TIMEOUT
 from pydantic import SecretStr
 
 from backend.blocks._base import (
@@ -33,10 +35,15 @@ from backend.util.file import (
     get_mime_type,
     store_media_file,
 )
-from backend.util.request import Requests, Response, parse_url
+from backend.util.request import Requests, Response, _origin, parse_url
+from backend.util.request_body import RequestBodyTimeoutError
 from backend.util.type import check_json_value_count
 
 logger = logging.getLogger(name=__name__)
+
+# How long each hop of a request may take, the wait for its answer and the
+# reading of it included: aiohttp's own default, named so the error can say it.
+REQUEST_TIMEOUT_SECONDS = 300
 
 
 # Host-scoped credentials for HTTP requests
@@ -205,20 +212,36 @@ class SendWebRequestBlock(Block):
         # Use raise_for_status=False so HTTP errors (4xx, 5xx) are returned
         # as response objects instead of raising exceptions, allowing proper
         # handling via client_error and server_error outputs
-        response = await Requests(
-            raise_for_status=False,
-            retry_max_attempts=1,  # allow callers to handle HTTP errors immediately
-            sensitive_headers=sensitive_headers,
-        ).request(
-            input_data.method.value,
-            input_data.url,
-            headers=input_data.headers,
-            files=files_payload if use_files else None,
-            # * If files → multipart ⇒ pass form‑fields via data=
-            data=body if not input_data.json_format else None,
-            # * Else, choose JSON vs url‑encoded based on flag
-            json=body if (input_data.json_format and not use_files) else None,
-        )
+        try:
+            response = await Requests(
+                raise_for_status=False,
+                retry_max_attempts=1,  # allow callers to handle HTTP errors immediately
+                sensitive_headers=sensitive_headers,
+            ).request(
+                input_data.method.value,
+                input_data.url,
+                headers=input_data.headers,
+                files=files_payload if use_files else None,
+                # * If files → multipart ⇒ pass form‑fields via data=
+                data=body if not input_data.json_format else None,
+                # * Else, choose JSON vs url‑encoded based on flag
+                json=body if (input_data.json_format and not use_files) else None,
+                timeout=aiohttp.ClientTimeout(
+                    total=REQUEST_TIMEOUT_SECONDS,
+                    sock_connect=DEFAULT_TIMEOUT.sock_connect,
+                ),
+            )
+        except (aiohttp.ConnectionTimeoutError, RequestBodyTimeoutError):
+            raise  # Each says what timed out itself.
+        except TimeoutError as error:
+            # aiohttp's own timeout says nothing. The URL is the user's, so a
+            # host too slow to answer is theirs to fix: a ValueError, with no
+            # path, query or user, where a secret can be.
+            raise ValueError(
+                f"The request timed out: {_origin(parse_url(input_data.url))}, "
+                "or a page it redirected to, took longer than "
+                f"{REQUEST_TIMEOUT_SECONDS} seconds to answer."
+            ) from error
 
         result = _parse_response_body(response, input_data.method)
 

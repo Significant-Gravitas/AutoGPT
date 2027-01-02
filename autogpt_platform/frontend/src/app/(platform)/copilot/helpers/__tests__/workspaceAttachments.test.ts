@@ -6,6 +6,7 @@ import {
   type WorkspaceAttachment,
   appendWithinCap,
   attachmentName,
+  attachmentsOfMessage,
   buildStoredAttachmentParts,
   buildWorkspaceFilePart,
   buildWorkspaceFolderPart,
@@ -185,6 +186,46 @@ describe("folder attachments", () => {
     ]);
     expect(parts.map((p) => p.type)).toEqual(["data-workspace-folder", "file"]);
   });
+});
+
+describe("attachmentsOfMessage", () => {
+  const FILE = {
+    kind: "workspace" as const,
+    fileId: "file-1",
+    name: "prices.pdf",
+    mimeType: "application/pdf",
+  };
+  const ODD_ID = { ...FILE, fileId: "a/b c" };
+  const FOLDER = {
+    kind: "folder" as const,
+    folderId: "folder-1",
+    name: "Invoices",
+    fileCount: 3,
+    subfolderCount: 0,
+  };
+  const ELSEWHERE = {
+    type: "file",
+    mediaType: "image/png",
+    filename: "logo.png",
+    url: "https://example.com/logo.png",
+  };
+
+  it.each([
+    ["a file being sent", { text: "", files: partsOf(FILE) }, [FILE]],
+    ["a file of a sent message", { parts: partsOf(FILE) }, [FILE]],
+    ["an id that the address encodes", { files: partsOf(ODD_ID) }, [ODD_ID]],
+    ["a folder", { files: partsOf(FOLDER) }, [FOLDER]],
+    ["both, in their order", { files: partsOf(FOLDER, FILE) }, [FOLDER, FILE]],
+    ["words alone", { parts: [{ type: "text", text: "Hi" }] }, []],
+    ["a file that isn't in the workspace", { files: [ELSEWHERE] }, []],
+    ["no message", undefined, []],
+  ])("reads %s", (_, message, attachments) => {
+    expect(attachmentsOfMessage(message)).toEqual(attachments);
+  });
+
+  function partsOf(...attachments: WorkspaceAttachment[]) {
+    return buildStoredAttachmentParts(attachments);
+  }
 });
 
 describe("appendWithinCap", () => {

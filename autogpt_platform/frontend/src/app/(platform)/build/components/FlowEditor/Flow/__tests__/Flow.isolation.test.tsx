@@ -18,6 +18,15 @@ const renders = {
 };
 let lastReactFlowNodes: unknown;
 
+vi.mock("@/services/org-team/useOrgWork", () => ({
+  useOrgWork: () => ({
+    stoppedPlan: null,
+    orgName: "Acme",
+    isLoading: false,
+    offReason: null,
+  }),
+}));
+
 vi.mock("../useFlow", () => ({
   useFlow: () => ({
     onDragOver: vi.fn(),
