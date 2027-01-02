@@ -23,6 +23,7 @@ from ._auth import (
     NotionCredentialsField,
     NotionCredentialsInput,
 )
+from ._content import block_batches
 
 _NUMBERED_LIST_ITEM = re.compile(r"^\s*\d+\.\s+(.*)$")
 
@@ -322,29 +323,31 @@ class NotionCreatePageBlock(Block):
         else:
             parent = {"type": "database_id", "database_id": parent_database_id}
 
-        # Build properties
-        page_properties = NotionCreatePageBlock._build_properties(title, properties)
-
-        # Convert content to blocks if provided
-        children = None
-        if content:
-            children = NotionCreatePageBlock._markdown_to_blocks(content)
-
-        # Build icon if provided
-        icon = None
+        page: dict[str, Any] = {
+            "parent": parent,
+            "properties": NotionCreatePageBlock._build_properties(title, properties),
+        }
         if icon_emoji:
-            icon = {"type": "emoji", "emoji": icon_emoji}
+            page["icon"] = {"type": "emoji", "emoji": icon_emoji}
 
-        # Create the page
-        result = await client.create_page(
-            parent=parent, properties=page_properties, children=children, icon=icon
-        )
+        children = NotionCreatePageBlock._markdown_to_blocks(content or "")
+        first, *remaining = block_batches(children, page)
+        result = await client.create_page(**page, children=first)
 
         page_id = result.get("id", "")
         page_url = result.get("url", "")
 
         if not page_id or not page_url:
             raise ValueError("Failed to get page ID or URL from Notion response")
+
+        for batch in remaining:
+            try:
+                await client.append_blocks(page_id, batch)
+            except Exception as e:
+                raise RuntimeError(
+                    f"Created {page_url}, but could not add all content. "
+                    f"Check the page before retrying: {e}"
+                ) from e
 
         return page_id, page_url
 

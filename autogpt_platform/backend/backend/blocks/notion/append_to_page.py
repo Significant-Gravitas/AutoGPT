@@ -18,12 +18,8 @@ from ._auth import (
     NotionCredentialsField,
     NotionCredentialsInput,
 )
+from ._content import block_batches
 from .create_page import NotionCreatePageBlock
-
-# Notion refuses an append of more children than this in one request.
-MAX_CHILDREN_PER_REQUEST = 100
-# Notion refuses a rich-text segment longer than this, counted in UTF-16 units.
-MAX_TEXT_LENGTH = 2000
 
 
 class NotionAppendToPageBlock(Block):
@@ -86,17 +82,12 @@ class NotionAppendToPageBlock(Block):
             IDs of the appended blocks, in page order.
         """
         client = NotionClient(credentials)
-        children = [
-            _within_text_limit(block)
-            for block in NotionCreatePageBlock._markdown_to_blocks(content)
-        ]
+        children = NotionCreatePageBlock._markdown_to_blocks(content)
 
         block_ids: list[str] = []
-        for start in range(0, len(children), MAX_CHILDREN_PER_REQUEST):
+        for batch in block_batches(children):
             try:
-                result = await client.append_blocks(
-                    page_id, children[start : start + MAX_CHILDREN_PER_REQUEST]
-                )
+                result = await client.append_blocks(page_id, batch)
             except Exception as e:
                 if not block_ids:
                     raise
@@ -130,29 +121,3 @@ class PartialAppendError(Exception):
             f"{block_ids[-1]}, then a request failed; check the page for the rest "
             f"before retrying: {cause}"
         )
-
-
-def _within_text_limit(block: dict) -> dict:
-    """Split each rich-text segment over MAX_TEXT_LENGTH into several, in order."""
-    body = block[block["type"]]
-    if "rich_text" in body:
-        body["rich_text"] = [
-            {**segment, "text": {**segment["text"], "content": piece}}
-            for segment in body["rich_text"]
-            for piece in _split_text(segment["text"]["content"])
-        ]
-    return block
-
-
-def _split_text(text: str) -> list[str]:
-    pieces: list[str] = []
-    piece: list[str] = []
-    size = 0
-    for char in text:
-        width = 2 if ord(char) > 0xFFFF else 1
-        if size + width > MAX_TEXT_LENGTH:
-            pieces.append("".join(piece))
-            piece, size = [], 0
-        piece.append(char)
-        size += width
-    return [*pieces, "".join(piece)]
