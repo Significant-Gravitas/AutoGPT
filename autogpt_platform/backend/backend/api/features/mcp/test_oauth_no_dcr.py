@@ -327,6 +327,42 @@ def test_every_registered_app_reads_settings_that_exist(host, app):
     assert {app.client_id_field, app.client_secret_field} <= Secrets.model_fields.keys()
 
 
+# Zoom's authorization server is on a different host from its MCP server, so the
+# host its metadata names is all that keeps the client secret on zoom.us.
+@pytest.mark.parametrize(
+    "endpoint,url",
+    [
+        pytest.param(
+            "token_endpoint", "https://zoom.example.com/oauth/token", id="token"
+        ),
+        pytest.param(
+            "authorization_endpoint",
+            "https://example.com/oauth/authorize",
+            id="authorize",
+        ),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_registered_app_refuses_endpoints_off_its_hosts(client, endpoint, url):
+    with _discovering(ZOOM_PROTECTED_RESOURCE, ZOOM_AUTH_SERVER, "https://zoom.us") as (
+        auth_server,
+        settings,
+        manager,
+    ):
+        settings.secrets.zoom_mcp_client_id = "registered-client-id"
+        settings.secrets.zoom_mcp_client_secret = "registered-secret"
+        auth_server[endpoint] = url
+
+        response = await client.post(
+            "/oauth/login",
+            json={"server_url": "https://mcp.zoom.us/mcp/zoom/streamable"},
+        )
+
+    assert response.status_code == 400
+    assert "registered-secret" not in response.text
+    manager.store.store_state_token.assert_not_awaited()
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_hubspot_without_an_app_says_sign_in_is_not_set_up(client, login):
     _, _, manager = login
