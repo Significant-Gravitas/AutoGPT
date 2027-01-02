@@ -112,6 +112,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_launchdarkly", "LaunchDarkly"],
   ["mcp_lawnpro", "LawnPro"],
   ["mcp_limble", "Limble CMMS"],
+  ["mcp_logbrew", "LogBrew"],
   ["mcp_magicplan", "magicplan"],
   ["mcp_maintainx", "MaintainX"],
   ["mcp_marginedge", "MarginEdge"],
