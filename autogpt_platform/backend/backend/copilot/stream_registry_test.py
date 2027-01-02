@@ -1021,3 +1021,45 @@ class TestCompletionOnRealRedis:
             )
 
         assert closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta, notified",
+    [
+        ({"status": "failed", "turn_id": "turn-1", "user_id": "u1"}, True),
+        ({"status": "running", "turn_id": "turn-2", "user_id": "u1"}, False),
+        ({"status": "failed", "turn_id": "turn-2", "user_id": "u1"}, False),
+        ({}, False),
+    ],
+)
+async def test_a_stopped_turns_late_save_wakes_other_tabs_only(meta, notified):
+    """The notice the other tabs read the chat on goes out again over the
+    live connection only, without a second push, and only while the stopped
+    turn is still the chat's latest."""
+    meta = {**meta, stream_registry.CANCELLED_FIELD: "1"} if meta else meta
+    publish_event = AsyncMock()
+    with (
+        patch.object(
+            stream_registry,
+            "get_redis_async",
+            new=AsyncMock(return_value=_FakeRedis(meta)),
+        ),
+        patch.object(stream_registry._notification_bus, "publish_event", publish_event),
+    ):
+        await stream_registry.notify_stopped_turn_saved("sess-1", "turn-1")
+
+    stream_registry._notification_bus.publish.assert_not_awaited()
+    if not notified:
+        publish_event.assert_not_awaited()
+        return
+    event, channel = publish_event.await_args.args
+    assert channel == "u1"
+    assert event.payload.model_dump() == {
+        "type": "copilot_completion",
+        "event": "session_completed",
+        "session_id": "sess-1",
+        "status": "failed",
+        "cancelled": True,
+        "turn_origin": None,
+    }

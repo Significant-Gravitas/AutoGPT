@@ -1541,7 +1541,7 @@ class CoPilotProcessor:
                 except Exception as finish_err:
                     log.error(f"Failed to save background completion: {finish_err}")
                 try:
-                    await deferred.finish(
+                    marked = await deferred.finish(
                         stream_registry.mark_session_completed(
                             entry.session_id,
                             error_message=error_msg,
@@ -1556,6 +1556,26 @@ class CoPilotProcessor:
                             turn_origin=turn.origin or turn_origin(entry),
                         )
                     )
+                    # The Stop was confirmed without us, before this turn's
+                    # save, so the other tabs read the chat too early. Tell
+                    # them again once the save has ended; the save can still
+                    # be running if its cleanup was given up (#17373).
+                    if marked is False and cancel.is_set():
+                        if await deferred.finish(
+                            sdk_service.wait_for_final_save(entry.session_id)
+                        ):
+                            await deferred.finish(
+                                stream_registry.notify_stopped_turn_saved(
+                                    entry.session_id, entry.turn_id
+                                )
+                            )
+                        else:
+                            sdk_service.notify_after_final_save(
+                                entry.session_id,
+                                lambda: stream_registry.notify_stopped_turn_saved(
+                                    entry.session_id, entry.turn_id
+                                ),
+                            )
                 except Exception as mark_err:
                     log.error(f"Failed to mark session completed: {mark_err}")
                 finally:

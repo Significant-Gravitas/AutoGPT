@@ -2304,6 +2304,73 @@ def _classify_final_failure(
 # Set to hold background tasks to prevent garbage collection
 _background_tasks: set[asyncio.Task[Any]] = set()
 
+# Each chat's end-of-turn save while it runs, or a marker for it while the
+# turn's cleanup can still reach it. The save is shielded, so it can still be
+# running after a Stop's cleanup was given up (#17373).
+_final_saves: dict[str, asyncio.Future[Any]] = {}
+
+
+def _track_final_save(session_id: str, save: asyncio.Future[Any]) -> None:
+    def _forget(_: object) -> None:
+        if _final_saves.get(session_id) is save:
+            del _final_saves[session_id]
+
+    _final_saves[session_id] = save
+    save.add_done_callback(_forget)
+
+
+def _hold_final_save(session_id: str) -> Callable[[], None]:
+    """Count the chat's end-of-turn save as pending from the start of the
+    turn's cleanup, so no save registered yet is not read as a save ended.
+    The hold ends when the returned callback runs or the task running the
+    cleanup ends, whichever comes first."""
+    pending: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    task = asyncio.current_task()
+
+    def _release(_: object = None) -> None:
+        if task is not None:
+            task.remove_done_callback(_release)
+        if not pending.done():
+            pending.set_result(None)
+
+    if task is not None:
+        task.add_done_callback(_release)
+    _track_final_save(session_id, pending)
+    return _release
+
+
+async def wait_for_final_save(session_id: str, timeout: float = 30.0) -> bool:
+    """Wait up to *timeout* for the chat's end-of-turn save to end. False if
+    it is still running."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    # Reread after each wait: the cleanup's hold is replaced by the save itself.
+    while (save := _final_saves.get(session_id)) is not None and not save.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+        await asyncio.wait({save}, timeout=remaining)
+    return True
+
+
+def notify_after_final_save(
+    session_id: str, notify: Callable[[], Awaitable[None]]
+) -> None:
+    """Run *notify* in the background once the chat's end-of-turn save ends,
+    however long it takes."""
+
+    async def _after() -> None:
+        while (save := _final_saves.get(session_id)) is not None and not save.done():
+            await asyncio.wait({save})
+        try:
+            await notify()
+        except Exception:
+            logger.warning("Late refresh notice failed", exc_info=True)
+
+    task = asyncio.create_task(_after())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
 
 _SDK_CWD_PREFIX = WORKSPACE_PREFIX
 
@@ -7899,6 +7966,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         raise
     finally:
         turn_error = sys.exception()
+        release_final_save = _hold_final_save(session_id)
         if first_turn_context is not None:
             first_turn_context.close()
         # A turn that ended before its query no longer wants the recall.
@@ -8082,7 +8150,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             ):
                 note_broke_off(session.messages[pre_turn_message_count:])
             try:
-                await asyncio.shield(upsert_chat_session(session))
+                save = asyncio.ensure_future(upsert_chat_session(session))
+                _track_final_save(session_id, save)
+                release_final_save()
+                await asyncio.shield(save)
                 logger.info(
                     "%s Session persisted in finally with %d messages",
                     log_prefix,
@@ -8099,6 +8170,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     persist_err,
                     exc_info=True,
                 )
+        release_final_save()
 
         # --- Pause E2B sandbox to stop billing between turns ---
         # Fire-and-forget: pausing is best-effort and must not block the
