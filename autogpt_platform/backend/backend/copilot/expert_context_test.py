@@ -1745,6 +1745,18 @@ class TestRoutinesBlock:
         assert "0 8 * * 1" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "granted, says",
+        [(True, "may use connected accounts"), (False, "no connected accounts")],
+    )
+    async def test_a_routine_says_whether_it_has_their_accounts(
+        self, granted: bool, says: str
+    ):
+        result = await self._otto_context([self._routine(grants_credentials=granted)])
+
+        assert says in result
+
+    @pytest.mark.asyncio
     async def test_a_proposal_is_described_as_one(self):
         """A seeded routine's wording was written for everybody, so it has to
         be resolved with this owner before it runs."""

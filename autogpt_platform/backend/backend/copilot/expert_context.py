@@ -433,7 +433,9 @@ def _routine_line(routine: ExpertRoutineModel) -> str:
         proposal = " (proposal)" if routine.source == "TEMPLATE" else ""
         return f"- {title} (id: {routine.id}) — OFF{proposal}, suggested {when}{asks}"
     reach = (
-        "may use connected accounts" if routine.grants_credentials else "platform-only"
+        "may use connected accounts"
+        if routine.grants_credentials
+        else "no connected accounts"
     )
     return f"- {title} (id: {routine.id}) — ON, {when}, {reach}"
 

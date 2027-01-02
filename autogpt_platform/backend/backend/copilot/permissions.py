@@ -238,12 +238,13 @@ DISABLED_LEGACY_TOOL_NAMES: frozenset[str] = frozenset(LEGACY_TOOL_ALIASES)
 
 # What a routine reaches when nobody has bound it to anything.  A roster
 # template is read by whoever reviews the PR, not by the owner whose account it
-# will run on, so a seeded routine ships able to research, think, read its own
-# workspace and write to its own thread — and nothing else.  Denying the names
-# that carry a credential outward is what makes "a cadence may only carry work
-# that acts on nothing outside the platform" (``PreloadSeed.cron``) a boundary
-# rather than a comment.  An owner who wants their queue swept says so when they
-# switch the routine on, and that answer is what lifts this.
+# will run on, so a seeded routine ships able to research, browse, think, read
+# its own workspace and write to its own thread, with no account of its owner's.
+# Denying the names that carry a credential outward is what makes "a cadence may
+# only carry work that acts on nothing outside the platform"
+# (``PreloadSeed.cron``) a boundary rather than a comment.  An owner who wants
+# their queue swept says so when they switch the routine on, and that answer is
+# what lifts this.
 #
 # The grant is the whole rule at fire time.  Where the prompt came from decides
 # what that grant STARTS as — a template arrives ungranted, and a routine the

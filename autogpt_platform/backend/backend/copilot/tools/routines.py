@@ -218,8 +218,8 @@ class ScheduleRoutineTool(BaseTool):
                     "type": "boolean",
                     "description": (
                         "Let it use the owner's connected services. Omit to "
-                        "leave as-is. False: it researches and drafts but "
-                        "touches nothing outside the platform. True only when "
+                        "leave as-is. False: it researches, browses and "
+                        "drafts, but can't use their accounts. True only when "
                         "the user agreed to THIS routine using their accounts."
                     ),
                     "title": "Uses your accounts",
@@ -538,7 +538,8 @@ def _confirmation(routine: ExpertRoutine) -> str:
     reach = (
         "It can use the owner's connected services."
         if routine.grants_credentials
-        else "It reaches nothing outside the platform."
+        else "It can't use the owner's connected services, but it can still "
+        "read the web and use the browser."
     )
     where = {
         "THREAD": "in its own thread",
