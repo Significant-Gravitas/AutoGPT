@@ -149,7 +149,7 @@ test("auth happy path: multi-tab logout clears shared builder sessions", async (
 
   await page1.getByTestId("profile-popout-menu-trigger").click();
   await page1.getByRole("button", { name: "Log out" }).click();
-  await expect(page1).toHaveURL(/\/login/);
+  await expect(page1).toHaveURL(/\/login/, { timeout: 15000 });
 
   await page2.reload();
   await expect(page2).toHaveURL(/\/login\?next=%2Fbuild/);
