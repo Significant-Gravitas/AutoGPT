@@ -7,6 +7,8 @@ of ours, so it reaches them as one plain sentence and stays out of Sentry.
 
 import openai
 
+from backend.util.llm.provider_names import is_one_of
+
 PROMPT_REFUSED_MESSAGE = (
     "The AI model's provider refused this prompt as possibly violating its "
     "usage policy. Rewording the prompt may help."
@@ -38,7 +40,7 @@ def is_prompt_refused(error: BaseException) -> bool:
     """
     if not isinstance(error, openai.APIStatusError):
         return False
-    if error.code in _OPENAI_REFUSAL_CODES:
+    if is_one_of(error.code, _OPENAI_REFUSAL_CODES):
         return True
     return error.status_code == 403 and _is_openrouter_moderation(error.body)
 
@@ -49,5 +51,5 @@ def _is_openrouter_moderation(body: object) -> bool:
     metadata = body.get("metadata")
     return isinstance(metadata, dict) and (
         "flagged_input" in metadata
-        or metadata.get("error_type") in _OPENROUTER_REFUSAL_TYPES
+        or is_one_of(metadata.get("error_type"), _OPENROUTER_REFUSAL_TYPES)
     )

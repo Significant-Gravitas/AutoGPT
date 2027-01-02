@@ -19,6 +19,8 @@ import anthropic
 import openai
 import sentry_sdk
 
+from backend.util.llm.provider_names import is_one_of
+
 logger = logging.getLogger(__name__)
 
 PROVIDER_UNAVAILABLE_MESSAGE = (
@@ -97,7 +99,8 @@ def _typed_error_is_billing(error: openai.APIError | anthropic.APIError) -> bool
     if isinstance(error, openai.APIError) and error.code in (402, "402"):
         return True
     nested = _error_object(error.body)
-    if {nested.get("code"), nested.get("type")} & _BILLING_ERROR_CODES:
+    named = (nested.get("code"), nested.get("type"))
+    if any(is_one_of(name, _BILLING_ERROR_CODES) for name in named):
         return True
     if isinstance(error, anthropic.APIError):
         message = nested.get("message")

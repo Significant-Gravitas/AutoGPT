@@ -358,6 +358,8 @@ class TestWriteLock:
             (402, {"metadata": {"limit_source": "openrouter_in_flight_budget"}}, None),
             (400, {}, None),
             (503, {}, None),
+            # A proxy can send any JSON as the code or type.
+            (500, {"code": ["x"], "type": {"a": 1}}, None),
         ],
     )
     async def test_a_memory_the_provider_refuses_is_dropped_and_named_in_the_log(

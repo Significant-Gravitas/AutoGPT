@@ -77,6 +77,10 @@ def _anthropic_error(status: int, body: dict, message: str) -> anthropic.APIStat
             id="openai-insufficient-quota",
         ),
         pytest.param(
+            _openai_error(429, {"code": ["x"], "type": "insufficient_quota"}, "x"),
+            id="insufficient-quota-beside-a-code-not-text",
+        ),
+        pytest.param(
             _anthropic_error(
                 400,
                 {
@@ -159,6 +163,14 @@ def test_provider_billing_refusals_are_recognised(error):
             id="plain-rate-limit",
         ),
         pytest.param(_openai_error(500, None, "Error code: 500"), id="server-error"),
+        pytest.param(
+            _openai_error(500, {"code": ["x"], "type": {"a": 1}}, "Error code: 500"),
+            id="openai-code-and-type-not-text",
+        ),
+        pytest.param(
+            _anthropic_error(500, {"error": {"type": ["x"]}}, "Error code: 500"),
+            id="anthropic-type-not-text",
+        ),
         pytest.param(
             # Gemini's ordinary rate limit uses OpenAI's out-of-quota wording.
             _openrouter_upstream_error(429, _GEMINI_QUOTA_429, "Google AI Studio"),

@@ -1,5 +1,6 @@
 from typing import Any
 
+import openai
 from graphiti_core.llm_client import OpenAIClient
 from graphiti_core.llm_client.anthropic_client import AnthropicClient
 from graphiti_core.llm_client.config import ModelSize
@@ -27,7 +28,7 @@ class _Ready(BaseModel):
 class FailedAnswer(Exception):
     """The provider took the request (HTTP 200) and then failed to answer it."""
 
-    def __init__(self, code: str | None):
+    def __init__(self, code: object):
         super().__init__("the provider failed to answer")
         self.code = code
 
@@ -112,17 +113,29 @@ class GraphitiOpenAIClient(OpenAIClient):
         that the provider takes and answers it. An answer cut short at the token
         limit counts. Raises what the provider's refusal raises, or
         ``FailedAnswer``."""
+        try:
+            return await self._ask_smallest(_SMALLEST_ANSWER_TOKENS)
+        except openai.BadRequestError:
+            # Some providers answer 400 when an answer reaches so low a limit.
+            # Only a 400 at extraction's own limit is one extraction gets too.
+            pass
+        await self._ask_smallest(self.max_tokens)
+
+    async def _ask_smallest(self, max_tokens: int) -> None:
         response = await self._create_structured_completion(
             model=self._get_model_for_size(ModelSize.medium),
             messages=[{"role": "user", "content": "Health check: set ok to true."}],
             temperature=self.temperature,
-            max_tokens=_SMALLEST_ANSWER_TOKENS,
+            max_tokens=max_tokens,
             response_model=_Ready,
             reasoning=self.reasoning,
             verbosity=self.verbosity,
         )
         if response.error is not None or response.status in ("failed", "cancelled"):
             raise FailedAnswer(response.error.code if response.error else None)
+        cut_short = response.incomplete_details
+        if cut_short is not None and cut_short.reason == "content_filter":
+            raise FailedAnswer("content_filter")
 
     async def _create_structured_completion(
         self,

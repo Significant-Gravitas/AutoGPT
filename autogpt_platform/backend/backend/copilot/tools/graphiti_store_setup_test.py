@@ -1,12 +1,16 @@
 """Save refuses a missing or rejected memory key, and still queues on a timeout."""
 
 import asyncio
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import openai
 import pytest
+from graphiti_core.llm_client import LLMConfig
+from graphiti_core.prompts.models import Message
+from pydantic import BaseModel
 
 from backend.copilot.graphiti import health
 from backend.copilot.graphiti.health import (
@@ -15,8 +19,10 @@ from backend.copilot.graphiti.health import (
     USER_MODEL_NOT_FOUND,
     USER_NO_CREDIT,
     USER_NOT_SET_UP,
+    USER_REQUEST_NOT_TAKEN,
     ProbeResult,
 )
+from backend.copilot.graphiti.llm_client import GraphitiOpenAIClient
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.graphiti_store import MemoryStoreTool
 from backend.copilot.tools.models import ErrorResponse, MemoryStoreResponse
@@ -356,3 +362,128 @@ async def test_a_429_stops_a_save_only_when_the_account_is_empty(error, refused)
     else:
         assert isinstance(result, MemoryStoreResponse)
         mock_enqueue.assert_awaited_once()
+
+
+class _Extracted(BaseModel):
+    ok: bool
+
+
+def _ready(text: str = '{"ok": true}') -> dict:
+    """An answer to the extraction check, as the Responses API gives it."""
+    content = {"type": "output_text", "text": text, "annotations": []}
+    message = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [content],
+    }
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "model": "m",
+        "status": "completed",
+        "output": [message],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    }
+
+
+@pytest.fixture
+def real_checks() -> Iterator[Callable[..., openai.AsyncOpenAI]]:
+    """Both checks, unpatched, asking the provider that the test hands over."""
+    config = MagicMock(embedder_model="embedder", llm_model="gpt-6-luna")
+    config.resolve_embedder_api_key.return_value = "k"
+    config.resolve_llm_api_key.return_value = "k"
+    store = "backend.copilot.tools.graphiti_store"
+    health.reset_for_tests()
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(health, "graphiti_config", config)
+        patched.setattr(f"{store}.probe_embedder", health.probe_embedder)
+        patched.setattr(f"{store}.probe_llm", health.probe_llm)
+        patched.setattr(f"{store}._KEY_CHECK_WAIT_SECONDS", 60)
+        patched.setattr(health, "_PROBE_TIMEOUT_SECONDS", 60.0)
+
+        def ask(answer: Callable[[httpx.Request], httpx.Response]):
+            def client(**_kwargs) -> openai.AsyncOpenAI:
+                transport = httpx.MockTransport(answer)
+                return real_client(
+                    api_key="k",
+                    max_retries=0,
+                    http_client=httpx.AsyncClient(transport=transport),
+                )
+
+            patched.setattr(health.openai, "AsyncOpenAI", client)
+            return client()
+
+        real_client = openai.AsyncOpenAI
+        yield ask
+    health.reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mistyped", ["embeddings", "responses"])
+async def test_a_mistyped_openrouter_model_says_so_and_queues_nothing(
+    real_checks, mistyped
+):
+    """OpenRouter's answer to a model it does not have: a 400, not a 404."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(mistyped):
+            error = {"message": "gpt-6-lunaa is not a valid model ID", "code": 400}
+            return httpx.Response(400, json={"error": error})
+        return httpx.Response(200, json=_ready() | {"data": [{"embedding": [0.0]}]})
+
+    mock_enqueue = AsyncMock(return_value=True)
+    with patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue):
+        async with real_checks(answer):
+            result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == USER_REQUEST_NOT_TAKEN
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["context_length_exceeded", "invalid_prompt"])
+async def test_one_memory_the_provider_will_not_take_stops_no_other_save(
+    real_checks, code
+):
+    """A 400 about someone's own text: too long, or not allowed. The checks never
+    send that text, so the next save goes ahead within the same minute."""
+    refused: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if b"the refused text" in request.content:
+            refused.append(request.url.path)
+            return httpx.Response(400, json={"error": {"message": "m", "code": code}})
+        return httpx.Response(200, json=_ready() | {"data": [{"embedding": [0.0]}]})
+
+    mock_enqueue = AsyncMock(return_value=True)
+    with patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue):
+        async with real_checks(answer) as client:
+            extraction = GraphitiOpenAIClient(
+                config=LLMConfig(model="gpt-6-luna"), client=client
+            )
+            before = await _store()
+            with pytest.raises(openai.BadRequestError) as failed:
+                await extraction.generate_response(
+                    [
+                        Message(role="system", content="s"),
+                        Message(role="user", content="the refused text"),
+                    ],
+                    _Extracted,
+                )
+            health.log_ingest_failure(failed.value)
+            after = await _store()
+            # And once the first answer has run out, so the checks ask again.
+            health.reset_for_tests()
+            later = await _store()
+
+    assert refused
+    assert [type(saved) for saved in (before, after, later)] == [
+        MemoryStoreResponse
+    ] * 3
+    assert mock_enqueue.await_count == 3

@@ -191,6 +191,24 @@ async def test_provider_outage_takes_precedence_over_model_message():
     report.assert_called_once()
 
 
+@pytest.mark.parametrize("model", [LLMModel.GPT4O_MINI, LLMModel.CLAUDE_4_5_HAIKU])
+@pytest.mark.parametrize("field", ["code", "type"])
+async def test_an_error_code_that_is_not_text_keeps_the_providers_error(model, field):
+    """A proxy can send any JSON there. Reading it must not replace the error."""
+    _, _, _, message = await _run_error(
+        500, {"error": {"message": "upstream broke", field: ["x"]}}, model
+    )
+
+    assert "upstream broke" in message
+
+
+async def test_an_error_type_that_is_not_text_keeps_the_providers_error():
+    body = {"message": "upstream broke", "metadata": {"error_type": ["x"]}}
+    _, _, _, message = await _run_error(403, {"error": body}, LLMModel.GPT4O_MINI)
+
+    assert "upstream broke" in message
+
+
 async def test_prompt_refusal_takes_precedence_over_model_message():
     _, _, requests, message = await _run_error(
         400,
