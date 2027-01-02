@@ -116,10 +116,40 @@ def test_the_error_and_its_causes_quote_little_of_a_long_value(target):
 
 @pytest.mark.parametrize(
     ("value", "target", "expected"),
-    [("abc", bool, False), ("", bool, False), (True, int, 1), (True, float, 1.0)],
+    [(True, int, 1), (True, float, 1.0)],
 )
 def test_bool_conversion_is_unchanged(value, target, expected):
     assert convert(value, target) == expected
+
+
+@pytest.mark.parametrize("value", ["maybe", "abc", "", "  ", "yes", "no", "2"])
+def test_unrecognized_bool_string_raises(value):
+    with pytest.raises(ConversionError):
+        convert(value, bool)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("false", False), (" False ", False), ("0", False), (" 0 ", False)],
+)
+def test_recognized_false_bool_strings(value, expected):
+    assert convert(value, bool) is expected
+
+
+@pytest.mark.parametrize("target", [Optional[bool], bool | None])
+def test_unrecognized_bool_string_raises_for_optional_bool(target):
+    with pytest.raises(ConversionError):
+        convert("maybe", target)
+
+
+def test_bool_union_with_str_keeps_the_string():
+    assert convert("maybe", bool | str) == "maybe"
+    assert convert("true", bool | str) is True
+
+
+def test_optional_bool_still_converts_recognized_strings():
+    assert convert("false", Optional[bool]) is False
+    assert convert(None, Optional[bool]) is None
 
 
 @pytest.mark.parametrize(

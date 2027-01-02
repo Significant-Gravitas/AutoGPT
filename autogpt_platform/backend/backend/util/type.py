@@ -150,10 +150,13 @@ def __convert_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     elif isinstance(value, str):
-        if value.strip().lower() in ["true", "1"]:
+        normalized = value.strip().lower()
+        if normalized in ["true", "1"]:
             return True
-        else:
+        elif normalized in ["false", "0"]:
             return False
+        else:
+            raise ConversionError(f"Cannot convert {_shortened(repr(value))} to bool")
     else:
         return bool(value)
 
@@ -177,11 +180,22 @@ def _try_convert(value: Any, target_type: Any, raise_on_mismatch: bool) -> Any:
         non_none_types = [arg for arg in args if arg is not type(None)]
 
         # Try each type in the union, using the original raise_on_mismatch behavior
+        bool_error: ConversionError | None = None
         for arg_type in non_none_types:
             try:
                 return _try_convert(value, arg_type, raise_on_mismatch)
-            except (TypeError, ValueError, ConversionError):
+            except ConversionError as e:
+                if arg_type is bool:
+                    bool_error = e
                 continue
+            except (TypeError, ValueError):
+                continue
+
+        # An unrecognized boolean string must not slip through as the original
+        # value (e.g. for Optional[bool]); a str member above would already
+        # have accepted it, so reaching here means no member did.
+        if bool_error is not None:
+            raise bool_error
 
         # If no conversion succeeded
         if raise_on_mismatch:
