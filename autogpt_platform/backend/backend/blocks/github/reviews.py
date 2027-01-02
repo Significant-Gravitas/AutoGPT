@@ -589,19 +589,23 @@ class GithubResolveReviewDiscussionBlock(Block):
         return data.get("data") or {}
 
     @staticmethod
-    def _next_cursor(connection: dict, cursor: Optional[str]) -> Optional[str]:
+    def _next_cursor(connection: dict, visited: set) -> Optional[str]:
         page_info = connection.get("pageInfo") or {}
         if not page_info.get("hasNextPage"):
             return None
         end_cursor = page_info.get("endCursor")
-        # A missing or repeated cursor would loop forever; stop instead.
-        return end_cursor if end_cursor and end_cursor != cursor else None
+        # A missing or previously used cursor would loop forever; stop instead.
+        if not end_cursor or end_cursor in visited:
+            return None
+        visited.add(end_cursor)
+        return end_cursor
 
     @staticmethod
     async def _thread_contains(
         api, graphql_url: str, thread: dict, comment_id: int
     ) -> bool:
         comments = thread.get("comments") or {}
+        visited_cursors: set = set()
         cursor = None
         while True:
             if any(
@@ -609,7 +613,7 @@ class GithubResolveReviewDiscussionBlock(Block):
                 for comment in comments.get("nodes") or []
             ):
                 return True
-            cursor = GithubResolveReviewDiscussionBlock._next_cursor(comments, cursor)
+            cursor = GithubResolveReviewDiscussionBlock._next_cursor(comments, visited_cursors)
             if not cursor:
                 return False
             query = """
@@ -660,6 +664,7 @@ class GithubResolveReviewDiscussionBlock(Block):
           }
         }
         """
+        visited_cursors: set = set()
         cursor = None
         while True:
             data = await GithubResolveReviewDiscussionBlock._graphql(
@@ -682,7 +687,7 @@ class GithubResolveReviewDiscussionBlock(Block):
                     api, graphql_url, thread, comment_id
                 ):
                     return thread["id"]
-            cursor = GithubResolveReviewDiscussionBlock._next_cursor(threads, cursor)
+            cursor = GithubResolveReviewDiscussionBlock._next_cursor(threads, visited_cursors)
             if not cursor:
                 return None
 

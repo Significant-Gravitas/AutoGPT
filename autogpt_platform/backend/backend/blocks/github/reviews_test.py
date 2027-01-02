@@ -141,3 +141,35 @@ async def test_resolve_discussion_surfaces_graphql_lookup_errors(mocker):
     with pytest.raises(Exception, match="GraphQL error"):
         await coroutine
     assert api.post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_resolve_discussion_stops_on_alternating_thread_cursors(mocker):
+    api, coroutine = _run(
+        mocker,
+        [
+            _threads_page([_thread("thread-1", [1])], has_next=True, end_cursor="A"),
+            _threads_page([_thread("thread-2", [2])], has_next=True, end_cursor="B"),
+            _threads_page([_thread("thread-3", [3])], has_next=True, end_cursor="A"),
+        ],
+    )
+    with pytest.raises(ValueError, match="Comment 101 not found in pull request"):
+        await coroutine
+    assert api.post.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_resolve_discussion_stops_on_alternating_comment_cursors(mocker):
+    api, coroutine = _run(
+        mocker,
+        [
+            _threads_page(
+                [_thread("thread-1", [1], has_next=True, end_cursor="A")]
+            ),
+            _comments_page([2], has_next=True, end_cursor="B"),
+            _comments_page([3], has_next=True, end_cursor="A"),
+        ],
+    )
+    with pytest.raises(ValueError, match="Comment 101 not found in pull request"):
+        await coroutine
+    assert api.post.call_count == 3
