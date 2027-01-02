@@ -1,3 +1,4 @@
+import { useReturnedMessagesStore } from "@/app/(platform)/copilot/returnedMessages";
 import {
   getGetV2GetPendingMessagesMockHandler200,
   getPostV2CreateSessionMockHandler200,
@@ -144,6 +145,7 @@ function serveMemoryChat({ holdRefusal = false } = {}) {
 }
 
 beforeEach(() => {
+  useReturnedMessagesStore.setState({ messages: {} });
   setupMemoryChat();
   signInAs(USER_A);
 });

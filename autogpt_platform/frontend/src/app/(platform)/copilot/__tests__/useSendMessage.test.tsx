@@ -5,7 +5,7 @@ import {
   buildKickoffMessage,
   type ExpertKickoffMetadata,
 } from "../expertKickoff";
-import { useCopilotUIStore } from "../store";
+import { useReturnedMessagesStore } from "../returnedMessages";
 import { useSendMessage } from "../useSendMessage";
 import {
   MAX_ATTACHMENTS,
@@ -65,7 +65,7 @@ beforeEach(() => {
   uploadFileDirectMock.mockReset();
   toastMock.mockReset();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.getState().setInitialPrompt(null);
+  useReturnedMessagesStore.setState({ messages: {} });
 });
 
 describe("useSendMessage with local attachments", () => {
@@ -432,7 +432,9 @@ describe("useSendMessage first send failing after the session exists", () => {
     const created = await startFirstSend("first", [makeFile("talk.pdf")]);
 
     await waitFor(() =>
-      expect(useCopilotUIStore.getState().initialPrompt).toBe("first"),
+      expect(
+        useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
+      ).toBe("first"),
     );
     expect(created.sendMessage).not.toHaveBeenCalled();
     expect(created.result.current.pendingSend).toBeNull();
@@ -476,7 +478,9 @@ describe("useSendMessage first send failing after the session exists", () => {
         },
       ]),
     );
-    expect(useCopilotUIStore.getState().initialPrompt).toBe("compare");
+    expect(
+      useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
+    ).toBe("compare");
   });
 
   it("never puts an expert's opening message in the composer", async () => {
@@ -490,7 +494,9 @@ describe("useSendMessage first send failing after the session exists", () => {
       created.stream.reject(new Error("stream died"));
     });
 
-    expect(useCopilotUIStore.getState().initialPrompt).toBeNull();
+    expect(
+      useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
+    ).toBeUndefined();
     expect(toastMock).not.toHaveBeenCalled();
   });
 });

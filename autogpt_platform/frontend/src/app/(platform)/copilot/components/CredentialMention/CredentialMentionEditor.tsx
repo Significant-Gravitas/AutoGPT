@@ -19,7 +19,8 @@ import {
   editorSelectionRange,
   mentionInputFor,
   readMentionEditor,
-  setEditorCaret,
+  setSelection,
+  type FieldSelection,
 } from "./editorHelpers";
 import { useCredentialMentionEditor } from "./useCredentialMentionEditor";
 
@@ -44,16 +45,8 @@ interface Props {
 /** Where the caret sat right after the edit that produced `value`, so it can
  *  be put back when that edit swaps the textarea for the badge editor or the
  *  other way round. */
-interface PendingSelection {
+interface PendingSelection extends FieldSelection {
   value: string;
-  start: number;
-  end: number;
-}
-
-function restoreSelection(input: HTMLElement, selection: PendingSelection) {
-  if (input instanceof HTMLTextAreaElement)
-    input.setSelectionRange(selection.start, selection.end);
-  else setEditorCaret(input, selection.start, selection.end);
 }
 
 export function CredentialMentionEditor({
@@ -98,7 +91,7 @@ export function CredentialMentionEditor({
       (!isTouchDevice() || hasFocus.current)
     ) {
       input.focus();
-      if (pending?.value === value) restoreSelection(input, pending);
+      if (pending?.value === value) setSelection(input, pending);
     }
     wasRich.current = rich;
     if (rich && editorRef.current)

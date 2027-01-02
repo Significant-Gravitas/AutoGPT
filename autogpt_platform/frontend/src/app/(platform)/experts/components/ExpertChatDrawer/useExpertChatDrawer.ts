@@ -382,7 +382,7 @@ export function useExpertChatDrawer({
     const pending = pendingPromptRef.current;
     pendingPromptRef.current = null;
     void send(sessionId, pending).catch((err: unknown) =>
-      recoverUnsentMessage(pending, err),
+      recoverUnsentMessage(sessionId, pending, err),
     );
   }, [sessionId, send]);
 
@@ -545,7 +545,7 @@ export function useExpertChatDrawer({
     }
     if (hasAttachments(message)) {
       void send(sessionId, message).catch((err: unknown) =>
-        recoverUnsentMessage(message, err),
+        recoverUnsentMessage(sessionId, message, err),
       );
       return;
     }
@@ -562,7 +562,7 @@ export function useExpertChatDrawer({
           err.name === "QueueFollowUpNotActiveError"
         ) {
           void send(sessionId, message).catch((sendErr: unknown) =>
-            recoverUnsentMessage(message, sendErr),
+            recoverUnsentMessage(sessionId, message, sendErr),
           );
           return;
         }
@@ -573,7 +573,7 @@ export function useExpertChatDrawer({
       return;
     }
     void send(sessionId, message).catch((err: unknown) =>
-      recoverUnsentMessage(message, err),
+      recoverUnsentMessage(sessionId, message, err),
     );
   }
 

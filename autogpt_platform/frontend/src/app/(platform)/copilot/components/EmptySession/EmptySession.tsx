@@ -1,5 +1,6 @@
 "use client";
 
+import { EMPTY_COMPOSER_ID } from "../SendAtReset/helpers";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { HomeRecap } from "@/app/(platform)/home/components/HomeRecap/HomeRecap";
 import { tourTarget } from "@/lib/tour-targets";
@@ -50,7 +51,7 @@ import { usePrivateResourceScope } from "@/services/org-team/private-resource-sc
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
 
-const COMPOSER_ID = "chat-input-empty";
+const COMPOSER_ID = EMPTY_COMPOSER_ID;
 const OWNER_LINE_ID = `${COMPOSER_ID}-owner`;
 
 interface Props {

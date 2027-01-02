@@ -7,6 +7,9 @@ import {
   AUTOPILOT_NAME,
 } from "@/components/molecules/AutopilotAvatar/helpers";
 
+/** The drawer's message box, before its chat has begun too. */
+export const EXPERT_COMPOSER_ID = "expert-chat-input";
+
 export interface ChatTarget {
   expertId: string | null;
   name: string;

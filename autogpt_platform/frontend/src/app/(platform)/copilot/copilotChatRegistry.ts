@@ -109,7 +109,7 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
       if (isTransientStreamDisconnect(error)) {
         markChatRuntimeDisconnected(sessionId);
       }
-      if (isRefusedSend(error) && giveBackLastSend(sessionId))
+      if (isRefusedSend(error) && giveBackLastSend(sessionId, error))
         dropUnsentRow(chat);
       return callbacks.onError?.(error);
     },

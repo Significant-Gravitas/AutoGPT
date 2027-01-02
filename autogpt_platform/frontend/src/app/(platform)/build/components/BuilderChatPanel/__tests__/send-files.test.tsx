@@ -2,7 +2,7 @@ import type { ChatStatus, UIMessage } from "ai";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { useReturnedMessagesStore } from "@/app/(platform)/copilot/returnedMessages";
 import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
 
 import { useBuilderChatSend } from "../useBuilderChatSend";
@@ -51,6 +51,13 @@ interface StreamState {
 
 const sendMessage = vi.fn();
 
+function returnedText() {
+  const [returned] = Object.values(
+    useReturnedMessagesStore.getState().messages,
+  ).flat();
+  return returned?.text ?? null;
+}
+
 function renderChat(initial: Partial<StreamState> = {}) {
   let stream: StreamState = {
     sessionId: "session-1",
@@ -93,7 +100,7 @@ function renderChat(initial: Partial<StreamState> = {}) {
 
 beforeEach(() => {
   uploadFileDirect.mockResolvedValue(UPLOADED);
-  useCopilotUIStore.getState().clearRecoveredDraft();
+  useReturnedMessagesStore.setState({ messages: {} });
 });
 
 afterEach(() => {
@@ -221,7 +228,7 @@ it.each(UPLOADS)(
     await act(() => sent);
 
     expect(sendMessage).not.toHaveBeenCalled();
-    expect(useCopilotUIStore.getState().recoveredDraft).toBeNull();
+    expect(returnedText()).toBeNull();
     expect(toast).toHaveBeenCalledWith({
       title: "Message not sent",
       description:
@@ -229,11 +236,7 @@ it.each(UPLOADS)(
     });
 
     view.update({ sessionId: "session-1" });
-    await waitFor(() =>
-      expect(useCopilotUIStore.getState().recoveredDraft).toBe(
-        "Use these prices",
-      ),
-    );
+    await waitFor(() => expect(returnedText()).toBe("Use these prices"));
   },
 );
 
@@ -251,11 +254,7 @@ it.each(UPLOADS)(
     expect(sendMessage).not.toHaveBeenCalled();
 
     renderChat();
-    await waitFor(() =>
-      expect(useCopilotUIStore.getState().recoveredDraft).toBe(
-        "Use these prices",
-      ),
-    );
+    await waitFor(() => expect(returnedText()).toBe("Use these prices"));
   },
 );
 
@@ -271,7 +270,7 @@ it("says once that the words are back, when their chat is open again by then", a
   await act(() => sent);
 
   expect(sendMessage).not.toHaveBeenCalled();
-  expect(useCopilotUIStore.getState().recoveredDraft).toBe("Use these prices");
+  expect(returnedText()).toBe("Use these prices");
   expect(toast.mock.calls).toEqual([
     [
       {

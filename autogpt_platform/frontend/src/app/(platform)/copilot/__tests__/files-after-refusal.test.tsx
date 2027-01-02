@@ -16,7 +16,7 @@ import {
 
 import { SESSION_COMPOSER_ID } from "../components/SendAtReset/helpers";
 import { useCopilotStreamStore } from "../copilotStreamStore";
-import { useCopilotUIStore } from "../store";
+import { returnMessage, useReturnedMessagesStore } from "../returnedMessages";
 import { getTurnRuntime } from "../stream/turnRuntime";
 import {
   renderHost,
@@ -86,7 +86,7 @@ let letGo = () => {};
 beforeEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
-  useCopilotUIStore.setState({ refusedMessages: {} });
+  useReturnedMessagesStore.setState({ messages: {} });
   server.use(
     http.post(`${TEST_BACKEND_BASE_URL}/api/workspace/files/upload`, () => {
       uploads();
@@ -189,6 +189,8 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       await attachAndSend("Use these prices");
       await expectRefused();
       await waitFor(() => expect(box().value).toBe("Use these prices"));
+      const banner = await screen.findByTestId("chat-error-banner");
+      await within(banner).findByText(/It's back in the composer\.$/);
 
       refusal = null;
       fireEvent.click(submit());
@@ -216,7 +218,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       letGo();
       await waitFor(() =>
         expect(
-          useCopilotUIStore.getState().refusedMessages[TEST_SESSION_ID]?.[0]
+          useReturnedMessagesStore.getState().messages[TEST_SESSION_ID]?.[0]
             .text,
         ).toBe("Use these prices"),
       );
@@ -230,6 +232,31 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     WHOLE_CHAT_MS,
   );
 
+  it.each(REFUSALS)(
+    "%s: says so also after an answer that failed",
+    async (...answer) => {
+      refusal = answer;
+      renderHost({
+        sessionOverride: {
+          messages: [
+            { role: "user", content: "Who is next?", sequence: 0 },
+            {
+              role: "assistant",
+              content: "[__COPILOT_ERROR_f7a1__] The model is busy.",
+              sequence: 1,
+            },
+          ],
+        },
+      });
+      await screen.findByText(/The model is busy/);
+      await attachAndSend("Use these prices");
+      await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+      const banner = await screen.findByTestId("chat-error-banner");
+      await within(banner).findByText(/It's back in the composer/);
+    },
+    WHOLE_CHAT_MS,
+  );
+
   it.each(["open", "closed"])(
     "brings a folder back with its words, the chat %s",
     async (chat) => {
@@ -239,7 +266,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       await waitForInputReady();
       // The box is filled as by a message that came back before.
       act(() =>
-        useCopilotUIStore.getState().giveBackRefused(TEST_SESSION_ID, {
+        returnMessage(TEST_SESSION_ID, {
           text: "Review the invoices",
           attachments: [INVOICES],
         }),
@@ -257,7 +284,7 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       if (chat === "closed") {
         await waitFor(() =>
           expect(
-            useCopilotUIStore.getState().refusedMessages[TEST_SESSION_ID],
+            useReturnedMessagesStore.getState().messages[TEST_SESSION_ID],
           ).toHaveLength(1),
         );
         renderHost();
@@ -269,27 +296,31 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     WHOLE_CHAT_MS,
   );
 
-  it.each(["", "Use these prices"])(
-    "waits while the next message is being typed, its words: %j",
-    async (text) => {
+  it.each([
+    ["", "Its file is back in the composer."],
+    [
+      "Use these prices",
+      "It's back in the composer, above what you were typing.",
+    ],
+  ])(
+    "goes above the next message being typed, and says so, its words: %j",
+    async (text, sentence) => {
       refusal = REFUSALS[0];
       holdsRefusal = true;
       renderHost();
       await attachAndSend(text);
       await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(form().queryByText("prices.pdf")).toBeNull());
       expect(box().id).toBe(SESSION_COMPOSER_ID);
       fireEvent.change(box(), { target: { value: "And the totals" } });
 
       letGo();
       await waitFor(() => expect(inChat("prices.pdf")).toBeNull());
-      await screen.findByTestId("chat-error-banner");
-      expect(box().value).toBe("And the totals");
-      expect(form().queryByText("prices.pdf")).toBeNull();
-
-      fireEvent.change(box(), { target: { value: "" } });
+      const banner = await screen.findByTestId("chat-error-banner");
+      await within(banner).findByText(sentence, { exact: false });
+      expect(box().value).toBe(
+        text ? `${text}\n\nAnd the totals` : "And the totals",
+      );
       await form().findByText("prices.pdf");
-      expect(box().value).toBe(text);
     },
     WHOLE_CHAT_MS,
   );

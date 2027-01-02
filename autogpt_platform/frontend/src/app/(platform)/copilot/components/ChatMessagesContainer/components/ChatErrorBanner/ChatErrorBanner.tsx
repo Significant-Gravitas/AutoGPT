@@ -8,6 +8,11 @@ import {
   describeChatError,
   type ChatErrorAction,
 } from "../../../../chatErrorGuidance";
+import {
+  thenSay,
+  useReturnedMessagesStore,
+  whereItIs,
+} from "../../../../returnedMessages";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -26,9 +31,18 @@ export function ChatErrorBanner({ error, onResend }: Props) {
   const noPlans = guidance.action === "plans" && !isBillingEnabled;
   const { title } = guidance;
   const action = noPlans ? null : guidance.action;
-  const note = noPlans
+  const reason = noPlans
     ? "Ask whoever runs this server to set one up."
     : guidance.note;
+  const returned = useReturnedMessagesStore((state) =>
+    Object.values(state.messages)
+      .flat()
+      .find((message) => message.error === error),
+  );
+  const note = thenSay(
+    reason,
+    returned?.place && `${whereItIs(returned, "It")}.`,
+  );
   return (
     <div
       data-testid="chat-error-banner"

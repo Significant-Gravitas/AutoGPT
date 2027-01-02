@@ -39,15 +39,14 @@ import {
   rememberHeldFollowUp,
   takeHeldFollowUps,
 } from "./helpers/heldFollowUps";
+import { returnMessage } from "./returnedMessages";
 import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
 import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
 import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import { useChatConnections } from "./components/ChatInput/components/ConnectionPicker/useChatConnections";
 import { useCopilotUIStore } from "./store";
-import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
-import { restoreFailedDraft } from "./components/ChatInput/useChatInput";
-import { sessionDraftKey } from "./components/SendAtReset/helpers";
+import { EMPTY_COMPOSER_ID } from "./components/SendAtReset/helpers";
 import { useChatSession } from "./useChatSession";
 import { useCopilotNotifications } from "./useCopilotNotifications";
 import { useCopilotPendingChips } from "./useCopilotPendingChips";
@@ -121,7 +120,6 @@ function useCopilotPageSession() {
     parseAsString,
   );
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
-  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
   const setArtifactTenantScope = useCopilotUIStore(
     (state) => state.setArtifactTenantScope,
   );
@@ -330,7 +328,6 @@ function useCopilotPageSession() {
     setKickoffParam,
     kickoffExpertId,
     isKickoffResolving,
-    setInitialPrompt,
     completeGreeting,
     sessionId,
     setSessionId,
@@ -398,7 +395,6 @@ function useCopilotPageChat(
     setKickoffParam,
     kickoffExpertId,
     isKickoffResolving,
-    setInitialPrompt,
     completeGreeting,
     sessionId,
     setSessionId,
@@ -534,13 +530,16 @@ function useCopilotPageChat(
     if (!sessionId) return;
     const leftBehind = takeHeldFollowUps(sessionId);
     if (leftBehind.length === 0) return;
-    setInitialPrompt(leftBehind.join("\n\n"));
+    returnMessage(sessionId, {
+      text: leftBehind.join("\n\n"),
+      attachments: [],
+    });
     toast({
       title: "Follow-up not sent",
       description:
         "You left the chat before it could go out. It's back in the composer.",
     });
-  }, [sessionId, setInitialPrompt]);
+  }, [sessionId]);
 
   // Combine paginated messages with current page messages, merging consecutive
   // assistant UIMessages at the page boundary so reasoning + response parts
@@ -599,12 +598,9 @@ function useCopilotPageChat(
   });
 
   // Every follow-up queued before a Stop was either read by the stopped turn
-  // or discarded. The discarded ones go to this chat's own draft, which is
-  // still right if the user switched chats while the cancel ran. When the
-  // server can't tell which it discarded, the chips stay as they are.
-  const stoppedChatDraft = useChatDraftAccess(
-    sessionId ? sessionDraftKey(sessionId) : undefined,
-  );
+  // or discarded. The discarded ones go back to this chat, which is still
+  // right if the user switched chats while the cancel ran. When the server
+  // can't tell which it discarded, the chips stay as they are.
   async function stopAndGiveBackQueued() {
     const queued = queuedMessages;
     const settleQueue = holdForStop();
@@ -613,9 +609,9 @@ function useCopilotPageChat(
       throw error;
     });
     settleQueue(discarded ? queuedOrDiscarded(queued, discarded) : []);
-    if (!discarded?.length) return;
+    if (!sessionId || !discarded?.length) return;
     const text = discarded.join("\n\n");
-    stoppedChatDraft.write((current) => restoreFailedDraft(current, text));
+    returnMessage(sessionId, { text, attachments: [] });
     const one = discarded.length === 1;
     toast({
       title: one ? "Queued message not sent" : "Queued messages not sent",
@@ -757,7 +753,13 @@ function useCopilotPageChat(
         metadata,
         timing,
       ).catch((err: unknown) =>
-        recoverFailedDeferredSend(trimmed, [], err, chatOrganizationId),
+        recoverFailedDeferredSend(
+          sessionId,
+          trimmed,
+          [],
+          err,
+          chatOrganizationId,
+        ),
       );
       return;
     }
@@ -812,6 +814,7 @@ function useCopilotPageChat(
 
   useWorkflowImportAutoSubmit({
     onSend: sendInOrder,
+    chat: sessionId ?? EMPTY_COMPOSER_ID,
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,

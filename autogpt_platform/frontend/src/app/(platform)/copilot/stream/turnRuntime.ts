@@ -949,7 +949,10 @@ export class TurnRuntime {
       this.error = new SendRefusedError(refusalText(end), end.status);
     }
     this.emitNow();
-    if (isRefusedSend(this.error) && giveBackLastSend(this.sessionId))
+    if (
+      isRefusedSend(this.error) &&
+      giveBackLastSend(this.sessionId, this.error)
+    )
       this.dropUnsentUserRow();
     this.handlers.onError?.(this.error, null);
     // No turn ran, so no end-of-turn read will cover a word owed meanwhile.

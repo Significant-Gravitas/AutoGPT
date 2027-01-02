@@ -25,6 +25,7 @@ import { expect } from "vitest";
 import { CopilotChatHost } from "../CopilotChatHost";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { resetStarToastCounts } from "../helpers/githubStarToast";
+import { useReturnedMessagesStore } from "../returnedMessages";
 import { resetTurnRuntimes } from "../stream/turnRuntime";
 
 export const TEST_BACKEND_BASE_URL = "http://localhost:18006";
@@ -39,6 +40,7 @@ export const STREAM_RUNTIME_FLAG = "copilot-stream-runtime";
 /** Both paths keep a per-session runtime in a module-level map; the GitHub
  *  star toast keeps the prompts it has counted in one too. */
 export function resetChatRuntimes() {
+  useReturnedMessagesStore.setState({ messages: {} });
   resetCopilotChatRegistry();
   resetTurnRuntimes();
   resetStarToastCounts();

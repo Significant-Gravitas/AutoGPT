@@ -9,7 +9,7 @@ import {
 } from "@/app/(platform)/copilot/helpers/workspaceAttachments";
 import type { SendInput } from "@/app/(platform)/copilot/stream/turnRuntime";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { returnMessage } from "@/app/(platform)/copilot/returnedMessages";
 import { useSettleGate } from "@/app/(platform)/copilot/useSettleGate";
 import * as Sentry from "@sentry/nextjs";
 import type { ChatStatus } from "ai";
@@ -136,8 +136,9 @@ export function useBuilderChatSend({
       // The composer restores the draft and shows the one toast for it.
       throw error;
     }
-    if (hasMovedOnUnderSameKey(sessionId)) {
-      returnLeftBehind(text);
+    const movedOnTo = chatSinceUnderSameKey(sessionId);
+    if (movedOnTo) {
+      returnLeftBehind(movedOnTo, text);
       return;
     }
     // Not awaited: the composer keeps Enter and the queue button locked
@@ -151,9 +152,9 @@ export function useBuilderChatSend({
    * what was waiting for it when it opened, so a copy stored now would wait
    * for yet another chat.
    */
-  function hasMovedOnUnderSameKey(forSessionId: string) {
+  function chatSinceUnderSameKey(forSessionId: string) {
     const shown = heldKey === null ? undefined : chatShownUnder(heldKey);
-    return shown !== undefined && shown !== forSessionId;
+    return shown === forSessionId ? undefined : shown;
   }
 
   async function waitForTurn(forSessionId: string) {
@@ -169,8 +170,9 @@ export function useBuilderChatSend({
    *  one that has opened since. */
   function keepForItsChat(forSessionId: string, text: string): KeptIn {
     if (heldKey === null) return "nowhere";
-    if (chatShownUnder(heldKey)) {
-      useCopilotUIStore.getState().restoreDraft(text);
+    const shown = chatShownUnder(heldKey);
+    if (shown) {
+      returnMessage(shown, { text, attachments: [] });
       return "composer";
     }
     held.setAside(held.hold(forSessionId, text));
@@ -236,7 +238,7 @@ export function useBuilderChatSend({
       Sentry.captureException(error);
       if (isShown(followUp.sessionId)) {
         held.release(followUp);
-        returnFailedFollowUp(followUp.text, error);
+        returnFailedFollowUp(followUp.sessionId, followUp.text, error);
       } else {
         held.setAside(followUp);
         noteFailedSetAside(error);

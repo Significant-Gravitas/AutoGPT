@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useCopilotStreamStore } from "../copilotStreamStore";
+import { useReturnedMessagesStore } from "../returnedMessages";
 import { useCopilotUIStore } from "../store";
 import {
   getTurnRuntime,
@@ -107,7 +108,7 @@ it("puts back the text of a refused send, even after a second send was refused w
   // one the chat refused while that send was out.
   await waitFor(() =>
     expect(
-      useCopilotUIStore.getState().refusedMessages[SESSION_ID]?.[0].text,
+      useReturnedMessagesStore.getState().messages[SESSION_ID]?.[0].text,
     ).toBe(FIRST),
   );
 });

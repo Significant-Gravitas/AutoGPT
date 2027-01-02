@@ -27,6 +27,7 @@ import type { CopilotTenantScope } from "./helpers";
 import { handleStreamError } from "./copilotStreamErrorHandlers";
 import { giveBackLastSend } from "./helpers/giveBackLastSend";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
+import { nextSendOrder } from "./returnedMessages";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -288,7 +289,7 @@ export function useCopilotStream({
       // A refused message went back to its box as the refusal came, in the
       // chat's registry. This is for a provider's limit, met on the stream.
       const restoreUnsentSend = () => {
-        if (chatRuntime && giveBackLastSend(sessionId))
+        if (chatRuntime && giveBackLastSend(sessionId, error))
           dropUnsentRow(chatRuntime.chat);
       };
       const failureForThisTurn = providerFailureRef.current;
@@ -573,6 +574,7 @@ export function useCopilotStream({
       useCopilotStreamStore.getState().updateCoord(sid, {
         lastSubmittedMessageText: text,
         lastSubmittedAttachments: attachmentsOfMessage(args[0]),
+        lastSubmittedOrder: nextSendOrder(),
         lastSubmittedKickoffExpertId: kickoffExpertId,
         lastSubmittedKickoffAttemptToken: kickoffAttemptToken,
       });

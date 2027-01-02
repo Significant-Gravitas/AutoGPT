@@ -1,7 +1,9 @@
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { describe, expect, it } from "vitest";
 
 import { describeChatError } from "../chatErrorGuidance";
 import { CopilotAuthError } from "../helpers";
+import { returnMessage } from "../returnedMessages";
 import {
   ChatUnavailableError,
   DroppedSendError,
@@ -131,7 +133,7 @@ describe("describeChatError", () => {
     ],
     ["a 500", new SendRefusedError('{"detail":"Internal error"}', 500)],
     [
-      "a conflict with a running turn",
+      "an expert's first hello refused while another reply runs",
       new SendRefusedError('{"detail":"busy"}', 409),
     ],
     ["an unknown failure", new Error("kaboom")],
@@ -140,4 +142,19 @@ describe("describeChatError", () => {
     expect(guidance.title).toMatch(RESEND);
     expect(guidance.action).toBeNull();
   });
+
+  it.each([
+    ["the stream runtime", new SendRefusedError('{"detail":"Busy."}', 409)],
+    ["the AI SDK", new ApiError("Busy.", 409, { detail: "Busy." })],
+  ])(
+    "gives the server's reason while another reply runs, on %s",
+    (_, error) => {
+      returnMessage("chat-1", { text: "Hi", attachments: [], error });
+      expect(describeChatError(error)).toEqual({
+        title: "This message wasn't sent.",
+        action: null,
+        note: "Busy.",
+      });
+    },
+  );
 });

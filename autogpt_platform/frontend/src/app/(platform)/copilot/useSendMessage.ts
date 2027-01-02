@@ -1,5 +1,6 @@
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { pendingUploadKey, useCopilotStreamStore } from "./copilotStreamStore";
+import { returnAndSay } from "./returnedMessages";
 import type { ReplyTimingStart } from "./helpers/replyTiming";
 import { toastSendFailure } from "./helpers/sendFailureToast";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
@@ -15,7 +16,6 @@ import {
   type StoredAttachmentPart,
   type WorkspaceAttachment,
 } from "./helpers/workspaceAttachments";
-import { useCopilotUIStore } from "./store";
 import { useSettleGate } from "./useSettleGate";
 import type { SendInput } from "./stream/turnRuntime";
 
@@ -120,7 +120,13 @@ export function useSendMessage({
       .catch((error: unknown) => {
         // A kickoff is no one's message to hand back.
         if (send.metadata?.kind === "expert_kickoff") return;
-        recoverFailedDeferredSend(send.text, parts, error, chatOrganizationId);
+        recoverFailedDeferredSend(
+          sessionId,
+          send.text,
+          parts,
+          error,
+          chatOrganizationId,
+        );
       });
   }, [isSessionScopeReady, isTierKnown, sessionId, chatOrganizationId]);
 
@@ -240,25 +246,26 @@ export function useSendMessage({
  *
  * Everything goes through the stores because the `"new"`-keyed host that
  * started a first send is already unmounted — its draft state and chips are
- * gone. The text comes back as the composer's initial prompt and the
+ * gone. The text comes back in the composer, above what was typed since, and the
  * workspace references as pending file parts; local `File` chips cannot be
  * restored, they only ever existed in that unmounted host.
  */
 export function recoverFailedDeferredSend(
+  sessionId: string,
   text: string,
   parts: StoredAttachmentPart[],
   error: unknown,
   organizationId?: string | null,
 ) {
-  if (text) useCopilotUIStore.getState().setInitialPrompt(text);
+  const recovery = text
+    ? returnAndSay(sessionId, { text, attachments: [] })
+    : "your files were not sent";
   if (parts.length > 0)
     useCopilotStreamStore.getState().setPendingFileParts(parts);
   toastSendFailure({
     title: "Couldn't send message",
     error,
-    recovery: text
-      ? "your message is back in the composer"
-      : "your files were not sent",
+    recovery,
     organizationId,
   });
 }

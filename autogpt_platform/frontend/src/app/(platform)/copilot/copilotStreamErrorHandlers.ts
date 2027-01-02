@@ -190,8 +190,9 @@ interface HandleStreamErrorArgs {
   /**
    * The send was refused because another reply holds the chat (HTTP 409),
    * as when Otto is still answering someone else in a multiplayer chat. The
-   * message was not saved, so the caller puts it back in the composer, and
-   * the server's reason is toasted. Without it a 409 falls through as before.
+   * message was not saved, so the caller puts it back in the composer; the
+   * chat's error banner gives the server's reason, so no toast. Without it a
+   * 409 falls through as before.
    */
   onConflict?: () => void;
   isUserStoppingRef: React.MutableRefObject<boolean>;
@@ -209,8 +210,8 @@ interface HandleStreamErrorArgs {
  *
  * Dispatch order (exclusive branches):
  *  -. HTTP 402 (no plan) → `onPaywall`; the error banner says the rest.
- *  -. HTTP 409 (send refused while another reply runs) → the server's
- *     reason as a toast, then `onConflict`, when the caller passes one.
+ *  -. HTTP 409 (send refused while another reply runs) → `onConflict`, when
+ *     the caller passes one; the error banner says the rest.
  *  0. A typed provider-failure envelope → its own copy.
  *  1. `[code:<id>]` backend prefix → curated or generic backend toast.
  *  2. Legacy `usage limit` substring → rate-limit UI via `onRateLimit`.
@@ -236,11 +237,6 @@ export function handleStreamError({
   }
   const errorDetail = extractErrorDetail(error);
   if (status === 409 && onConflict) {
-    toast({
-      title: "Message not sent",
-      description: errorDetail,
-      variant: "destructive",
-    });
     onConflict();
     return;
   }

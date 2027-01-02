@@ -153,3 +153,23 @@ export function mentionInputFor(root: HTMLElement): MentionInput {
     },
   };
 }
+
+export interface FieldSelection {
+  start: number;
+  end: number;
+}
+
+/** The selection in the message field, a textarea or the badge editor. */
+export function selectionOf(input: HTMLElement): FieldSelection | null {
+  return input instanceof HTMLTextAreaElement
+    ? { start: input.selectionStart, end: input.selectionEnd }
+    : editorSelectionRange(input);
+}
+
+export function setSelection(
+  input: HTMLElement,
+  { start, end }: FieldSelection,
+) {
+  if (input instanceof HTMLTextAreaElement) input.setSelectionRange(start, end);
+  else setEditorCaret(input, start, end);
+}

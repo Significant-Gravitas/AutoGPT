@@ -18,6 +18,7 @@ import {
 import { handleStreamError } from "./copilotStreamErrorHandlers";
 import { giveBackLastSend } from "./helpers/giveBackLastSend";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
+import { nextSendOrder } from "./returnedMessages";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -168,7 +169,7 @@ export function useCopilotRuntimeStream({
     // A refused message went back to its box as the refusal came, in the
     // runtime. This is for a provider's limit, met on the stream.
     function restoreUnsentSend() {
-      if (sessionId && giveBackLastSend(sessionId))
+      if (sessionId && giveBackLastSend(sessionId, error))
         runtime?.dropUnsentUserRow();
     }
     handleStreamError({
@@ -284,6 +285,7 @@ export function useCopilotRuntimeStream({
     useCopilotStreamStore.getState().updateCoord(sessionId, {
       lastSubmittedMessageText: text,
       lastSubmittedAttachments: attachmentsOfMessage(message),
+      lastSubmittedOrder: nextSendOrder(),
       lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(
         message.metadata,
       ),

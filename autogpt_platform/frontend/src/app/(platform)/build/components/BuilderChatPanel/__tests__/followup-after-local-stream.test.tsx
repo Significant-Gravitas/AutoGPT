@@ -1,4 +1,4 @@
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { useReturnedMessagesStore } from "@/app/(platform)/copilot/returnedMessages";
 import { getV2GetPendingMessages } from "@/app/api/__generated__/endpoints/chat/chat";
 import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
 import type { ChatStatus, UIMessage } from "ai";
@@ -129,7 +129,10 @@ function noActiveTurn() {
 }
 
 function recoveredDraft() {
-  return useCopilotUIStore.getState().recoveredDraft;
+  const [returned] = Object.values(
+    useReturnedMessagesStore.getState().messages,
+  ).flat();
+  return returned?.text ?? null;
 }
 
 async function flush() {
@@ -141,7 +144,7 @@ async function flush() {
 beforeEach(() => {
   queueFollowUpMessage.mockRejectedValue(noActiveTurn());
   getPendingMessages.mockResolvedValue(pending([]));
-  useCopilotUIStore.getState().clearRecoveredDraft();
+  useReturnedMessagesStore.setState({ messages: {} });
 });
 
 afterEach(() => {

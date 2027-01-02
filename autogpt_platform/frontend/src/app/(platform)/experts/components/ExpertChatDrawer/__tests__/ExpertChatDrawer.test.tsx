@@ -1,3 +1,4 @@
+import { useReturnedMessagesStore } from "@/app/(platform)/copilot/returnedMessages";
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import { useCopilotStreamStore } from "@/app/(platform)/copilot/copilotStreamStore";
 import {
@@ -117,6 +118,7 @@ function freshThreadHandlers(
 }
 
 beforeEach(() => {
+  useReturnedMessagesStore.setState({ messages: {} });
   window.localStorage.clear();
   useCopilotStreamStore.getState().resetAll();
   server.use(backendSocket.addEventListener("connection", () => {}));

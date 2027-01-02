@@ -24,8 +24,11 @@ import {
   ReactNode,
   memo,
   useEffect,
+  useInsertionEffect,
+  useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
@@ -33,6 +36,7 @@ import {
   type WorkspaceAttachment,
   MAX_FOLDER_ATTACHMENTS,
   appendWithinCap,
+  attachmentKey,
   MAX_ATTACHMENTS,
   partitionAttachments,
   workspaceFolderToAttachment,
@@ -62,6 +66,12 @@ import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
 import { serializeCredentialMention } from "../CredentialMention/helpers";
 import { isTouchDevice } from "@/lib/platform";
+import {
+  isInBox,
+  nextSendOrder,
+  returnAndSay,
+  useReturnedMessagesStore,
+} from "../../returnedMessages";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -79,7 +89,8 @@ import {
   getFilesFromClipboard,
 } from "./helpers";
 import { useChatInput } from "./useChatInput";
-import { useRefusedMessage } from "./useRefusedMessage";
+import { useDraftKey } from "./useChatDraft";
+import { useReturnedMessages } from "./useReturnedMessages";
 import { useChatMentions } from "./useChatMentions";
 import { useConnectedIntegrations } from "./useConnectedIntegrations";
 import { useOnboardingMicGlow } from "./useOnboardingMicGlow";
@@ -120,7 +131,7 @@ interface Props {
   onDroppedFilesConsumed?: () => void;
   /** When true, the dry-run toggle is disabled (session is active and immutable). */
   hasSession?: boolean;
-  /** The chat the box writes to: a message the server refused comes back to it.
+  /** The chat the box writes to: a message that didn't go out comes back to it.
    *  Also names the chat in the dev-only token readout. */
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
@@ -227,7 +238,25 @@ export const ChatInput = memo(function ChatInput({
   // hide both survivors until someone created them.
   const showAdvancedComposerControls = useGetFlag(Flag.CHAT_MODE_OPTION);
   const showWorkspaceFiles = useGetFlag(Flag.CHAT_WORKSPACE_FILES);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const draftStorageKey = useDraftKey(draftKey);
+  // Whose returned messages the box shows: before the chat has begun, its own.
+  const chat = sessionId ?? draftStorageKey ?? inputId;
+  const shownChatRef = useRef(chat);
+  useInsertionEffect(() => {
+    shownChatRef.current = chat;
+  });
+  const returned = useReturnedMessagesStore((s) => s.messages[chat]);
+  const changeReturned = useReturnedMessagesStore((s) => s.change);
+  const returnedFiles = (returned ?? [])
+    .filter(isInBox)
+    .flatMap((message) => message.attachments);
+  const [ownFiles, setOwnFiles] = useState<Attachment[]>([]);
+  const attachments = appendWithinCap(returnedFiles, ownFiles).next;
+  // The files of a send that is out: if it fails, they come back.
+  const sendingRef = useRef<{ files: Attachment[]; order: number } | null>(
+    null,
+  );
+  const [sendingFiles, setSendingFiles] = useState<Attachment[]>([]);
   // How many files the cap turned away on the last attach; 0 hides the notice.
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
@@ -252,7 +281,7 @@ export const ChatInput = memo(function ChatInput({
       attachments,
       incoming,
     );
-    setAttachments(next);
+    setOwnFiles([...ownFiles, ...next.slice(attachments.length)]);
     setRefusedCount(refused);
     if (refusedFolders > 0) {
       toast({
@@ -301,20 +330,37 @@ export const ChatInput = memo(function ChatInput({
       throw new ReportedSendError(uploadOffReason);
     }
     // Chips clear eagerly for the same reason the text does (see
-    // useChatInput.handleSend); a failed send restores them unless the
-    // user already attached new ones in the meantime.
-    const sent = attachments;
-    setAttachments([]);
+    // useChatInput.handleSend); a failed send gives them back with it.
+    const sending = { files: attachments, order: nextSendOrder() };
+    sendingRef.current = sending;
+    setSendingFiles(attachments);
+    setOwnFiles([]);
+    changeReturned(chat, (messages) =>
+      messages.filter((message) => !isInBox(message)),
+    );
     setRefusedCount(0);
     const files = localFiles.length > 0 ? localFiles : undefined;
     const workspaceFiles =
       workspaceAttachments.length > 0 ? workspaceAttachments : undefined;
-    try {
-      await onSend(message, files, workspaceFiles);
-    } catch (error) {
-      setAttachments((prev) => (prev.length > 0 ? prev : sent));
-      throw error;
+    await onSend(message, files, workspaceFiles);
+    if (sendingRef.current !== sending) return;
+    sendingRef.current = null;
+    setSendingFiles([]);
+  }
+
+  function giveBack(text: string, from: "send" | "queue") {
+    // Sent before the chat had begun: it belongs to the one that came of it.
+    const own = sessionId ? chat : shownChatRef.current;
+    const sending = from === "send" ? sendingRef.current : null;
+    if (sending) {
+      sendingRef.current = null;
+      flushSync(() => setSendingFiles([]));
     }
+    return returnAndSay(own, {
+      text,
+      attachments: sending?.files ?? [],
+      order: sending?.order,
+    });
   }
 
   const { value, setValue, handleSubmit, handleEnqueue, isEnqueueing } =
@@ -329,18 +375,9 @@ export const ChatInput = memo(function ChatInput({
       inputId,
       draftKey,
       autoFocus,
+      giveBack,
       failureTitle: atReset ? sendAtResetFailureTitle : undefined,
     });
-
-  useRefusedMessage({
-    sessionId,
-    isFree: !value.trim() && !hasAttachments && !droppedFiles?.length,
-    putBack(refused) {
-      setValue(refused.text);
-      if (refused.attachments.length > 0) addAttachments(refused.attachments);
-      if (!isTouchDevice()) focusComposer(inputId);
-    },
-  });
 
   const integrations = useConnectedIntegrations(expertId);
 
@@ -388,6 +425,21 @@ export const ChatInput = memo(function ChatInput({
 
   const { isGlowing: isMicGlowing, dismissGlow } = useOnboardingMicGlow({
     isTranscribing,
+  });
+
+  const { onCompositionStart, onCompositionEnd } = useReturnedMessages({
+    chat,
+    hasBegun: !!sessionId,
+    inputId,
+    value,
+    setValue,
+    isDraftKept: draftStorageKey !== null,
+    others: [...ownFiles, ...sendingFiles],
+    isReady: !droppedFiles?.length,
+    isFieldOff: isInputDisabled,
+    onEmptyFilled() {
+      if (autoFocus && !isTouchDevice()) focusComposer(inputId);
+    },
   });
 
   function handleChange(nextValue: string, input: MentionInput) {
@@ -468,7 +520,16 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handleRemoveAttachment(index: number) {
-    setAttachments((prev) => prev.filter((_, i) => i !== index));
+    const key = attachmentKey(attachments[index]);
+    const isOther = (held: Attachment) => attachmentKey(held) !== key;
+    setOwnFiles(ownFiles.filter(isOther));
+    changeReturned(chat, (messages) =>
+      messages.map((message) =>
+        isInBox(message)
+          ? { ...message, attachments: message.attachments.filter(isOther) }
+          : message,
+      ),
+    );
     // Removing one frees a slot, so the count the notice quotes is now stale.
     setRefusedCount(0);
   }
@@ -533,7 +594,12 @@ export const ChatInput = memo(function ChatInput({
   const hasOverflowControls = !!modeSelector || showDryRunToggle;
 
   return (
-    <form onSubmit={handleSubmit} className={cn("relative flex-1", className)}>
+    <form
+      onSubmit={handleSubmit}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={onCompositionEnd}
+      className={cn("relative flex-1", className)}
+    >
       {mentions.isOpen && (
         <MentionDropdown
           trigger={mentions.trigger}

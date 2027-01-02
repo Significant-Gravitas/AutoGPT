@@ -35,7 +35,8 @@ function writeDraft(key: string | null, value: string) {
   subscribers.get(key)?.forEach((receive) => receive(value));
 }
 
-function useDraftKey(draftKey?: string) {
+/** Where the browser keeps a draft, or null when it is kept nowhere. */
+export function useDraftKey(draftKey?: string) {
   const userID = useAuthStore((state) => state.user?.id);
   return draftKey && userID
     ? `autogpt:chat-draft:${encodeURIComponent(userID)}:${encodeURIComponent(draftKey)}`
@@ -84,6 +85,7 @@ export function useChatDraft(draftKey?: string) {
         ? current.current.value
         : readDraft(key);
     const value = typeof update === "function" ? update(previous) : update;
+    if (value === previous) return;
     writeDraft(key, value);
     if (mounted.current && current.current.key === key) {
       const next = { key, value };
@@ -105,4 +107,13 @@ export function useChatDraftAccess(draftKey?: string) {
     writeDraft(key, typeof update === "function" ? update(read()) : update);
   }
   return { read, write };
+}
+
+/** A failed send must never cost the user their words. The composer was
+ *  cleared eagerly, so the failed message goes back in — and if they started
+ *  a new draft during the stream, BOTH are kept: silently picking a winner
+ *  deletes the other one for good. */
+export function restoreFailedDraft(current: string, failed: string) {
+  if (!current.trim() || current === failed) return failed;
+  return `${failed}\n\n${current}`;
 }

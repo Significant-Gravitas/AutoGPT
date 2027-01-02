@@ -13,7 +13,13 @@ import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generate
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 
 import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
 
@@ -238,6 +244,52 @@ test("the line stands by the button while a task loads and loads", async () => {
   await waitFor(() => expect(asked).toHaveBeenCalled());
   await passTheWait();
   await waitFor(() => expect(placeOfLine()).toBe("by the button"));
+});
+
+test("one line stays in the view when a form with a line of its own closes", async () => {
+  servePlan("active");
+  const key = { id: "key-1", provider: "exa", type: "api_key", title: "Exa" };
+  server.use(
+    http.get(RUN_URL, () =>
+      HttpResponse.json({
+        ...getGetV1GetExecutionDetailsResponseMock(),
+        ...RUN,
+        organization_id: "org-acme",
+        inputs: {},
+        outputs: {},
+        node_executions: [],
+        credential_inputs: { exa: key },
+      }),
+    ),
+    // The key is gone, so Rerun opens the form to pick another.
+    http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
+    http.post("*/api/graphs/graph-1/execute/1", () =>
+      HttpResponse.json(
+        {
+          detail: {
+            type: "validation_error",
+            message: "Invalid",
+            node_errors: { "node-1": { exa: "Unknown credentials #key-1" } },
+          },
+        },
+        { status: 400 },
+      ),
+    ),
+  );
+  const queryClient = open("runs", "run-1");
+  fireEvent.click(await screen.findByRole("button", { name: "Rerun task" }));
+  const form = await screen.findByRole("dialog", { name: "Rerun task" });
+
+  servePlan("ended");
+  await act(() => queryClient.invalidateQueries());
+  await waitFor(() => expect(screen.getAllByText(LINE)).toHaveLength(2));
+  await passTheWait();
+  expect(screen.getAllByText(LINE)).toHaveLength(2);
+
+  fireEvent.keyDown(form, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await passTheWait();
+  expect(placeOfLine()).toBe("in the view");
 });
 
 test("a template that fails to load leaves no button that is off", async () => {

@@ -1,3 +1,4 @@
+import { useReturnedMessagesStore } from "@/app/(platform)/copilot/returnedMessages";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -46,6 +47,7 @@ function signIn() {
 }
 
 beforeEach(() => {
+  useReturnedMessagesStore.setState({ messages: {} });
   turns.length = 0;
   setupMemoryChat();
   server.use(

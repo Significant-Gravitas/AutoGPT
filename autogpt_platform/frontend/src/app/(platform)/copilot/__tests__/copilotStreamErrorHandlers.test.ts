@@ -72,7 +72,7 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
-  it("says why a send was refused while another reply runs, only for a caller that gives it back", () => {
+  it("leaves a send refused while another reply runs to a caller that gives it back", () => {
     const reason = "Otto is still answering someone else in this chat.";
     const refused = Object.assign(
       new Error(JSON.stringify({ detail: reason })),
@@ -89,12 +89,7 @@ describe("handleStreamError", () => {
       isUserStoppingRef: makeRef(false),
     });
     expect(onConflict).toHaveBeenCalledOnce();
-    expect(mockToast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "Message not sent",
-        description: reason,
-      }),
-    );
+    expect(mockToast).not.toHaveBeenCalled();
 
     // A kickoff has no message to give back, and keeps its old path.
     mockToast.mockClear();

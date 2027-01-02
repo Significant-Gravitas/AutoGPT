@@ -161,6 +161,7 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
+import { useReturnedMessagesStore } from "../returnedMessages";
 import { useCopilotUIStore } from "../store";
 import { renderPageHook } from "./render-page-hook";
 import * as copilotHelpers from "../helpers";
@@ -464,7 +465,9 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
     renderPageHook();
 
     await waitFor(() =>
-      expect(useCopilotUIStore.getState().initialPrompt).toBe("and then?"),
+      expect(
+        useReturnedMessagesStore.getState().messages["session-1"]?.[0].text,
+      ).toBe("and then?"),
     );
     expect(window.sessionStorage.length).toBe(0);
     expect(toast).toHaveBeenCalledWith(

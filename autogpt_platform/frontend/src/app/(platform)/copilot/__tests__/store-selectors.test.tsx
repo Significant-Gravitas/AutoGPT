@@ -83,6 +83,7 @@ describe("copilot UI store readers", () => {
   it("useWorkflowImportAutoSubmit ignores unrelated writes", async () => {
     const { counter } = countHookRenders(() =>
       useWorkflowImportAutoSubmit({
+        chat: "chat-1",
         onSend: vi.fn().mockResolvedValue(undefined),
         setPendingFileParts: vi.fn(),
       }),
