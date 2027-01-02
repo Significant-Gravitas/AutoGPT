@@ -12,7 +12,7 @@ import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/Cop
 import { SubSessionCard } from "../AgentCards";
 import { ToolResult } from "../ToolResult";
 
-/** Mirrors POLL_CAP_MS in SubSessionLive.tsx — the poll gives up after this.
+/** Mirrors POLL_CAP_MS in SubSessionLive/useLiveSubSession.ts — the poll gives up after this.
  *  Kept local so the test states the contract rather than importing it. */
 const POLL_CAP_MS = 5 * 60_000;
 

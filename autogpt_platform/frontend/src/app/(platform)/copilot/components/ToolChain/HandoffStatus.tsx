@@ -14,7 +14,7 @@ import {
 } from "./expertHandoff";
 import { HandoffRetry } from "./HandoffRetry";
 import { StatusAvatar } from "./HandoffStatusAvatar";
-import { useSubSessionEffectiveStatus } from "./SubSessionLive";
+import { useSubSessionEffectiveStatus } from "./SubSessionLive/useSubSessionEffectiveStatus";
 
 interface Props {
   outcome: HandoffOutcome;
