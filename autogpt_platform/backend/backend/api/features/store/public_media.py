@@ -7,7 +7,7 @@ from gcloud.aio import storage as async_storage
 
 from backend.util.settings import Settings
 
-from . import submission_media
+from . import local_media, submission_media
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +36,14 @@ _PUBLISHABLE_MEDIA_PATH = re.compile(
 
 
 def publishing_enabled() -> bool:
-    """True when public and private media live in different buckets."""
+    """True when published media has somewhere of its own to go: a public
+    bucket beside the private one, or the public directory on disk."""
     config = Settings().config
     private_bucket = config.resolved_private_user_data_bucket
+    if not private_bucket:
+        return True
     public_bucket = config.resolved_public_site_media_bucket
-    return bool(private_bucket and public_bucket and private_bucket != public_bucket)
+    return bool(public_bucket) and private_bucket != public_bucket
 
 
 async def publish_urls(
@@ -48,7 +51,7 @@ async def publish_urls(
 ) -> dict[str, str]:
     """
     Copy the private media among `urls` that belongs to one of `owner_ids` to
-    the public bucket and map each published source URL to its public URL.
+    the public area and map each published source URL to its public URL.
     """
     if not publishing_enabled():
         return {}
@@ -59,6 +62,8 @@ async def publish_urls(
     paths = _publishable_paths(urls, frozenset(owner_ids), private_bucket)
     if not paths:
         return {}
+    if not private_bucket:
+        return await _publish_local_paths(paths)
 
     published: dict[str, str] = {}
     async with async_storage.Storage() as async_client:
@@ -74,6 +79,27 @@ async def publish_urls(
                 f"https://storage.googleapis.com/{public_bucket}/{path}"
             )
             logger.info(f"Published {path} to {public_bucket}")
+    return published
+
+
+async def _publish_local_paths(paths: dict[str, str]) -> dict[str, str]:
+    """Publish on a stack that keeps media on disk rather than in buckets."""
+    published: dict[str, str] = {}
+    for source_url, path in paths.items():
+        if not (match := _PUBLISHABLE_MEDIA_PATH.fullmatch(path)):
+            continue
+        owner, media_type, filename = (
+            match["owner"],
+            match["media_type"],
+            match["filename"],
+        )
+        try:
+            await local_media.publish_media(owner, media_type, filename)
+        except Exception:
+            logger.exception(f"Failed to publish {path} to the public media directory")
+            continue
+        published[source_url] = local_media.media_url(owner, media_type, filename)
+        logger.info(f"Published {path} to the public media directory")
     return published
 
 

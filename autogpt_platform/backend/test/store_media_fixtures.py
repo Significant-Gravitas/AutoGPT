@@ -39,5 +39,7 @@ async def store_avatar(owner_id: str) -> str:
 
 
 async def _store(owner_id: str, filename: str, fixture: str) -> str:
+    """Written where a published copy goes, since the listings are approved."""
     content = (FIXTURES_DIR / fixture).read_bytes()
-    return await local_media.store_media(owner_id, "images", filename, content)
+    await local_media.store_media(owner_id, "images", filename, content)
+    return local_media.media_url(owner_id, "images", filename)
