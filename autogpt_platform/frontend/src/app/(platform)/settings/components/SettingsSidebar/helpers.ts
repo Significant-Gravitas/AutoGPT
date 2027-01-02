@@ -5,6 +5,7 @@ import {
   Key01Icon,
   MessageMultiple01Icon,
   PlugSocketIcon,
+  ShieldKeyIcon,
   SlidersHorizontalIcon,
   UserIcon,
   UserMultiple02Icon,
@@ -57,6 +58,7 @@ export const yourNavItems: SettingsNavItem[] = [
   },
   { label: "Bots", href: "/settings/bots", Icon: MessageMultiple01Icon },
   { label: "AutoGPT API Keys", href: "/settings/api-keys", Icon: Key01Icon },
+  { label: "OAuth Apps", href: "/settings/oauth-apps", Icon: ShieldKeyIcon },
   {
     label: "Creator Dashboard",
     href: "/settings/creator-dashboard",
