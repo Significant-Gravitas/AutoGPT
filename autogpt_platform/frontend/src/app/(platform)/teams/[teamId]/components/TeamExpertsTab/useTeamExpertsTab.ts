@@ -6,10 +6,7 @@ import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { okData } from "@/app/api/helpers";
-import {
-  describeNeedsFor,
-  neededProviders,
-} from "@/components/contextual/ExpertConnections/helpers";
+import { describeNeedsFor } from "@/components/contextual/ExpertConnections/helpers";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { whoManages } from "@/services/experts/team-managers";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
@@ -29,11 +26,11 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     team.id,
   );
   const canConnect = useTeamRights(orgID).canChange(team);
-  const { stoppedPlan } = useOrgWork(orgID);
+  const { offReason } = useOrgWork(orgID);
   const connections = useTeamConnections({
     orgID,
     teamID: team.id,
-    experts: [],
+    experts: experts ?? [],
   });
   const isReader = permissions?.can_manage === false;
   const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
@@ -56,16 +53,18 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     isError,
     retry,
     managed: isReader && members ? whoManages(team, members) : null,
-    isReadOnly: stoppedPlan !== null,
+    offReason,
     needsOf: (expert: TeamExpert) =>
       describeNeedsFor({
-        needed: neededProviders(expert),
-        connected: connected.map(({ provider }) => provider),
+        expert,
+        connected,
+        used: connections.usedBy(expert.id),
         adminNames: admins.map(firstName),
         // Until it is known what there is and who can help, nobody is told whom
         // to ask.
         canChoose: permissions?.can_manage !== false || !members,
         canConnect: canConnect || !members || !areConnectionsKnown,
+        isStopped: offReason !== null,
       }),
     opened: experts?.find((expert) => expert.id === openedID) ?? null,
     openings,

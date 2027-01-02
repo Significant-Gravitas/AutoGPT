@@ -6,7 +6,7 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useState } from "react";
-import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 
 interface Props {
   isOpen: boolean;

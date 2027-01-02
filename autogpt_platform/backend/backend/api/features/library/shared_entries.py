@@ -26,6 +26,7 @@ from prisma.types import (
     LibraryAgentInclude,
     LibraryAgentWhereInput,
 )
+from pydantic import BaseModel
 
 from backend.api.features.library._add_to_library import (
     library_scope_key,
@@ -33,7 +34,7 @@ from backend.api.features.library._add_to_library import (
 )
 from backend.api.features.library.model import parse_settings
 from backend.data import ownership
-from backend.data.expert_access import team_expert_standing
+from backend.data.expert_access import manages_team_experts, team_expert_standing
 from backend.data.graph import GraphSettings
 from backend.data.tenancy import lock_agent_graph_rows, roles_already_read
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
@@ -286,12 +287,71 @@ async def require_may_change(
         raise NotAuthorizedError(EXPERT_HAS_IT)
 
 
-async def settings_experts_run_with(
+async def updatable_entries(
+    entries: list[LibraryAgent], user_id: str
+) -> dict[str, bool]:
+    """Of *entries*, the shared ones, each with whether *user_id* may change its version
+    and settings, by what a change asks: their role there, and whether they manage the
+    team's experts when one of those has it (`require_may_change`). One read for all of
+    them, and two for each place they are in. If one fails, they are all left out: not
+    checked, which is no reason to fail reading them (`deletable_entries`)."""
+    shared = [entry for entry in entries if ownership.is_shared(entry.ownerType)]
+    if not shared:
+        return {}
+    try:
+        return await _updatable(shared, user_id)
+    except Exception:
+        logger.exception(
+            f"Could not check whether user #{user_id} may update library entries"
+        )
+        return {}
+
+
+async def _updatable(shared: list[LibraryAgent], user_id: str) -> dict[str, bool]:
+    experts_have = {
+        row.libraryAgentId
+        for row in await ExpertWorkflow.prisma().find_many(
+            where={
+                "libraryAgentId": {"in": [entry.id for entry in shared]},
+                "Expert": {"is": _TEAMS_EXPERT},
+            }
+        )
+    }
+    may_edit: dict[ownership.Place, bool] = {}
+    may_manage: dict[ownership.Place, bool] = {}
+    for place in {(entry.organizationId, entry.teamId) for entry in shared}:
+        organization_id, team_id = place
+        refusal = await ownership.shared_role_refusal(
+            user_id, organization_id, team_id, ownership.SharedAction.EDIT
+        )
+        may_edit[place] = refusal is None
+        if may_edit[place] and organization_id is not None and team_id is not None:
+            may_manage[place] = await manages_team_experts(
+                user_id, organization_id, team_id
+            )
+    return {
+        entry.id: may_edit[place]
+        and (entry.id not in experts_have or may_manage.get(place, False))
+        for entry in shared
+        for place in [(entry.organizationId, entry.teamId)]
+    }
+
+
+class ExpertsEntry(BaseModel):
+    """What a team's experts go on having of a workflow when its entries become one."""
+
+    settings: GraphSettings
+    # As in the row: whether the team's library shows it, and how.
+    fields: dict[str, bool]
+
+
+async def entry_experts_keep(
     tx: prisma.Prisma, entries: list[LibraryAgent]
-) -> GraphSettings | None:
-    """What a team's experts go on running a workflow with when *entries* for it become
-    one: the settings of the first that an expert has, and asking first if any that an
-    expert has does. None when no expert has one of them."""
+) -> ExpertsEntry | None:
+    """What stays of *entries* for one workflow, when they become one, for the team's
+    experts that have some of them: the settings of the first that an expert has, asking
+    first if any that an expert has does, and in the library's sight if any of those is.
+    None when no expert has one of them."""
     rows = await ExpertWorkflow.prisma(tx).find_many(
         where={
             "libraryAgentId": {"in": [entry.id for entry in entries]},
@@ -299,11 +359,21 @@ async def settings_experts_run_with(
         }
     )
     has_an_expert = {row.libraryAgentId for row in rows}
-    theirs = [parse_settings(e.settings) for e in entries if e.id in has_an_expert]
+    theirs = [entry for entry in entries if entry.id in has_an_expert]
     if not theirs:
         return None
-    asks = any(settings.human_in_the_loop_safe_mode for settings in theirs)
-    return theirs[0].model_copy(update={"human_in_the_loop_safe_mode": asks})
+    settings = [parse_settings(entry.settings) for entry in theirs]
+    asks = any(each.human_in_the_loop_safe_mode for each in settings)
+    in_sight = any(not entry.isArchived and not entry.isHidden for entry in theirs)
+    return ExpertsEntry(
+        settings=settings[0].model_copy(update={"human_in_the_loop_safe_mode": asks}),
+        fields={
+            "isArchived": not in_sight and theirs[0].isArchived,
+            "isHidden": not in_sight and theirs[0].isHidden,
+            "isFavorite": any(entry.isFavorite for entry in theirs),
+            "useGraphIsActiveVersion": theirs[0].useGraphIsActiveVersion,
+        },
+    )
 
 
 async def keep_listing_for_team(

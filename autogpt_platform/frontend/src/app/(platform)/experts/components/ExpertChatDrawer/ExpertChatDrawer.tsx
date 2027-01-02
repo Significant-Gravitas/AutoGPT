@@ -2,6 +2,8 @@
 
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
@@ -11,13 +13,14 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { getCopilotHref } from "@/services/org-team/builder";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ExpertSidePanel } from "../ExpertSidePanel/ExpertSidePanel";
 import {
   IdentityAvatar,
   PanelIdentity,
 } from "../ExpertSidePanel/IdentityAvatar";
 import type { ChatTarget } from "./helpers";
+import { useDrawerPlan } from "./useDrawerPlan";
 import { useExpertChatDrawer } from "./useExpertChatDrawer";
 
 const DEFAULT_CHAT_WIDTH = 480;
@@ -48,6 +51,11 @@ export function ExpertChatDrawer({
     threadKey,
     seedPrompt,
   });
+  const plan = useDrawerPlan({
+    organizationID: chat.chatScope.organizationId,
+    sessionID: chat.sessionId,
+    authProvider: chat.sessionAuthProvider,
+  });
   const copilotHref = chat.sessionId
     ? getCopilotHref(
         chat.sessionId,
@@ -76,7 +84,8 @@ export function ExpertChatDrawer({
       showIdentity={!!chat.sessionId}
       headerActions={
         <>
-          <Button
+          <WorkButton
+            offReason={plan.newTaskOffReason}
             type="button"
             variant="ghost"
             size="icon-xs"
@@ -109,6 +118,7 @@ export function ExpertChatDrawer({
               target={target}
               identity={identity}
               chat={chat}
+              plan={plan}
             />
           </CopilotTenantScopeProvider>
         </ChatUsageOrganizationContext>
@@ -121,9 +131,10 @@ interface BodyProps {
   target: ChatTarget;
   identity: PanelIdentity;
   chat: ReturnType<typeof useExpertChatDrawer>;
+  plan: ReturnType<typeof useDrawerPlan>;
 }
 
-function ChatPanelBody({ target, identity, chat }: BodyProps) {
+function ChatPanelBody({ target, identity, chat, plan }: BodyProps) {
   const {
     sessionId,
     messages,
@@ -139,6 +150,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
   } = chat;
 
   const isStreaming = status === "streaming" || status === "submitted";
+  const [isPlanLineShown, setIsPlanLineShown] = useState(false);
 
   return (
     <CopilotChatActionsProvider
@@ -160,12 +172,15 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               error={error}
               isLoading={false}
               sessionID={sessionId}
+              organizationId={chat.chatScope.organizationId}
+              teamId={chat.chatScope.teamId}
               queuedMessages={queuedMessages}
               pendingSend={pendingSend}
               turnStats={chat.turnStats}
               isTurnSettling={chat.isTurnSettling}
               variant="compact"
               showThreadHeader={false}
+              hasPlanLine={isPlanLineShown}
             />
           </div>
         ) : (
@@ -190,15 +205,31 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
             inputId="expert-chat-input"
             variant="compact"
             onSend={onSend}
-            disabled={isResolvingSession || isCreating}
+            disabled={isResolvingSession || isCreating || plan.isOff}
+            stacked={plan.isOff}
+            topStrip={
+              plan.isOff ? (
+                <PlanLine
+                  organizationID={chat.chatScope.organizationId}
+                  // A chat that hasn't begun has nothing to read.
+                  place={sessionId ? "chat" : "page"}
+                  startsOnSaved
+                  isJoined
+                  isFrameless
+                  onShownChange={setIsPlanLineShown}
+                />
+              ) : null
+            }
             isUploadingFiles={!!pendingSend}
             isStreaming={isStreaming}
             isTurnStarting={status === "submitted"}
             onStop={stop}
             onEnqueue={onSend}
             canAttachWhileStreaming
-            placeholder={`Message ${target.name}…`}
+            placeholder={plan.hint ?? `Message ${target.name}…`}
+            uploadOffReason={plan.uploadOffReason}
             hasSession={!!sessionId}
+            sessionId={sessionId}
             expertId={target.expertId}
             expertName={target.name}
             assistantName={target.name}

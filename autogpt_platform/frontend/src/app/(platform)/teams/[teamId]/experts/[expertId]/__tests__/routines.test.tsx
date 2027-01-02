@@ -1,15 +1,5 @@
-import {
-  getGetTeamExpertMockHandler,
-  getListTeamExpertConnectionsMockHandler,
-} from "@/app/api/__generated__/endpoints/experts/experts.msw";
-import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
-import {
-  getGetV2GetWorkspaceDetailsMockHandler,
-  getGetV2ListOrganizationMembersMockHandler,
-  getGetV2ListWorkspaceMembersMockHandler,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
-import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import { getListTeamExpertConnectionsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV2ListWorkspaceMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -35,9 +25,16 @@ import {
   vi,
 } from "vitest";
 import TeamExpertPage from "../page";
+import {
+  EXPERT_URL,
+  MANAGER,
+  MEMBER,
+  routine,
+  serveExpert,
+  serveTeam,
+} from "./fixtures";
 
-const ROUTINES_URL =
-  "*/api/orgs/org-acme/workspaces/design/experts/maria/routines";
+const ROUTINES_URL = `${EXPERT_URL}/routines`;
 
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
@@ -54,81 +51,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-const MARIA: TeamExpert = {
-  id: "maria",
-  organization_id: "org-acme",
-  team_id: "design",
-  created_at: new Date("2025-11-12T12:00:00Z"),
-  created_by_user_id: "user-lee",
-  source_template_id: "template-maria",
-  name: "Maria",
-  avatar_url: null,
-  color: "",
-  role: "Marketing",
-  job_title: null,
-  tagline: null,
-  bio: null,
-  categories: [],
-  identity: "",
-  voice_preferences: "",
-  boundaries: "",
-  workflows: [],
-  budgets: null,
-  connected_providers: [],
-  paused_at: null,
-  setup_status: "ready",
-  setup_failures: [],
-};
-const MANAGER: TeamExpertPermissions = {
-  access: "team_admin",
-  can_manage: true,
-  can_stop: true,
-  can_chat: false,
-};
-const MEMBER: TeamExpertPermissions = {
-  access: "team_member",
-  can_manage: false,
-  can_stop: false,
-  can_chat: false,
-};
-
-function routine(
-  title: string,
-  over: Partial<TeamExpertRoutine> = {},
-): TeamExpertRoutine {
-  return {
-    id: title,
-    expert_id: "maria",
-    created_at: new Date("2026-12-01T00:00:00Z"),
-    title,
-    prompt: `Do the ${title.toLowerCase()}.`,
-    crons: ["0 9 * * 1-5"],
-    timezone: "Europe/London",
-    run_at: null,
-    asks: [],
-    from_roster: false,
-    enabled: true,
-    responsible_user_id: "user-lee",
-    connection_ids: [],
-    stopped_by: null,
-    version: "v1",
-    ...over,
-  };
-}
-
 let routines: TeamExpertRoutine[];
-
-function serveExpert(
-  permissions: TeamExpertPermissions,
-  over: Partial<TeamExpert> = {},
-) {
-  server.use(
-    getGetTeamExpertMockHandler({
-      expert: { ...MARIA, ...over },
-      permissions,
-    }),
-  );
-}
+let runs: object[];
 
 function renderPage(
   search = "?tab=routines",
@@ -145,44 +69,16 @@ function renderPage(
   );
 }
 
-function person(id: string, name: string, isAdmin = false) {
-  return {
-    id,
-    user_id: id,
-    email: `${id}@example.com`,
-    name,
-    is_owner: false,
-    is_admin: isAdmin,
-    is_billing_manager: false,
-    joined_at: new Date("2025-10-01T00:00:00Z"),
-  };
-}
-
 beforeEach(() => {
   openCompany();
   routines = [];
-  serveExpert(MANAGER);
+  runs = [];
+  serveExpert();
+  serveTeam();
   server.use(
-    getGetV1GetUserTimezoneMockHandler({ timezone: "Europe/London" }),
-    getGetV2ListOrganizationMembersMockHandler([
-      { ...person("user-lee", "Lee Chen"), is_you: true },
-      { ...person("nadia", "Nadia Rahman"), is_you: false },
-    ]),
-    getGetV2ListWorkspaceMembersMockHandler([
-      person("nadia", "Nadia Rahman", true),
-    ]),
-    getGetV2GetWorkspaceDetailsMockHandler({
-      id: "design",
-      name: "Design",
-      slug: null,
-      description: null,
-      is_default: false,
-      join_policy: "OPEN",
-      org_id: "org-acme",
-      member_count: 5,
-      is_member: true,
-      created_at: new Date("2025-10-01T00:00:00Z"),
-    }),
+    http.get(`${EXPERT_URL}/runs`, () =>
+      HttpResponse.json({ runs, has_more: false, next_before: null }),
+    ),
     getListTeamExpertConnectionsMockHandler({
       connections: [
         {
@@ -215,6 +111,7 @@ async function findRows() {
 
 describe("The Routines tab of a team's expert", () => {
   it("says when each runs, who is responsible, and whether it is on", async () => {
+    serveExpert(MEMBER);
     routines = [
       routine("Posts check"),
       routine("Links check", { responsible_user_id: "nadia" }),
@@ -262,8 +159,84 @@ describe("The Routines tab of a team's expert", () => {
     expect(await within(sheet).findByText("Notion")).toBeDefined();
     expect(within(sheet).getByText("Design wiki")).toBeDefined();
 
+    expect(
+      await within(sheet).findByRole("button", {
+        name: /^Its runs\s*Has not run yet/,
+      }),
+    ).toBeDefined();
+
     await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it.each([
+    ["ran", { session_id: "chat" }, /^Its runs\s*Last ran today at /],
+    [
+      "failed, and its chat was deleted",
+      { status: "failed", reason: "It ran out of time." },
+      /^Its runs\s*Last ran today at /,
+    ],
+    ["is still going", { status: "running", ended_at: null }, /Running now$/],
+    [
+      "never started",
+      { status: "failed", started: false },
+      /^Its runs\s*Didn't run /,
+    ],
+    [
+      "left nothing to tell by",
+      { status: "failed" },
+      /^Its runs\s*No record of its run today at /,
+    ],
+  ])("says of a routine's latest run that it %s", async (_, over, name) => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-30T12:00:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    routines = [routine("Posts check")];
+    runs = [
+      {
+        id: "a",
+        routine_id: "posts",
+        title: "Posts check",
+        status: "succeeded",
+        started: true,
+        reason: null,
+        started_at: new Date(),
+        ended_at: new Date(),
+        responsible_user_id: "nadia",
+        result: null,
+        result_message_id: null,
+        session_id: null,
+        ...over,
+      },
+    ];
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Posts check/ }),
+    );
+    expect(await screen.findByRole("button", { name })).toBeDefined();
+  });
+
+  it("leads from an open routine to its runs alone", async () => {
+    routines = [routine("Posts check"), routine("Links check")];
+    const asked: (string | null)[] = [];
+    server.use(
+      http.get(`${EXPERT_URL}/runs`, ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get("routine_id"));
+        return HttpResponse.json({ runs, has_more: false, next_before: null });
+      }),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Links check/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Its runs/ }),
+    );
+    expect(await screen.findByText("Only “Links check”")).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(new Set(asked)).toEqual(new Set(["Links check"]));
   });
 
   it("gives the keyboard back to the row it was opened from", async () => {
@@ -521,7 +494,9 @@ describe("The Routines tab of a team's expert", () => {
       ),
     );
     renderPage("");
-    expect(await screen.findByText("Unavailable")).toBeDefined();
+    // The tile beside it can say the same of what was spent.
+    const tile = await screen.findByRole("button", { name: /^Routines/ });
+    expect(await within(tile).findByText("Couldn't load")).toBeDefined();
   });
 
   it("asks nothing about routines for somebody outside the team", async () => {

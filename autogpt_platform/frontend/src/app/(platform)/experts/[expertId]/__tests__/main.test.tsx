@@ -1315,6 +1315,7 @@ describe("ExpertDetailPage", () => {
           graph_id: "graph-private",
           name: "My Private Agent",
           description: null,
+          already_there: null,
         };
       }),
     );
@@ -1341,7 +1342,11 @@ describe("ExpertDetailPage", () => {
 
   test("hides an already-installed workflow from the Install picker", async () => {
     const user = userEvent.setup();
-    const installed = { ...ownLibraryAgent, id: "lib-1" } as LibraryAgent;
+    const installed = {
+      ...ownLibraryAgent,
+      id: "lib-1",
+      graph_id: "graph-1",
+    } as LibraryAgent;
     server.use(
       getListExpertsMockHandler([maria]),
       getGetV2ListLibraryAgentsMockHandler200(libraryResponse([installed])),
@@ -1369,7 +1374,14 @@ describe("ExpertDetailPage", () => {
         pages.push(page);
         const agents =
           page === 1
-            ? [{ ...ownLibraryAgent, id: "lib-1", name: "Already installed" }]
+            ? [
+                {
+                  ...ownLibraryAgent,
+                  id: "lib-1",
+                  graph_id: "graph-1",
+                  name: "Already installed",
+                },
+              ]
             : page === 2
               ? [ownLibraryAgent]
               : [
@@ -1408,6 +1420,150 @@ describe("ExpertDetailPage", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Load more workflows" }),
     ).toBeNull();
+  });
+
+  test("starts anew each time it opens, and says what she has already", async () => {
+    const user = userEvent.setup();
+    const held = maria.workflows[0];
+    server.use(
+      getListExpertsMockHandler([maria]),
+      getGetV2ListLibraryAgentsMockHandler200(
+        libraryResponse([ownLibraryAgent]),
+      ),
+      http.get("*/api/store/agents", () =>
+        HttpResponse.json({
+          agents: [
+            {
+              slug: "held",
+              agent_name: "Held already",
+              agent_image: "",
+              creator: "someone",
+              creator_avatar: "",
+              sub_heading: "",
+              description: "",
+              runs: 1,
+              rating: 1,
+              // The same one, whose latest version isn't the one she has.
+              agent_graph_id: held.graph_id,
+            },
+          ],
+          pagination: libraryResponse([]).pagination,
+        }),
+      ),
+      getInstallExpertWorkflowMockHandler(() => ({
+        ...held,
+        already_there: "older_version",
+      })),
+    );
+    render(
+      <>
+        <ExpertDetailPage />
+        <Toaster />
+      </>,
+    );
+    await screen.findByRole("heading", { name: "Maria" });
+    await openTab("Workflows");
+    const open = screen.getByRole("button", { name: "Install workflow" });
+    await user.click(open);
+    let dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Marketplace" }),
+    );
+    await user.type(
+      within(dialog).getByPlaceholderText("Search the Marketplace"),
+      "held",
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Install Held already",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        `Maria already has an older version of ${held.name}`,
+      ),
+    ).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(open);
+    dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByPlaceholderText<HTMLInputElement>(
+        "Search your workflows",
+      ).value,
+    ).toBe("");
+    expect(await within(dialog).findByText("My Private Agent")).toBeDefined();
+  });
+
+  test("leaves a picker alone that opened while a workflow's details were being read", async () => {
+    const user = userEvent.setup();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      getListExpertsMockHandler([maria]),
+      getGetV2ListLibraryAgentsMockHandler200(
+        libraryResponse([ownLibraryAgent]),
+      ),
+      http.get("*/api/store/agents", () =>
+        HttpResponse.json({
+          agents: [
+            {
+              slug: "finder",
+              agent_name: "Keyword finder",
+              agent_image: "",
+              creator: "someone",
+              creator_avatar: "",
+              sub_heading: "",
+              description: "",
+              runs: 1,
+              rating: 1,
+              agent_graph_id: "graph-finder",
+            },
+          ],
+          pagination: libraryResponse([]).pagination,
+        }),
+      ),
+      http.get("*/api/store/agents/someone/finder", async () => {
+        await held;
+        return HttpResponse.json({ store_listing_version_id: "slv-finder" });
+      }),
+      getInstallExpertWorkflowMockHandler(() => ({
+        ...maria.workflows[0],
+        already_there: null,
+      })),
+    );
+    try {
+      render(
+        <>
+          <ExpertDetailPage />
+          <Toaster />
+        </>,
+      );
+      await screen.findByRole("heading", { name: "Maria" });
+      await openTab("Workflows");
+      const open = screen.getByRole("button", { name: "Install workflow" });
+      await user.click(open);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "Marketplace" }),
+      );
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: "Install Keyword finder",
+        }),
+      );
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      await user.click(open);
+      await screen.findByRole("dialog");
+      answer();
+      expect(await screen.findByText("Installed on Maria")).toBeDefined();
+      expect(screen.getByRole("dialog")).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
   });
 
   test("shows the workflow description rather than an unknown creator", async () => {

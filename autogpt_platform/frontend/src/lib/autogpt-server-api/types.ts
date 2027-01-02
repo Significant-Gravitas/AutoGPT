@@ -640,6 +640,8 @@ export type CredentialsMetaResponse = {
   mcp_auth_scheme?: "basic" | "bearer" | null;
   is_system?: boolean;
   is_managed?: boolean;
+  /** Set on a connection that is a team's or the organization's. */
+  owner_type?: "TEAM" | "ORG";
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionResponse */

@@ -6,11 +6,11 @@ import { ChatWithExpertButton } from "./ExpertRow/ChatWithExpertButton";
 import { ExpertRow } from "./ExpertRow/ExpertRow";
 
 interface Props {
-  isReadOnly: boolean;
+  chatOffReason: string | null;
   onChat: () => void;
 }
 
-export function OttoRow({ isReadOnly, onChat }: Props) {
+export function OttoRow({ chatOffReason, onChat }: Props) {
   return (
     <ExpertRow
       href="/experts/autopilot"
@@ -21,7 +21,7 @@ export function OttoRow({ isReadOnly, onChat }: Props) {
       actions={
         <ChatWithExpertButton
           name={AUTOPILOT_NAME}
-          isDisabled={isReadOnly}
+          offReason={chatOffReason}
           onClick={onChat}
         />
       }

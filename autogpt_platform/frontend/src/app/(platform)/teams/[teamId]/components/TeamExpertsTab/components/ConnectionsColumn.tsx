@@ -5,8 +5,12 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
+import { ConnectionList } from "@/components/contextual/SharedConnections/ConnectionList";
 import { ConnectButton } from "@/components/contextual/SharedConnections/ConnectButton";
-import { whoConnects } from "@/components/contextual/SharedConnections/helpers";
+import {
+  whatOneIsFor,
+  whoConnects,
+} from "@/components/contextual/SharedConnections/helpers";
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
 import { RemoveConnectionDialog } from "@/components/contextual/SharedConnections/RemoveConnectionDialog";
 
@@ -14,7 +18,6 @@ import { teamInSentence } from "../../../../helpers";
 import { CONNECTIONS_ID, connectionsHeading } from "../helpers";
 import { useConnectionsColumn } from "../useConnectionsColumn";
 import { ColumnHeading } from "./ColumnHeading";
-import { ConnectionList } from "./ConnectionList";
 import { RowsSkeleton } from "./RowsSkeleton";
 
 interface Props {
@@ -80,8 +83,8 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={team.name}
               sentence={
-                canConnect
-                  ? `A connection made for ${inSentence} can be used by everyone in it${canChoose ? ", and by the experts you choose" : ""}.`
+                canConnect || column.stopped
+                  ? whatOneIsFor(inSentence, canChoose)
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
             >
@@ -105,7 +108,7 @@ export function ConnectionsColumn(props: Props) {
               ) : null}
               <ConnectionList
                 connections={ofTeam}
-                teamName={inSentence}
+                ownerName={inSentence}
                 detailOf={(connection) =>
                   column.detailOf(connection, "no expert uses it")
                 }
@@ -135,7 +138,7 @@ export function ConnectionsColumn(props: Props) {
             <NothingConnected
               name={orgName}
               sentence={
-                canConnectOrg
+                canConnectOrg || column.stopped
                   ? `A connection made for ${orgName} can be used by everyone in it.`
                   : `${orgName}'s owner and admins can connect one.`
               }
@@ -160,7 +163,7 @@ export function ConnectionsColumn(props: Props) {
               ) : null}
               <ConnectionList
                 connections={ofOrg}
-                teamName={orgName}
+                ownerName={orgName}
                 detailOf={(connection) =>
                   column.detailOf(
                     connection,

@@ -4,7 +4,6 @@ import {
   getListExpertsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -94,6 +93,7 @@ function teamExpert(name: string, over: Partial<TeamExpert> = {}): TeamExpert {
     workflows: [],
     budgets: null,
     connected_providers: [],
+    soul_version: "as-read",
     paused_at: null,
     setup_status: "ready",
     setup_failures: [],
@@ -564,6 +564,54 @@ describe("One team's experts on the Experts page", () => {
     ).toEqual(["Resume", "Edit budget", "Fire Maria"]);
   });
 
+  it.each([
+    ["its weekly budget", { why: "weekly_budget" as const }, null],
+    [
+      "a person",
+      { why: "by_hand" as const, paused_by_name: "Nadia" },
+      "Nadia paused it. Once resumed,",
+    ],
+  ])("resumes from the dots after a pause by %s", async (_, pause, asks) => {
+    let resumed = 0;
+    experts.design = [
+      teamExpert("Maria", {
+        paused_at: new Date("2026-12-29T00:00:00Z"),
+        pause,
+      }),
+    ];
+    server.use(
+      http.post(`${EXPERTS_URL}/:expertID/resume`, () => {
+        resumed += 1;
+        experts.design = [teamExpert("Maria")];
+        return HttpResponse.json({ expert: experts.design[0], permissions });
+      }),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    );
+    if (asks) {
+      const dialog = await screen.findByRole("dialog", {
+        name: "Resume Maria?",
+      });
+      expect(dialog.textContent).toContain(asks);
+      expect(resumed).toBe(0);
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Resume" }),
+      );
+    }
+    expect(await screen.findByText("Resumed")).toBeDefined();
+    expect(resumed).toBe(1);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(within(section).queryByText("Paused")).toBeNull();
+    });
+  });
+
   it("changes the limits the team shares", async () => {
     const saved: unknown[] = [];
     experts.design = [
@@ -704,9 +752,12 @@ describe("One team's experts on the Experts page", () => {
           within(dialog).getByRole("button", { name: confirm }),
         );
       }
-      await waitFor(() =>
-        expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-      );
+      // Of a fired one nothing is kept that its page could still show.
+      await waitFor(() => {
+        const left = queryClient.getQueryState(own);
+        if (item === "Fire Maria") expect(left).toBeUndefined();
+        else expect(left?.isInvalidated).toBe(true);
+      });
     },
   );
 
@@ -845,16 +896,7 @@ describe("One team's experts on the Experts page", () => {
       }),
       teamExpert("Jules", { paused_at: new Date("2026-12-29T00:00:00Z") }),
     ];
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        org_id: "org-acme",
-        org_name: "Acme",
-        owner_name: "Nadia Rahman",
-        state: "ended",
-        can_renew: false,
-      }),
-    );
+    servePlan("ended");
     renderPage();
     const section = await findSection("Design");
     await waitFor(() =>
@@ -886,7 +928,7 @@ describe("One team's experts on the Experts page", () => {
       ["Fire Maria", true],
     ]);
     expect(await listActions("Jules")).toEqual([
-      ["Resume", false],
+      ["ResumeRead-only until Acme's plan is renewed", false],
       ["Edit budget", true],
       ["Fire Jules", true],
     ]);
@@ -1096,7 +1138,12 @@ describe("One team's experts on the Experts page", () => {
               ],
             }),
           ];
-          return HttpResponse.json({ expert: experts.design[0], permissions });
+          return HttpResponse.json({
+            expert: experts.design[0],
+            permissions,
+            workflow_id: "w-seo",
+            already_there: null,
+          });
         },
       ),
     );

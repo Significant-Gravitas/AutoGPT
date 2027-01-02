@@ -16,6 +16,8 @@ import {
 } from "react";
 
 import { handleStreamError } from "./copilotStreamErrorHandlers";
+import { giveBackLastSend } from "./helpers/giveBackLastSend";
+import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
   clearKickoffPending,
@@ -35,7 +37,7 @@ import {
   providerFailureFingerprint,
   type ProviderFailure,
 } from "./providerFailure";
-import { useCopilotUIStore, type CopilotLlmModel } from "./store";
+import type { CopilotLlmModel } from "./store";
 import {
   createAssistantRunJoiner,
   createTailRenderer,
@@ -103,7 +105,6 @@ export function useCopilotRuntimeStream({
   copilotModel,
 }: Args) {
   const queryClient = useQueryClient();
-  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   const [platformLimitFailure, setPlatformLimitFailure] =
     useState<ProviderFailure | null>(null);
@@ -160,20 +161,15 @@ export function useCopilotRuntimeStream({
     const clearRecovery = () =>
       useCopilotStreamStore.getState().updateCoord(sessionId, {
         lastSubmittedMessageText: null,
+        lastSubmittedAttachments: [],
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-    // The backend refuses a turn over our cap (429), without a plan (402) or
-    // while another reply holds the chat (409) before persisting its prompt:
-    // put the text back in an empty composer and drop the bubble.
+    // A refused message went back to its box as the refusal came, in the
+    // runtime. This is for a provider's limit, met on the stream.
     function restoreUnsentSend() {
-      if (!coord.lastSubmittedMessageText) return;
-      if (kickoffExpertId) clearRecovery();
-      else if (isComposerEmpty()) {
-        setInitialPrompt(coord.lastSubmittedMessageText);
-        clearRecovery();
-      }
-      runtime?.dropUnsentUserRow();
+      if (sessionId && giveBackLastSend(sessionId))
+        runtime?.dropUnsentUserRow();
     }
     handleStreamError({
       error,
@@ -283,13 +279,17 @@ export function useCopilotRuntimeStream({
   );
 
   // What the duplicate-POST guard compares, and what a refused send restores.
-  function recordSubmitted(text: string, metadata: unknown) {
+  function recordSubmitted(text: string, message: SendInput | UIMessage) {
     if (!sessionId) return;
     useCopilotStreamStore.getState().updateCoord(sessionId, {
       lastSubmittedMessageText: text,
-      lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(metadata),
-      lastSubmittedKickoffAttemptToken:
-        getKickoffAttemptTokenFromMetadata(metadata),
+      lastSubmittedAttachments: attachmentsOfMessage(message),
+      lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(
+        message.metadata,
+      ),
+      lastSubmittedKickoffAttemptToken: getKickoffAttemptTokenFromMetadata(
+        message.metadata,
+      ),
     });
   }
 
@@ -298,10 +298,7 @@ export function useCopilotRuntimeStream({
     // Refused before the recovery text changes: it is still the text of the
     // send in flight, which a 429 or 402 puts back in the composer.
     if (runtime.isPostPending()) throw new SendInFlightError();
-    recordSubmitted(
-      "text" in input ? input.text : textOf(input),
-      input.metadata,
-    );
+    recordSubmitted("text" in input ? input.text : textOf(input), input);
     await runtime.send(input, copilotModel);
   }
 
@@ -310,7 +307,7 @@ export function useCopilotRuntimeStream({
     if (!runtime || !sessionId) return false;
     const message = runtime.resendUnconfirmed(copilotModel);
     if (!message) return false;
-    recordSubmitted(textOf(message), message.metadata);
+    recordSubmitted(textOf(message), message);
     return true;
   }
 
@@ -523,13 +520,6 @@ function viewOf(data: unknown): SessionView | null {
 
 function textOf(input: { parts: UIMessage["parts"] }) {
   return input.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
-}
-
-function isComposerEmpty() {
-  const composer = document.getElementById(
-    "chat-input",
-  ) as HTMLTextAreaElement | null;
-  return !composer || composer.value.length === 0;
 }
 
 function subscribeNothing() {

@@ -48,10 +48,20 @@ export function useTeamConnections({ orgID, teamID, experts }: Args) {
       .map((expert) => expert.name);
   }
 
+  /** What of all this an expert uses; null while that isn't known. */
+  function usedBy(expertID: string) {
+    const index = experts.findIndex(({ id }) => id === expertID);
+    const list = used[index]?.data?.connections;
+    return list && data
+      ? connections.filter(({ id }) => list.some((each) => each.id === id))
+      : null;
+  }
+
   return {
     ofTeam: connections.filter(({ team_id }) => team_id === teamID),
     ofOrg: connections.filter(({ owner_type }) => owner_type === "ORG"),
     usersOf,
+    usedBy,
     /** The names of the experts whose own connections couldn't be read. */
     unknownUsers: experts
       .filter((_, index) => used[index].isError && !used[index].data)

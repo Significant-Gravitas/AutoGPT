@@ -20,6 +20,7 @@ import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { ConnectionRow } from "./ConnectionRow";
+import { isSignedOutWhenRemoved, kindOf } from "./connection-kind";
 import { accountLine } from "./helpers";
 import { useRemoveConnectionDialog } from "./useRemoveConnectionDialog";
 
@@ -218,31 +219,44 @@ function fatesOf({
       text: `It isn't known whether ${ANY_OF.format(unknownUsers)} ${unknownUsers.length === 1 ? "uses" : "use"} it`,
       mark: null,
     });
-  fates.push(
-    // A pasted token for an MCP server is kept as a sign-in, but nothing signs
-    // it out at the service.
-    connection.type === "oauth2" && !connection.mcp_auth_scheme
-      ? {
-          icon: Logout03Icon,
-          text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
-          mark: null,
-        }
-      : connection.type === "user_password"
-        ? {
-            icon: Key01Icon,
-            text: "The username and password are deleted here",
-            detail: `The password stays the same at ${service} until someone changes it there.`,
-            mark: null,
-          }
-        : {
-            icon: Key01Icon,
-            text: "The key is deleted here",
-            detail: `It keeps working at ${service} until someone turns it off there.`,
-            mark: null,
-          },
-  );
+  fates.push(whatBecomesOfIt(connection, service));
   if (kept) fates.push({ icon: PlugSocketIcon, text: kept, mark: "Kept" });
   return fates;
+}
+
+function whatBecomesOfIt(
+  connection: SharedCredentialMeta,
+  service: string,
+): Fate {
+  switch (kindOf(connection)) {
+    case "sign-in":
+      if (!isSignedOutWhenRemoved(connection))
+        return {
+          icon: Key01Icon,
+          text: "It is deleted here",
+          detail: `It may keep working at ${service} until someone turns it off there.`,
+          mark: null,
+        };
+      return {
+        icon: Logout03Icon,
+        text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
+        mark: null,
+      };
+    case "login":
+      return {
+        icon: Key01Icon,
+        text: "The username and password are deleted here",
+        detail: `The password stays the same at ${service} until someone changes it there.`,
+        mark: null,
+      };
+    default:
+      return {
+        icon: Key01Icon,
+        text: "The key is deleted here",
+        detail: `It keeps working at ${service} until someone turns it off there.`,
+        mark: null,
+      };
+  }
 }
 
 function whoStops({ kind, memberCount }: ConnectionOwner, name: string) {

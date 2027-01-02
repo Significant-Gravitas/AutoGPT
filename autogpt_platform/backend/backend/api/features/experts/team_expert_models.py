@@ -24,8 +24,10 @@ from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
     MAX_ROUTINE_CRONS,
     WEEKLY_BUDGET_MAX_CREDITS,
+    AlreadyThere,
     ExpertBudgetUpdate,
     ExpertSetupStatus,
+    ExpertSoulUpdate,
     ExpertWorkflowRef,
     RaisedExpertProfile,
     strip_expert_name,
@@ -197,6 +199,11 @@ class TeamExpert(BaseModel):
     identity: str
     voice_preferences: str
     boundaries: str
+    soul_version: str = Field(
+        description="Changes with its name, identity, voice and boundaries, and with "
+        "nothing else. Sent along when saving those, a save that would replace "
+        "somebody else's is refused.",
+    )
     workflows: list[ExpertWorkflowRef]
     budgets: TeamExpertBudgets | None = Field(
         description="Null for someone who only looks at the team."
@@ -263,6 +270,7 @@ class TeamExpert(BaseModel):
             identity=expert.identity,
             voice_preferences=expert.voice_preferences,
             boundaries=expert.boundaries,
+            soul_version=soul_version(row),
             workflows=[
                 workflow.model_copy(
                     update={"integration_scopes": workflow_scopes.get(workflow.id)}
@@ -292,6 +300,46 @@ class TeamExpert(BaseModel):
         )
 
 
+def soul_version(row: prisma.models.Expert) -> str:
+    return _soul_hash(row.name, row.identity, row.voicePreferences, row.boundaries)
+
+
+def _soul_hash(*said: str | None) -> str:
+    return hashlib.sha256(
+        json.dumps([text or "" for text in said]).encode()
+    ).hexdigest()
+
+
+class TeamExpertProfileUpdate(ExpertSoulUpdate):
+    soul_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The expert's `soul_version` as these texts were written. The save "
+        "is refused with 409 if somebody saved others since.",
+    )
+
+    @field_validator("soul_version")
+    @classmethod
+    def one_that_is_empty_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    def is_saved_in(self, row: prisma.models.Expert) -> bool:
+        return soul_version(row) == _soul_hash(
+            self.name, self.identity, self.voice_preferences, self.boundaries
+        )
+
+    def was_written_on(self, row: prisma.models.Expert) -> bool:
+        """Whether its writer saw the texts that *row* has. Yes, if they don't say."""
+        return self.soul_version in (None, soul_version(row))
+
+
+class TeamExpertProfileRefusal(BaseModel):
+    """Why nothing was saved."""
+
+    detail: str
+    code: Literal["soul_changed"] | None = None
+
+
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
     limits_used: TeamExpertLimitsUsed | None = Field(
@@ -304,6 +352,17 @@ class TeamExpertDetail(BaseModel):
         default=False,
         description="It reached the approval threshold: its paid work is refused "
         "until someone who manages the team's experts approves more.",
+    )
+
+
+class TeamExpertWorkflowAdded(TeamExpertDetail):
+    workflow_id: str = Field(
+        description="Of the expert's workflows, the one that was added or was there."
+    )
+    already_there: AlreadyThere | None = Field(
+        description="The expert had this workflow already, and nothing was added. It "
+        "has the version that was asked for, an older or a newer one. Its update in the "
+        "library moves the expert to another version.",
     )
 
 
@@ -407,8 +466,10 @@ class TeamExpertRoutine(BaseModel):
         "for another reason, such as an organization without a plan.",
     )
     version: str = Field(
-        description="Stands for what it does, when, with which accounts and for whom. "
-        "Sent along when switching it on, it is refused if any of that has changed."
+        description="Stands for what it does, when, with which connections, for whom "
+        "and whether it is on. "
+        "Sent along when switching it on, changing or removing it, that is refused if "
+        "any of it has changed."
     )
     notice: str | None = Field(
         default=None,
@@ -420,7 +481,7 @@ class TeamExpertRoutine(BaseModel):
     def of(row: prisma.models.ExpertRoutine) -> "TeamExpertRoutine":
         if row.expertId is None:
             raise ValueError(f"Routine #{row.id} is not an expert's")
-        enabled = row.enabledAt is not None and row.firedAt is None
+        enabled = _is_on(row)
         return TeamExpertRoutine(
             id=row.id,
             expert_id=row.expertId,
@@ -449,7 +510,12 @@ def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
     return row.firedAt if started_in_time else None
 
 
+def _is_on(row: prisma.models.ExpertRoutine) -> bool:
+    return row.enabledAt is not None and row.firedAt is None
+
+
 def _version(row: prisma.models.ExpertRoutine) -> str:
+    # Also whether it is on: a change to one that is moves who is responsible for it.
     shown = [
         row.title,
         row.prompt,
@@ -458,6 +524,7 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         row.runAt.isoformat() if row.runAt else None,
         sorted(row.connectionIds),
         row.responsibleUserId,
+        _is_on(row),
     ]
     if row.firedAt is not None:
         # It has run its single time, so a new one would have it run again.
@@ -483,6 +550,20 @@ class TeamExpertRoutineSwitchedOn(BaseModel):
     notice: str = Field(
         description="Whose usage it runs on, who can read its runs and which connections "
         "they use, to show whoever switched it on."
+    )
+
+
+class TeamExpertRoutineRefusal(BaseModel):
+    """Why nothing was done to the routine."""
+
+    detail: str
+    code: Literal["routine_changed"] | None = Field(
+        default=None, description="Set when it isn't the `version` that was sent."
+    )
+    routine: TeamExpertRoutine | None = Field(
+        default=None,
+        description="With that code, the routine as it is now. None if it was removed "
+        "in the same moment.",
     )
 
 
@@ -547,6 +628,12 @@ class ChangeTeamExpertRoutineRequest(_RoutineRequest):
 
     title: RoutineTitle | None = None
     prompt: RoutinePrompt | None = None
+    version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The routine's version as this change was written. It is refused "
+        "with 409 if the routine has changed since.",
+    )
 
     @property
     def changed(self) -> list[str]:

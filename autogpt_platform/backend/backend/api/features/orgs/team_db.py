@@ -301,8 +301,10 @@ async def get_team_for_viewer(
     org_id: str,
     user_id: str,
     can_manage_workspaces: bool = False,
+    detail_for: RequestContext | None = None,
 ) -> TeamResponse:
-    """Get workspace details with the same visibility rules as list_teams.
+    """Get workspace details with the same visibility rules as list_teams, and with
+    ``detail_for``, the caller's live context, the workflow count by its rules too.
 
     OPEN workspaces and workspaces the caller belongs to are returned in full.
     Org admins (can_manage_workspaces) may view a PRIVATE workspace they are not
@@ -322,11 +324,18 @@ async def get_team_for_viewer(
     if not is_open and membership is None and not can_manage_workspaces:
         raise NotFoundError(f"Workspace {ws_id} not found")
 
-    return _team_response(
+    team = _team_response(
         ws,
         membership,
         count_by_team.get(ws_id, 0),
         redact_description=not is_open and membership is None,
+    )
+    if detail_for is None:
+        return team
+    return await team_details.with_workflow_count(
+        team,
+        user_id,
+        viewable=team_details.may_view_workflows(detail_for, ws, membership),
     )
 
 

@@ -7,26 +7,26 @@ import { Search01Icon } from "@hugeicons/core-free-icons";
 import { PlanLinkButton } from "./PlanLinkButton";
 
 interface Props {
-  /** The company's plan has ended: nobody can be hired or created. */
-  isReadOnly: boolean;
+  /** Why nobody can be hired or created. */
+  offReason: string | null;
   /** Tells the Marketplace who the hire is for. */
   onHire: () => void;
   /** Shows a round search button, for a page that keeps its search folded. */
   search?: { isOpen: boolean; onToggle: () => void };
 }
 
-export function TeamHeaderActions({ isReadOnly, onHire, search }: Props) {
+export function TeamHeaderActions({ offReason, onHire, search }: Props) {
   const { createExpert } = useExpertsLabels();
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <PlanLinkButton href="/raise" variant="secondary" isReadOnly={isReadOnly}>
+      <PlanLinkButton href="/raise" variant="secondary" offReason={offReason}>
         {createExpert}
       </PlanLinkButton>
       <PlanLinkButton
         href={MARKETPLACE_EXPERTS_HREF}
         variant="primary"
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onClick={onHire}
       >
         Hire expert

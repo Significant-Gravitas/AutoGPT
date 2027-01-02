@@ -265,12 +265,27 @@ async def setup_trigger(
         )
 
 
+async def _plan_unless_only_switched_off(
+    preset: models.LibraryAgentPresetUpdatable,
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.get_request_context
+    ),
+) -> None:
+    """A trigger can be stopped without a plan. Any other change needs one, also
+    together with that.
+
+    *preset* is called as in the route, or FastAPI would take the two for two parts of
+    a body and ask for both."""
+    if preset.model_dump(exclude_none=True) != {"is_active": False}:
+        await enforce_payment_paywall(ctx)
+
+
 @router.patch(
     "/presets/{preset_id}",
     summary="Update an existing preset",
     description="Update an existing preset by its ID.",
     dependencies=[
-        Depends(enforce_payment_paywall),
+        Depends(_plan_unless_only_switched_off),
         live_dependency(require_live_library_create),
     ],
 )

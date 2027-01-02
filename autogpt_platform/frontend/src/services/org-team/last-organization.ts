@@ -49,6 +49,21 @@ export function readLastOrganization(): LastOrganization | null {
   return parse(kept);
 }
 
+/**
+ * Whose place this browser had open last, for a page whose own isn't open yet.
+ * Only the id may be saved: in a browser from before the name was kept, or for a
+ * company they have just joined. It says whose that is once the server has named
+ * the person's own (`personalOrgID`); until then it is unknown.
+ */
+export function readRememberedPlace(
+  personalOrgID: string | null,
+): "company" | "own" | "unknown" {
+  if (storage.get(Key.LAST_ORGANIZATION)) return "company";
+  const savedID = storage.get(Key.ACTIVE_ORG);
+  if (!savedID || !personalOrgID) return "unknown";
+  return savedID === personalOrgID ? "own" : "company";
+}
+
 /** Forgets it, if it is still the one that is kept. */
 export function forgetLastOrganization(orgID: string) {
   if (ImpersonationState.get()) return;

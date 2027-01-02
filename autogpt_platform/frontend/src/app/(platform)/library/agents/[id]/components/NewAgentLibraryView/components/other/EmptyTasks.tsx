@@ -1,16 +1,15 @@
 "use client";
 
 import { getV1GetGraphVersion } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import {
-  getGetV2ListLibraryAgentsQueryKey,
-  useDeleteV2DeleteLibraryAgent,
-} from "@/app/api/__generated__/endpoints/library/library";
+import { useDeleteV2DeleteLibraryAgent } from "@/app/api/__generated__/endpoints/library/library";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { ShowMoreText } from "@/components/molecules/ShowMoreText/ShowMoreText";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -23,14 +22,15 @@ import { useState } from "react";
 import { RunAgentModal } from "../modals/RunAgentModal/RunAgentModal";
 import { RunDetailCard } from "../selected-views/RunDetailCard/RunDetailCard";
 import { EmptyTasksIllustration } from "./EmptyTasksIllustration";
+import { forgetWorkflow } from "@/services/library/forget-workflow";
 import { getBuilderHref } from "@/services/org-team/builder";
-import {
-  getTeamScopedQueryKey,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 type Props = {
   agent: LibraryAgent;
+  // Where no list of tasks stands beside it, which has the plan's line.
+  hasPlanLine?: boolean;
   onRun?: (run: GraphExecutionMeta) => void;
   onTriggerSetup?: (preset: LibraryAgentPreset) => void;
   onScheduleCreated?: (schedule: GraphExecutionJobInfo) => void;
@@ -38,6 +38,7 @@ type Props = {
 
 export function EmptyTasks({
   agent,
+  hasPlanLine = false,
   onRun,
   onTriggerSetup,
   onScheduleCreated,
@@ -47,6 +48,8 @@ export function EmptyTasks({
   const router = useRouter();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
+
+  const { offReason } = useOrgWork(agent.organization_id ?? null);
 
   const scopeRequest = getTenantRequestInit(
     agent.organization_id,
@@ -64,17 +67,10 @@ export function EmptyTasks({
     try {
       await deleteAgent({ libraryAgentId: agent.id });
 
-      await queryClient.refetchQueries({
-        queryKey: getTeamScopedQueryKey(
-          getGetV2ListLibraryAgentsQueryKey(),
-          agent.organization_id,
-          agent.team_id,
-        ),
-      });
-
       toast({ title: "Workflow deleted" });
       setShowDeleteDialog(false);
       router.push("/library");
+      forgetWorkflow(queryClient, agent.id);
     } catch (error: unknown) {
       toast({
         title: "Failed to delete workflow",
@@ -117,6 +113,17 @@ export function EmptyTasks({
   const updatedAt = formatDate(agent.updated_at);
   const isUpdated = updatedAt !== createdAt;
 
+  const setupButton = (
+    <Button
+      variant="primary"
+      size="large"
+      className="inline-flex w-full max-w-[19.75rem]"
+      disabled={offReason !== null}
+    >
+      Setup your task
+    </Button>
+  );
+
   return (
     <div className="my-4 flex min-h-0 flex-1 flex-col gap-2 px-2 lg:flex-row">
       <RunDetailCard className="relative flex min-h-0 flex-1 flex-col overflow-hidden border-none">
@@ -134,21 +141,27 @@ export function EmptyTasks({
                 </Text>
               </div>
             </div>
-            <RunAgentModal
-              triggerSlot={
-                <Button
-                  variant="primary"
-                  size="large"
-                  className="inline-flex w-full max-w-[19.75rem]"
-                >
-                  Setup your task
-                </Button>
-              }
-              agent={agent}
-              onRunCreated={onRun}
-              onTriggerSetup={onTriggerSetup}
-              onScheduleCreated={onScheduleCreated}
-            />
+            <div className="flex flex-col items-center gap-3">
+              {offReason ? (
+                <ReadOnlyReasonTooltip reason={offReason}>
+                  {setupButton}
+                </ReadOnlyReasonTooltip>
+              ) : null}
+              {/* Kept while the button is off: what is typed in an open form stays. */}
+              <RunAgentModal
+                triggerSlot={offReason ? undefined : setupButton}
+                agent={agent}
+                onRunCreated={onRun}
+                onTriggerSetup={onTriggerSetup}
+                onScheduleCreated={onScheduleCreated}
+              />
+              {hasPlanLine ? (
+                <PlanLine
+                  organizationID={agent.organization_id ?? null}
+                  className="max-w-sm"
+                />
+              ) : null}
+            </div>
           </div>
         </div>
       </RunDetailCard>
@@ -158,7 +171,9 @@ export function EmptyTasks({
           About this workflow
         </Text>
         <div className="flex flex-col gap-2">
-          <Text variant="h4">{agent.name}</Text>
+          <Text variant="h4" className="[overflow-wrap:anywhere]">
+            {agent.name}
+          </Text>
           {isPublished ? (
             <Text variant="body">
               by {agent.marketplace_listing?.creator.name}

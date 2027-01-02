@@ -15,7 +15,8 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
 import { ExpertConnections } from "./ExpertConnections";
 
-interface Props extends ComponentProps<typeof ExpertConnections> {
+interface Props
+  extends Omit<ComponentProps<typeof ExpertConnections>, "isShown"> {
   isOpen: boolean;
   onClose: () => void;
 }
@@ -37,7 +38,7 @@ export function ExpertConnectionsSheet({ isOpen, onClose, ...props }: Props) {
 
   const content = (
     <div className="flex flex-col gap-6">
-      <ExpertConnections {...props} />
+      <ExpertConnections {...props} isShown={isOpen} />
       {canChoose ? (
         <div className="sticky bottom-0 flex flex-col bg-surface pt-3 sm:items-end lg:static lg:pt-0">
           <Button onClick={onClose}>Done</Button>

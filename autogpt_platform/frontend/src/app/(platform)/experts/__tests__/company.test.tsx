@@ -6,7 +6,6 @@ import {
   getListExpertsMockHandler401,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler422,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -396,60 +395,6 @@ describe("The Experts page in a company", () => {
     expect(
       await screen.findByText("No experts match that search or filter."),
     ).toBeDefined();
-  });
-
-  it("starts nothing once the plan has ended, and still lets you fire", async () => {
-    server.use(
-      getListExpertsMockHandler([
-        {
-          ...FRANKIE,
-          setup_status: "failed",
-          source_template_id: "template-frankie",
-          schedules_paused_at: new Date("2026-12-20T00:00:00Z"),
-        },
-        ALEX,
-      ]),
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        state: "ended",
-        ends_at: new Date("2026-12-21T00:00:00Z"),
-        full_access_until: new Date("2026-12-21T00:00:00Z"),
-        org_id: "org-acme",
-        org_name: "Acme",
-        owner_name: "Dana",
-        can_renew: false,
-      }),
-    );
-    render(<ExpertsPage />);
-
-    await screen.findByRole("button", { name: "Alex actions" });
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("button", { name: "Hire expert" })
-          .hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    expect(
-      screen
-        .getByRole("button", { name: "Create an expert" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    for (const name of [
-      "Chat",
-      "Install workflow",
-      "Retry setup",
-      "Resume schedules",
-    ]) {
-      for (const button of screen.getAllByRole("button", { name })) {
-        expect(button.hasAttribute("disabled")).toBe(true);
-      }
-    }
-    expect(
-      screen
-        .getByRole("button", { name: "Alex actions" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
   });
 });
 

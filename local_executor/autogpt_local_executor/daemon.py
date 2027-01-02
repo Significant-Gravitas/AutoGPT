@@ -6,9 +6,10 @@ detected capabilities, consumes HELLO_ACK (which may revise concurrency
 and timeout limits), then pumps inbound messages through handlers.
 
 Concurrency model: one task per inbound request, capped by a semaphore
-sized from HELLO_ACK.max_concurrent (default 4). PING is handled inline
-on the main loop (not via the semaphore) so a saturated handler queue
-can't starve keepalive.
+sized from HELLO_ACK.max_concurrent (default 4). Commands have a line of
+their own instead, which every chat on the computer shares (work_limits).
+PING is handled inline on the main loop (not via the semaphore) so a
+saturated handler queue can't starve keepalive.
 """
 
 from __future__ import annotations
@@ -76,6 +77,8 @@ from .handlers import (
     CommandHandler,
     ComputerUseHandler,
     FileHandler,
+    InSlot,
+    LetGo,
     LocalLLMHandler,
     RecordingHandler,
 )
@@ -98,6 +101,7 @@ from .protocol import (
     ApplyRecordingReviewMessage,
     Arch,
     AttachSessionMessage,
+    CancelCommandMessage,
     ComputerToolCallMessage,
     ComputerToolsRequestMessage,
     DetachSessionMessage,
@@ -827,6 +831,7 @@ class ShimDaemon:
         self._ws: Any = None
         self._semaphore: asyncio.Semaphore | None = None
         self._local_max_concurrent = config.max_concurrent
+        self._local_command_wait_seconds = config.command_wait_seconds
         self._local_command_timeout_seconds = config.command_timeout_seconds
         self._local_max_file_size_bytes = config.max_file_size_bytes
         self._granted_capabilities: frozenset[str] = frozenset()
@@ -834,6 +839,13 @@ class ShimDaemon:
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
         # Each request's handlers.work_refused, set before its task is cancelled.
         self._work_refused: dict[asyncio.Task[None], threading.Event] = {}
+        # The commands that have not started yet, by request id, and which of
+        # them were called off (_call_off_a_command).
+        self._waiting_commands: dict[str, asyncio.Task[None]] = {}
+        self._called_off: set[str] = set()
+        # The last ones called off that weren't waiting here. Most had started
+        # or ended; one of them may be yet to come.
+        self._called_off_early: collections.deque[str] = collections.deque(maxlen=64)
         self._shim_start_logged = False
         # Effective negotiated protocol version, populated on HELLO_ACK.
         # `None` before handshake completes.
@@ -1822,6 +1834,7 @@ class ShimDaemon:
                 )
         self._dispatch_generation += 1
         self._dispatch_tasks.clear()
+        self._waiting_commands.clear()
         self._pending_requests = 0
         self._queue_depth = 0
         self._in_flight = 0
@@ -2194,6 +2207,16 @@ class ShimDaemon:
             payload.max_file_size_bytes,
         )
         self._granted_capabilities = frozenset(payload.granted_capabilities)
+        # Only a platform that took up `command_wait` waits for a command's
+        # turn as well as for the command, and says how long. To another, one
+        # that waited longer than any request may for a slot would look lost.
+        wait_allowed = MACHINE_WORK_WAIT_SECONDS
+        if (
+            "command_wait" in self._granted_capabilities
+            and payload.command_wait_seconds is not None
+        ):
+            wait_allowed = payload.command_wait_seconds
+        self.config.command_wait_seconds = min(self._local_command_wait_seconds, wait_allowed)
         # Only a platform that took up `token_refresh` answers a REAUTH; one
         # that did not sends no expiry, and the token is renewed the old way,
         # at the reconnect after the platform ends the connection for it.
@@ -2210,6 +2233,9 @@ class ShimDaemon:
                 self._machine_work_semaphore.set_limit(self.config.max_concurrent)
             else:
                 self._machine_work_semaphore = MachineSlots(self.config.max_concurrent)
+        if self._machine_daemon is None:
+            # The computer's one line for commands, which its chats share.
+            self._command_handler.limit_to(self.config.max_concurrent)
         # Tell the AuditWriter about the now-known session_id so subsequent
         # records get correctly attributed.
         if self.audit is not None:
@@ -2304,6 +2330,11 @@ class ShimDaemon:
             caps.append("directory_browse")
         # This shim renews its access token on the open connection (REAUTH).
         caps.append("token_refresh")
+        if cfg.enable_shell:
+            # A command may wait here for its turn, so its result can take
+            # that much longer, and one still waiting can be called off
+            # (CANCEL_COMMAND).
+            caps.append("command_wait")
         # Local-model routing is not wired into the platform service yet.
         local_llm_models: list[str] = []
         caps = [cap for cap in caps if cap != "local_llm"]
@@ -2424,6 +2455,10 @@ class ShimDaemon:
             await self._handle_session_revoked(ws, msg)
             return
 
+        if isinstance(msg, CancelCommandMessage):
+            await self._call_off_a_command(ws, msg)
+            return
+
         if self._semaphore is None:
             # We somehow got a request before HELLO_ACK; be defensive.
             self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
@@ -2491,23 +2526,39 @@ class ShimDaemon:
             await self._send_frame(ws, response)
             return
 
-        if self._pending_requests >= self.config.max_concurrent:
+        is_command = isinstance(msg, ExecuteCommandMessage)
+        if is_command and msg.id in self._called_off_early:
+            await self._send_frame(ws, self._was_called_off(msg.id))
+            return
+        if is_command:
+            # It waits in the computer's line for commands, and takes none of
+            # its chat's request slots (_dispatch). A chat has no use for more
+            # in that line than may start in a minute.
+            full = len(self._waiting_commands) >= self.config.max_commands_per_minute
+            details: dict[str, Any] = {"reason": "command_commands_limit"}
+        else:
+            full = self._pending_requests >= self.config.max_concurrent
+            details = {"max_concurrent": self.config.max_concurrent}
+        if full:
             response = make_error(
                 msg.id,
                 ErrorCode.SHIM_OVERLOADED,
                 "The local executor is at its concurrent request limit.",
-                details={"max_concurrent": self.config.max_concurrent},
+                details=details,
             )
-            response.pending_capacity = 0
+            response.pending_capacity = self._available_capacity()
             await self._send_frame(ws, response)
             return
 
-        self._pending_requests += 1
-        self._queue_depth += 1
+        if not is_command:
+            self._pending_requests += 1
+            self._queue_depth += 1
         refused = threading.Event()
         task = asyncio.create_task(
             self._dispatch(ws, msg, prequeued=True, received_at=received_at, refused=refused)
         )
+        if is_command:
+            self._waiting_commands[msg.id] = task
         self._dispatch_tasks.add(task)
         self._work_refused[task] = refused
         task.add_done_callback(self._dispatch_tasks.discard)
@@ -2515,6 +2566,40 @@ class ShimDaemon:
         not_ended = (self._machine_daemon or self)._requests_not_ended
         not_ended.add(task)
         task.add_done_callback(not_ended.discard)
+
+    async def _call_off_a_command(self, ws: Any, msg: CancelCommandMessage) -> None:
+        """Drop a command that still waits for its turn. Nobody waits for its
+        result any more (the person pressed Stop, say), and nothing they
+        stopped should start on this computer later. One that has started runs
+        on, and one that has ended is gone: both are left as they are. One
+        that hasn't come yet is dropped when it does: a stop that lands while
+        the platform is still sending the command can overtake it.
+
+        The command's own request says so (_dispatch), as every request
+        answers for itself and once: the platform ends a connection that
+        answers a request it has no record of."""
+        # The command may have come just before this and its task not have
+        # begun: cancelled then, it would end without an answer.
+        await asyncio.sleep(0)
+        waiting = self._waiting_commands.pop(msg.payload.request_id, None)
+        if waiting is not None:
+            self._called_off.add(msg.payload.request_id)
+            waiting.cancel()
+        else:
+            self._called_off_early.append(msg.payload.request_id)
+        answer = make_ack(msg.id)
+        answer.pending_capacity = self._available_capacity()
+        await self._send_frame(ws, answer)
+
+    def _was_called_off(self, request_id: str) -> ErrorMessage:
+        answer = make_error(
+            request_id,
+            ErrorCode.SHIM_OVERLOADED,
+            "The command was called off before its turn came; it did not run.",
+            details={"reason": "called_off"},
+        )
+        answer.pending_capacity = self._available_capacity()
+        return answer
 
     async def _handle_session_revoked(self, ws, msg: SessionRevokedMessage) -> None:
         """Per PROTOCOL.md → Session ownership: log, stop sending, close,
@@ -3065,16 +3150,23 @@ class ShimDaemon:
         if chat_work is not None:
             chat_work.work_started()
 
+        # Nothing may wait between the start of this and the `try` below. A
+        # command called off in the moment it came is cancelled as soon as its
+        # task has begun, and only from inside that `try` does it answer
+        # (_call_off_a_command).
+        is_command = isinstance(msg, ExecuteCommandMessage)
+
         def counted() -> bool:
             """Whether this request still counts in the session's
             bookkeeping. One let go when its session ended doesn't
-            (_drain_dispatch_tasks)."""
-            return generation == self._dispatch_generation
+            (_drain_dispatch_tasks), and a command never does: the
+            computer's line for commands counts those (WorkLimits)."""
+            return not is_command and generation == self._dispatch_generation
 
         # Track queue depth: incremented now, decremented exactly once when
         # we either acquire the semaphore (transition to in_flight) or bail
         # out before acquiring (cancellation / error in waiter).
-        if not prequeued:
+        if not prequeued and not is_command:
             self._pending_requests += 1
             self._queue_depth += 1
         queue_owed = True
@@ -3093,7 +3185,7 @@ class ShimDaemon:
 
         try:
             try:
-                async with self._semaphore:
+                async with contextlib.nullcontext() if is_command else self._semaphore:
                     # We've acquired — move the credit from queue → in_flight.
                     if counted():
                         self._queue_depth -= 1
@@ -3107,29 +3199,16 @@ class ShimDaemon:
                         # their turn while a long one ran held every slot,
                         # so other chats' file and shell requests got
                         # machine_busy.
-                        if (
+                        if is_command:
+                            response = await self._handle_a_command(msg, _stream_send)
+                        elif (
                             self._machine_work_semaphore is not None
                             and not self._control_mode
                             and not isinstance(msg, ComputerToolCallMessage)
                         ):
-                            slots = self._machine_work_semaphore
-                            if (
-                                isinstance(msg, ExecuteCommandMessage)
-                                and self._command_handler._concurrency.wait_seconds > 0
-                            ):
-                                # A command waiting for its turn or the load
-                                # holds no slot: it takes one once it can run.
-                                response = await self._handle(
-                                    msg,
-                                    send=_stream_send,
-                                    machine_slot=lambda work, msg=msg: self._in_a_machine_slot(
-                                        slots, msg, work
-                                    ),
-                                )
-                            else:
-                                response = await self._handle_in_a_machine_slot(
-                                    slots, msg, _stream_send
-                                )
+                            response = await self._handle_in_a_machine_slot(
+                                self._machine_work_semaphore, msg, _stream_send
+                            )
                         else:
                             response = await self._handle(msg, send=_stream_send)
                     finally:
@@ -3142,6 +3221,12 @@ class ShimDaemon:
                         in_flight_owed = False
             except SessionRevokedSendError:
                 logger.debug("%s stopped: the session was revoked", type(msg).__name__)
+            except asyncio.CancelledError:
+                this = asyncio.current_task()
+                if msg.id not in self._called_off or this is None or this.uncancel():
+                    # The session's end, which may have come as well.
+                    raise
+                response = self._was_called_off(msg.id)
             except Exception as exc:
                 logger.exception("Handler crashed for %s", type(msg).__name__)
                 response = make_error(
@@ -3159,6 +3244,11 @@ class ShimDaemon:
                 if in_flight_owed:
                     self._in_flight -= 1
                 self._pending_requests = max(self._pending_requests - 1, 0)
+            if is_command:
+                # Turned away, called off or done: past this it can't be
+                # called off, and its answer is its own.
+                self._waiting_commands.pop(msg.id, None)
+                self._called_off.discard(msg.id)
             if chat_work is not None:
                 chat_work.work_ended()
             # For a stop that is asked for only once this computer has been
@@ -3190,6 +3280,31 @@ class ShimDaemon:
         if was_full_after_decrement:
             await self._emit_status(ws, source="capacity_edge")
 
+    async def _handle_a_command(self, msg: ExecuteCommandMessage, send: Any) -> BaseModel | None:
+        """Handle a command, which waits for its turn in the computer's line
+        for commands (CommandHandler) and takes one of the slots that file
+        work uses only to start. The look at its folder runs in a worker
+        thread, and one that waits on a share that has stopped answering never
+        ends. A command that runs needs no thread and holds no slot, so four
+        long ones keep no chat from its files."""
+
+        def starting() -> None:
+            # Up to here it can be called off, its look at its folder included.
+            self._waiting_commands.pop(msg.id, None)
+
+        async def in_slot(start: Callable[[LetGo], Awaitable[Any]], wait_until: float) -> Any:
+            # The machine's, or the session's own where no machine's connection
+            # is behind it (`start --session-id`).
+            slots = self._machine_work_semaphore or self._semaphore
+            assert slots is not None
+            # What is left of its wait for its turn, and never less in all
+            # than any other request may wait for a slot.
+            arrived = _request_received_at.get() or 0.0
+            give_up = max(wait_until, arrived + MACHINE_WORK_WAIT_SECONDS)
+            return await self._in_a_machine_slot(slots, msg, start, give_up)
+
+        return await self._handle(msg, send=send, in_slot=in_slot, starting=starting)
+
     async def _handle_in_a_machine_slot(
         self, slots: MachineSlots | asyncio.Semaphore, msg: Any, send: Any
     ) -> BaseModel | None:
@@ -3198,21 +3313,22 @@ class ShimDaemon:
         Only the wait is bounded: a slot taken is held until the work ends,
         since a thread already running it can't be stopped."""
 
-        async def work(_waited: bool) -> BaseModel | None:
+        async def work(_let_go: LetGo) -> BaseModel | None:
             return await self._handle(msg, send=send)
 
-        return await self._in_a_machine_slot(slots, msg, work)
+        give_up = asyncio.get_running_loop().time() + MACHINE_WORK_WAIT_SECONDS
+        return await self._in_a_machine_slot(slots, msg, work, give_up)
 
     async def _in_a_machine_slot(
         self,
         slots: MachineSlots | asyncio.Semaphore,
         msg: Any,
-        work: Callable[[bool], Awaitable[Any]],
+        work: Callable[[LetGo], Awaitable[Any]],
+        give_up: float,
     ) -> Any:
-        """Run `work(waited)` in a slot, `waited` being whether it had to wait
-        for one, or answer with machine_busy when none frees up."""
-        waited = slots.locked()
-        give_up = asyncio.get_running_loop().time() + MACHINE_WORK_WAIT_SECONDS
+        """Run `work` in a slot, or answer with machine_busy when none is free
+        by `give_up` (loop time). The slot is held until the work ends, or
+        until it calls the function it is given."""
         try:
             async with asyncio.timeout_at(give_up):
                 await slots.acquire()
@@ -3224,10 +3340,18 @@ class ShimDaemon:
                 "retry in a moment.",
                 details={"reason": "machine_busy"},
             )
+        held = True
+
+        def let_go() -> None:
+            nonlocal held
+            if held:
+                held = False
+                slots.release()
+
         try:
-            return await work(waited)
+            return await work(let_go)
         finally:
-            slots.release()
+            let_go()
 
     def _available_capacity(self) -> int:
         """Free request slots right now. Floored at 0."""
@@ -3301,7 +3425,12 @@ class ShimDaemon:
         return None
 
     async def _handle(
-        self, msg: Any, *, send: Any | None = None, machine_slot: Any | None = None
+        self,
+        msg: Any,
+        *,
+        send: Any | None = None,
+        in_slot: InSlot | None = None,
+        starting: Callable[[], None] | None = None,
     ) -> BaseModel | None:
         is_control_message = isinstance(msg, self._CONTROL_MESSAGE_TYPES)
         if self._control_mode and not is_control_message:
@@ -3326,7 +3455,7 @@ class ShimDaemon:
             )
         if isinstance(msg, ExecuteCommandMessage):
             return await self._command_handler.handle(
-                msg, received_at=_request_received_at.get(), in_slot=machine_slot
+                msg, received_at=_request_received_at.get(), in_slot=in_slot, starting=starting
             )
         if isinstance(msg, DirectoryListRequestMessage):
             return await self._handle_directory_list(msg)

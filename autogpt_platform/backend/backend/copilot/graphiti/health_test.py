@@ -8,6 +8,7 @@ from collections.abc import Callable
 from time import monotonic
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anthropic
 import httpx
 import openai
 import pytest
@@ -41,8 +42,10 @@ def _config(
     llm_url: str = OPENROUTER_BASE_URL,
     model: str = "text-embedding-3-small",
     llm_model: str = "openai/gpt-4o-mini",
+    llm_provider: str = "openai_compatible",
 ) -> MagicMock:
     cfg = MagicMock()
+    cfg.llm_provider = llm_provider
     cfg.resolve_embedder_api_key.return_value = embedder_key
     cfg.resolve_embedder_base_url.return_value = embedder_url
     cfg.resolve_llm_api_key.return_value = llm_key
@@ -788,6 +791,113 @@ class TestUserFailureMessage:
     def test_a_rejected_key_hides_setting_names(self):
         with patch.object(health, "graphiti_config", _config(embedder_key="k")):
             assert health.user_failure_message(_rejected()) == health.USER_KEY_REJECTED
+
+
+def _anthropic_answering(
+    answer: Callable[[httpx.Request], httpx.Response],
+) -> Callable[..., anthropic.AsyncAnthropic]:
+    """Stands in for ``anthropic.AsyncAnthropic``: the real SDK on the key the
+    caller passed, its requests answered by ``answer``."""
+    real = anthropic.AsyncAnthropic
+
+    def build(**kwargs) -> anthropic.AsyncAnthropic:
+        transport = httpx.MockTransport(answer)
+        return real(
+            api_key=kwargs["api_key"],
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=transport),
+        )
+
+    return build
+
+
+def _claude(**overrides) -> MagicMock:
+    return _config(
+        llm_provider="anthropic",
+        llm_key="sk-ant-key",
+        llm_model="claude-haiku-4-5",
+        **overrides,
+    )
+
+
+class TestAnthropicProvider:
+    """``GRAPHITI_LLM_PROVIDER=anthropic``: the key is Anthropic's, so nothing
+    may send it to the OpenAI-compatible address."""
+
+    async def _probe(self, answer):
+        openai_client = MagicMock()
+        with (
+            patch.object(health, "graphiti_config", _claude()),
+            patch.object(health.openai, "AsyncOpenAI", openai_client),
+            patch.object(
+                health.anthropic, "AsyncAnthropic", _anthropic_answering(answer)
+            ),
+        ):
+            result = await health.probe_llm()
+        openai_client.assert_not_called()
+        return result
+
+    @pytest.mark.asyncio
+    async def test_the_check_asks_anthropic_with_its_forced_tool_call(self):
+        sent: list[httpx.Request] = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5",
+                    "content": [],
+                    "stop_reason": "max_tokens",
+                    "usage": {"input_tokens": 1, "output_tokens": 16},
+                },
+            )
+
+        result = await self._probe(answer)
+
+        assert (result.status, result.message) == ("ok", None)
+        [request] = sent
+        assert request.url.host == "api.anthropic.com"
+        assert request.headers["x-api-key"] == "sk-ant-key"
+        body = json.loads(request.content)
+        assert body["model"] == "claude-haiku-4-5"
+        assert body["max_tokens"] == 16
+        assert body["tool_choice"] == {"type": "tool", "name": body["tools"][0]["name"]}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status, outcome, lasting",
+        [(401, "rejected", None), (404, "refused", 404), (529, "refused", None)],
+    )
+    async def test_a_refusal_is_named(self, status, outcome, lasting):
+        def answer(_request: httpx.Request) -> httpx.Response:
+            error = {"type": "x", "message": "raw provider text sk-secret"}
+            return httpx.Response(status, json={"type": "error", "error": error})
+
+        result = await self._probe(answer)
+
+        assert (result.status, result.lasting_refusal) == (outcome, lasting)
+        assert "sk-secret" not in (result.message or "")
+
+    def test_a_missing_key_is_said_whatever_the_llm_address(self):
+        config = _config(
+            llm_provider="anthropic", llm_key="", llm_url="http://local/v1"
+        )
+        with patch.object(health, "graphiti_config", config):
+            assert health.llm_setup_problem() == health.MISSING_LLM_KEY
+        assert "ANTHROPIC_API_KEY" in health.MISSING_LLM_KEY
+
+    def test_a_rejected_anthropic_key_reaches_the_ingest_log(self):
+        rejected = anthropic.AuthenticationError(
+            "bad key",
+            response=httpx.Response(401, request=httpx.Request("POST", "http://x")),
+            body=None,
+        )
+        with patch.object(health, "graphiti_config", _claude(embedder_key="k")):
+            assert health.failure_message(rejected) == health.REJECTED_KEY
 
 
 class TestProbeDatabase:

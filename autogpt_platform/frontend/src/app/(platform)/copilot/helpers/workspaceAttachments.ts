@@ -186,6 +186,35 @@ export function buildStoredAttachmentParts(
   );
 }
 
+const DOWNLOAD_URL = /^\/api\/proxy\/api\/workspace\/files\/([^/]+)\/download$/;
+
+/** What a message carried, as the box holds it: by the time a message goes out,
+ *  all of its files are stored, so none needs an upload again. */
+export function attachmentsOfMessage(message: unknown): WorkspaceAttachment[] {
+  if (!message || typeof message !== "object") return [];
+  const { files, parts } = message as { files?: unknown; parts?: unknown };
+  const sent = Array.isArray(files) ? files : Array.isArray(parts) ? parts : [];
+  return sent.flatMap((part: StoredAttachmentPart): WorkspaceAttachment[] => {
+    if (isFolderPart(part)) {
+      const { id, name, fileCount } = part.data;
+      return [
+        { kind: "folder", folderId: id, name, fileCount, subfolderCount: 0 },
+      ];
+    }
+    const fileId =
+      part.type === "file" ? part.url?.match(DOWNLOAD_URL)?.[1] : undefined;
+    if (!fileId) return [];
+    return [
+      {
+        kind: "workspace",
+        fileId: decodeURIComponent(fileId),
+        name: part.filename ?? "file",
+        mimeType: part.mediaType,
+      },
+    ];
+  });
+}
+
 export function isFolderPart(
   part: StoredAttachmentPart,
 ): part is ReturnType<typeof buildWorkspaceFolderPart> {

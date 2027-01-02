@@ -224,12 +224,17 @@ export function getActionButtonText(
 }
 
 export function getCredentialDisplayName(
-  credential: { title?: string | null; username?: string },
+  credential: {
+    title?: string | null;
+    username?: string;
+    owner_type?: string;
+  },
   displayName: string,
 ): string {
-  return (
-    credential.title || credential.username || `Your ${displayName} account`
-  );
+  const unnamed = credential.owner_type
+    ? `${displayName} account`
+    : `Your ${displayName} account`;
+  return credential.title || credential.username || unnamed;
 }
 
 export function getRemovedCredentialMessage(
@@ -299,6 +304,15 @@ export function isSystemCredential(credential: {
     titleLower.startsWith("use credits for") ||
     titleLower.includes("use credits")
   );
+}
+
+/** What a field may start on by itself, of the ones that fit it: the team's or
+ *  the organization's only where there is nothing else. */
+export function ownBeforeShared<T extends { owner_type?: string }>(
+  credentials: T[],
+): T[] {
+  const own = credentials.filter((credential) => !credential.owner_type);
+  return own.length > 0 ? own : credentials;
 }
 
 export function filterSystemCredentials<

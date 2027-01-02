@@ -30,6 +30,7 @@ from backend.copilot.rate_limit import (
 )
 from backend.executor.scheduler import (
     _MAX_AT_RESET_RETRIES,
+    _MAX_EXPERT_PAUSED_WAITS,
     _MAX_PLAN_ENDED_WAITS,
     CopilotTurnJobArgs,
     Jobstores,
@@ -600,6 +601,102 @@ async def test_an_unreadable_expert_puts_it_back_as_itself(fire_env):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["resume", "send"])
+async def test_one_on_a_paused_expert_waits_for_the_resume(fire_env, kind):
+    """APScheduler drops the job once it fires, so skipped while its expert
+    is paused it would be lost for good. Put back under its own id an hour
+    on, it fires at the first check after the expert is resumed."""
+    fire_env.load.return_value = _chat(expert_id="expert-1")
+    held = _args(kind, expert_id="expert-1")
+    status = AsyncMock(return_value="paused")
+
+    with patch(f"{_SCHEDULER}._expert_scope_status", status):
+        await _fire(held)
+
+        fire_env.dispatch.assert_not_awaited()
+        fire_env.client.delete_schedule.assert_not_awaited()
+        put_back = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+        assert put_back["schedule_id"] == held.schedule_id
+        assert put_back["purpose"] == kind
+        assert put_back["created_at"] == SET_AT
+        assert put_back["expert_id"] == "expert-1"
+        assert put_back["expert_paused_wait_count"] == 1
+        assert put_back["cap_retry_count"] == 0
+        wait = put_back["run_at"] - datetime.now(UTC)
+        assert timedelta(minutes=55) < wait <= timedelta(hours=1)
+
+        status.return_value = "active"  # the expert is resumed
+        await _fire(held.model_copy(update={"expert_paused_wait_count": 1}))
+
+    fire_env.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waits, put_back",
+    [(_MAX_EXPERT_PAUSED_WAITS - 1, True), (_MAX_EXPERT_PAUSED_WAITS, False)],
+    ids=["the-last-check-of-90-days", "after-90-days"],
+)
+async def test_a_paused_expert_hold_ends_after_90_days_of_hourly_checks(
+    fire_env, waits, put_back
+):
+    """An expert not resumed in 90 days drops the turn rather than checking
+    forever; up to then each check puts it back."""
+    fire_env.load.return_value = _chat(expert_id="expert-1")
+    held = _args("send", expert_id="expert-1", expert_paused_wait_count=waits)
+
+    with patch(f"{_SCHEDULER}._expert_scope_status", AsyncMock(return_value="paused")):
+        await _fire(held)
+
+    fire_env.dispatch.assert_not_awaited()
+    assert fire_env.client.add_copilot_turn_schedule.await_count == int(put_back)
+
+
+@pytest.mark.asyncio
+async def test_an_expert_paused_again_after_its_resume_holds_it_from_zero(fire_env):
+    """A resume starts the hold's 90 days over: a turn the active expert's
+    ended plan puts back carries no count from the earlier pause."""
+    chat = _chat(expert_id="expert-1")
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    fire_env.load.return_value = chat
+    job = _args(
+        "send",
+        expert_id="expert-1",
+        organization_id="team-org",
+        team_id="team-1",
+        expert_paused_wait_count=40,
+    )
+
+    with (
+        patch(f"{_SCHEDULER}._expert_scope_status", AsyncMock(return_value="active")),
+        patch(f"{_SCHEDULER}.org_plan_has_ended", AsyncMock(return_value=True)),
+    ):
+        await _fire(job)
+
+    fire_env.dispatch.assert_not_awaited()
+    put_back = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+    assert put_back["plan_ended_wait_count"] == 1
+    assert put_back["expert_paused_wait_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_one_on_an_archived_expert_is_skipped_as_before(fire_env):
+    """Archive is left as it was: an expert reset archives its chats, which
+    removes their turns, and an archived expert takes no new schedule."""
+    fire_env.load.return_value = _chat(expert_id="expert-1")
+
+    with patch(
+        f"{_SCHEDULER}._expert_scope_status", AsyncMock(return_value="archived")
+    ):
+        await _fire(_args("resume", expert_id="expert-1"))
+
+    fire_env.dispatch.assert_not_awaited()
+    fire_env.client.add_copilot_turn_schedule.assert_not_awaited()
+    fire_env.client.delete_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["resume", "send"])
 async def test_an_at_reset_turn_into_an_archived_chat_retires(fire_env, kind):
     """Resetting an expert archives its chats; a resume or send set before
     the reset must not dispatch into one."""
@@ -877,6 +974,33 @@ def test_a_send_put_back_joins_one_written_while_it_ran(live_scheduler):
     )
     args = _job_args(live_scheduler, "send")
     assert args.message == "draft the launch post\n\nalso the changelog"
+
+
+@pytest.mark.parametrize(
+    "count",
+    ["plan_ended_wait_count", "rollout_wait_count", "expert_paused_wait_count"],
+)
+def test_a_send_put_back_joins_with_the_newer_sends_own_hourly_holds(
+    live_scheduler, count
+):
+    # The old send was held hourly (ended plan, organizations off, paused
+    # expert); the joined send is the newer one the user set, so it keeps that
+    # one's full 90 days.
+    _add(live_scheduler, "send", "also the changelog")
+    live_scheduler.add_copilot_turn_schedule(
+        user_id=USER,
+        session_id=SESSION,
+        message="draft the launch post",
+        run_at=datetime.now(UTC) + timedelta(hours=1),
+        user_timezone="UTC",
+        purpose="send",
+        schedule_id=at_reset_schedule_id("send", SESSION),
+        created_at=datetime.now(UTC) - timedelta(minutes=1),
+        **{count: _MAX_EXPERT_PAUSED_WAITS},
+    )
+    args = _job_args(live_scheduler, "send")
+    assert args.message == "draft the launch post\n\nalso the changelog"
+    assert getattr(args, count) == 0
 
 
 def test_a_put_back_repeated_after_its_first_try_landed_adds_nothing(

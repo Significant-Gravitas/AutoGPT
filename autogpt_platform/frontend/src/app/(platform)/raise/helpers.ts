@@ -46,6 +46,7 @@ export interface RaiseAttachmentDraft {
   id: string;
   name: string;
   marketplaceKey?: string;
+  graphID?: string;
 }
 
 export interface RaiseKit {

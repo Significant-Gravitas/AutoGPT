@@ -50,6 +50,8 @@ _ITS_OWN = {
     "needs_someone_responsible",
     "pause",
     "paused_at",
+    # A person's own is changed by that person alone.
+    "soul_version",
 }
 
 
