@@ -142,6 +142,37 @@ def test_toggle_and_column_list_children_are_not_duplicated():
     )
 
 
+def test_child_page_child_database_and_table_children_are_not_inlined():
+    child_page = {
+        "id": "subpage-1",
+        "type": "child_page",
+        "child_page": {"title": "Subpage"},
+        "children": [_block("paragraph", "Subpage body")],
+    }
+    assert block_to_markdown(child_page) == "📄 [Subpage](notion://page/subpage-1)"
+
+    child_database = {
+        "id": "db-1",
+        "type": "child_database",
+        "child_database": {"title": "Tasks"},
+        "children": [_block("paragraph", "Database entry")],
+    }
+    assert block_to_markdown(child_database) == "🗂️ [Tasks](notion://database/db-1)"
+
+    table = {
+        "type": "table",
+        "table": {"table_width": 2},
+        "children": [
+            {
+                "type": "table_row",
+                "table_row": {"cells": []},
+                "children": [_block("paragraph", "Cell note")],
+            }
+        ],
+    }
+    assert block_to_markdown(table) == "[Table with 2 columns]"
+
+
 async def test_read_page_markdown_includes_recursively_fetched_nested_children(
     notion_api,
 ):
