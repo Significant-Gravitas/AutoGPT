@@ -3291,81 +3291,52 @@ class GoogleSheetsSortBlock(Block):
         row_count = grid_props.get("rowCount", 1000)
         col_count = grid_props.get("columnCount", 26)
 
-        # Get header to resolve column names
-        formatted_sheet = format_sheet_name(target_sheet)
-        header_result = (
-            service.spreadsheets()
-            .values()
-            .get(spreadsheetId=spreadsheet_id, range=f"{formatted_sheet}!1:1")
-            .execute()
-        )
-        header = (
-            header_result.get("values", [[]])[0] if header_result.get("values") else []
-        )
-
-        # Find primary sort column index - first try header name match, then column letter
-        sort_col_idx = -1
-        for idx, col_name in enumerate(header):
-            if col_name.lower() == sort_column.lower():
-                sort_col_idx = idx
-                break
-
-        # If no header match and looks like a column letter, try that
-        if sort_col_idx < 0 and sort_column.isalpha() and len(sort_column) <= 2:
-            sort_col_idx = _column_letter_to_index(sort_column)
-            # Validate column letter is within data range
-            if sort_col_idx >= len(header):
-                raise ValueError(
-                    f"Sort column '{sort_column}' (index {sort_col_idx}) is out of range. "
-                    f"Sheet only has {len(header)} columns (A-{_index_to_column_letter(len(header) - 1)})."
-                )
-
-        if sort_col_idx < 0:
-            raise ValueError(
-                f"Sort column '{sort_column}' not found. Available: {header}"
+        header: list[str] = []
+        if has_header:
+            formatted_sheet = format_sheet_name(target_sheet)
+            header_result = (
+                service.spreadsheets()
+                .values()
+                .get(spreadsheetId=spreadsheet_id, range=f"{formatted_sheet}!1:1")
+                .execute()
             )
+            if rows := header_result.get("values"):
+                header = rows[0]
 
-        # Build sort specs
+        column_count = len(header) if has_header else col_count
+
+        def resolve_sort_column(column: str, label: str) -> int:
+            for idx, name in enumerate(header):
+                if name.lower() == column.lower():
+                    return idx
+
+            if not column.isalpha() or len(column) > 2:
+                raise ValueError(f"{label} '{column}' not found. Available: {header}")
+
+            idx = _column_letter_to_index(column)
+            if idx >= column_count:
+                raise ValueError(
+                    f"{label} '{column}' (index {idx}) is out of range. "
+                    f"Sheet only has {column_count} columns "
+                    f"(A-{_index_to_column_letter(column_count - 1)})."
+                )
+            return idx
+
         sort_specs = [
             {
-                "dimensionIndex": sort_col_idx,
+                "dimensionIndex": resolve_sort_column(sort_column, "Sort column"),
                 "sortOrder": (
                     "ASCENDING" if sort_order == SortOrder.ASCENDING else "DESCENDING"
                 ),
             }
         ]
 
-        # Add secondary sort if specified
         if secondary_column:
-            sec_col_idx = -1
-            # First try header name match
-            for idx, col_name in enumerate(header):
-                if col_name.lower() == secondary_column.lower():
-                    sec_col_idx = idx
-                    break
-
-            # If no header match and looks like a column letter, try that
-            if (
-                sec_col_idx < 0
-                and secondary_column.isalpha()
-                and len(secondary_column) <= 2
-            ):
-                sec_col_idx = _column_letter_to_index(secondary_column)
-                # Validate column letter is within data range
-                if sec_col_idx >= len(header):
-                    raise ValueError(
-                        f"Secondary sort column '{secondary_column}' (index {sec_col_idx}) is out of range. "
-                        f"Sheet only has {len(header)} columns (A-{_index_to_column_letter(len(header) - 1)})."
-                    )
-
-            if sec_col_idx < 0:
-                raise ValueError(
-                    f"Secondary sort column '{secondary_column}' not found. Available: {header}"
-                )
-
             sort_specs.append(
                 {
-                    "dimensionIndex": sec_col_idx,
+                    "dimensionIndex": resolve_sort_column(
+                        secondary_column, "Secondary sort column"
+                    ),
                     "sortOrder": (
                         "ASCENDING"
                         if secondary_order == SortOrder.ASCENDING

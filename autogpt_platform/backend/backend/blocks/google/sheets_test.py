@@ -13,7 +13,9 @@ import pytest
 from backend.blocks.google.sheets import (
     GoogleSheetsReadBlock,
     GoogleSheetsRemoveDuplicatesBlock,
+    GoogleSheetsSortBlock,
     GoogleSheetsUpdateRowBlock,
+    SortOrder,
 )
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
@@ -156,6 +158,44 @@ def test_remove_duplicates_compares_columns_beyond_the_header(mocker):
     spreadsheets.batchUpdate.assert_not_called()
     assert result["removed_count"] == 0
     assert result["remaining_rows"] == 3
+
+
+@pytest.mark.parametrize(
+    "first_row, has_header, secondary_column, expected_indices",
+    [
+        (["B", "20"], False, "", [1]),
+        (["B", "A"], False, "A", [1, 0]),
+        (["X"], False, "", [1]),
+        (["B", "A"], True, "A", [0, 1]),
+    ],
+)
+def test_sort_sheet_resolves_columns(
+    mocker, first_row, has_header, secondary_column, expected_indices
+):
+    service = mocker.Mock()
+    spreadsheets = service.spreadsheets.return_value
+    spreadsheets.get.return_value.execute.return_value = {
+        "sheets": [{"properties": {"title": "Orders", "sheetId": 7}}]
+    }
+    cells = spreadsheets.values.return_value
+    cells.get.return_value.execute.return_value = {"values": [first_row]}
+
+    GoogleSheetsSortBlock()._sort_sheet(
+        service,
+        "id",
+        "Orders",
+        "B",
+        SortOrder.ASCENDING,
+        secondary_column,
+        SortOrder.DESCENDING,
+        has_header,
+    )
+
+    body = spreadsheets.batchUpdate.call_args.kwargs["body"]
+    sort_range = body["requests"][0]["sortRange"]
+    indices = [spec["dimensionIndex"] for spec in sort_range["sortSpecs"]]
+    assert indices == expected_indices
+    assert sort_range["range"]["startRowIndex"] == int(has_header)
 
 
 def test_update_row_by_header_preserves_formula_in_other_column(mocker):
