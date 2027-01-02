@@ -31,7 +31,7 @@ from backend.util.local_model_test_helpers import (
     local_transport,
 )
 
-# Under ``quality.CLEAR_PASS_WORDS``, so only the judge can let it through.
+# Short enough to reach the judge when one is configured.
 SHORT_ANSWER = "Automate my Shopify refund emails"
 TRANSCRIPT = "I sell candles on Shopify and answer refund emails in Gmail all day."
 PROVIDERS = {"shopify": "Online store", "gmail": "Email"}
@@ -82,19 +82,65 @@ def logged(caplog: pytest.LogCaptureFixture) -> Logged:
     ]
 
 
-async def test_a_short_answer_is_judged_by_the_local_model(
-    local_model: LocalModelServer, logged: Logged
+@pytest.mark.parametrize("mode", [BrainDumpInputMode.typed, BrainDumpInputMode.voice])
+async def test_default_local_quality_gate_does_not_call_a_judge(
+    local_model: LocalModelServer,
+    mode: BrainDumpInputMode,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    local_model.replies[LOCAL_MODEL] = '{"usable": true}'
-
-    verdict = await quality.check_transcript_quality(
-        SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
+    monkeypatch.setattr(quality, "_MODEL", None)
+    assert (
+        await quality.check_transcript_quality("Je suis avocat", input_mode=mode)
+        is None
     )
+    rejected = await quality.check_transcript_quality("", input_mode=mode)
+    assert rejected and rejected.error_code == quality.NO_USABLE_SPEECH
+    assert local_model.models == []
 
-    assert verdict is None
+
+@pytest.mark.parametrize(
+    ("text", "mode", "usable"),
+    [
+        ("Vielen Dank fürs Zuschauen!", BrainDumpInputMode.voice, False),
+        ("谢谢观看", BrainDumpInputMode.voice, False),
+        ("谢谢观看", BrainDumpInputMode.typed, True),
+        (
+            "Vielen Dank fürs Zuschauen bei meiner Arbeit.",
+            BrainDumpInputMode.voice,
+            True,
+        ),
+        ("Reply:", BrainDumpInputMode.typed, False),
+        ("Transcript:", BrainDumpInputMode.voice, False),
+        ("undefined", BrainDumpInputMode.typed, False),
+        ("uh hello hello testing", BrainDumpInputMode.voice, False),
+        ("N/A", BrainDumpInputMode.typed, False),
+        ("Reply: automate invoices", BrainDumpInputMode.typed, True),
+    ],
+)
+async def test_local_quality_floor(
+    local_model: LocalModelServer,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    mode: BrainDumpInputMode,
+    usable: bool,
+):
+    monkeypatch.setattr(quality, "_MODEL", None)
+    result = await quality.check_transcript_quality(text, input_mode=mode)
+    if usable:
+        assert result is None
+    else:
+        assert result and result.error_code == quality.NO_USABLE_SPEECH
+    assert local_model.models == []
+
+
+async def test_explicit_local_judge_can_reject_an_answer(
+    local_model: LocalModelServer, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(quality, "_MODEL", LOCAL_MODEL)
+    local_model.replies[LOCAL_MODEL] = '{"usable": false}'
+    result = await quality.check_transcript_quality(SHORT_ANSWER)
+    assert result and result.error_code == quality.INSUFFICIENT_CONTENT
     assert local_model.models == [LOCAL_MODEL]
-    # Nobody set the default, so it gives way without a word.
-    assert logged() == []
 
 
 async def test_the_greeting_is_written_by_the_local_model(

@@ -13,10 +13,12 @@ Layered on purpose so the common cases stay free:
    invents from silence, see ``stt_artifacts``) never reaches a model.
 2. Deterministic pass — clearly substantial text (a real rambling dump)
    never pays for a model call either.
-3. Everything in between gets one cheap LLM judgement: "is there enough
+3. On a local model server, only bare placeholders are rejected in the
+   ambiguous band unless the operator selects a judge with ``BRAIN_DUMP_QUALITY_MODEL``. Otherwise the middle
+   band gets one cheap LLM judgement: "is there enough
    concrete information here to personalize from?". Length alone cannot
    make this call — "Automate my Shopify refund emails" is six words and
-   must pass, "uh hello hello testing" must not. Typed text cannot carry
+   contains a concrete task. Typed text cannot carry
    an STT failure, so its judge asks only whether there is a real answer.
 
 The gate never judges grammar, accent, fluency or language: a coherent
@@ -52,7 +54,11 @@ QUALITY_ERROR_CODES = frozenset(
 )
 
 _DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
-_MODEL = os.environ.get("BRAIN_DUMP_QUALITY_MODEL", _DEFAULT_MODEL)
+# Whole answers only: a label followed by a real task is still usable.
+_LOCAL_PLACEHOLDERS = frozenset(
+    {"undefined", "null", "n/a", "um", "uh", "asdf", "uh hello hello testing"}
+)
+_MODEL = os.environ.get("BRAIN_DUMP_QUALITY_MODEL") or None
 # The gate runs inside the finalize request, after transcription already
 # spent part of the frontend proxy's 30s budget. A 100-token Haiku verdict
 # typically lands in a couple of seconds; a stalled provider must degrade
@@ -226,13 +232,24 @@ async def _semantic_verdict(
 ) -> QualityRejection | None:
     """One cheap LLM call for the short-but-nonempty middle band.
 
-    Every failure path here — no client, timeout, error, malformed output —
+    With no local judge configured, only obvious placeholders are rejected.
+    When a judge is used, every failure — no client, timeout, error, malformed output —
     rejects rather than silently passing: an ambiguous dump must never
     produce confident personalized output just because the judge was
     unavailable. It rejects as ``QUALITY_CHECK_UNAVAILABLE`` rather than as
     a verdict, so the user is offered a retry instead of being told they
     said too little.
     """
+    from backend.copilot.sdk.env import config as chat_config
+
+    if _MODEL is None and chat_config.transport.name == "local":
+        # A short label with no answer (e.g. "Transcript:") is also empty.
+        if text.casefold() in _LOCAL_PLACEHOLDERS or (
+            text.endswith((":", "：")) and len(text[:-1].split()) <= 2
+        ):
+            return QualityRejection(error_code=NO_USABLE_SPEECH, reason="deterministic")
+        return None
+
     client = get_openai_client(prefer_openrouter=True)
     if client is None:
         return _judge_unavailable("judge_unconfigured")
@@ -243,7 +260,7 @@ async def _semantic_verdict(
     try:
         reply = await request_json(
             client,
-            model=helper_model(_MODEL, _DEFAULT_MODEL),
+            model=helper_model(_MODEL or _DEFAULT_MODEL, _DEFAULT_MODEL),
             prompt=template.format(transcript=text),
             temperature=0,
             max_tokens=100,
