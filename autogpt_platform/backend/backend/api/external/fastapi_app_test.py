@@ -9,12 +9,14 @@ import pytest
 
 from backend.api.external.fastapi_app import external_api
 from backend.api.external.v1.app import DESCRIPTION as V1_DESCRIPTION
+from backend.api.external.v2.app import v2_app
 
 
 @pytest.fixture
 def client() -> fastapi.testclient.TestClient:
     host = fastapi.FastAPI()
     host.mount("/external-api", external_api)
+    host.mount("/api/v2", v2_app)
     return fastapi.testclient.TestClient(host, follow_redirects=False)
 
 
@@ -71,3 +73,28 @@ def test_v1s_spec_is_still_found_at_its_old_address(
 
     assert response.status_code == 308
     assert response.headers["location"] == "/external-api/v1/openapi.json"
+
+
+@pytest.mark.parametrize("prefix", ["", "/_agpt"])
+@pytest.mark.parametrize("version", ["/external-api/v1", "/api/v2"])
+@pytest.mark.parametrize(
+    "path, spec_url",
+    [("/docs", r"url: '([^']+)'"), ("/redoc", r'spec-url="([^"]+)"')],
+)
+def test_the_docs_load_their_spec_behind_any_proxy_prefix(
+    client: fastapi.testclient.TestClient,
+    version: str,
+    path: str,
+    spec_url: str,
+    prefix: str,
+) -> None:
+    response = client.get(f"{version}{path}")
+
+    assert response.status_code == 200
+    spec = re.search(spec_url, response.text)
+    assert spec
+    page = f"https://example.com{prefix}{version}{path}"
+    assert urljoin(page, spec.group(1)) == (
+        f"https://example.com{prefix}{version}/openapi.json"
+    )
+    assert client.get(f"{version}/openapi.json").status_code == 200

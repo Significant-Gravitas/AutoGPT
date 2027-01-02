@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from backend.api.external.middleware import add_auth_responses_to_openapi
 from backend.api.middleware.security import SecurityHeadersMiddleware
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.api.utils.openapi import sort_openapi
+from backend.api.utils.openapi import serve_docs, sort_openapi
 
 from .routes import v1_router
 
@@ -28,8 +28,9 @@ v1_app = FastAPI(
     summary="External API for AutoGPT Platform integrations (v1)",
     description=DESCRIPTION,
     version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    # serve_docs adds both pages, in a form that works behind a proxy prefix.
+    docs_url=None,
+    redoc_url=None,
     openapi_url="/openapi.json",
     openapi_tags=[
         {"name": "user", "description": "User information"},
@@ -40,6 +41,8 @@ v1_app = FastAPI(
         {"name": "tools", "description": "AI assistant tools"},
     ],
 )
+
+serve_docs(v1_app)
 
 v1_app.add_middleware(SecurityHeadersMiddleware)
 v1_app.include_router(v1_router)
