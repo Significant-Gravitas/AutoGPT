@@ -14,10 +14,14 @@ from backend.data.credit import (
     CREDIT_EXPORT_MAX_ROWS,
     admin_export_user_history,
 )
+from backend.data.model import UserCreditTransactionAdminView
 from backend.data.platform_cost import (
     COPILOT_USAGE_EXPORT_MAX_DAYS,
+    CopilotWeeklyUsageRow,
     get_copilot_weekly_usage_for_export,
 )
+
+_TIER_MULTIPLIERS = {"PRO": 5.0, "BETA": 1.0, "NO_TIER": 0.0}
 
 
 def _make_tx(
@@ -53,19 +57,11 @@ class TestAdminExportUserHistory:
     @pytest.mark.asyncio
     async def test_a_deleted_accounts_rows_export_without_an_email(self, emails):
         rows = [_make_tx(user_id="u1"), _make_tx(user_id="deleted")]
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=rows)
-            result = await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        result, find_many = await _export_credit_history(rows)
         assert [r.user_email for r in result] == ["u1@example.com", None]
         emails.assert_awaited_once()
         assert set(emails.await_args.args[0]) == {"u1", "deleted"}
-        assert "include" not in ct.prisma.return_value.find_many.await_args.kwargs
+        assert "include" not in find_many.await_args.kwargs
 
     @pytest.mark.asyncio
     async def test_rejects_inverted_window(self):
@@ -86,29 +82,13 @@ class TestAdminExportUserHistory:
 
     @pytest.mark.asyncio
     async def test_returns_empty_for_no_rows(self):
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=[])
-            result = await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        result, _ = await _export_credit_history([])
         assert result == []
 
     @pytest.mark.asyncio
     async def test_maps_basic_row(self):
         tx = _make_tx(metadata={"reason": "Initial grant"})
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=[tx])
-            result = await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        result, _ = await _export_credit_history([tx])
         assert len(result) == 1
         assert result[0].user_id == "u1"
         assert result[0].user_email == "u1@example.com"
@@ -125,15 +105,7 @@ class TestAdminExportUserHistory:
             tx_type=CreditTransactionType.TOP_UP,
             metadata={"reason": {"reason": "Auto top up"}},
         )
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=[tx])
-            result = await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        result, _ = await _export_credit_history([tx])
         assert result[0].reason == "Auto top up"
 
     @pytest.mark.asyncio
@@ -142,15 +114,7 @@ class TestAdminExportUserHistory:
         tx_a = _make_tx(user_id="u1", metadata={"admin_id": "admin-1"})
         tx_b = _make_tx(user_id="u2", metadata={"admin_id": "admin-1"})
         email_lookup = AsyncMock(return_value="admin1@example.com")
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            email_lookup,
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=[tx_a, tx_b])
-            result = await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        result, _ = await _export_credit_history([tx_a, tx_b], email_lookup)
         assert email_lookup.call_count == 1
         assert all(r.admin_email == "admin1@example.com" for r in result)
 
@@ -159,31 +123,14 @@ class TestAdminExportUserHistory:
         # When get_user_email_by_id returns None, admin_email is "" not "Unknown
         # Admin: <uuid>" so the column doesn't mix email + UUID formats.
         tx = _make_tx(metadata={"admin_id": "deleted-admin"})
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            AsyncMock(return_value=None),
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=[tx])
-            result = await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        result, _ = await _export_credit_history([tx], AsyncMock(return_value=None))
         assert result[0].admin_email == ""
 
     @pytest.mark.asyncio
     async def test_passes_filters_to_prisma_where_clause(self):
-        find_many = AsyncMock(return_value=[])
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = find_many
-            await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-                transaction_type=CreditTransactionType.TOP_UP,
-                user_id="u1",
-            )
+        _, find_many = await _export_credit_history(
+            [], transaction_type=CreditTransactionType.TOP_UP, user_id="u1"
+        )
         where = find_many.call_args.kwargs["where"]
         assert where["type"] == CreditTransactionType.TOP_UP
         assert where["userId"] == "u1"
@@ -193,46 +140,19 @@ class TestAdminExportUserHistory:
 
     @pytest.mark.asyncio
     async def test_filters_inactive_rows_by_default(self):
-        find_many = AsyncMock(return_value=[])
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = find_many
-            await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        _, find_many = await _export_credit_history([])
         assert find_many.call_args.kwargs["where"]["isActive"] is True
 
     @pytest.mark.asyncio
     async def test_include_inactive_drops_isactive_filter(self):
-        find_many = AsyncMock(return_value=[])
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = find_many
-            await admin_export_user_history(
-                start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-                include_inactive=True,
-            )
+        _, find_many = await _export_credit_history([], include_inactive=True)
         assert "isActive" not in find_many.call_args.kwargs["where"]
 
     @pytest.mark.asyncio
     async def test_rejects_when_fetched_rowset_exceeds_cap(self):
         oversize = [_make_tx()] * (CREDIT_EXPORT_MAX_ROWS + 1)
-        with patch("backend.data.credit.CreditTransaction") as ct, patch(
-            "backend.data.credit.get_user_email_by_id",
-            new_callable=AsyncMock,
-        ):
-            ct.prisma.return_value.find_many = AsyncMock(return_value=oversize)
-            with pytest.raises(ValueError, match="more than"):
-                await admin_export_user_history(
-                    start=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                    end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-                )
+        with pytest.raises(ValueError, match="more than"):
+            await _export_credit_history(oversize)
 
 
 class TestGetCopilotWeeklyUsageForExport:
@@ -266,28 +186,8 @@ class TestGetCopilotWeeklyUsageForExport:
 
     @pytest.mark.asyncio
     async def test_computes_inclusive_week_end_and_percent_used(self):
-        rows = [
-            {
-                "user_id": "u1",
-                "user_email": "u1@example.com",
-                "tier": "PRO",
-                "week_start": datetime(2026, 3, 30, tzinfo=timezone.utc),
-                "cost_microdollars": 5_000_000,
-            }
-        ]
-        with patch(
-            "backend.data.platform_cost.query_raw_with_schema",
-            new_callable=AsyncMock,
-            return_value=rows,
-        ), patch(
-            "backend.copilot.rate_limit.get_tier_multipliers",
-            new_callable=AsyncMock,
-            return_value={"PRO": 5.0, "BETA": 1.0, "NO_TIER": 0.0},
-        ):
-            result = await get_copilot_weekly_usage_for_export(
-                start=datetime(2026, 3, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        rows = [_usage_row("PRO", 5_000_000)]
+        result = await _export_copilot_usage(rows, _TIER_MULTIPLIERS)
         assert len(result) == 1
         row = result[0]
         assert row.user_id == "u1"
@@ -300,80 +200,72 @@ class TestGetCopilotWeeklyUsageForExport:
 
     @pytest.mark.asyncio
     async def test_no_tier_user_gets_zero_percent(self):
-        rows = [
-            {
-                "user_id": "u1",
-                "user_email": "u1@example.com",
-                "tier": "NO_TIER",
-                "week_start": datetime(2026, 3, 30, tzinfo=timezone.utc),
-                "cost_microdollars": 1_000_000,
-            }
-        ]
-        with patch(
-            "backend.data.platform_cost.query_raw_with_schema",
-            new_callable=AsyncMock,
-            return_value=rows,
-        ), patch(
-            "backend.copilot.rate_limit.get_tier_multipliers",
-            new_callable=AsyncMock,
-            return_value={"PRO": 5.0, "BETA": 1.0, "NO_TIER": 0.0},
-        ):
-            result = await get_copilot_weekly_usage_for_export(
-                start=datetime(2026, 3, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        rows = [_usage_row("NO_TIER", 1_000_000)]
+        result = await _export_copilot_usage(rows, _TIER_MULTIPLIERS)
         assert result[0].weekly_limit_microdollars == 0
         assert result[0].percent_used == 0.0
 
     @pytest.mark.asyncio
     async def test_unknown_tier_falls_back_to_default(self):
-        rows = [
-            {
-                "user_id": "u1",
-                "user_email": "u1@example.com",
-                "tier": "MARS",  # not a real SubscriptionTier value
-                "week_start": datetime(2026, 3, 30, tzinfo=timezone.utc),
-                "cost_microdollars": 100_000,
-            }
-        ]
-        with patch(
-            "backend.data.platform_cost.query_raw_with_schema",
-            new_callable=AsyncMock,
-            return_value=rows,
-        ), patch(
-            "backend.copilot.rate_limit.get_tier_multipliers",
-            new_callable=AsyncMock,
-            return_value={"PRO": 5.0, "BETA": 1.0, "NO_TIER": 0.0},
-        ):
-            result = await get_copilot_weekly_usage_for_export(
-                start=datetime(2026, 3, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        rows = [_usage_row("MARS", 100_000)]  # not a real SubscriptionTier value
+        result = await _export_copilot_usage(rows, _TIER_MULTIPLIERS)
         # Falls back to DEFAULT_TIER (NO_TIER)
         assert result[0].tier == "NO_TIER"
 
     @pytest.mark.asyncio
     async def test_naive_week_start_gets_utc_tzinfo(self):
-        rows = [
-            {
-                "user_id": "u1",
-                "user_email": "u1@example.com",
-                "tier": "PRO",
-                "week_start": datetime(2026, 3, 30),  # naive
-                "cost_microdollars": 1,
-            }
-        ]
-        with patch(
-            "backend.data.platform_cost.query_raw_with_schema",
-            new_callable=AsyncMock,
-            return_value=rows,
-        ), patch(
-            "backend.copilot.rate_limit.get_tier_multipliers",
-            new_callable=AsyncMock,
-            return_value={"PRO": 5.0},
-        ):
-            result = await get_copilot_weekly_usage_for_export(
-                start=datetime(2026, 3, 1, tzinfo=timezone.utc),
-                end=datetime(2026, 4, 30, tzinfo=timezone.utc),
-            )
+        rows = [_usage_row("PRO", 1, week_start=datetime(2026, 3, 30))]  # naive
+        result = await _export_copilot_usage(rows, {"PRO": 5.0})
         assert result[0].week_start.tzinfo == timezone.utc
+
+
+async def _export_credit_history(
+    rows: list[MagicMock],
+    admin_email_lookup: AsyncMock | None = None,
+    **filters,
+) -> tuple[list[UserCreditTransactionAdminView], AsyncMock]:
+    """Exports 1-30 April over `rows`; returns the export and its `find_many` mock."""
+    find_many = AsyncMock(return_value=rows)
+    with patch("backend.data.credit.CreditTransaction") as ct, patch(
+        "backend.data.credit.get_user_email_by_id",
+        AsyncMock() if admin_email_lookup is None else admin_email_lookup,
+    ):
+        ct.prisma.return_value.find_many = find_many
+        result = await admin_export_user_history(
+            start=datetime(2026, 4, 1, tzinfo=timezone.utc),
+            end=datetime(2026, 4, 30, tzinfo=timezone.utc),
+            **filters,
+        )
+    return result, find_many
+
+
+async def _export_copilot_usage(
+    rows: list[dict], tier_multipliers: dict[str, float]
+) -> list[CopilotWeeklyUsageRow]:
+    with patch(
+        "backend.data.platform_cost.query_raw_with_schema",
+        new_callable=AsyncMock,
+        return_value=rows,
+    ), patch(
+        "backend.copilot.rate_limit.get_tier_multipliers",
+        new_callable=AsyncMock,
+        return_value=tier_multipliers,
+    ):
+        return await get_copilot_weekly_usage_for_export(
+            start=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            end=datetime(2026, 4, 30, tzinfo=timezone.utc),
+        )
+
+
+def _usage_row(
+    tier: str,
+    cost_microdollars: int,
+    week_start: datetime = datetime(2026, 3, 30, tzinfo=timezone.utc),
+) -> dict:
+    return {
+        "user_id": "u1",
+        "user_email": "u1@example.com",
+        "tier": tier,
+        "week_start": week_start,
+        "cost_microdollars": cost_microdollars,
+    }
