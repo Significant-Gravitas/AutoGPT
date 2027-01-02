@@ -41,7 +41,7 @@ logger = logging.getLogger("scripted_model.fake_stripe")
 # The platform's Stripe SDK (stripe 17) pins this version, and the fake's
 # objects take its shapes: a subscription's period on its items, an invoice's
 # subscription under its parent, its payments listed only when expanded.
-API_VERSION = "2026-11-18.endive"
+API_VERSION = "2026-12-16.endive"
 DELIVERY_TIMEOUT_S = 30
 BODY_SNIPPET_LENGTH = 300
 

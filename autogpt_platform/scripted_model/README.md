@@ -188,7 +188,7 @@ a `sk_test_` key and a webhook secret), so a journey buys credits and plans
 through checkout and webhooks without a Stripe account. Objects live in
 memory for the stack's lifetime, so ids stay the same across create, retrieve
 and list: the backend reads Stripe back often. Objects take the shapes of the
-API version the platform's SDK pins (`2026-11-18.endive`): a subscription's
+API version the platform's SDK pins (`2026-12-16.endive`): a subscription's
 period is on its items, an invoice's subscription under its `parent`, and an
 invoice lists its payments only when asked to expand them.
 
