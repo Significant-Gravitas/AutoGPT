@@ -71,8 +71,8 @@ rm "$PR_BODY"
 ### If you do NOT have a workspace that allows testing
 This is common for agents running in worktrees without a full stack. In this case:
 
-1. Run `/pr-review` locally to catch obvious issues before pushing
-2. **Comment `/review` on the PR** after creating it to trigger the review bot
+1. After creating the PR, run `/pr-review` on it, then address its findings with `/pr-address` before triggering the review bot.
+2. Then **comment `/review` on the PR** to trigger the review bot
 3. **Poll for the review** rather than blindly waiting — check for new review comments every 30 seconds using `gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate` and the GraphQL inline threads query. The bot typically responds within 30 minutes, but polling lets the agent react as soon as it arrives.
 4. Do NOT proceed or merge until the bot review comes back — but bound the
    wait at **60 minutes** from the `/review` comment, the same budget
@@ -84,14 +84,15 @@ This is common for agents running in worktrees without a full stack. In this cas
 ```bash
 # After creating the PR:
 PR_NUMBER=$(gh pr view --json number -q .number)
+# Run /pr-review "$PR_NUMBER" and /pr-address its findings before triggering the review bot
 gh pr comment "$PR_NUMBER" --body "/review"
 # Then use /pr-address to poll for and address the review when it arrives
 ```
 
 ## Step 5: Address review feedback
 
-Once the review bot or human reviewers leave comments:
-- Run `/pr-address` to address review comments. It will loop until CI is green and all comments are resolved.
+Once `/pr-review`, the review bot, or human reviewers leave comments:
+- Run `/pr-address` to address review comments, including `/pr-review` findings. It will loop until CI is green and all comments are resolved.
 - Do not merge without human approval.
 
 ## Related skills
@@ -99,7 +100,7 @@ Once the review bot or human reviewers leave comments:
 | Skill | When to use |
 |---|---|
 | `/pr-test` | E2E testing with docker compose, agent-browser, API calls — use when you have a running workspace |
-| `/pr-review` | Review for correctness, security, code quality — use before requesting human review |
+| `/pr-review` | Review an existing PR for correctness, security and code quality before requesting human review |
 | `/pr-address` | Address reviewer comments and loop until CI green — use after reviews come in; it can also post the `/review` trigger itself if the PR has no review yet |
 
 ## Step 6: Post-creation
