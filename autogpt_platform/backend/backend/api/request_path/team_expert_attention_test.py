@@ -86,6 +86,8 @@ async def test_a_routine_nobody_is_responsible_for_is_taken_over(
         "expert_id": expert_id,
         "routine_id": routine.id,
         "needs_a_new_time": False,
+        "refused": None,
+        "refusal": None,
         "paused_by_a_person": False,
     }
     # Not for whoever doesn't manage them: the one before, a member, the owner.

@@ -18,13 +18,15 @@ from backend.api.features.experts.models import Expert
 from backend.api.features.experts.routine_responsibility import (
     STILL_ON,
     Managers,
-    WhyNobody,
+    WhyStopped,
+    names_of,
     time_has_passed,
-    why_nobody,
+    why_stopped,
 )
 from backend.api.features.experts.spend_approval import approvals_needed_by_teams
 from backend.api.features.experts.team_expert_models import PauseOfTeamExpert
 from backend.api.features.experts.team_expert_pause import pauses_of
+from backend.api.features.experts.team_routine_approvals import ApprovalsRefusal
 from backend.data import expert_spend
 from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import get_user_team_ids
@@ -49,7 +51,13 @@ class TeamExpertNeed(BaseModel):
     # Of the routine to take over.
     routine_id: str | None = None
     routine_title: str | None = None
-    why: WhyNobody | None = None
+    why: WhyStopped | None = None
+    # Who is responsible, if they gave a name, for one that can't run for them.
+    responsible_name: str | None = None
+    # Why the manager can't take it over either. Not for lack of an answer, which taking
+    # it over asks for again: then only nothing is promised.
+    refused: ApprovalsRefusal | None = None
+    would_run: bool = True
     needs_a_new_time: bool = False
 
 
@@ -87,12 +95,13 @@ async def list_team_expert_needs(
             (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
         ),
     )
+    stopped = await _stopped_routines(rows, user_id, organization_id, managers)
     needs: list[TeamExpertNeed] = []
     for row in rows:
         pause, past = pauses.get(row.id), approvals.get(row.id)
         if spending := _spending(row, organization_id, pause, past):
             needs.append(spending)
-        needs += await _nobodys_routines(row, organization_id, managers)
+        needs += stopped.get(row.id, [])
     return needs
 
 
@@ -126,20 +135,47 @@ def _spending(
     return TeamExpertNeed(action="approve_more", spent=spent, limit=threshold, **place)
 
 
-async def _nobodys_routines(
-    row: prisma.models.Expert, organization_id: str, managers: Managers
-) -> list[TeamExpertNeed]:
-    return [
-        TeamExpertNeed(
-            action="take_over",
-            organization_id=organization_id,
-            team_id=str(row.teamId),
-            expert=to_model(row),
-            routine_id=routine.id,
-            routine_title=routine.title,
-            why=why,
-            needs_a_new_time=time_has_passed(routine),
-        )
+async def _stopped_routines(
+    rows: list[prisma.models.Expert],
+    user_id: str,
+    organization_id: str,
+    managers: Managers,
+) -> dict[str, list[TeamExpertNeed]]:
+    """By expert, those nobody is responsible for, also for a manager who can't take
+    them over either, and says why. Those that can't run for whoever is, only
+    for somebody they would run for, or for whom that can't be read."""
+    stopped: list[tuple[prisma.models.Expert, prisma.models.ExpertRoutine, WhyStopped]]
+    stopped = [
+        (row, routine, why)
+        for row in rows
         for routine in row.Routines or []
-        if (why := await why_nobody(routine, str(row.teamId), managers))
+        if (why := await why_stopped(routine, str(row.teamId), managers))
     ]
+    if not stopped:
+        return {}
+    approvals = await managers.approvals(user_id)
+    if approvals == "off":
+        stopped = [each for each in stopped if each[2] != "approvals_off"]
+    names = await names_of(
+        routine.responsibleUserId
+        for _, routine, why in stopped
+        if why == "approvals_off" and routine.responsibleUserId
+    )
+    needs: dict[str, list[TeamExpertNeed]] = {}
+    for row, routine, why in stopped:
+        needs.setdefault(row.id, []).append(
+            TeamExpertNeed(
+                action="take_over",
+                organization_id=organization_id,
+                team_id=str(row.teamId),
+                expert=to_model(row),
+                routine_id=routine.id,
+                routine_title=routine.title,
+                why=why,
+                responsible_name=names.get(routine.responsibleUserId or ""),
+                refused="approvals_off" if approvals == "off" else None,
+                would_run=approvals == "on",
+                needs_a_new_time=time_has_passed(routine),
+            )
+        )
+    return needs

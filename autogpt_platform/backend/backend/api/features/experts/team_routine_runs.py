@@ -29,6 +29,10 @@ from backend.api.features.experts.scheduling import (
     short_window_used_up,
 )
 from backend.api.features.experts.team_expert_models import LATEST, TeamExpertRoutine
+from backend.api.features.experts.team_routine_approvals import (
+    approvals_of,
+    never_ran,
+)
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.constants import (
@@ -178,6 +182,8 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         # Its only run hasn't started until `start_team_routine_once` says so.
         data["nextRunAt"] = now + TRY_AGAIN
     else:
+        # Why comes first: once it's given up, nothing would try to write it again.
+        await _log_never_ran(row)
         await give_up_team_routine(row.id, row.runAt)
         return False
     moved = await prisma.models.ExpertRoutine.prisma().update_many(
@@ -234,6 +240,65 @@ async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> None
         """,
         routine_id,
         run_at.astimezone(UTC).replace(tzinfo=None).isoformat(),
+    )
+
+
+async def _log_never_ran(row: prisma.models.ExpertRoutine) -> None:
+    """Keep why one that was to run a single time never did, if approvals are what it
+    lacked: for the team to read, and for the routine to say (`stopped_by`). Once for
+    each time it had, however often this is asked.
+
+    Read now, as its time has passed for good: what left it out before isn't kept."""
+    if row.responsibleUserId is None or row.runAt is None:
+        return
+    if await approvals_of(row.responsibleUserId) != "off":
+        return
+    expert = await prisma.models.Expert.prisma().find_unique(
+        where={"id": str(row.expertId)}
+    )
+    if expert is None:
+        return
+    log_id = _never_ran_id(row.id, row.runAt)
+    await create_activity_event(
+        row.responsibleUserId,
+        finished_event(
+            routine_id=row.id,
+            team_expert_id=expert.id,
+            turn_id=log_id,
+            session_id=None,
+            title=row.title,
+            status="failed",
+            reason=never_ran(expert.name),
+        ),
+        event_id=log_id,
+    )
+
+
+async def never_ran_without_approvals(
+    rows: list[prisma.models.ExpertRoutine],
+) -> set[str]:
+    """Which of these routines were to run a single time, and never did for lack of
+    approvals. Not one that has got a new time since, or is on again."""
+    given_up = {
+        _never_ran_id(row.id, row.runAt): row.id
+        for row in rows
+        if row.runAt is not None and row.enabledAt is None and row.firedAt is None
+    }
+    if not given_up:
+        return set()
+    logged = await prisma.models.ActivityEvent.prisma().find_many(
+        where={"id": {"in": list(given_up)}}
+    )
+    return {given_up[entry.id] for entry in logged}
+
+
+def _never_ran_id(routine_id: str, run_at: datetime) -> str:
+    """The id of the log's entry for it, which its time is part of."""
+    return str(
+        uuid.uuid5(
+            _LEFT_OUT,
+            f"{routine_id}:{run_at.astimezone(UTC).isoformat()}:approvals_off",
+        )
     )
 
 

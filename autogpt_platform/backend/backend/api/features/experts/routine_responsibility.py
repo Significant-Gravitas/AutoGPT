@@ -1,5 +1,6 @@
-"""Which routines of a team's experts are on with nobody responsible for them, so that
-none of their runs starts until somebody who manages the experts takes them over."""
+"""Which routines of a team's experts are on and don't run: nobody is responsible for
+them, or approvals are off for whoever is. Somebody who manages the experts can take them
+over."""
 
 import asyncio
 from collections.abc import Iterable
@@ -9,10 +10,14 @@ from typing import Literal
 import prisma.models
 from prisma.types import ExpertRoutineWhereInput
 
+from backend.api.features.experts.team_routine_approvals import approvals_of
+from backend.api.features.orgs.rollout import TeamExpertChats
 from backend.data.expert_access import manages_team_experts
 
 # Why a routine that is on doesn't run, as far as it takes somebody to take it over.
 WhyNobody = Literal["nobody_responsible", "not_a_manager"]
+# Or as far as it lacks approvals for whoever is responsible.
+WhyStopped = Literal["nobody_responsible", "not_a_manager", "approvals_off"]
 
 # On, and not done with its only time.
 STILL_ON: ExpertRoutineWhereInput = {"NOT": [{"enabledAt": None}], "firedAt": None}
@@ -24,6 +29,7 @@ class Managers:
     def __init__(self, organization_id: str) -> None:
         self._organization_id = organization_id
         self._known: dict[tuple[str, str], bool] = {}
+        self._approvals: dict[str, TeamExpertChats] = {}
 
     async def has(self, user_id: str, team_id: str) -> bool:
         key = (user_id, team_id)
@@ -32,6 +38,11 @@ class Managers:
                 user_id, self._organization_id, team_id
             )
         return self._known[key]
+
+    async def approvals(self, user_id: str) -> TeamExpertChats:
+        if user_id not in self._approvals:
+            self._approvals[user_id] = await approvals_of(user_id)
+        return self._approvals[user_id]
 
     async def ask_of_responsible(
         self, routines: Iterable[tuple[prisma.models.ExpertRoutine, str]]
@@ -62,3 +73,25 @@ async def why_nobody(
     if await managers.has(routine.responsibleUserId, team_id):
         return None
     return "not_a_manager"
+
+
+async def why_stopped(
+    routine: prisma.models.ExpertRoutine, team_id: str, managers: Managers
+) -> WhyStopped | None:
+    """Why *routine*, one that is `STILL_ON`, doesn't run; None when it isn't for what
+    this knows of."""
+    nobody = await why_nobody(routine, team_id, managers)
+    if nobody is not None or routine.responsibleUserId is None:
+        return nobody
+    # Nothing is said while that can't be read.
+    approvals = await managers.approvals(routine.responsibleUserId)
+    return "approvals_off" if approvals == "off" else None
+
+
+async def names_of(user_ids: Iterable[str]) -> dict[str, str]:
+    """The names of those who gave one."""
+    asked = list(user_ids)
+    if not asked:
+        return {}
+    people = await prisma.models.User.prisma().find_many(where={"id": {"in": asked}})
+    return {person.id: person.name for person in people if person.name}

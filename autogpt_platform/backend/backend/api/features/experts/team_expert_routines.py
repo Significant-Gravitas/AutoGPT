@@ -18,9 +18,10 @@ The database manager serves these to the chat tools, so they answer with models.
 
 import logging
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import pairwise
-from typing import Literal
 
 import prisma.models
 from apscheduler.triggers.cron import CronTrigger
@@ -29,6 +30,7 @@ from prisma.enums import ExpertRoutineSession, ExpertRoutineSource
 from prisma.types import ExpertRoutineCreateInput, ExpertRoutineUpdateInput
 
 from backend.api.features.experts.routine_jobs import spread_crons
+from backend.api.features.experts.routine_responsibility import Managers, why_stopped
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
     ChangeTeamExpertRoutineRequest,
@@ -43,7 +45,14 @@ from backend.api.features.experts.team_expert_writes import (
     changing_team_experts,
 )
 from backend.api.features.experts.team_experts import permissions_of, team_standing
-from backend.api.features.experts.team_routine_runs import SHORTEST_INTERVAL
+from backend.api.features.experts.team_routine_approvals import (
+    approvals_of,
+    refuse_without,
+)
+from backend.api.features.experts.team_routine_runs import (
+    SHORTEST_INTERVAL,
+    never_ran_without_approvals,
+)
 from backend.copilot.given_addresses import addresses_in
 from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.db import prisma as prisma_client
@@ -51,7 +60,6 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
     ExpertAccess,
     TeamExpertStanding,
-    manages_team_experts,
     team_experts_where,
 )
 from backend.data.team_expert_connections import (
@@ -114,29 +122,26 @@ async def list_team_routines(
         _seen_by(standing, row).model_copy(update={"notice": notices.get(row.id)})
         for row in rows
     ]
-    people = {r.responsible_user_id for r in routines if r.responsible_user_id}
-    managers = {
-        person
-        for person in people
-        if await manages_team_experts(person, organization_id, team_id)
-    }
+    managers = Managers(organization_id)
+    on = [row for row in rows if TeamExpertRoutine.of(row).enabled]
+    await managers.ask_of_responsible((row, team_id) for row in on)
+    stopped = {row.id: await why_stopped(row, team_id, managers) for row in on}
+    never_ran = await never_ran_without_approvals(rows)
     return TeamExpertRoutineList(
         routines=[
-            routine.model_copy(update={"stopped_by": _stopped_by(routine, managers)})
+            routine.model_copy(
+                update={
+                    "stopped_by": (
+                        "approvals_off"
+                        if routine.id in never_ran
+                        else stopped.get(routine.id)
+                    )
+                }
+            )
             for routine in routines
         ],
         permissions=await permissions_of(user_id, standing),
     )
-
-
-def _stopped_by(
-    routine: TeamExpertRoutine, managers: set[str]
-) -> Literal["nobody_responsible", "not_a_manager"] | None:
-    """Why none of its runs starts although it is on (`team_routine_to_run`), as far
-    as it takes somebody to switch it on again."""
-    if not routine.enabled or routine.responsible_user_id in managers:
-        return None
-    return "not_a_manager" if routine.responsible_user_id else "nobody_responsible"
 
 
 async def add_team_routine(
@@ -175,8 +180,10 @@ async def add_team_routine_switched_on(
 ) -> TeamExpertRoutineSwitchedOn:
     """`add_team_routine` and `switch_team_routine_on` in one step: both or neither."""
     timezone = await _timezone(user_id)
+    approvals = await approvals_of(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        await change.lock_expert(expert_id)
+        expert = await change.lock_expert(expert_id)
+        refuse_without(approvals, expert.name)
         row = await _added(change, expert_id, new, routine_id, timezone)
         row, notice = await _switched_on(change, row, timezone, connection_ids)
     return TeamExpertRoutineSwitchedOn(routine=TeamExpertRoutine.of(row), notice=notice)
@@ -233,13 +240,17 @@ async def change_team_routine(
         RoutineChangedError: it isn't the version any more that *wanted* was written on.
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
+        ApprovalsOffError, ApprovalsUnreadError: they would become responsible for it,
+            and its runs wouldn't start for them, or whether they would isn't known.
         ValueError: its times don't work.
     """
     timezone = await _timezone(user_id)
+    approvals = "on" if wanted.only_renames else await approvals_of(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
         before = row
-        row = await _changed(change, row, wanted, timezone)
+        refuse = partial(refuse_without, approvals, await _expert_name(change, row))
+        row = await _changed(change, row, wanted, timezone, refuse)
         moved = before.responsibleUserId != row.responsibleUserId
         theirs = moved and row.responsibleUserId is not None
         notice = await _notice(change, row, timezone) if theirs else None
@@ -253,9 +264,11 @@ async def _changed(
     row: prisma.models.ExpertRoutine,
     wanted: ChangeTeamExpertRoutineRequest,
     timezone: str,
+    refuse_responsibility: Callable[[], None],
 ) -> prisma.models.ExpertRoutine:
-    """The routine with what *wanted* names, for the caller, who is in *timezone*. *row*
-    is locked, so of two changes written on one version the second is refused."""
+    """The routine with what *wanted* names, for the caller, who is in *timezone*.
+    *refuse_responsibility* raises if they can't be responsible for it. *row* is locked, so of two changes written on one version the second is refused.
+    """
     try:
         _refuse_if_changed_since(wanted.version, row)
     except RoutineChangedError:
@@ -274,6 +287,7 @@ async def _changed(
     if not wanted.only_renames:
         data["asks"] = []
         if TeamExpertRoutine.of(row).enabled:
+            refuse_responsibility()
             data["Responsible"] = {"connect": {"id": change.user_id}}
             if {"crons", "run_at"} & set(wanted.changed):
                 data["nextRunAt"] = next_run(
@@ -317,6 +331,8 @@ async def switch_team_routine_on(
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
+        ApprovalsOffError, ApprovalsUnreadError: none of its runs would start for them,
+            or whether they would isn't known.
         ValueError: its times don't work, such as a single one that has passed, or
             the expert doesn't have one of the connections, or both *wanted* and
             *run_at* are given.
@@ -324,6 +340,7 @@ async def switch_team_routine_on(
     if wanted is not None and run_at is not None:
         raise ValueError(NOT_BOTH)
     timezone = await _timezone(user_id)
+    approvals = await approvals_of(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
         _refuse_if_changed_since(version, row)
@@ -333,20 +350,30 @@ async def switch_team_routine_on(
             wanted = ChangeTeamExpertRoutineRequest(run_at=run_at)
         before = row
         was_on = TeamExpertRoutine.of(row).enabled
-        if wanted is not None:
-            row = await _changed(change, row, wanted, timezone)
-        if (
+        only_renamed = (
             wanted is not None
             and wanted.only_renames
             and was_on
             and connection_ids is None
-        ):
+        )
+        refuse = partial(refuse_without, approvals, await _expert_name(change, row))
+        if not only_renamed:
+            refuse()
+        if wanted is not None:
+            row = await _changed(change, row, wanted, timezone, refuse)
+        if only_renamed:
             notice = GOES_ON
         else:
             row, notice = await _switched_on(change, row, timezone, connection_ids)
     if before.responsibleUserId != row.responsibleUserId or before.enabledAt is None:
         await forget_failures(before)
     return TeamExpertRoutineSwitchedOn(routine=TeamExpertRoutine.of(row), notice=notice)
+
+
+async def _expert_name(
+    change: TeamExpertChange, row: prisma.models.ExpertRoutine
+) -> str:
+    return (await change.expert(str(row.expertId))).name
 
 
 async def _switched_on(

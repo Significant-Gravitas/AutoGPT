@@ -7,6 +7,10 @@ from pydantic import ValidationError
 from backend.api.features.experts.models import Expert
 from backend.api.features.experts.spend_approval import is_spend_review
 from backend.api.features.experts.team_expert_attention import TeamExpertNeed
+from backend.api.features.experts.team_routine_approvals import (
+    cant_run,
+    cant_run_for,
+)
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.briefing.outcome import as_utc, run_link
 from backend.copilot.constants import AUTOPILOT_NAME
@@ -251,7 +255,18 @@ def _paused_chat_attention(chat: PausedScheduledChat) -> HomeAttentionItem:
 def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
     """What a team's expert needs from anyone who manages the team's experts."""
     name = need.expert.name
-    if need.action == "take_over":
+    if need.action == "take_over" and need.why == "approvals_off":
+        id = f"team-routine-{need.routine_id}"
+        title = f"“{need.routine_title}” isn't running"
+        description = cant_run_for(name, need.responsible_name)
+        with_a_time = " with a new time" if need.needs_a_new_time else ""
+        # Promised only when it is known.
+        why = (
+            f"Take it over{with_a_time}, and it runs for you."
+            if need.would_run
+            else f"It doesn't run until someone takes it over{with_a_time}."
+        )
+    elif need.action == "take_over":
         id = f"team-routine-{need.routine_id}"
         title = f"“{need.routine_title}” needs someone responsible"
         gone = (
@@ -300,6 +315,8 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             expert_id=need.expert.id,
             routine_id=need.routine_id,
             needs_a_new_time=need.needs_a_new_time,
+            refused=need.refused,
+            refusal=cant_run(name) if need.refused else None,
             paused_by_a_person=need.paused_by is not None,
         ),
         primary_action=HomeAction(label="Open team", href="/team"),

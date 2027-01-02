@@ -49,7 +49,11 @@ from backend.util.testing import cancel_left_running, migration_sql, sql_stateme
 
 __all__ = ["organizations_on", "scene"]
 
-pytestmark = pytest.mark.asyncio(loop_scope="session")
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    # A routine is switched on only by somebody it can run for.
+    pytest.mark.usefixtures("chats_on"),
+]
 
 HIRED_BEFORE = "20261227060100_routines_of_hired_team_experts"
 DIGEST = {"title": "Digest", "prompt": "Sum up the week.", "crons": ["H 9 * * 1"]}

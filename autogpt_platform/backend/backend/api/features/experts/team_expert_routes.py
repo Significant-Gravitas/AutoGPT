@@ -385,8 +385,10 @@ async def add_team_expert_routine(
         400: {"description": "Its times don't work"},
         409: {
             "model": TeamExpertRoutineRefusal,
-            "description": "It has changed since `version`",
+            "description": "It has changed since `version`, or its runs wouldn't "
+            "start for the caller",
         },
+        503: {"description": "Whether they would couldn't be read"},
     },
 )
 async def update_team_expert_routine(
@@ -418,8 +420,10 @@ async def update_team_expert_routine(
         400: {"description": "Its times don't work, e.g. one that has passed"},
         409: {
             "model": TeamExpertRoutineRefusal,
-            "description": "It has questions to answer first, or has changed",
+            "description": "It has questions to answer first, has changed, or its "
+            "runs wouldn't start for the caller",
         },
+        503: {"description": "Whether they would couldn't be read"},
     },
 )
 async def enable_team_expert_routine(

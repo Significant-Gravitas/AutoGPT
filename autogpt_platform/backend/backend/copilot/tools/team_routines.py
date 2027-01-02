@@ -26,6 +26,8 @@ from backend.integrations.service_identity import (
     service_for_credential,
 )
 from backend.util.exceptions import (
+    ApprovalsOffError,
+    ApprovalsUnreadError,
     NotAuthorizedError,
     NotFoundError,
     RoutineTimePassedError,
@@ -107,6 +109,8 @@ async def schedule_for_team(
             "plainly. Someone who does can set this up, here or on your page.",
             "not_a_manager",
         )
+    except (ApprovalsOffError, ApprovalsUnreadError) as e:
+        return refused(str(e), e.code)
     except RoutineUnansweredAsksError as e:
         return refused(str(e), "unanswered_asks")
     except NotFoundError:

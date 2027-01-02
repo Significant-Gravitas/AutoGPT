@@ -420,3 +420,41 @@ def test_the_list_holds_team_orgs_only_with_organizations_on(
 
     assert response.status_code == 200, response.text
     assert [org["id"] for org in response.json()] == listed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "organizations, approvals, configured, answer",
+    [
+        ((True, True), (True, True), True, "on"),
+        ((True, True), (False, True), True, "off"),
+        ((True, True), (False, False), True, "unread"),
+        # Answered without the account's details.
+        ((True, True), (True, False), True, "unread"),
+        ((False, True), (True, True), True, "off"),
+        ((False, False), (True, True), True, "unread"),
+        ((True, False), (True, True), True, "unread"),
+        # No flag service, which asking again doesn't change.
+        ((False, False), (False, False), False, "off"),
+        ((True, True), (False, False), False, "off"),
+        # There a flag set by the installation still counts.
+        ((True, True), (True, True), False, "on"),
+    ],
+)
+async def test_team_expert_chats_are_on_only_when_both_say_so(
+    mocker, organizations, approvals, configured, answer
+):
+    mocker.patch.object(rollout, "org_access_granted", AsyncMock(return_value=False))
+    mocker.patch.object(rollout, "_flag_backend_configured", return_value=configured)
+    flags = {
+        Flag.SHOW_ORG_SETTINGS: organizations,
+        Flag.COPILOT_AUTO_MODE: approvals,
+    }
+    mocker.patch.object(
+        rollout,
+        "evaluate_feature_flag",
+        AsyncMock(side_effect=lambda flag, *_, **__: flags[flag]),
+    )
+
+    assert await rollout.team_expert_chats_answer("owner") == answer
+    assert await rollout.team_expert_chats_enabled("owner") is (answer == "on")

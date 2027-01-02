@@ -108,12 +108,15 @@ async def test_a_routines_run_is_no_recent_chat_of_whoever_is_responsible(
 async def test_a_failing_routine_tells_whoever_is_responsible_in_their_chats(
     api: httpx.AsyncClient, scene: Scene, stops: bool
 ) -> None:
-    """Once, beside the note in the run, which isn't among their chats."""
+    """Once, beside the note in the run, which isn't among their chats. It leads to
+    the run whose failure was the third, also once there were more."""
     routine = await _on(api, scene)
     lead, headers = scene.lead.user_id, scene.lead.headers(scene.org_id, scene.squad)
     failure = RunFailure(key="tool:fetch", kind="error")
+    runs: list[str] = []
     for _ in range(4 if not stops else 3):
         run = await _run_chat(scene, routine)
+        runs.append(run.session_id)
         await record_scheduled_run(
             ScheduledRun(
                 user_id=lead,
@@ -132,11 +135,10 @@ async def test_a_failing_routine_tells_whoever_is_responsible_in_their_chats(
     assert "“Digest” keeps failing" in note["content"]
     actions = {each["label"]: each for each in note["metadata"]["actions"]}
     assert ("Resume" in actions) is stops
-    error = await api.get(
-        "/api/chat/sessions/" + actions["Open the chat"]["href"].split("=")[1],
-        headers=headers,
-    )
-    [beside] = error.json()["messages"]
+    third = runs[2]
+    assert actions["Open the chat"]["href"] == f"/copilot?sessionId={third}"
+    the_run = await api.get(f"/api/chat/sessions/{third}", headers=headers)
+    [beside] = the_run.json()["messages"]
     assert beside["content"] == note["content"]
 
 

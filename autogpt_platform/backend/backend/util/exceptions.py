@@ -617,6 +617,23 @@ class RoutineChangedError(CodedError, ConflictError):
         super().__init__(message, code)
 
 
+class ApprovalsOffError(CodedError, ConflictError):
+    """Nobody may become responsible for a routine of a team's expert while approvals
+    aren't on for them, as none of its runs would start. Nothing was done."""
+
+    def __init__(self, message: str, code: str = "approvals_off") -> None:
+        super().__init__(message, code)
+
+
+class ApprovalsUnreadError(CodedError, OrganizationBusyError):
+    """Whether approvals are on for somebody couldn't be read, so they can't become
+    responsible for a routine of a team's expert now. Nothing was done, and trying again
+    may work."""
+
+    def __init__(self, message: str, code: str = "approvals_unread") -> None:
+        super().__init__(message, code)
+
+
 class PrivateConflictError(ConflictError):
     """A `ConflictError` whose message names a person or their organization:
     shown to the caller, never logged."""

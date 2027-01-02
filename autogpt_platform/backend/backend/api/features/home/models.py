@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.api.features.experts.team_routine_approvals import ApprovalsRefusal
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.briefing.models import RunHealth
 from backend.copilot.constants import AUTOPILOT_NAME, AUTOPILOT_ROLE
@@ -36,6 +37,10 @@ class HomeTeamExpertAction(BaseModel):
     routine_id: str | None = None
     # It was to run a single time, which has passed: taking it over takes a new one.
     needs_a_new_time: bool = False
+    # Why the reader can't do it, as a code and as the sentence to show; null when
+    # they can.
+    refused: ApprovalsRefusal | None = None
+    refusal: str | None = None
     # Somebody wanted it paused, so resuming asks first.
     paused_by_a_person: bool = False
 

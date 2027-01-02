@@ -41,7 +41,12 @@ from backend.data.tenancy import (
 from backend.data.user import get_user_by_id
 from backend.executor import scheduler
 from backend.util.clients import get_scheduler_client, read_schedules
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    ApprovalsOffError,
+    ApprovalsUnreadError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 from backend.util.timezone_utils import (
     convert_utc_time_to_user_timezone,
     get_user_timezone_or_utc,
@@ -378,6 +383,10 @@ async def list_paused_scheduled_chats(
     path="/schedules/followups/{schedule_key}/resume",
     summary="Resume a scheduled chat paused after failing the same way",
     operation_id="resumeScheduledChat",
+    responses={
+        409: {"description": "Its runs wouldn't start for the caller"},
+        503: {"description": "It couldn't be resumed just now"},
+    },
 )
 async def resume_scheduled_chat(
     user_id: Annotated[str, Security(get_user_id)],
@@ -406,6 +415,8 @@ async def resume_scheduled_chat(
             raise HTTPException(403, detail="Resource scope is inactive")
         try:
             resumed = await scheduled_chats.resume_scheduled_chat(user_id, schedule_key)
+        except (ApprovalsOffError, ApprovalsUnreadError):
+            raise
         except Exception:
             # The scheduler refused or the database blinked: the chat stays
             # paused, so Resume can simply be tried again.

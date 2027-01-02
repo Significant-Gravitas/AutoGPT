@@ -1,6 +1,8 @@
 """The gates on organizations: whether an account may use them, and whether
 it may create one itself."""
 
+from typing import Literal
+
 from fastapi import HTTPException
 
 from backend.data.org_access import (
@@ -11,6 +13,7 @@ from backend.data.org_access import (
 from backend.util.feature_flag import (
     Flag,
     _env_flag_override,
+    _flag_backend_configured,
     evaluate_feature_flag,
 )
 
@@ -62,9 +65,24 @@ async def team_expert_chats_enabled(user_id: str) -> bool:
     isn't: how much such an expert may do without asking is its managers' to say,
     and without approvals it would ask nothing. A flag read PostHog couldn't
     answer, or answered without the account's details, is a no."""
-    return await org_collaboration_enabled(user_id) and await _is_on_for(
-        Flag.COPILOT_AUTO_MODE, user_id
-    )
+    return await team_expert_chats_answer(user_id) == "on"
+
+
+# "unread" is a no for lack of an answer, which asking again may change; "off" holds
+# until somebody changes it, as where no flag service is set up, which nobody can ask.
+TeamExpertChats = Literal["on", "off", "unread"]
+
+
+async def team_expert_chats_answer(user_id: str) -> TeamExpertChats:
+    """What `team_expert_chats_enabled` goes by."""
+    enabled, authoritative = await org_collaboration_answer(user_id)
+    if enabled and authoritative:
+        enabled, authoritative = await evaluate_feature_flag(
+            Flag.COPILOT_AUTO_MODE, user_id
+        )
+    if not authoritative:
+        return "unread" if _flag_backend_configured() else "off"
+    return "on" if enabled else "off"
 
 
 async def org_collaboration_answer(user_id: str) -> tuple[bool, bool]:

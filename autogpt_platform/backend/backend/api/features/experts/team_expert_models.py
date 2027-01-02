@@ -32,7 +32,13 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
+from backend.api.features.experts.routine_responsibility import WhyStopped
 from backend.api.features.experts.spend_approval import approval_window, threshold_of
+from backend.api.features.experts.team_routine_approvals import (
+    ApprovalsRefusal,
+    refusal_of,
+)
+from backend.api.features.orgs.rollout import TeamExpertChats
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -82,12 +88,21 @@ class TeamExpertPermissions(BaseModel):
     can_chat: bool = Field(
         default=False, description="Start a chat with one of its experts."
     )
+    routines_refused: ApprovalsRefusal | None = Field(
+        default=None,
+        description="Why the caller can't be responsible for a routine, so that "
+        "switching one on, taking it over, changing what it does while it is on and "
+        "resuming it are refused: its runs wouldn't start for them, or whether they "
+        "would couldn't be read just now. Null when they can, and for someone who "
+        "may not manage the experts anyway.",
+    )
 
     @staticmethod
     def of(
-        standing: TeamExpertStanding, *, chats: bool = False
+        standing: TeamExpertStanding, *, chats: TeamExpertChats = "off"
     ) -> "TeamExpertPermissions":
-        """*chats* is whether chats with a team's expert are on for them."""
+        """*chats* is whether chats with a team's expert, and runs of its routines, are
+        on for them."""
         if standing.access is ExpertAccess.TEAM_ADMIN:
             access = "team_admin"
         elif standing.access is ExpertAccess.TEAM_MEMBER:
@@ -100,7 +115,8 @@ class TeamExpertPermissions(BaseModel):
             access=access,
             can_manage=standing.may_manage,
             can_stop=standing.may_stop,
-            can_chat=chats and access != "view",
+            can_chat=chats == "on" and access != "view",
+            routines_refused=refusal_of(chats) if standing.may_manage else None,
         )
 
 
@@ -340,6 +356,23 @@ class TeamExpertProfileRefusal(BaseModel):
     code: Literal["soul_changed"] | None = None
 
 
+class StoppedRoutine(BaseModel):
+    """A routine that is on and doesn't run until somebody who manages the team's
+    experts takes it over, or it can run for whoever is responsible."""
+
+    id: str
+    title: str
+    stopped_by: WhyStopped = Field(description="As in the list of its routines.")
+    responsible_user_id: str | None
+    responsible_name: str | None = Field(
+        description="Null for somebody who gave no name."
+    )
+    needs_a_new_time: bool = Field(
+        description="It was to run a single time, which has passed: taking it over takes "
+        "a new one."
+    )
+
+
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
     limits_used: TeamExpertLimitsUsed | None = Field(
@@ -348,6 +381,11 @@ class TeamExpertDetail(BaseModel):
         "at the team.",
     )
     permissions: TeamExpertPermissions
+    stopped_routines: list[StoppedRoutine] = Field(
+        default=[],
+        description="Its routines that are on and don't run, oldest first. Empty for "
+        "someone who only looks at the team.",
+    )
     waits_for_spend_approval: bool = Field(
         default=False,
         description="It reached the approval threshold: its paid work is refused "
@@ -458,12 +496,16 @@ class TeamExpertRoutine(BaseModel):
         description="Which of the expert's connections its runs may use. Null for "
         "someone outside the team.",
     )
-    stopped_by: Literal["nobody_responsible", "not_a_manager"] | None = Field(
+    stopped_by: (
+        Literal["nobody_responsible", "not_a_manager", "approvals_off"] | None
+    ) = Field(
         default=None,
         description="Why it doesn't run although it is on, in the list: whoever was "
         "responsible has no account any more, or doesn't manage the team's experts "
-        "now. Switching it on makes the caller responsible. A run can also be left out "
-        "for another reason, such as an organization without a plan.",
+        "now, or approvals aren't on for them. Switching it on makes the caller "
+        "responsible. A run can also be left out for another reason, such as an "
+        "organization without a plan. 'approvals_off' also says why one that is off "
+        "never ran its single time, which has passed.",
     )
     version: str = Field(
         description="Stands for what it does, when, with which connections, for whom "
@@ -557,12 +599,18 @@ class TeamExpertRoutineRefusal(BaseModel):
     """Why nothing was done to the routine."""
 
     detail: str
-    code: Literal["routine_changed"] | None = Field(
-        default=None, description="Set when it isn't the `version` that was sent."
+    code: Literal["routine_changed", "approvals_off", "approvals_unread"] | None = (
+        Field(
+            default=None,
+            description="'routine_changed' when it isn't the `version` that was sent. "
+            "'approvals_off' when the caller would become responsible, and its runs only "
+            "start where approvals are on for whoever is; 'approvals_unread' when that "
+            "couldn't be read, so that it can be tried again.",
+        )
     )
     routine: TeamExpertRoutine | None = Field(
         default=None,
-        description="With that code, the routine as it is now. None if it was removed "
+        description="With 'routine_changed', the routine as it is now. None if it was removed "
         "in the same moment.",
     )
 
