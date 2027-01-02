@@ -222,11 +222,13 @@ export function SubSessionCard({
   const response = str(output, "response");
   const link = str(output, "sub_autopilot_session_link");
   const subSessionId = str(output, "sub_session_id");
-  const background = !!str(output, "background_task_id");
+  const backgroundTaskId = str(output, "background_task_id") ?? undefined;
+  const background = !!backgroundTaskId;
   const status = useSubSessionEffectiveStatus(
     subSessionId,
     frozenStatus,
     background,
+    backgroundTaskId,
   );
   const elapsed =
     typeof output.elapsed_seconds === "number" ? output.elapsed_seconds : null;
@@ -262,9 +264,11 @@ export function SubSessionCard({
           </span>
         )}
         {status && <StatusPill status={status} />}
+        {/* Not for "unknown": the cancel route stops the child's current turn,
+            which may belong to a later task in the same thread. */}
         {background &&
           subSessionId &&
-          ["running", "queued", "unknown"].includes(status ?? "") && (
+          ["running", "queued"].includes(status ?? "") && (
             <BackgroundSubtaskStop sessionId={subSessionId} />
           )}
         {link && <CardLink href={link} label="Open sub-session" />}
@@ -281,6 +285,7 @@ export function SubSessionCard({
         <SubSessionLive
           subSessionId={subSessionId}
           background={background}
+          backgroundTaskId={backgroundTaskId}
           active={["running", "queued"].includes(
             frozenStatus?.toLowerCase() ?? "",
           )}

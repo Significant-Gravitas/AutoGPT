@@ -57,7 +57,7 @@ def delegation_call_id(session_id: str) -> str:
 
 
 def sent_from_metadata(
-    session: ChatSession, expert_name: str | None = None
+    session: ChatSession, expert_name: str | None = None, spawn: str | None = None
 ) -> dict[str, Any]:
     """Provenance stamped on the message a spawn tool sends to another thread.
 
@@ -65,6 +65,11 @@ def sent_from_metadata(
     back to the session the work came from. ``from_expert_id`` is ``None``
     for a plain Otto session; the name is a display hint only, the frontend
     falls back to its expert roster (or "Otto") when it is absent.
+
+    *spawn* (``delegate``, ``sub`` or ``handoff``) marks the row as a new spawn
+    on the thread with ``tool_call_id`` ``<spawn>:<parent>``, the same value the
+    queued path writes, so a poll can tell a later spawn from a plain message
+    whether the turn was queued or dispatched at once.
     """
     metadata: dict[str, Any] = {
         "from_session_id": session.session_id,
@@ -72,6 +77,10 @@ def sent_from_metadata(
     }
     if expert_name:
         metadata["from_expert_name"] = expert_name
+    if spawn:
+        metadata["tool_call_id"] = (
+            f"{spawn}:{session.session_id}" if session.session_id else spawn
+        )
     if own_team_only(session):
         metadata[OWN_TEAM_ONLY_KEY] = True
     return metadata

@@ -72,6 +72,7 @@ from .delegated_answer import (
     has_spoken,
     refusal_in,
     tool_call_entries,
+    waits_on_a_card,
 )
 from .delegated_turn import delegated_turn, task_message, task_name
 from .models import (
@@ -135,9 +136,7 @@ class GetSubSessionResultTool(BaseTool):
     def description(self) -> str:
         return (
             "Poll / wait / cancel a child session from run_sub_session. "
-            f"Waits up to wait_if_running sec (max {MAX_SUB_SESSION_WAIT_SECONDS}); "
-            "cancel=true aborts; include_progress=true adds recent messages while "
-            "it runs. Works across turns."
+            "cancel=true aborts; include_progress=true adds recent messages."
         )
 
     @property
@@ -154,10 +153,7 @@ class GetSubSessionResultTool(BaseTool):
                 },
                 "task_id": {
                     "type": "string",
-                    "description": (
-                        "From delegate_to_expert, not background_task_id: that task "
-                        "only."
-                    ),
+                    "description": "From delegate_to_expert: that task only.",
                 },
                 "wait_if_running": {
                     "type": "integer",
@@ -180,6 +176,10 @@ class GetSubSessionResultTool(BaseTool):
                     ),
                     "default": False,
                 },
+                "background_task_id": {
+                    "type": "string",
+                    "description": "Id from the wake message.",
+                },
             },
             "required": ["sub_session_id"],
         }
@@ -196,6 +196,7 @@ class GetSubSessionResultTool(BaseTool):
         wait_for_result: int | str | None = None,
         cancel: bool = False,
         include_progress: bool = False,
+        background_task_id: str | None = "",
         **kwargs,
     ) -> ToolResponseBase:
         # The description accepts the name run_sub_session returns the id under.
@@ -274,7 +275,13 @@ class GetSubSessionResultTool(BaseTool):
             )
 
         chat, delegator_id = sub, session.session_id
-        named = ((task_id or "").strip() or None) if borrowed else None
+        background_named = (background_task_id or "").strip() or None
+        # A named background task is read from its record, not the thread's tasks.
+        named = (
+            (task_id or "").strip() or None
+            if borrowed and not background_named
+            else None
+        )
 
         # If a turn is currently running for this session (stream registry
         # meta shows status=running), we can NOT short-circuit on the
@@ -318,16 +325,25 @@ class GetSubSessionResultTool(BaseTool):
         # answer comes from the turn recorded when it ended, so a later turn
         # in its chat is never handed back as its result, and until that
         # record exists a partial transcript is not a result either.
-        recorded = await background_task_db().background_child_result(
-            inner_session_id, user_id
+        # A task asked for by its delegation name is read from the thread itself.
+        recorded = (
+            await _background_record(
+                inner_session_id, user_id, background_named, session.session_id
+            )
+            if named is None
+            else None
         )
+        if isinstance(recorded, ErrorResponse):
+            return recorded
+        # A settled record is the answer, wherever the thread has gone since.
+        reads_thread = borrowed and (recorded is None or recorded.outcome is None)
         outcome: SessionOutcome
         result: SessionResult
         stopped: ChatSession | None = None
         waited = False
         # In a teammate's own chat, only the task this chat gave it.
-        asked = delegated_turn(chat, delegator_id, named) if borrowed else None
-        task = task_message(chat, delegator_id, named) if borrowed else None
+        asked = delegated_turn(chat, delegator_id, named) if reads_thread else None
+        task = task_message(chat, delegator_id, named) if reads_thread else None
         went_on = asked.went_on if asked is not None else None
         if named and task is None and (queued or turn_in_flight):
             # Just given: its message can still be on its way.
@@ -364,7 +380,12 @@ class GetSubSessionResultTool(BaseTool):
         elif (
             refusal is not None
             and not queued
-            and (recorded is None or recorded.outcome != "completed")
+            # A named task's own record says how it ended: a refusal left by
+            # a later task in the reused child is not its outcome.
+            and (
+                recorded is None
+                or (background_named is None and recorded.outcome != "completed")
+            )
         ):
             # A turn refused as it was promoted says why in its chat, a
             # background child's included; its record, which the sweep closes
@@ -457,6 +478,7 @@ class GetSubSessionResultTool(BaseTool):
                 delegate,
             )
             told.task_id = named or task_name(task)
+            told.background_task_id = background_named
             return told
 
         # The sweep wakes the launching chat, not every chat that polls.
@@ -489,6 +511,7 @@ class GetSubSessionResultTool(BaseTool):
                     sub_autopilot_session_link=link,
                     elapsed_seconds=round(elapsed, 2),
                     progress=progress,
+                    background_task_id=background_named,
                 ).from_outside(progress),
                 delegate,
             )
@@ -502,7 +525,7 @@ class GetSubSessionResultTool(BaseTool):
         # a file another tool saved for the sub, such as a browser screenshot,
         # while a later turn's files stay out of its result.
         workspace_files = None
-        if outcome == "completed" and borrowed:
+        if outcome == "completed" and reads_thread:
             workspace_files = await files_of_the_task(
                 user_id, inner_session_id, task, went_on, result.tool_calls
             )
@@ -527,7 +550,29 @@ class GetSubSessionResultTool(BaseTool):
         )
         # Without a name asked for, only what is known to be this task's.
         told.task_id = named or (task_name(task) if outcome == "completed" else None)
+        # The card keeps asking for its own task's status only if the poll
+        # names it.
+        told.background_task_id = background_named
         return told
+
+
+async def _background_record(
+    inner_session_id: str,
+    user_id: str,
+    named_task: str | None,
+    parent_session_id: str,
+) -> BackgroundChildResult | ErrorResponse | None:
+    """The background record a poll should read. A named task that is not on
+    this child is an error, so a later turn is not returned in its place."""
+    recorded = await background_task_db().background_child_result(
+        inner_session_id, user_id, named_task
+    )
+    if named_task and recorded is None:
+        return ErrorResponse(
+            message="That background task was not found on this sub-session.",
+            session_id=parent_session_id,
+        ).from_outside()
+    return recorded
 
 
 async def _sub_workspace_files(
@@ -558,6 +603,15 @@ def _recorded_result(
         result = SessionResult()
         result.response_text = recorded.response_text
         result.tool_calls = tool_call_entries(recorded.tool_calls)
+        if waits_on_a_card(recorded.turn_results):
+            # Approving runs a later turn, which this record does not cover.
+            note = (
+                f"{actor} held an action for the user's approval in that chat. "
+                "What follows an approval stays there and does not wake this chat."
+            )
+            result.response_text = "\n\n".join(
+                filter(None, [recorded.response_text, note])
+            )
         return "completed", result
     label = "timed out" if recorded.outcome == "timed_out" else recorded.outcome
     return "refused", SessionResult(

@@ -9,6 +9,7 @@ from pydantic.alias_generators import to_camel
 
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.credential_selection import CredentialPins
+from backend.copilot.model import ChatMessage
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.tree import ENVELOPE_KEY, TREE_KEY, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
@@ -24,6 +25,16 @@ BackgroundOutcome = Literal["completed", "failed", "cancelled", "timed_out"]
 BackgroundStage = Literal["child", "followup"]
 
 
+class BackgroundChildScope(BaseModel):
+    """Where a delegated child lives when that is not the parent's scope: a
+    teammate's thread belongs to the teammate, so the record checks the child
+    against this while the parent still matches the launching chat."""
+
+    organization_id: str | None = None
+    team_id: str | None = None
+    expert_id: str | None = None
+
+
 class BackgroundContext(BaseModel):
     envelope: TurnEnvelope
     child_envelope: TurnEnvelope
@@ -36,6 +47,9 @@ class BackgroundContext(BaseModel):
     llm_credential_id: str | None = None
     credential_pins: CredentialPins = Field(default_factory=dict)
     impersonated: bool = False
+    # None for a child in the parent's own scope (run_sub_session). Set for a
+    # background delegation to a teammate.
+    child_scope: BackgroundChildScope | None = None
 
 
 class BackgroundTask(BaseModel):
@@ -70,6 +84,9 @@ class BackgroundChildResult(BaseModel):
     outcome: BackgroundOutcome | None = None
     response_text: str = ""
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    # What the turn's calls gave back, an approval card among them, and the
+    # late results of the cards answered within it.
+    turn_results: list[ChatMessage] = Field(default_factory=list)
     # The turn's window: from its launch row to the next user row after its
     # answer, if any. The files the sub wrote in it are the result's.
     written_from: datetime | None = None
@@ -105,15 +122,21 @@ def task_metadata(
             else None
         ),
         "cost_context": task.context.cost_context.model_dump(mode="json"),
-        "credential_pins": {
-            key: pin.model_dump(mode="json")
-            for key, pin in task.context.credential_pins.items()
-        },
+        "credential_pins": (
+            {}
+            if stage == "child" and task.context.child_scope is not None
+            else {
+                key: pin.model_dump(mode="json")
+                for key, pin in task.context.credential_pins.items()
+            }
+        ),
         "llm_auth_provider": task.context.llm_auth_provider,
         "llm_credential_id": task.context.llm_credential_id,
         "impersonated": task.context.impersonated,
         "tool_name": (
-            "run_sub_session" if stage == "child" else "background_subtask_followup"
+            ("delegate_to_expert" if task.context.child_scope else "run_sub_session")
+            if stage == "child"
+            else "background_subtask_followup"
         ),
         "tool_call_id": task.id,
     }

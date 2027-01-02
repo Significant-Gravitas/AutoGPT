@@ -19,7 +19,7 @@ function idleSession(outcome?: string) {
       {
         role: "user",
         content: "Work",
-        metadata: { background_task_id: "task" },
+        metadata: { background_task_id: "task" } as Record<string, string>,
       },
       { role: "assistant", content: "Partial result before recovery." },
     ],
@@ -88,5 +88,60 @@ describe("background subtask recovery status", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("previews its own task's turn after the thread is reused", async () => {
+    const session = idleSession("completed");
+    session.messages.push(
+      {
+        role: "user",
+        content: "Follow up from my own subtask",
+        metadata: { background_task_notice: "grandchild" },
+      },
+      { role: "assistant", content: "Final answer for this task." },
+      {
+        role: "user",
+        content: "Next task",
+        metadata: { background_task_id: "next-task" },
+      },
+      { role: "assistant", content: "Answer for the next task." },
+    );
+    server.use(http.get(SESSION_ROUTE, () => HttpResponse.json(session)));
+    render(
+      <SubSessionCard
+        output={{
+          status: "queued",
+          sub_session_id: "sub-1",
+          background_task_id: "task",
+        }}
+      />,
+    );
+    expect(
+      await screen.findByText("Final answer for this task."),
+    ).toBeDefined();
+    expect(screen.queryByText("Answer for the next task.")).toBeNull();
+  });
+
+  it("asks for the card's own background task", async () => {
+    const seen: string[] = [];
+    server.use(
+      http.get(SESSION_ROUTE, ({ request }) => {
+        seen.push(
+          new URL(request.url).searchParams.get("background_task_id") ?? "",
+        );
+        return HttpResponse.json(idleSession("cancelled"));
+      }),
+    );
+    render(
+      <SubSessionCard
+        output={{
+          status: "queued",
+          sub_session_id: "sub-1",
+          background_task_id: "task-a",
+        }}
+      />,
+    );
+    expect(await screen.findByText(/^cancelled$/i)).toBeDefined();
+    expect(seen).toContain("task-a");
   });
 });

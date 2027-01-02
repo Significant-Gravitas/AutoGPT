@@ -360,7 +360,7 @@ class RunSubSessionTool(BaseTool):
             # write to it; depth bounds how far it may spawn onward.
             spawn=SpawnRequest(may_spawn=True, shares_memory=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session),
+            message_metadata=sent_from_metadata(session, spawn="sub"),
         )
         elapsed = time.monotonic() - started_at
         discarded = opened_here and await discard_unused_sub_session(
@@ -638,6 +638,11 @@ def response_from_outcome(
     when the caller already knows it (e.g. ``delegate_to_expert``), so the
     message is built correctly once instead of via a post-hoc string
     substitution against this function's own wording.
+
+    ``wakes_chat`` is true for a background task, whose record wakes the
+    parent chat with the result on its own; a foreground sub gets the
+    "keep polling" guidance on ``running`` instead, because nothing wakes the
+    chat for it.
 
     ``completed`` surfaces the aggregated response text, plus a manifest of
     any workspace files the sub wrote (SECRT-2377). Pass ``workspace_files``

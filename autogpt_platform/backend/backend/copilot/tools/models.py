@@ -612,7 +612,8 @@ class SubSessionStatusResponse(ToolResponseBase):
     background_task_id: str | None = Field(
         default=None,
         description=(
-            "Names a subtask started in the background. No tool takes it; it is not a "
+            "Names a subtask started in the background. Pass it to "
+            "``get_sub_session_result`` as ``background_task_id``; it is not a "
             "``task_id``."
         ),
     )

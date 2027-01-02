@@ -181,3 +181,203 @@ async def test_a_pickup_another_worker_claimed_says_so_before_its_cleanup(
 
     assert raised.value is cleanup_error
     assert told == ["claimed elsewhere", "cleanup"]
+
+
+def _scoped_task(child_scope=None):
+    from types import SimpleNamespace
+
+    from backend.copilot.background_task import BackgroundChildScope
+
+    return SimpleNamespace(
+        user_id="alice",
+        context=SimpleNamespace(
+            organization_id="org-a",
+            team_id=None,
+            expert_id="expert-a",
+            child_scope=(
+                BackgroundChildScope(
+                    organization_id="org-b", team_id=None, expert_id="expert-b"
+                )
+                if child_scope
+                else None
+            ),
+        ),
+    )
+
+
+def _chat(org, expert):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        userId="alice", organizationId=org, teamId=None, expertId=expert
+    )
+
+
+def test_a_delegated_child_is_checked_in_the_teammates_scope():
+    from backend.copilot.background_task_db import _matches_scope
+
+    task = _scoped_task(child_scope=True)
+    assert _matches_scope(_chat("org-b", "expert-b"), task, child=True)
+    # The launching chat is still the parent's scope.
+    assert _matches_scope(_chat("org-a", "expert-a"), task)
+    assert not _matches_scope(_chat("org-b", "expert-b"), task)
+    assert not _matches_scope(_chat("org-a", "expert-a"), task, child=True)
+
+
+def test_a_child_without_its_own_scope_stays_in_the_parents():
+    from backend.copilot.background_task_db import _matches_scope
+
+    task = _scoped_task()
+    assert _matches_scope(_chat("org-a", "expert-a"), task, child=True)
+    assert not _matches_scope(_chat("org-b", "expert-b"), task, child=True)
+
+
+@pytest.mark.asyncio
+async def test_parent_pins_stay_on_the_task_context():
+    from backend.copilot import background_subtasks
+
+    turn_pin = background_subtasks.CredentialPin(id="turn-cred")
+    with (
+        patch.object(
+            background_subtasks,
+            "selected_credentials",
+            AsyncMock(return_value={"github": "parent-cred"}),
+        ),
+        patch.object(
+            background_subtasks,
+            "turn_credential_pins",
+            return_value={"slack": turn_pin},
+        ),
+    ):
+        pins = await background_subtasks._inherited_credential_pins("parent")
+    assert pins["github"].id == "parent-cred"
+    assert pins["slack"] == turn_pin
+
+
+def test_delegated_child_metadata_omits_pins_followup_keeps_them():
+    from backend.copilot.background_task import (
+        BackgroundChildScope,
+        BackgroundContext,
+        BackgroundTask,
+        task_metadata,
+    )
+    from backend.copilot.credential_selection import CredentialPin
+    from backend.copilot.tree import TurnEnvelope
+    from backend.copilot.trial_cost_context import TrialCostContext
+
+    envelope = TurnEnvelope(tree_id="tree")
+    task = BackgroundTask(
+        id="task-1",
+        user_id="u",
+        parent_session_id="parent",
+        child_session_id="child",
+        launch_turn_id="launch",
+        child_turn_id="child-turn",
+        context=BackgroundContext(
+            envelope=envelope,
+            child_envelope=envelope,
+            cost_context=TrialCostContext(user_id="u", trial_id=None),
+            llm_auth_provider="platform",
+            credential_pins={"github": CredentialPin(id="account-a")},
+            child_scope=BackgroundChildScope(expert_id="teammate"),
+        ),
+    )
+    child = task_metadata(task, "child", envelope)
+    followup = task_metadata(task, "followup", envelope)
+    assert child["credential_pins"] == {}
+    assert followup["credential_pins"]["github"]["id"] == "account-a"
+
+
+def test_completion_wake_names_the_background_task():
+    from backend.copilot.background_delivery import continuation_message
+    from backend.copilot.background_task import BackgroundTask
+
+    task = BackgroundTask.model_construct(
+        id="task-a",
+        child_session_id="child-1",
+        outcome="completed",
+    )
+    message = continuation_message(task)
+    assert 'background_task_id="task-a"' in message
+    assert 'sub_session_id="child-1"' in message
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_thread_survives_a_failed_background_launch():
+    from backend.copilot import background_subtasks
+    from backend.copilot.context import set_current_turn_id, set_execution_context
+    from backend.copilot.tool_call_context import tool_call_context
+    from backend.copilot.trial_cost_context import TrialCostContext
+
+    parent = MagicMock(
+        session_id="parent",
+        expert_id="expert-a",
+        organization_id=None,
+        team_id=None,
+    )
+    parent.metadata.llm_auth_provider = "platform"
+    parent.metadata.llm_credential_id = None
+    child = MagicMock(
+        session_id="kept-thread",
+        user_id="alice",
+        expert_id="expert-b",
+        organization_id=None,
+        team_id=None,
+    )
+    deleted = AsyncMock()
+    store = MagicMock(
+        get_background_task=AsyncMock(return_value=None),
+        create_background_task=AsyncMock(side_effect=RuntimeError("insert failed")),
+    )
+    set_execution_context(
+        "alice",
+        parent,
+        envelope=TurnEnvelope(tree_id="tree", depth=0),
+    )
+    set_current_turn_id("tree")
+
+    with (
+        patch.object(
+            background_subtasks, "is_feature_enabled", AsyncMock(return_value=True)
+        ),
+        patch.object(
+            background_subtasks, "count_inflight_turns", AsyncMock(return_value=0)
+        ),
+        patch.object(background_subtasks, "admit_turn", AsyncMock()),
+        patch.object(background_subtasks, "release_turn", AsyncMock()),
+        patch.object(
+            background_subtasks,
+            "capture_org_cost_context",
+            AsyncMock(return_value=TrialCostContext(user_id="alice", trial_id=None)),
+        ),
+        patch.object(
+            background_subtasks,
+            "_inherited_credential_pins",
+            AsyncMock(return_value={}),
+        ),
+        patch.object(background_subtasks, "is_turn_impersonated", return_value=False),
+        patch.object(background_subtasks, "delete_chat_session", deleted),
+        patch.object(background_subtasks, "background_task_db", lambda: store),
+        patch.object(
+            background_subtasks,
+            "_get_session_lock",
+            MagicMock(return_value=AsyncMock()),
+        ),
+        tool_call_context("launch"),
+    ):
+        background_subtasks._get_session_lock.return_value.__aenter__ = AsyncMock(
+            return_value=True
+        )
+        background_subtasks._get_session_lock.return_value.__aexit__ = AsyncMock(
+            return_value=False
+        )
+        with pytest.raises(RuntimeError, match="insert failed"):
+            await background_subtasks.start_background_subtask(
+                "alice",
+                parent,
+                "Find the answer",
+                open_delegated_child=AsyncMock(return_value=child),
+                discard_child_on_failure=False,
+            )
+
+    deleted.assert_not_awaited()
